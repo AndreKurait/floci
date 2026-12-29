@@ -868,6 +868,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         // fleet undoes the first.
         request(account, "CreateFleet", "Type", "instant",
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template,
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "$Default",
                 "TargetCapacitySpecification.TotalTargetCapacity", "2",
                 "TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .post("/").then().statusCode(400)

@@ -5609,7 +5609,8 @@ class EksServiceTest {
                 () -> eksService.createNodeGroup("lt-cluster", request));
         assertEquals("InvalidParameterException", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
-        assertEquals("The specified launch template version does not exist.", ex.getMessage());
+        assertEquals("Could not find the specified version 99 for the launch template with ID "
+                + lt.getLaunchTemplateId() + ".", ex.getMessage());
     }
 
     @Test
@@ -5625,7 +5626,8 @@ class EksServiceTest {
                 () -> eksService.createNodeGroup("lt-cluster", request));
         assertEquals("InvalidParameterException", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
-        assertEquals("The specified launch template version is not valid.", ex.getMessage());
+        assertEquals("Invalid launch template version: either '$Default', '$Latest', or a numeric version are allowed.",
+                ex.getMessage());
     }
 
     @Test

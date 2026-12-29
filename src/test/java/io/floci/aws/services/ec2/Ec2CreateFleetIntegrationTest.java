@@ -62,6 +62,7 @@ class Ec2CreateFleetIntegrationTest {
             instanceId = given().header("Authorization", AUTH_HEADER)
                     .formParam("Action", "CreateFleet").formParam("Type", "instant")
                     .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", templateId)
+                    .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "$Latest")
                     .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                     .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                     .post("/").then().statusCode(200).extract()

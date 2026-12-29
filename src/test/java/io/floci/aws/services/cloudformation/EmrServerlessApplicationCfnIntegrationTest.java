@@ -78,7 +78,8 @@ class EmrServerlessApplicationCfnIntegrationTest {
         // Name is create-only. A later failure rolls back the replacement.
         CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
         stack.update(template("etl-2", 45, "v2", false, true), "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertThat(CfnStackWaits.failedResourceReason(stack.name()),
+                containsString(CfnStackWaits.FAILING_RESOURCE_REASON));
         assertEquals(id, cfn.describeStackResource(r -> r.stackName(stack.name()).logicalResourceId("App"))
                 .stackResourceDetail().physicalResourceId());
         getApplication(id).statusCode(200)

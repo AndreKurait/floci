@@ -323,7 +323,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Pattern NETWORK_INTERFACE_ID_PATTERN = Pattern.compile("^eni-[0-9a-f]+$");
     private static final Pattern VPC_ENDPOINT_ID_PATTERN = Pattern.compile("^vpce-[0-9a-z]+$");
     private static final Pattern KEY_PAIR_ID_PATTERN = Pattern.compile("^key-[0-9a-f]{17}$");
-    /** "A launch template name must be between 3 and 128 characters", of these. */
     private static final Pattern TRANSIT_GATEWAY_ID_PATTERN = Pattern.compile("^tgw-[0-9a-f]{8}([0-9a-f]{9})?$");
     private static final Pattern TRANSIT_GATEWAY_ROUTE_TABLE_ID_PATTERN =
             Pattern.compile("^tgw-rtb-[0-9a-f]{8}([0-9a-f]{9})?$");
@@ -21749,8 +21748,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (sourceVersion == null || sourceVersion.isBlank()) {
                 source = new LaunchTemplateData();
             } else {
-                source = versionData(launchTemplate,
-                        resolveLaunchTemplateVersion(launchTemplate, sourceVersion, launchTemplate.getLatestVersionNumber()));
+                source = versionData(launchTemplate, requireVersion(launchTemplate,
+                        selectedVersion(launchTemplate, sourceVersion), "Launch template version does not exist."));
             }
             LaunchTemplateData merged = source.mergedWith(data != null ? data : new LaunchTemplateData());
             validateLaunchTemplateData(region, merged);
@@ -21900,14 +21899,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String nextDefault = launchTemplate.getDefaultVersionNumber();
             if (defaultVersion != null && !defaultVersion.isBlank()) {
                 String resolved = selectedVersion(launchTemplate, defaultVersion);
-                int requested = parseLaunchTemplateVersion(resolved);
-                int latest = parseLaunchTemplateVersion(launchTemplate.getLatestVersionNumber());
-                if (requested < 1 || requested > latest
-                        || !launchTemplate.getVersions().containsKey(String.valueOf(requested))) {
-                    throw new AwsException("InvalidLaunchTemplateVersion.NotFound",
-                            "The specified launch template version does not exist.", 400);
-                }
-                nextDefault = String.valueOf(requested);
+                nextDefault = requireVersion(launchTemplate, LaunchTemplateRules.versionNumber(resolved),
+                        "The launch template version " + resolved + " is not found for the specified launch template.");
             }
             if (dryRun) {
                 throw dryRunOperation();
@@ -22343,9 +22336,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private void ensureLaunchTemplatePresent(String region, LaunchTemplate template, String requestedId) {
         if (launchTemplates.get(key(region, template.getLaunchTemplateId())).isEmpty()) {
-            String errorCode = isSet(requestedId)
-                    ? "InvalidLaunchTemplateId.NotFound" : "InvalidLaunchTemplateName.NotFoundException";
-            throw new AwsException(errorCode, "The specified launch template does not exist.", 400);
+            throw isSet(requestedId) ? LaunchTemplateRules.idNotFound(requestedId)
+                    : LaunchTemplateRules.nameNotFound(template.getLaunchTemplateName());
         }
     }
 
@@ -22361,12 +22353,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (launchTemplate != null) {
                 return launchTemplate;
             }
+            throw LaunchTemplateRules.idNotFound(id);
         } else if (name != null && !name.isBlank()) {
             Ec2LaunchTemplateSelections.Selection selected = selectedLaunchTemplate(region, name);
             String selectedId = selected == null ? launchTemplateIdByName(region, name) : selected.id();
             return (selectedId == null ? Optional.<LaunchTemplate>empty() : launchTemplates.get(key(region, selectedId)))
-                    .orElseThrow(() -> new AwsException("InvalidLaunchTemplateName.NotFoundException",
-                            "The specified launch template does not exist.", 400));
+                    .orElseThrow(() -> LaunchTemplateRules.nameNotFound(name));
         }
         throw new AwsException("InvalidLaunchTemplateId.NotFound",
                 "The specified launch template does not exist.", 400);
@@ -22375,13 +22367,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Refuses a DescribeLaunchTemplateVersions request whose template, given by ID or by name, is not there. */
     void requireLaunchTemplate(String region, String id, String name) {
         if (isSet(id) && launchTemplateById(region, id).isEmpty()) {
-            throw new AwsException("InvalidLaunchTemplateId.NotFound",
-                    "The specified launch template, with template ID " + id + ", does not exist.", 400);
+            throw LaunchTemplateRules.idNotFound(id);
         }
         if (isSet(name) && matchingLaunchTemplates(region, List.of(), List.of(name), List.of()).isEmpty()) {
-            LaunchTemplateRules.requireName(name);
-            throw new AwsException("InvalidLaunchTemplateName.NotFoundException",
-                    "The specified launch template, with template name " + name + ", does not exist.", 400);
+            throw LaunchTemplateRules.nameNotFound(name);
         }
     }
 
@@ -22410,13 +22399,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureLaunchTemplateVersions(launchTemplate);
         String candidate = requestedVersion == null || requestedVersion.isBlank() ? defaultWhenMissing : requestedVersion;
         String resolved = selectedVersion(launchTemplate, candidate);
-        int requested = parseLaunchTemplateVersion(resolved);
-        int latest = parseLaunchTemplateVersion(launchTemplate.getLatestVersionNumber());
-        if (requested < 1 || requested > latest || !launchTemplate.getVersions().containsKey(resolved)) {
-            throw new AwsException("InvalidLaunchTemplateVersion.NotFound",
-                    "The specified launch template version does not exist.", 400);
+        return requireVersion(launchTemplate, resolved, "Could not find the specified version " + resolved
+                + " for the launch template with ID " + launchTemplate.getLaunchTemplateId() + ".");
+    }
+
+    /** {@code version} if the template has it; else refused, with the text {@code notFound} when it is a number. */
+    private static String requireVersion(LaunchTemplate launchTemplate, String version, String notFound) {
+        if (!launchTemplate.getVersions().containsKey(version)) {
+            LaunchTemplateRules.versionNumber(version);
+            throw LaunchTemplateRules.versionNotFound(notFound);
         }
-        return resolved;
+        return version;
     }
 
     /** The version number {@code version} names: the template's latest or default for those names, else itself. */
