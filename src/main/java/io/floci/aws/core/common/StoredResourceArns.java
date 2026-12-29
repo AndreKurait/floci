@@ -61,10 +61,11 @@ import java.util.function.Predicate;
  * resolves to and the tags of a compute environment, a job queue, a job definition or a job; AppSync, for the tags of a
  * GraphQL API or a custom domain name; Backup, for the tags of a backup vault or a backup plan; ECS, for the revision a
  * task definition reference resolves to, its default cluster and the tags of a cluster, a task definition, a service, a capacity
- * provider, a task or a container instance; ACM, for the tags of a certificate; Firehose, for the tags of a delivery
- * stream; Cognito, for the tags of a user pool or an identity pool; OpenSearch, for the tags of a domain; Signer, for
- * the tags of a signing profile; Access Analyzer, for the tags of an analyzer; Managed Service for Apache Flink, for
- * the tags of an application; S3 Vectors, for the tags of a vector bucket or an index; Timestream for InfluxDB, for the
+ * provider, a task or a container instance; ACM, for the tags and the key pair origin of a certificate; Firehose, for
+ * the tags of a delivery stream; Cognito, for the tags of a user pool or an identity pool; OpenSearch, for the tags of
+ * a domain; Signer, for the tags of a signing profile; Access Analyzer, for the tags of an analyzer; Managed Service
+ * for Apache Flink, for the tags of an application; S3 Vectors, for the tags of a vector bucket or an index;
+ * Timestream for InfluxDB, for the
  * tags of a DB instance, a DB cluster, a parameter group or a backup; CloudTrail, for the tags of a trail; Budgets, for
  * the tags of a budget or a budget action; AWS FIS, for the tags of an experiment template, an experiment or an action;
  * CodePipeline, for the tags of a pipeline, a webhook or a custom action type; DataSync, for the tags of an agent, a

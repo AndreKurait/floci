@@ -130,8 +130,7 @@ public class AcmEventPublisher {
             long seconds = Duration.between(cert.getNotBefore(), cert.getNotAfter()).getSeconds();
             detail.put("ValidityInDays", (seconds + 43_200) / 86_400);
         }
-        detail.put("CertificateKeyPairOrigin",
-                cert.getType() == CertificateType.IMPORTED ? "CUSTOMER_PROVIDED" : "AWS_MANAGED");
+        detail.put("CertificateKeyPairOrigin", cert.keyPairOrigin());
     }
 
     private void publish(String detailType, ObjectNode detail, String certificateArn) {

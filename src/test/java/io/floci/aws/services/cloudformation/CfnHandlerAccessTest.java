@@ -1429,7 +1429,12 @@ class CfnHandlerAccessTest {
             AWS::BedrockAgentCore::BrowserCustom | bedrock-agentcore:CreateBrowser | bedrock-agentcore:subnets | {"NetworkConfiguration": {"VpcConfig": {"Subnets": ["other", "%s"]}}}
             AWS::BedrockAgentCore::CodeInterpreterCustom | bedrock-agentcore:CreateCodeInterpreter | bedrock-agentcore:securityGroups | {"NetworkConfiguration": {"VpcConfig": {"SecurityGroups": ["%s"]}}}
             AWS::BedrockAgentCore::Runtime | bedrock-agentcore:CreateAgentRuntime | bedrock-agentcore:subnets | {"AgentRuntimeName": "r", "NetworkConfiguration": {"NetworkModeConfig": {"Subnets": ["other", "%s"]}}}
+            AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:CertificateAuthority | {"DomainName": "example.com", "CertificateAuthorityArn": "%s"}
+            AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:CertificateTransparencyLogging | {"DomainName": "example.com", "CertificateTransparencyLoggingPreference": "%s"}
+            AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:DomainNames | {"DomainName": "example.com", "SubjectAlternativeNames": ["other", "%s"]}
+            AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:DomainNames | {"DomainName": "%s"}
             AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:Export | {"DomainName": "example.com", "CertificateExport": "%s"}
+            AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:ValidationMethod | {"DomainName": "example.com", "ValidationMethod": "%s"}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:buildBatchConfig.serviceRole | {"Name": "p", "BuildBatchConfig": {"ServiceRole": "%s"}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.environmentVariables/MODE.value | {"Name": "p", "Environment": {"EnvironmentVariables": [{"Name": "OTHER", "Value": "other"}, {"Name": "MODE", "Value": "%s"}]}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.image | {"Name": "p", "Environment": {"Image": "%s"}}
@@ -1474,6 +1479,18 @@ class CfnHandlerAccessTest {
                  "Condition":{"ForAnyValue:StringLike":{"%s":"*allowed"}}}""".formatted(action, action, key);
         assertRefused(() -> create(allow, type, properties.formatted("denied")));
         assertDoesNotThrow(() -> create(allow, type, properties.formatted("allowed")));
+    }
+
+    /** The user guide: "Default 'EMAIL' if no key is present in the request", as the resource's own default is. */
+    @Test
+    void aCertificateWithoutAMethodIsCheckedAsOneValidatedByEmail() {
+        String deny = statement("Allow", "*") + """
+                ,{"Effect":"Deny","Action":"acm:RequestCertificate","Resource":"*",
+                 "Condition":{"StringLike":{"acm:ValidationMethod":"EMAIL"}}}""";
+        String type = "AWS::CertificateManager::Certificate";
+        assertRefused(() -> create(deny, type, "{\"DomainName\": \"example.com\"}"));
+        assertDoesNotThrow(() -> create(deny, type,
+                "{\"DomainName\": \"example.com\", \"ValidationMethod\": \"DNS\"}"));
     }
 
     @ParameterizedTest
