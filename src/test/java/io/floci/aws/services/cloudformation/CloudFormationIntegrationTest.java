@@ -6697,15 +6697,7 @@ class CloudFormationIntegrationTest {
         String emailArn = new XmlPath(subscriptions)
                 .getString("**.find { it.Protocol == 'email' }.SubscriptionArn");
         assertTrue(sqsArn.startsWith(topicArn + ":"), sqsArn);
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetSubscriptionAttributes")
-            .formParam("SubscriptionArn", emailArn)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("**.find { it.key == 'PendingConfirmation' }.value", equalTo("true"));
+        assertEquals("PendingConfirmation", emailArn);
     }
 
     @Test

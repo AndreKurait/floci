@@ -291,7 +291,7 @@ public class SnsJsonHandler {
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
         Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes);
         ObjectNode response = objectMapper.createObjectNode();
-        boolean pending = "true".equals(sub.getAttributes().get("PendingConfirmation"));
+        boolean pending = SnsService.isPending(sub);
         response.put("SubscriptionArn", pending && !request.path("ReturnSubscriptionArn").asBoolean(false)
                 ? "pending confirmation" : sub.getSubscriptionArn());
         return Response.ok(response).build();
@@ -473,7 +473,7 @@ public class SnsJsonHandler {
 
     private ObjectNode subscriptionToNode(Subscription s) {
         ObjectNode node = objectMapper.createObjectNode();
-        node.put("SubscriptionArn", s.getSubscriptionArn());
+        node.put("SubscriptionArn", SnsQueryHandler.listedArn(s));
         node.put("TopicArn", s.getTopicArn());
         node.put("Protocol", s.getProtocol());
         node.put("Endpoint", s.getEndpoint() != null ? s.getEndpoint() : "");

@@ -350,7 +350,7 @@ public class SnsQueryHandler {
         try {
             Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes);
 
-            boolean pending = "true".equals(sub.getAttributes().get("PendingConfirmation"));
+            boolean pending = SnsService.isPending(sub);
             String arn = pending && !Boolean.parseBoolean(getParam(params, "ReturnSubscriptionArn"))
                     ? "pending confirmation" : sub.getSubscriptionArn();
             String result = new XmlBuilder().elem("SubscriptionArn", arn).build();
@@ -399,13 +399,18 @@ public class SnsQueryHandler {
         }
     }
 
+    /** The ARN a list shows of a subscription, which one that waits for its confirmation has not. */
+    static String listedArn(Subscription subscription) {
+        return SnsService.isPending(subscription) ? "PendingConfirmation" : subscription.getSubscriptionArn();
+    }
+
     private Response buildSubscriptionListResponse(String action, PaginatedResult<Subscription> page) {
         XmlBuilder xml = new XmlBuilder().start("Subscriptions");
         for (Subscription s : page.items()) {
             xml.start("member")
                .elem("TopicArn", s.getTopicArn())
                .elem("Protocol", s.getProtocol())
-               .elem("SubscriptionArn", s.getSubscriptionArn())
+               .elem("SubscriptionArn", listedArn(s))
                .elem("Owner", s.getOwner() != null ? s.getOwner() : "")
                .elem("Endpoint", s.getEndpoint() != null ? s.getEndpoint() : "")
                .end("member");

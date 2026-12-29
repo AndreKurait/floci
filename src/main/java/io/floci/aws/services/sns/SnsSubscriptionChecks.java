@@ -33,6 +33,7 @@ final class SnsSubscriptionChecks {
 
     private static final int MAX_TAG_VALUE_LENGTH = 256;
     private static final int ARN_ELEMENTS = 6;
+    private static final String INVALID = "Invalid parameter: ";
     private static final String IN_SUBSCRIBE = "Attributes Reason: ";
     private static final Set<String> PROTOCOLS = Set.of("http", "https", "email", "email-json", "sms", "sqs",
             "application", "lambda", "firehose");
@@ -109,7 +110,10 @@ final class SnsSubscriptionChecks {
             // Deeper or longer than this parser reads is no mistake of the text.
             return;
         } catch (JacksonException e) {
-            throw invalid(place + "FilterPolicy: failed to parse JSON. " + e.getMessage());
+            // The message of the parser SNS has, which names the place where this one's leaves it out.
+            throw invalid(place + "FilterPolicy: failed to parse JSON. " + e.getOriginalMessage()
+                    + "\n at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: "
+                    + e.getLocation().getLineNr() + ", column: " + e.getLocation().getColumnNr() + "]");
         }
     }
 
@@ -211,7 +215,20 @@ final class SnsSubscriptionChecks {
         }
     }
 
+    /** Runs the {@code check} of an attribute for Subscribe, whose refusal says that the attribute is the reason. */
+    static void inSubscribe(Runnable check) {
+        try {
+            check.run();
+        } catch (AwsException refused) {
+            if (!refused.getMessage().startsWith(INVALID)) {
+                throw refused;
+            }
+            throw new AwsException(refused.getErrorCode(), INVALID + IN_SUBSCRIBE
+                    + refused.getMessage().substring(INVALID.length()), refused.getHttpStatus());
+        }
+    }
+
     private static AwsException invalid(String reason) {
-        return new AwsException("InvalidParameter", "Invalid parameter: " + reason, 400);
+        return new AwsException("InvalidParameter", INVALID + reason, 400);
     }
 }

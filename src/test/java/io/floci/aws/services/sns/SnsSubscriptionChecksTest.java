@@ -167,11 +167,42 @@ class SnsSubscriptionChecksTest {
         assertEquals("InvalidParameter", refused.getErrorCode());
         assertEquals("Invalid parameter: SubscriptionArn Reason: Cannot unsubscribe a subscription that is pending"
                 + " confirmation", refused.getMessage());
+        assertEquals("false", service.getSubscriptionAttributes(phone, REGION).get("PendingConfirmation"));
         service.unsubscribe(phone, REGION);
         assertEquals(List.of(mail), service.listSubscriptions(REGION).stream()
                 .map(Subscription::getSubscriptionArn).toList());
         service.discardSubscription(mail, REGION);
         assertEquals(List.of(), service.listSubscriptions(REGION));
+    }
+
+    /** A phone number needs no confirmation: one that an earlier version stored as waiting for it is confirmed. */
+    @Test
+    void aPhoneNumberStoredAsPendingIsConfirmed() {
+        String phone = service.subscribe(TOPIC, "sms", "+15555550100", REGION, Map.of()).getSubscriptionArn();
+        Subscription stored = subscriptions.scan(key -> true).getFirst();
+        stored.setAttributes(new HashMap<>(Map.of("PendingConfirmation", "true")));
+
+        assertEquals("1", service.getTopicAttributes(TOPIC, REGION).get("SubscriptionsConfirmed"));
+        assertEquals("false", service.getSubscriptionAttributes(phone, REGION).get("PendingConfirmation"));
+        assertEquals(phone, SnsQueryHandler.listedArn(stored));
+        service.unsubscribe(phone, REGION);
+        assertEquals(List.of(), service.listSubscriptions(REGION));
+    }
+
+    @Test
+    void unsubscribingOneThatIsGoneSucceeds() {
+        assertDoesNotThrow(() -> service.unsubscribe(TOPIC + ":00000000-0000-4000-8000-000000000000", REGION));
+    }
+
+    @Test
+    void theRequestThatMadeASubscriptionAuthenticatedOneThatNeedsNoConfirmation() {
+        String queue = service.subscribe(TOPIC, "sqs", QUEUE, REGION, Map.of()).getSubscriptionArn();
+        String mail = service.subscribe(TOPIC, "email", "orders@example.com", REGION, Map.of()).getSubscriptionArn();
+
+        assertEquals("true", service.getSubscriptionAttributes(queue, REGION).get("ConfirmationWasAuthenticated"));
+        assertEquals("false", service.getSubscriptionAttributes(mail, REGION).get("ConfirmationWasAuthenticated"));
+        assertEquals("PendingConfirmation", SnsQueryHandler.listedArn(subscriptions.scan(key -> true).stream()
+                .filter(held -> held.getSubscriptionArn().equals(mail)).findFirst().orElseThrow()));
     }
 
     private void assertRefused(String reason, String protocol, String endpoint, Map<String, String> attributes) {

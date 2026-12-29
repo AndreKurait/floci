@@ -174,7 +174,7 @@ class StepFunctionsSnsIntegrationTest {
         String smArn = createStateMachine("sns-missing-topic-" + System.currentTimeMillis(), definition);
         Response failed = waitForFailedExecution(startExecution(smArn, "{}"));
         assertEquals("SNS.NotFoundException", failed.jsonPath().getString("error"));
-        assertEquals("Topic does not exist.", failed.jsonPath().getString("cause"));
+        assertEquals("Topic does not exist", failed.jsonPath().getString("cause"));
     }
 
     @Test

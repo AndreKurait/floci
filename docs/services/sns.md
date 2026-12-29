@@ -57,6 +57,8 @@ reports or CloudWatch delivery logs.
 `AddPermission` and `RemovePermission` edit the topic's `Policy` attribute the way AWS does: the
 label becomes the statement's `Sid` and each account becomes its `root` principal. A topic with no
 policy set starts from the default one AWS gives a new topic, and `GetTopicAttributes` returns it.
+A label the policy has is refused, unless the request asks for the statement it stands for: that one
+is taken and changes nothing.
 That policy is the one the
 [SNS developer guide's `get-topic-attributes` example](https://docs.aws.amazon.com/sns/latest/dg/example_sns_GetTopicAttributes_section.html)
 prints, its version, ids, principal and actions in its order, naming the topic as its `Resource` and
@@ -312,7 +314,10 @@ delivered message, is refused with `AuthorizationError` for it, with IAM enforce
 signed one removes it. Other subscriptions are removed by either.
 
 `Subscribe` returns `pending confirmation` for a pending subscription unless
-`ReturnSubscriptionArn=true`. Confirmation state and tokens cannot be changed through subscription
+`ReturnSubscriptionArn=true`, and `ListSubscriptions` and `ListSubscriptionsByTopic` show
+`PendingConfirmation` in place of its ARN. HTTP, HTTPS and email endpoints have to confirm; a phone
+number does not. A subscription that needed no confirmation reports
+`ConfirmationWasAuthenticated=true`, since the request that made it was signed. Confirmation state and tokens cannot be changed through subscription
 attributes, and `GetSubscriptionAttributes` never returns the token. A repeated `Subscribe` resends
 the confirmation, allowing recovery after the recipient fixes its queue policy.
 
@@ -324,7 +329,7 @@ may be written in any letter case and is kept, and compared with the condition k
 A subscription stored before with such a value keeps it, and a CloudFormation stack that goes back to its last
 state puts it back.
 
-`Unsubscribe` refuses a subscription that waits for its confirmation. Deleting the topic removes it, and so does
+`Unsubscribe` succeeds for a subscription that is gone and refuses one that waits for its confirmation. Deleting the topic removes it, and so does
 the stack that made it.
 
 A tag key has 1 to 128 characters and a value up to 256; `CreateTopic`, `TagResource` and `UntagResource` answer
