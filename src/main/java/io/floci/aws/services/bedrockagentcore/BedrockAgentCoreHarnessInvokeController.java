@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcore;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreHarnessRegistry;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -40,14 +41,17 @@ public class BedrockAgentCoreHarnessInvokeController {
     private static final String SESSION_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id";
 
     private final BedrockAgentCoreHarnessService harnessService;
+    private final BedrockAgentCoreHarnessRegistry harnesses;
     private final BedrockAgentCoreJwtAuthorizer jwtAuthorizer;
     private final ObjectMapper objectMapper;
 
     @Inject
     public BedrockAgentCoreHarnessInvokeController(BedrockAgentCoreHarnessService harnessService,
+                                                   BedrockAgentCoreHarnessRegistry harnesses,
                                                    BedrockAgentCoreJwtAuthorizer jwtAuthorizer,
                                                    ObjectMapper objectMapper) {
         this.harnessService = harnessService;
+        this.harnesses = harnesses;
         this.jwtAuthorizer = jwtAuthorizer;
         this.objectMapper = objectMapper;
     }
@@ -68,7 +72,9 @@ public class BedrockAgentCoreHarnessInvokeController {
                                   @QueryParam("qualifier") String harnessQualifier,
                                   @Context ContainerRequestContext requestContext,
                                   String body) {
-        jwtAuthorizer.requireAdmitted(requestContext, harnessArn, harnessQualifier);
+        // A harness runs at its current version, whatever endpoint the request names.
+        jwtAuthorizer.requireAdmitted(requestContext, harnessArn, harnessQualifier,
+                () -> harnesses.jwtAuthorizer(harnessArn, null));
         ObjectNode request;
         try {
             JsonNode parsed = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
