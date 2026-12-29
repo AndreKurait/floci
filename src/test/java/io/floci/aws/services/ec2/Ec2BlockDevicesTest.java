@@ -19,7 +19,7 @@ class Ec2BlockDevicesTest {
     })
     void anEntryOverATemplatesDeviceKeepsWhatItsTypeTakes(String type, Integer iops, Integer throughput) {
         LaunchTemplateData.Ebs merged = Ec2BlockDevices.mergeOverTemplate(
-                List.of(device("/dev/sdf", "gp3", 4000, 250)), List.of(device("xvdf", type, null, null)))
+                List.of(device("/dev/xvdf", "gp3", 4000, 250)), List.of(device("xvdf", type, null, null)))
                 .getFirst().getEbs();
 
         assertEquals(type, merged.getVolumeType());
@@ -35,7 +35,7 @@ class Ec2BlockDevicesTest {
     })
     void anEntryOverAnImagesDeviceLeavesTheImagesWithItsType(String type, Integer iops, Integer throughput) {
         LaunchTemplateData.Ebs merged = Ec2BlockDevices.merge(
-                List.of(device("/dev/sdf", "gp3", 4000, 250)), List.of(device("xvdf", type, null, null)))
+                List.of(device("/dev/xvdf", "gp3", 4000, 250)), List.of(device("xvdf", type, null, null)))
                 .getFirst().getEbs();
 
         assertEquals(type, merged.getVolumeType());
