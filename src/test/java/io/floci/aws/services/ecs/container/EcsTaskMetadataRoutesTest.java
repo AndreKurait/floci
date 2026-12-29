@@ -63,9 +63,10 @@ class EcsTaskMetadataRoutesTest {
 
     @BeforeEach
     void config() throws IOException {
-        port = FreePorts.anyInterfacePort();
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        port = ports[0];
         when(config.services().ecs().taskRoleCredentials().port()).thenReturn(port);
-        proxiedPort = FreePorts.anyInterfacePort();
+        proxiedPort = ports[1];
         when(config.services().ecs().taskRoleCredentials().proxiedPort()).thenReturn(proxiedPort);
         when(config.services().ecs().taskRoleCredentials().host()).thenReturn(Optional.empty());
     }

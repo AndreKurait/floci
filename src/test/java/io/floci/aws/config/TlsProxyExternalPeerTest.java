@@ -40,8 +40,9 @@ class TlsProxyExternalPeerTest {
                     })).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-            int apiPort = FreePorts.anyInterfacePort();
-            int tlsPort = FreePorts.anyInterfacePort();
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int apiPort = ports[0];
+            int tlsPort = ports[1];
             when(config.port()).thenReturn(apiPort);
             when(config.tls().enabled()).thenReturn(true);
             when(config.tls().httpsPort()).thenReturn(tlsPort);
