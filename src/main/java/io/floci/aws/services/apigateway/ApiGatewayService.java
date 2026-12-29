@@ -958,12 +958,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
 
     /** AWS PutMethod: a verb already on the resource is a ConflictException, not an overwrite. */
     public MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
-        return putMethod(region, apiId, resourceId, httpMethod, request, false);
+        return putMethod(region, apiId, resourceId, httpMethod, request, false, false);
     }
 
     /** Internal callers (OpenAPI import, CloudFormation update) re-define methods and rely on {@code replace}. */
     public MethodConfig putMethodReplacing(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
-        return putMethod(region, apiId, resourceId, httpMethod, request, true);
+        return putMethod(region, apiId, resourceId, httpMethod, request, true, false);
+    }
+
+    /** Puts the method a stack goes back to, also one that an earlier version took and that is refused now. */
+    public MethodConfig putFormerMethod(String region, String apiId, String resourceId, String httpMethod,
+                                        Map<String, Object> request) {
+        return putMethod(region, apiId, resourceId, httpMethod, request, true, true);
     }
 
     /**
@@ -984,7 +990,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
     }
 
-    private synchronized MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request, boolean replace) {
+    private synchronized MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod,
+                                                Map<String, Object> request, boolean replace, boolean former) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         if (!replace && resource.getResourceMethods().containsKey(httpMethod.toUpperCase())) {
             throw new AwsException("ConflictException", "Method already exists for this resource", 409);
@@ -1004,6 +1011,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             method.setAuthorizationScopes(scopes.stream().map(String::valueOf).toList());
         }
         method.setRequestValidatorId((String) request.get("requestValidatorId"));
+        if (!former) {
+            requireMethodValidator(region, apiId, method.getRequestValidatorId(),
+                    resource.getResourceMethods().get(method.getHttpMethod()));
+        }
         method.setApiKeyRequired(Boolean.TRUE.equals(request.get("apiKeyRequired")));
 
         @SuppressWarnings("unchecked")
@@ -1018,6 +1029,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         resource.getResourceMethods().put(httpMethod.toUpperCase(), method);
         resourceStore.put(resourceKey(region, apiId, resourceId), resource);
         return method;
+    }
+
+    /**
+     * Refuses a request validator the API doesn't have: no request of the method would be validated. A stack names
+     * the validator in each update of its method, so one that {@code held} has already is left.
+     */
+    private void requireMethodValidator(String region, String apiId, String validatorId, MethodConfig held) {
+        if (validatorId != null && (held == null || !validatorId.equals(held.getRequestValidatorId()))
+                && requestValidatorStore.get(requestValidatorKey(region, apiId, validatorId)).isEmpty()) {
+            throw new AwsException("BadRequestException", "Invalid Request Validator identifier specified", 400);
+        }
     }
 
     public MethodConfig getMethod(String region, String apiId, String resourceId, String httpMethod) {
@@ -6092,6 +6114,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                         && (value == null || value.isBlank())) {
                     throw new AwsException("BadRequestException",
                             "a " + opType + " of " + path + " requires a value", 400);
+                }
+                if (sets && "/requestValidatorId".equals(path) && value != null && !value.isEmpty()) {
+                    requireMethodValidator(region, apiId, value, method);
                 }
                 if ("/apiKeyRequired".equals(path)) {
                     if (value == null || (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))) {

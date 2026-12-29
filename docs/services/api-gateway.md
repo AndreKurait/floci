@@ -931,6 +931,9 @@ This is what lets a browser read a `401`/`403`/`400` as such instead of as a COR
 An imported Swagger 2.0 body parameter is the model for the media types in the operation's `consumes`, or for
 `application/json` without one.
 
+`PutMethod` and `UpdateMethod` refuse a `requestValidatorId` the API doesn't have with `BadRequestException`,
+"Invalid Request Validator identifier specified".
+
 A request validator's parameter check names every required parameter the request lacks in one message, in the
 order the method lists them, as AWS does (AWS's own order can differ). A query parameter that is absent or empty
 (`?q` or `?q=`), a header that is absent, empty or only whitespace, and a path variable the request leaves empty

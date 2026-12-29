@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.AwsException;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import jakarta.inject.Inject;
@@ -9,6 +10,8 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 class ApiGatewayPutMethodIntegrationTest {
@@ -92,6 +95,43 @@ class ApiGatewayPutMethodIntegrationTest {
         given().get(url(r)).then().statusCode(200)
                 .body("authorizationType", equalTo("NONE"))
                 .body("operationName", equalTo("first"));
+    }
+
+    @Test
+    void aRequestValidatorTheApiDoesNotHaveIsRefused() {
+        String[] r = newResource();
+        String unknown = "{\"authorizationType\":\"NONE\",\"requestValidatorId\":\"none\"}";
+        given().contentType(ContentType.JSON).body(unknown).put(url(r)).then().statusCode(400)
+                .body("__type", containsString("BadRequestException"))
+                .body("message", equalTo("Invalid Request Validator identifier specified"));
+        given().get(url(r)).then().statusCode(404);
+
+        String validator = given().contentType(ContentType.JSON).body("{\"name\":\"v\",\"validateRequestBody\":true}")
+                .post("/restapis/" + r[0] + "/requestvalidators").then().statusCode(201).extract().path("id");
+        given().contentType(ContentType.JSON).body(unknown.replace("none", validator)).put(url(r)).then()
+                .statusCode(201).body("requestValidatorId", equalTo(validator));
+        given().contentType(ContentType.JSON)
+                .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/operationName\",\"value\":\"other\"},"
+                        + "{\"op\":\"replace\",\"path\":\"/requestValidatorId\",\"value\":\"none\"}]}")
+                .patch(url(r)).then().statusCode(400)
+                .body("message", equalTo("Invalid Request Validator identifier specified"));
+        given().get(url(r)).then().statusCode(200).body("requestValidatorId", equalTo(validator))
+                .body("operationName", nullValue());
+    }
+
+    /** A stack names every member in each update, and its rollback puts back what an earlier version took. */
+    @Test
+    void aStacksMethodKeepsAnUnknownRequestValidatorItHas() {
+        String[] r = newResource();
+        Map<String, Object> earlier = Map.of("authorizationType", "NONE", "requestValidatorId", "gone");
+        service.putFormerMethod("us-east-1", r[0], r[1], "GET", earlier);
+        service.putMethodReplacing("us-east-1", r[0], r[1], "GET", Map.of("authorizationType", "AWS_IAM",
+                "requestValidatorId", "gone"));
+        given().get(url(r)).then().statusCode(200).body("requestValidatorId", equalTo("gone"))
+                .body("authorizationType", equalTo("AWS_IAM"));
+        AwsException refused = assertThrows(AwsException.class, () -> service.putMethodReplacing("us-east-1", r[0],
+                r[1], "GET", Map.of("authorizationType", "AWS_IAM", "requestValidatorId", "other")));
+        assertEquals("Invalid Request Validator identifier specified", refused.getMessage());
     }
 
     @Test

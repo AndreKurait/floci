@@ -1593,7 +1593,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // The method is put again whole, so scopes the template dropped are gone with it.
         req.put("authorizationScopes", ctx.resolveStringList(props, "AuthorizationScopes"));
 
-        apiGatewayService.putMethodReplacing(region, apiId, resourceId, httpMethod, req);
+        if (ctx.takesFormerValues()) {
+            apiGatewayService.putFormerMethod(region, apiId, resourceId, httpMethod, req);
+        } else {
+            apiGatewayService.putMethodReplacing(region, apiId, resourceId, httpMethod, req);
+        }
         // putMethod upper-cases the method, so a change of case alone names the same method. The
         // prior id stays, or the cleanup would delete the method as the one this update replaced.
         String physicalId = methodPhysicalId(apiId, resourceId, httpMethod);

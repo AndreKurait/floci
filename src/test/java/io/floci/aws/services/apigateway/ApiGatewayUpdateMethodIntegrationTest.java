@@ -85,6 +85,12 @@ class ApiGatewayUpdateMethodIntegrationTest {
         return "/restapis/" + apiId + "/resources/" + rootId + "/methods/GET";
     }
 
+    private static String newValidator(String methodUrl) {
+        return given().contentType("application/json").body("{\"name\":\"validator\"}")
+                .post("/restapis/" + methodUrl.split("/")[2] + "/requestvalidators").then().statusCode(201)
+                .extract().path("id");
+    }
+
     private ValidatableResponse patch(String url, String ops) {
         return given().contentType("application/json").body("{\"patchOperations\":[" + ops + "]}")
                 .patch(url).then();
@@ -219,13 +225,14 @@ class ApiGatewayUpdateMethodIntegrationTest {
     @Test
     void addOnScalarPathsActsAsReplace() {
         String url = newMethod();
+        String validator = newValidator(url);
         patch(url, "{\"op\":\"add\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
                 + "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"AWS_IAM\"},"
                 + "{\"op\":\"add\",\"path\":\"/operationName\",\"value\":\"getIt\"},"
-                + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"v1\"}").statusCode(200);
+                + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"" + validator + "\"}").statusCode(200);
         given().get(url).then().body("apiKeyRequired", equalTo(true))
                 .body("authorizationType", equalTo("AWS_IAM")).body("operationName", equalTo("getIt"))
-                .body("requestValidatorId", equalTo("v1"));
+                .body("requestValidatorId", equalTo(validator));
     }
 
     @Test
@@ -255,8 +262,9 @@ class ApiGatewayUpdateMethodIntegrationTest {
     @Test
     void removeClearsOptionalScalars() {
         String url = newMethod();
+        String validator = newValidator(url);
         patch(url, "{\"op\":\"add\",\"path\":\"/operationName\",\"value\":\"getIt\"},"
-                + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"v1\"},"
+                + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"" + validator + "\"},"
                 + "{\"op\":\"add\",\"path\":\"/authorizerId\",\"value\":\"a1\"}").statusCode(200);
         patch(url, "{\"op\":\"remove\",\"path\":\"/operationName\"},"
                 + "{\"op\":\"remove\",\"path\":\"/requestValidatorId\"},"
