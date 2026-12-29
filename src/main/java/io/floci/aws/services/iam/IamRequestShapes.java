@@ -3,6 +3,8 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import jakarta.ws.rs.core.MultivaluedMap;
 
+import java.util.List;
+
 /**
  * The declared constraints IAM reads from its model rather than from a hand-written check, as
  * {@code tools/aws/regen_iam_shapes.py} vendors them into
@@ -44,6 +46,11 @@ public final class IamRequestShapes {
     /** Whether the operation's generated input shape declares the member. */
     static boolean hasMember(String operation, String member) {
         return CHECK.hasMember(operation, member);
+    }
+
+    /** Every constraint the model declares for {@code operation}'s {@code member} that {@code value} breaks. */
+    static List<String> valueViolations(String operation, String member, String value) {
+        return CHECK.valueViolations(operation, member, value);
     }
 
     /** Throws {@code ValidationError} when the request breaks a constraint the model declares. */

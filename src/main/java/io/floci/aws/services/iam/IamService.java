@@ -2699,6 +2699,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return policy;
     }
 
+    /** The policy an ARN names, AWS's own included, or empty where it names none. */
+    Optional<IamPolicy> findPolicy(String policyArn) {
+        return resolvePolicy(policyArn);
+    }
+
     /**
      * The three sentences IAM answers for a managed policy ARN it cannot resolve. They are not
      * interchangeable and the operation decides which it answers, each recorded against a real
@@ -6406,9 +6411,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return RequestMfaClaim.NONE;
         }
         if (serialNumber == null || tokenCode == null) {
-            // Which half is missing decides the sentence: no code is a code that cannot validate,
-            // and no serial is a device nothing can be looked up by.
-            return tokenCode == null ? RequestMfaClaim.invalidCode() : RequestMfaClaim.unknownSerial();
+            return RequestMfaClaim.incomplete();
         }
         Optional<String> userName = mfaUserName(accessKeyId);
         if (userName.isEmpty()) {
@@ -7743,17 +7746,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (tokenCode != null && !Totp.isSixDigits(tokenCode)) {
             throw new AwsException("ValidationError", "TokenCode must contain six digits.", 400);
         }
+        if (serialNumber == null || tokenCode == null) {
+            throw mfaRefused(RequestMfaClaim.Failure.INCOMPLETE);
+        }
         synchronized (mfaDeviceLock) {
-            VirtualMfaDevice device = serialNumber == null ? null
-                    : virtualMfaDevices.get(serialNumber).orElse(null);
+            VirtualMfaDevice device = virtualMfaDevices.get(serialNumber).orElse(null);
             IamUser user = device == null || device.getUserName() == null ? null
                     : users.get(device.getUserName()).orElse(null);
             if (user == null || !user.getArn().equals(issuerArn)
-                    || !user.getUserId().equals(issuerUserId)
-                    || !Totp.matchesCode(device.getBase32Seed(), tokenCode, 1, authenticationTime)) {
-                throw new AwsException("AccessDenied", "MultiFactorAuthentication failed.", 403);
+                    || !user.getUserId().equals(issuerUserId)) {
+                throw mfaRefused(RequestMfaClaim.Failure.SERIAL);
+            }
+            if (!Totp.matchesCode(device.getBase32Seed(), tokenCode, 1, authenticationTime)) {
+                throw mfaRefused(RequestMfaClaim.Failure.CODE);
             }
         }
+    }
+
+    private static AwsException mfaRefused(RequestMfaClaim.Failure failure) {
+        return new AwsException("AccessDenied", failure.message(), 403);
     }
 
     /** GetSessionToken credentials have API restrictions in addition to the issuer's policies. */

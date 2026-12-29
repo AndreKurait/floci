@@ -40,8 +40,17 @@ and a member that breaks two constraints is reported for both. A member sent emp
 request carries, so it breaks its own length rather than reading as absent, and only a member the
 request names nowhere is answered as null. A list arrives numbered under its own name,
 `Audience.member.1` or the bare `Audience.1`, a member of a list of structures carries its fields
-under that prefix as `Tags.member.1.Key` does, and each is named the way this service already
-names one, `audience.1.member` and `tags.1.member.key`, under the index the request spelled.
+under that prefix as `Tags.member.1.Key` does, and a structure's field is named under the index the
+request spelled, `tags.1.member.key`.
+
+AWS's evaluation suite records how STS quotes what is no plain value, and Floci answers the same. A
+list is quoted whole, for its size and for a value of it that breaks a rule, all the rules of such a
+value given with it: `Value '[app1, app2]' at 'audience' failed to satisfy constraint: Member must
+satisfy constraint: [...]`, and a list of tags as `[Tag(key=team, value=blue)]`. A string of a fixed
+length is told the bound it breaks, `Member must have length greater than or equal to 6`. A value the
+model marks sensitive, a web identity token or a SAML assertion, is left out: `Value at
+'webIdentityToken' failed to satisfy constraint: ...`. A character no XML document can hold is
+answered as U+FFFD.
 
 What that adds is on `GetSessionToken`, whose `SerialNumber`, `TokenCode` and
 `MinimumSessionTokenSize` were accepted and ignored: each is now held to its shape, so a serial
@@ -50,9 +59,9 @@ number under 9 characters, a token code that is not six digits or a token size p
 that models the member rather than on `AssumeRoot` alone: each mints its token through one writer,
 which holds it to the 200 characters this emulator mints when a request asks for less, since that
 is what a minimum asks for.
-`GetAccessKeyInfo` and `GetWebIdentityToken` answer the messages they already answered, from the
-same bounds and the same patterns, and what moves there is that an access key ID breaking both its
-length and its pattern is answered for both where the check it replaces stopped at the first.
+`GetAccessKeyInfo` answers the messages it already answered, from the same bounds and the same
+pattern, and what moves there is that an access key ID breaking both its length and its pattern is
+answered for both where the check it replaces stopped at the first.
 
 A pattern is read in the dialect the model writes it in rather than in Java's, which is one
 thing on one shape. `arnType`'s pattern ends in a five-digit escape, the U+10000 to U+10FFFF range,
@@ -90,11 +99,19 @@ whose own length check said the same thing by hand. Each operation keeps the ref
 ahead of the constraints: `GetFederationToken` and `GetSessionToken` still turn away session
 credentials first, and `AssumeRoot` still refuses the global endpoint first.
 
-One reading is Floci's own. `TradeInToken` on `GetDelegatedAccessToken` is required and carries no
-length at all, so a request sending it empty is a request that carries it: it reaches the lookup
-and is answered `ExpiredTradeInTokenException`, the refusal any token that cannot be redeemed gets,
-where the check it replaces called it absent. Nothing published says what AWS answers an empty
-trade-in token, and the model is what is in hand, so the blank is read as the value it is.
+`TradeInToken` on `GetDelegatedAccessToken` is required and carries no length at all, so a request
+sending it empty is a request that carries it: it reaches the lookup and is answered
+`ValidationError` with `Invalid trade-in token`, as AWS answers any token it gave nobody.
+
+`AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` read what the request names before the identity
+it carries. A `RoleArn` that is no role's ARN is a `ValidationError` with `Request ARN is invalid`,
+and a role's ARN whose name or path no role can have one with `Role ARN is invalid`. For SAML the
+`PrincipalArn` comes next, `Principal ARN is invalid`, then the session policy, then whether there is
+such a provider: `InvalidIdentityToken` with `Specified provider doesn't exist (Service:
+AWSOpenIdDiscoveryService; ...)`, the answer of the service that reads assertions. AWS is recorded
+answering these for SAML; the two on `RoleArn` are Floci's reading for a web identity. A trust policy
+that does not let the identity in is `AccessDenied` with `Not authorized to perform
+sts:AssumeRoleWithSAML`, or the web identity action, which names neither the caller nor the role.
 
 `AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
 with `AWSReservedSSO_`, whatever its trust policy says.
@@ -126,11 +143,16 @@ with `RootSessions` on. The target has to be a member account other than the man
 privileged tasks being what the management account performs on members. `DurationSeconds` is 0 to
 900 and defaults to 900, "the maximum session duration of 900 seconds (15 minutes)".
 
+What the request names is read before who sent it, as AWS is recorded answering a caller outside
+any organization: a `TargetPrincipal` that names no account is a `ValidationError` with `Request
+must contain a valid target principal`, and then a task policy that is not one of the five is one
+with `Request must contain valid AWS managed task policy ARN`.
+
 Three things are deviations rather than readings, since the operation models only
 `RegionDisabledException` and `ExpiredTokenException`:
 
-- Every caller, target and feature refusal is `AccessDenied` 403, and a task policy outside the
-  root-task path is a `ValidationError`, which is the shape every other member violation answers.
+- Every caller and feature refusal, and the refusal of a target that is no member account, is
+  `AccessDenied` 403.
 - "You cannot use root user credentials to call sts:AssumeRoot" is the guide's rule; what is
   decided here is which credential that means. Both the one resolving to a root ARN, a privileged
   session opening another among them, and the bare 12-digit account-id key are refused, the latter
@@ -195,8 +217,8 @@ where the account root approved the request, and nothing at all where that ident
 exists.
 
 Only the account that filed the delegation request may exchange its token; any other account gets
-`AccessDenied`. A token past its window, and a token nothing matches, both answer
-`ExpiredTradeInTokenException`. `PackedPolicySize` is not returned, the model deprecating it and
+`AccessDenied`. A token past its window answers `ExpiredTradeInTokenException`, and a token nothing
+matches `ValidationError`. `PackedPolicySize` is not returned, the model deprecating it and
 stating it is not populated for this operation. See the delegation request section of the
 [IAM service doc](iam.md) for the lifecycle that issues the token.
 
@@ -239,12 +261,14 @@ lists are left out rather than invented, and `request_tags` is absent from a tok
 named no tags. The nesting is what keeps a tag off a claim STS sets, a tag named `exp` being a key
 under `request_tags` rather than the claim that chooses the token's lifetime.
 
-Two answers here are Floci's readings. `jwtAlgorithmType` publishes a fixed length of 5 and no enum, so a
-five-character value that is neither `RS256` nor `ES384` is answered with the enum violation this
-package renders for a value outside a documented set, the two values coming from the reference
-rather than from the model. It is reported where the model lists that member, ahead of anything the
-tags break, and a value the declared length already refuses is not read against the set as well.
-The global endpoint is refused because the reference says "The
+`jwtAlgorithmType` publishes a fixed length of 5 and no enum, so a five-character value that is
+neither `RS256` nor `ES384` breaks no constraint. It is refused after them, as AWS is recorded
+refusing it: `ValidationError` with `Requested SigningAlgorithm is not supported. See the
+GetWebIdentityToken documentation for supported algorithms`. A `Scope` beside the default subject
+mode is then refused with `Scope can be specified only when SubjectMode is OriginIdentity.`, and one
+beside two audiences in the reference's own sentence, which no recording covers.
+
+One answer here is Floci's reading. The global endpoint is refused because the reference says "The
 GetWebIdentityToken API is not available on the STS Global endpoint" without giving the refusal, so
 it borrows the wording AWS publishes for `AssumeRoot`; a request to a local host names no such
 endpoint and is not refused. `JWTPayloadSizeExceededException` is modelled and nothing published
@@ -729,7 +753,7 @@ the earlier session passed down, so it is not refused here.
 
 #### Source identity
 
-An `AssumeRole` may name the session's source identity, which is limited to 2 to 64 of
+An `AssumeRole` may name the session's source identity, which botocore limits to 2 to 256 of
 `[\w+=,.@-]`, so a value beginning with `aws:`, a prefix "reserved for Amazon Web Services internal
 use", is refused with the rest, for its colon:
 `1 validation error detected: Value '<value>' at 'sourceIdentity' failed to satisfy constraint: Member must satisfy regular expression pattern: [\w+=,.@-]*`,
@@ -778,7 +802,7 @@ the response's `SourceIdentity`, and the response returns it. The trust policy r
 `sts:SourceIdentity` and has to allow setting it, "trust policies for all roles connected to an
 identity provider (IdP) must have the sts:SetSourceIdentity permission", read before the assume, as
 for `AssumeRole`, a refusal reading
-`Not authorized to perform sts:SetSourceIdentity on resource: <role>`. The session's requests carry
+`Not authorized to perform sts:SetSourceIdentity`. The session's requests carry
 it as `aws:SourceIdentity`, and a session assumed from it carries it on. A calling session's own
 source identity reaches neither operation, neither being a chained assume: "calling
 AssumeRoleWithSAML does not require the use of AWS security credentials", and so too for
@@ -824,7 +848,7 @@ When the token's `iss` names a known Floci issuer, all of the following are enfo
 
 The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
 
-By default, tokens from an issuer Floci does not host, or tokens that are not parseable JWTs, are treated as opaque and accepted for compatibility with existing workflows, provided the target role exists in IAM. See [EKS](eks.md) for the full IRSA walkthrough and the token-minting endpoint.
+By default, tokens from an issuer Floci does not host, or tokens that are not parseable JWTs, are treated as opaque and accepted for compatibility with existing workflows, provided the target role exists in IAM. Where the role does not exist, where the role trusts Amazon Cognito, and with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, what AWS reads first is told first: a `ProviderId` other than `www.amazon.com` and `graph.facebook.com`, the two OAuth 2.0 providers it is for, is `AccessDenied` (403) with "Unrecognized OAuth provider. Do not include a provider parameter when submitting OpenIDConnect ID tokens", and a token that is no JWT beside no `ProviderId` is `InvalidIdentityToken` (400) with "The ID Token provided is not a valid JWT. (You may see this error if you sent an Access Token)". See [EKS](eks.md) for the full IRSA walkthrough and the token-minting endpoint.
 
 ### Session name, duration and role claims
 

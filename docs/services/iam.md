@@ -414,7 +414,8 @@ path refusal that spelled out its own rule, `AuthenticationCode1 must be exactly
 9-256 characters matching [\w+=/:,.@-].`. A member whose shape fixes one length is answered for
 that length rather than for a bound it sits under, `Member must have length equal to 6`, which is
 the wording a report's 36-character job id already answered and which now comes from one writer for
-every member like it. The two checks that stay, on a name and a path, are reached by a caller inside
+every member of IAM's like it; [STS](sts.md#request-constraints) names the bound.
+The two checks that stay, on a name and a path, are reached by a caller inside
 the emulator rather than by a request, a seeded configuration or a role template, and they answer
 in those same words.
 
@@ -1970,9 +1971,11 @@ is already the user's. A second virtual device at the same path and
 name is `EntityAlreadyExists` 409 with `MFA device already exists.`, recorded the same day, where
 this emulator used to name the entity type and describe the collision.
 
-`GetSessionToken` answers a failed claim 403 `AccessDenied` in one of two sentences, by which half
-of the claim failed, both wholly fixed and neither echoing the serial or the code:
+`GetSessionToken` and `AssumeRole` answer a failed claim 403 `AccessDenied` in one of three
+sentences, by what the claim failed for, each wholly fixed and none echoing the serial or the code:
 
+- a serial without a code, or a code without a serial, `MultiFactorAuthentication failed, must
+  provide both MFA serial number and one time pass code.`
 - a serial no device of the caller's answers to, `MultiFactorAuthentication failed, unable to
   validate MFA code.  Please verify your MFA serial number is valid and associated with this
   user.`, recorded 2026-10-29. The two consecutive spaces after `MFA code.` are AWS's own.
@@ -1980,11 +1983,10 @@ of the claim failed, both wholly fixed and neither echoing the serial or the cod
   `MultiFactorAuthentication failed with invalid MFA one time pass code. `, recorded 2026-11-13.
   That sentence ends in a single space, which is also AWS's own.
 
-A caller cannot tell the two apart from the code or the status, so the sentence is the only signal,
-which is why it is held byte for byte here. `AssumeRole` takes the same pair through the same seam
-and carries no recording of its own, so it answers the same two sentences, which is a reading
-rather than a measurement. A request naming one member and not the other is read as the half it
-left out: no code is a code that cannot validate, no serial a device nothing can be looked up by.
+A caller cannot tell them apart from the code or the status, so the sentence is the only signal,
+which is why it is held byte for byte here. AWS's evaluation suite records the first on
+`GetSessionToken` and the other two on both operations; `AssumeRole` answers the first through the
+same seam, which is a reading rather than a measurement.
 
 #### What a device affects
 
@@ -2661,9 +2663,8 @@ and the credentials the owner then releases carry that administrator's access. T
 period starts at the release rather than at the exchange, so every exchange of one token answers
 the same expiry, release plus `SessionDuration`, and exchanging late simply buys a shorter session.
 Only the account that filed the request may
-exchange its token. A token past that window, and one nothing matches, both answer
-`ExpiredTradeInTokenException`: the operation models three errors and none of them says "no such
-token", and the remedy the reference gives, requesting a new token, is the same either way. A
+exchange its token. A token past that window answers `ExpiredTradeInTokenException`, and one nothing
+matches `ValidationError` with `Invalid trade-in token`. A
 token offered by any other account answers `AccessDenied`, which is a refusal rather than an
 expiry. `PackedPolicySize` is left out of the response, the model deprecating it and stating it is
 not populated here, and this operation declares neither of the two members that replace it.

@@ -25,8 +25,8 @@ class StsSourceIdentityTest {
 
     @Test
     void lengthAndCharacterBoundaries() {
-        assertEquals("a".repeat(64), StsSourceIdentity.resolve("a".repeat(64), null));
-        assertThrows(AwsException.class, () -> StsSourceIdentity.resolve("a".repeat(65), null));
+        assertEquals("a".repeat(256), StsSourceIdentity.resolve("a".repeat(256), null));
+        assertThrows(AwsException.class, () -> StsSourceIdentity.resolve("a".repeat(257), null));
         assertEquals("_+=,.@-", StsSourceIdentity.resolve("_+=,.@-", null));
     }
 

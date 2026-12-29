@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,10 +24,11 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The two sentences a failed MFA claim earns on STS, which AWS words by the half of the claim that
- * failed: a serial no device of the caller's answers to, and a code that device did not produce.
- * Both are 403 {@code AccessDenied}, so the sentence is the only thing that tells a caller which
- * half to look at, and both are held here byte for byte, the whitespace inside them included.
+ * The three sentences a failed MFA claim earns on STS, which AWS words by what the claim failed for:
+ * a serial or a code sent without the other, a serial no device of the caller's answers to, and a
+ * code that device did not produce. Each is 403 {@code AccessDenied}, so the sentence is the only
+ * thing that tells a caller what to look at, and each is held here byte for byte, the whitespace
+ * inside it included.
  *
  * <p>The requests are signed because the claim is read against the caller the key belongs to: a
  * device is the user's, and an unsigned request names no user to own one.
@@ -43,6 +45,10 @@ class StsMfaRefusalWordingIntegrationTest {
 
     private static final String CODE = "ErrorResponse.Error.Code";
     private static final String MESSAGE = "ErrorResponse.Error.Message";
+
+    /** What AWS is recorded answering a session request that names a serial alone or a code alone. */
+    private static final String INCOMPLETE =
+            "MultiFactorAuthentication failed, must provide both MFA serial number and one time pass code.";
 
     /** Recorded 2026-10-29. The two spaces after {@code MFA code.} are AWS's own. */
     private static final String SERIAL_FAILED =
@@ -103,11 +109,12 @@ class StsMfaRefusalWordingIntegrationTest {
     }
 
     /**
-     * {@code AssumeRole} reads the same pair through the same seam and carries no recording of its
-     * own, so it answers the same sentence, which is a reading rather than a measurement.
+     * {@code AssumeRole} reads the same pair through the same seam. AWS is recorded answering its serial and its code
+     * in the sentences {@code GetSessionToken} answers them with; half a claim has no recording there and is read the
+     * same.
      */
     @Test
-    void assumeRoleAnswersTheSameSentence() throws Exception {
+    void assumeRoleAnswersTheSameSentences() throws Exception {
         Credentials user = createUser();
         Device device = enableDevice(user);
         request(user, "sts", "AssumeRole",
@@ -119,6 +126,17 @@ class StsMfaRefusalWordingIntegrationTest {
                 .then().statusCode(403)
                 .body(CODE, equalTo("AccessDenied"))
                 .body(MESSAGE, equalTo(CODE_FAILED));
+        for (Map.Entry<Map<String, String>, String> claim : Map.of(
+                Map.of("SerialNumber", device.serialNumber() + "-other", "TokenCode", "123456"), SERIAL_FAILED,
+                Map.of("SerialNumber", device.serialNumber()), INCOMPLETE,
+                Map.of("TokenCode", "123456"), INCOMPLETE).entrySet()) {
+            Map<String, String> assume = new HashMap<>(claim.getKey());
+            assume.put("RoleArn", "arn:aws:iam::" + ACCOUNT + ":role/mfa-wording-role");
+            assume.put("RoleSessionName", "mfa-wording");
+            request(user, "sts", "AssumeRole", assume).then().statusCode(403)
+                    .body(CODE, equalTo("AccessDenied"))
+                    .body(MESSAGE, equalTo(claim.getValue()));
+        }
     }
 
     /** A serial that fails is logged with the caller and the device the request named. */
@@ -153,7 +171,7 @@ class StsMfaRefusalWordingIntegrationTest {
                 + " refused the code"), logged);
     }
 
-    /** A serial sent without a code is logged as the code it lacks, which IAM refuses as the code half. */
+    /** A serial sent without a code is refused as half a claim and logged as the code it lacks. */
     @Test
     void aSerialWithoutACodeIsLoggedAsTheCodeItLacks() throws Exception {
         Credentials user = createUser();
@@ -161,13 +179,13 @@ class StsMfaRefusalWordingIntegrationTest {
 
         List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, device.serialNumber(),
                 () -> request(user, "sts", "GetSessionToken", Map.of("SerialNumber", device.serialNumber()))
-                        .then().statusCode(403).body(MESSAGE, equalTo(CODE_FAILED)));
+                        .then().statusCode(403).body(MESSAGE, equalTo(INCOMPLETE)));
 
         assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + ACCOUNT + ":user/" + userNameOf(user)
                 + " action=sts:GetSessionToken, no MFA code for device " + device.serialNumber()), logged);
     }
 
-    /** A code sent without a serial is logged as naming no device, which IAM refuses as the serial half. */
+    /** A code sent without a serial is refused as half a claim and logged as naming no device. */
     @Test
     void aCodeWithoutASerialIsLoggedAsNamingNoDevice() throws Exception {
         Credentials user = createUser();
@@ -175,7 +193,7 @@ class StsMfaRefusalWordingIntegrationTest {
 
         List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, userArn,
                 () -> request(user, "sts", "GetSessionToken", Map.of("TokenCode", "123456"))
-                        .then().statusCode(403).body(MESSAGE, equalTo(SERIAL_FAILED)));
+                        .then().statusCode(403).body(MESSAGE, equalTo(INCOMPLETE)));
 
         assertEquals(List.of("STS DENY: caller=" + userArn + " action=sts:GetSessionToken, an MFA code naming no"
                 + " device"), logged);

@@ -48,7 +48,7 @@ public final class StsRequestShapes {
     private static final String RESOURCE = "aws/sts-request-shapes.json";
     private static final String DESCRIPTION = "STS request shapes";
     private static final QueryConstraintCheck CHECK = QueryConstraintCheck.load(RESOURCE, DESCRIPTION,
-            SmithyValidationErrors.Violations.QUOTED);
+            SmithyValidationErrors.Violations.QUOTED_WHOLE);
 
     /**
      * Whether an operation creating a session takes long-term credentials alone, and what the session can call of IAM
@@ -100,15 +100,6 @@ public final class StsRequestShapes {
     /** Every constraint the model declares for {@code action} that {@code params} breaks. */
     public static List<String> violations(String action, MultivaluedMap<String, String> params) {
         return CHECK.violations(action, params);
-    }
-
-    /**
-     * The same, with a constraint the reference documents and the model declares nowhere reported
-     * in its own member's place, keyed by that member's name.
-     */
-    static List<String> violations(String action, MultivaluedMap<String, String> params,
-                                   Map<String, String> documented) {
-        return CHECK.violations(action, params, documented);
     }
 
     /** The limit of a session {@code operation} creates; refused where the API reference gives none. */

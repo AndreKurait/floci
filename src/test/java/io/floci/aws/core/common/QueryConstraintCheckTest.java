@@ -392,6 +392,73 @@ class QueryConstraintCheckTest {
                 "a minimum above one is reachable, where a minimum of one is not");
     }
 
+    /**
+     * The form STS answers quotes a list whole: for its size, and for a value of it that breaks a rule, with all the
+     * rules of such a value. A structure of a list is written with the members the model gives it.
+     */
+    @Test
+    void theWholeFormQuotesAListWithTheRulesItsValueBreaks() throws Exception {
+        QueryConstraintCheck whole = QueryConstraintCheck.of(MAPPER.readTree(LIST_MODEL),
+                SmithyValidationErrors.Violations.QUOTED_WHOLE);
+
+        assertEquals(List.of(
+                "Value '[a, toolong, b]' at 'audience' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2",
+                "Value '[a, toolong, b]' at 'audience' failed to satisfy constraint: Member must satisfy constraint: "
+                        + "[Member must have length less than or equal to 6, "
+                        + "Member must have length greater than or equal to 1]",
+                "Value '[tagType(key=one, value=v), tagType(key=two, value=null), "
+                        + "tagType(key=three, value=v)]' at 'tags' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2",
+                "Value null at 'tags.2.member.value' failed to satisfy constraint: Member must not be null"),
+                whole.violations("Vend", params("Audience.member.1", "a", "Audience.member.2", "toolong",
+                        "Audience.member.3", "b", "Tags.member.1.Key", "one", "Tags.member.1.Value", "v",
+                        "Tags.member.2.Key", "two", "Tags.member.3.Key", "three", "Tags.member.3.Value", "v",
+                        "Target.Arn", ARN)));
+    }
+
+    /** The bound a string of a fixed length breaks, where the other forms give the length it has to have. */
+    @Test
+    void theWholeFormNamesTheBoundAFixedLengthBreaks() {
+        assertEquals("Value '12345' at 'code' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 6",
+                SmithyValidationErrors.Violations.QUOTED_WHOLE.lengthOutOfRange("code", "12345", 6, 6));
+        assertEquals("Value '12345' at 'code' failed to satisfy constraint: Member must have length equal to 6",
+                SmithyValidationErrors.Violations.QUOTED.lengthOutOfRange("code", "12345", 6, 6));
+    }
+
+    /** A value of a shape the model marks sensitive is in no message, on its own or inside a list quoted whole. */
+    @Test
+    void aSensitiveValueIsNotQuoted() throws Exception {
+        String model = """
+                {
+                  "operations": {"Trade": "TradeRequest"},
+                  "shapes": {
+                    "TradeRequest": {"type": "structure", "members": {"Token": "tokenType", "Tokens": "tokenList"}},
+                    "tokenList": {"type": "list", "member": "tokenType", "max": 1},
+                    "tokenType": {"type": "string", "min": 4, "max": 8, "sensitive": true}
+                  }
+                }
+                """;
+        QueryConstraintCheck whole = QueryConstraintCheck.of(MAPPER.readTree(model),
+                SmithyValidationErrors.Violations.QUOTED_WHOLE);
+
+        assertEquals(List.of("Value at 'token' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 4",
+                "Value '[***, ***]' at 'tokens' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 1"),
+                whole.violations("Trade", params("Token", "abc", "Tokens.member.1", "secret-1",
+                        "Tokens.member.2", "secret-2")));
+    }
+
+    /** A character no XML 1.0 document can hold is answered as U+FFFD, so the message can be read. */
+    @Test
+    void aCharacterNoXmlDocumentHoldsIsReplaced() throws Exception {
+        assertEquals(List.of("Value 'a\uFFFDb' at 'name' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [\\w+=,.@-]+"),
+                check().violations("Take", params("Name", "a" + (char) 1 + "b")));
+    }
+
     /** A member of a list of structures carries its fields under its own prefix. */
     @Test
     void aListOfStructuresNamesEachFieldUnderItsMember() throws Exception {

@@ -1054,19 +1054,84 @@ class StsQueryHandlerTest {
     }
 
     @Test
-    void assumeRoleWithWebIdentityRejectsNonexistentRoleWhenTokenCannotBeVerified() {
+    void assumeRoleWithWebIdentityRejectsNonexistentRoleWhenTokenCannotBeVerified() throws Exception {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleArn", "arn:aws:iam::000000000000:role/NonexistentRole");
+        params.putSingle("RoleSessionName", "test-session");
+        params.putSingle("WebIdentityToken", "unverified");
+
+        Response response = readingUnverified(null).handle("AssumeRoleWithWebIdentity", params);
+
+        assertEquals(403, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>AccessDenied</Code>"), body);
+        assertTrue(body.contains("<Message>Not authorized to perform sts:AssumeRoleWithWebIdentity</Message>"), body);
+    }
+
+    /** A handler that reads the claims of the token {@code unverified}, whose issuer it knows no key of. */
+    private static StsQueryHandler readingUnverified(IamRole role) throws Exception {
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(anyString(), anyString())).thenReturn(Optional.ofNullable(role));
+        WebIdentityTokenVerifier verifier = mock(WebIdentityTokenVerifier.class);
+        when(verifier.peekClaims("unverified")).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                "{\"sub\":\"claimed-subject\"}")));
+        return newHandler(iamService, new RegionResolver(REGION, "000000000000"), Clock.systemUTC(),
+                mock(DelegationRequestService.class), mock(WebIdentityTokenIssuer.class), verifier);
+    }
+
+    /**
+     * AWS reads the provider a request names, then the token, then the role, so a request refused for its role is
+     * told of the first two where they are wrong. {@code ProviderId} is for the access tokens of the two OAuth 2.0
+     * providers the reference names, which are no JWTs.
+     */
+    @Test
+    void aProviderOrATokenAwsDoesNotReadIsToldBeforeTheRole() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("RoleArn", "arn:aws:iam::000000000000:role/NonexistentRole");
         params.putSingle("RoleSessionName", "test-session");
         params.putSingle("WebIdentityToken", "opaque-token");
 
-        Response response = newHandler(null).handle("AssumeRoleWithWebIdentity", params);
+        Response unread = newHandler(null).handle("AssumeRoleWithWebIdentity", params);
+        assertEquals(400, unread.getStatus());
+        String body = (String) unread.getEntity();
+        assertTrue(body.contains("<Code>InvalidIdentityToken</Code>"), body);
+        assertTrue(body.contains("<Message>The ID Token provided is not a valid JWT. (You may see this error if you"
+                + " sent an Access Token)</Message>"), body);
 
-        assertEquals(403, response.getStatus());
-        String body = (String) response.getEntity();
+        params.putSingle("ProviderId", "accounts.google.com");
+        Response unknown = newHandler(null).handle("AssumeRoleWithWebIdentity", params);
+        assertEquals(403, unknown.getStatus());
+        body = (String) unknown.getEntity();
         assertTrue(body.contains("<Code>AccessDenied</Code>"), body);
-        assertTrue(body.contains("Not authorized to perform sts:AssumeRoleWithWebIdentity on resource: "
-                + "arn:aws:iam::000000000000:role/NonexistentRole"), body);
+        assertTrue(body.contains("<Message>Unrecognized OAuth provider. Do not include a provider parameter when"
+                + " submitting OpenIDConnect ID tokens</Message>"), body);
+
+        params.putSingle("ProviderId", "www.amazon.com");
+        Response accessToken = newHandler(null).handle("AssumeRoleWithWebIdentity", params);
+        assertEquals(403, accessToken.getStatus());
+        body = (String) accessToken.getEntity();
+        assertTrue(body.contains("<Message>Not authorized to perform sts:AssumeRoleWithWebIdentity</Message>"), body);
+    }
+
+    /** An ARN of another service, and a role's ARN whose name no role can have, each have AWS's own sentence. */
+    @Test
+    void aRoleArnThatNamesNoRoleThereCouldBeIsAValidationError() {
+        for (Map.Entry<String, String> named : Map.of(
+                "arn:aws:s3:::some-bucket-name", "Request ARN is invalid",
+                "arn:aws:iam::000000000000:user/someone", "Request ARN is invalid",
+                "arn:aws:iam::000000000000:role/not a role", "Role ARN is invalid").entrySet()) {
+            MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+            params.putSingle("RoleArn", named.getKey());
+            params.putSingle("RoleSessionName", "test-session");
+            params.putSingle("WebIdentityToken", "opaque-token");
+
+            Response response = newHandler().handle("AssumeRoleWithWebIdentity", params);
+
+            assertEquals(400, response.getStatus(), named.getKey());
+            String body = (String) response.getEntity();
+            assertTrue(body.contains("<Code>ValidationError</Code>"), body);
+            assertTrue(body.contains("<Message>" + named.getValue() + "</Message>"), body);
+        }
     }
 
     @Test
@@ -1085,13 +1150,16 @@ class StsQueryHandlerTest {
     }
 
     @Test
-    void assumeRoleWithWebIdentityRejectsRoleMismatchWhenTokenCannotBeVerified() {
+    void assumeRoleWithWebIdentityRejectsRoleMismatchWhenTokenCannotBeVerified() throws Exception {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("RoleArn", "arn:aws:iam::111111111111:role/TestRole");
         params.putSingle("RoleSessionName", "test-session");
-        params.putSingle("WebIdentityToken", "opaque-token");
+        params.putSingle("WebIdentityToken", "unverified");
+        IamRole role = new IamRole();
+        role.setRoleName("TestRole");
+        role.setArn("arn:aws:iam::000000000000:role/TestRole");
 
-        Response response = newHandler().handle("AssumeRoleWithWebIdentity", params);
+        Response response = readingUnverified(role).handle("AssumeRoleWithWebIdentity", params);
 
         assertEquals(403, response.getStatus());
         String body = (String) response.getEntity();
@@ -1272,6 +1340,9 @@ class StsQueryHandlerTest {
         when(iamService.findRole("000000000000", "web-role")).thenReturn(Optional.of(role));
         WebIdentityTokenVerifier verifier = mock(WebIdentityTokenVerifier.class);
         when(verifier.peekIssuer("jwt0")).thenReturn(Optional.of(issuer));
+        // Its claims can be read before it is verified, as those of every JWT can.
+        when(verifier.peekClaims("jwt0")).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                "{\"iss\":\"" + issuer + "\",\"sub\":\"system:serviceaccount:default:app\"}")));
         // The token's audience is read from the claims the generated table names, azp before aud.
         when(verifier.verify(eq("jwt0"), any(), eq(issuer), anyList(), eq(List.of("azp", "aud"))))
                 .thenReturn(new WebIdentityToken(issuer, "system:serviceaccount:default:app",

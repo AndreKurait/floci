@@ -433,10 +433,8 @@ public class DelegationRequestService
      * refusal rather than an expiry, and checking it after the window would answer every foreign
      * caller with whichever of the two happened to fail first.
      *
-     * <p>A token nothing matches is answered as an expired one. {@code GetDelegatedAccessToken}
-     * models three errors and none of them says "no such token", and from the caller's side the
-     * two situations are the same: the reference's own remedy, "Request a new token and retry the
-     * operation", is the answer to both.
+     * <p>A token nothing matches is a validation error, "Invalid trade-in token", as AWS is recorded answering one it
+     * gave nobody, an empty one included. An expired one is told so by the error the operation models for it.
      *
      * <p>No expiry pass is needed on the way in. {@code SessionDuration} tops out at twelve hours
      * and {@code FINALIZED} runs for a week, so the token's window always closes first and a
@@ -448,7 +446,7 @@ public class DelegationRequestService
                     .filter(candidate -> candidate.getExchangeToken() != null
                             && candidate.getExchangeToken().equals(token))
                     .findFirst()
-                    .orElseThrow(DelegationRequestService::expiredToken);
+                    .orElseThrow(() -> new AwsException("ValidationError", "Invalid trade-in token", 400));
             if (!request.getRequestorId().equals(callerAccountId)) {
                 throw new AwsException("AccessDenied", "The exchange token for delegation request "
                         + request.getDelegationRequestId() + " can only be redeemed by the account "

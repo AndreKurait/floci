@@ -201,6 +201,12 @@ public final class SmithyValidationErrors {
         /** The offending value quoted beside the member, which is what most services answer. */
         public static final Violations QUOTED = new Violations(true, "Value");
 
+        /**
+         * As {@link #QUOTED}, with a list quoted whole for its size and for a value of it that breaks a rule, all the
+         * rules of a value given with it, and a string of a fixed length told the bound it breaks: what STS answers.
+         */
+        public static final Violations QUOTED_WHOLE = new Violations(true, "Value", true);
+
         /** The member named with no value beside it, which is what IAM answers. */
         public static final Violations WITHOUT_VALUES = new Violations(false, "Value");
 
@@ -209,10 +215,26 @@ public final class SmithyValidationErrors {
 
         private final boolean quoted;
         private final String subject;
+        private final boolean whole;
 
         private Violations(boolean quoted, String subject) {
+            this(quoted, subject, false);
+        }
+
+        private Violations(boolean quoted, String subject, boolean whole) {
             this.quoted = quoted;
             this.subject = subject;
+            this.whole = whole;
+        }
+
+        /** Whether a list is answered for whole, as {@link #QUOTED_WHOLE} has it. */
+        boolean whole() {
+            return whole;
+        }
+
+        /** This form for a value the model marks sensitive, which no message quotes. */
+        Violations withoutValue() {
+            return quoted ? new Violations(false, subject, whole) : this;
         }
 
         /**
@@ -258,14 +280,15 @@ public final class SmithyValidationErrors {
          * The violation for a string outside its length bounds, or null for one inside. A shape
          * whose bounds are the same length names that length rather than the bound the value sits
          * under, "Member must have length equal to 36", which is what this package answers for a
-         * report's job id and what the recorded refusals for such a member carry.
+         * report's job id and what the recorded refusals for such a member carry, STS's apart
+         * ({@link #QUOTED_WHOLE}).
          */
         public String lengthOutOfRange(String path, String value, int min, int max) {
             int length = value.codePointCount(0, value.length());
             if (length >= min && length <= max) {
                 return null;
             }
-            if (min == max) {
+            if (min == max && !whole) {
                 return constraint(path, value, "Member must have length equal to " + min);
             }
             return length < min

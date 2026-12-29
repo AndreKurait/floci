@@ -133,6 +133,11 @@ public class SAMLProviderService {
         return provider;
     }
 
+    /** Whether {@code arn} is one a SAML provider can have, whether or not there is such a provider. */
+    static boolean isProviderArn(String arn) {
+        return ARN.matcher(arn).matches();
+    }
+
     public Optional<SAMLProvider> find(String arn) {
         Matcher matcher = ARN.matcher(arn == null ? "" : arn);
         if (matcher.matches()) {

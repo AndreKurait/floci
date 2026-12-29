@@ -225,9 +225,14 @@ class StsAssumeRootIntegrationTest {
         assumeRoot(managementKey, MANAGEMENT, TASK_POLICY)
                 .when().post("/").then().statusCode(403)
                 .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
-        assumeRoot(managementKey, memberAccount, "arn:aws:iam::aws:policy/AdministratorAccess")
-                .when().post("/").then().statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
+        for (String policy : List.of("arn:aws:iam::aws:policy/AdministratorAccess",
+                "arn:aws:iam::aws:policy/root-task/NoSuchTaskPolicy")) {
+            assumeRoot(managementKey, memberAccount, policy)
+                    .when().post("/").then().statusCode(400)
+                    .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                    .body("ErrorResponse.Error.Message",
+                            equalTo("Request must contain valid AWS managed task policy ARN"));
+        }
         assumeRoot(managementKey, memberAccount, TASK_POLICY)
                 .formParam("DurationSeconds", "901")
                 .when().post("/").then().statusCode(400)
@@ -239,6 +244,26 @@ class StsAssumeRootIntegrationTest {
                 .formParam("TaskPolicyArn.arn", TASK_POLICY)
                 .when().post("/").then().statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
+    }
+
+    /**
+     * What the request names is read ahead of who sent it, as AWS is recorded answering a caller outside any
+     * organization: the target first, then the task policy.
+     */
+    @Test
+    @Order(8)
+    void theTargetAndTheTaskPolicyAreReadBeforeTheCaller() {
+        for (String target : List.of("not-an-account", "arn:aws:iam::12345:root", "1234567890123")) {
+            assumeRoot(outsiderKey, target, "arn:aws:iam::aws:policy/AdministratorAccess")
+                    .when().post("/").then().statusCode(400)
+                    .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                    .body("ErrorResponse.Error.Message", equalTo("Request must contain a valid target principal"));
+        }
+        assumeRoot(outsiderKey, memberAccount, "arn:aws:iam::aws:policy/AdministratorAccess")
+                .when().post("/").then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message",
+                        equalTo("Request must contain valid AWS managed task policy ARN"));
     }
 
     /**

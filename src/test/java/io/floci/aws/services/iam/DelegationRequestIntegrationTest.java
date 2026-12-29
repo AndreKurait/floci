@@ -491,9 +491,10 @@ class DelegationRequestIntegrationTest {
     }
 
     @Test
-    void aTokenNobodyIssuedIsRefusedTheWayAnExpiredOneIs() {
+    void aTokenNobodyIssuedIsRefusedAsInvalid() {
         exchange(PARTNER_STS_AUTH, "not-a-token").statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("ExpiredTradeInTokenException"));
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo("Invalid trade-in token"));
     }
 
     @Test
