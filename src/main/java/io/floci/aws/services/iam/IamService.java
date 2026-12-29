@@ -10073,9 +10073,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     private CallerContext policySource(String policySourceArn, boolean withAccountGrants,
                                        PolicyExclusions exclusions) {
-        if (policySourceArn == null || policySourceArn.isBlank()) {
-            throw new AwsException("ValidationError", "PolicySourceArn is required.", 400);
-        }
         return principalContext(IamArnShapes.policySourceType(policySourceArn), policySourceArn, withAccountGrants,
                 exclusions).orElseThrow(() -> new AwsException("NoSuchEntity",
                         "Unable to retrieve specified IAM entity.", 404));

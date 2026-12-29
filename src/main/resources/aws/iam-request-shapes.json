@@ -223,6 +223,15 @@
         "ReplacementValues": "mapStringReplacementValueEntry"
       }
     },
+    "ActionNameListType": {
+      "type": "list",
+      "member": "ActionNameType"
+    },
+    "ActionNameType": {
+      "type": "string",
+      "min": 3,
+      "max": 128
+    },
     "AddClientIDToOpenIDConnectProviderRequest": {
       "type": "structure",
       "required": [
@@ -343,18 +352,18 @@
     "ContextKeyTypeEnum": {
       "type": "string",
       "enum": [
-        "string",
-        "stringList",
-        "numeric",
-        "numericList",
-        "boolean",
+        "binary",
+        "ipList",
         "booleanList",
         "ip",
-        "ipList",
-        "binary",
-        "binaryList",
+        "boolean",
+        "numericList",
+        "dateList",
+        "numeric",
         "date",
-        "dateList"
+        "stringList",
+        "string",
+        "binaryList"
       ]
     },
     "ContextKeyValueListType": {
@@ -1950,9 +1959,15 @@
     },
     "SimulateCustomPolicyRequest": {
       "type": "structure",
+      "required": [
+        "PolicyInputList",
+        "ActionNames"
+      ],
       "members": {
+        "PolicyInputList": "SimulationPolicyListType",
         "PermissionsBoundaryPolicyInputList": "SimulationPolicyListType",
         "OrderedOrganizationPolicyInputList": "OrganizationPolicyListType",
+        "ActionNames": "ActionNameListType",
         "ResourceArns": "ResourceNameListType",
         "ResourcePolicy": "policyDocumentType",
         "ResourceOwner": "ResourceNameType",
@@ -1965,10 +1980,16 @@
     },
     "SimulatePrincipalPolicyRequest": {
       "type": "structure",
+      "required": [
+        "PolicySourceArn",
+        "ActionNames"
+      ],
       "members": {
+        "PolicySourceArn": "arnType",
         "PolicyInputList": "SimulationPolicyListType",
         "PermissionsBoundaryPolicyInputList": "SimulationPolicyListType",
         "PolicyExclusionList": "PolicyExclusionsListType",
+        "ActionNames": "ActionNameListType",
         "ResourceArns": "ResourceNameListType",
         "ResourcePolicy": "policyDocumentType",
         "ResourceOwner": "ResourceNameType",
@@ -2754,7 +2775,8 @@
       "type": "string",
       "min": 1,
       "max": 128,
-      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+"
+      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+",
+      "sensitive": true
     },
     "pathPrefixType": {
       "type": "string",
@@ -2776,7 +2798,8 @@
       "type": "string",
       "min": 1,
       "max": 131072,
-      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+"
+      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+",
+      "sensitive": true
     },
     "policyNameType": {
       "type": "string",
@@ -2831,7 +2854,8 @@
       "type": "string",
       "min": 1,
       "max": 16384,
-      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+"
+      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+",
+      "sensitive": true
     },
     "publicKeyIdType": {
       "type": "string",

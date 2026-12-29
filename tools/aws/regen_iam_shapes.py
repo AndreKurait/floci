@@ -112,13 +112,7 @@ REQUIRED_BY_HAND = (
 #
 # A service-linked role's custom suffix answers `InvalidInput` rather than a validation error at
 # all, "Custom suffix is not allowed for <service>", which is a recorded refusal across roughly
-# eighty principals. The simulators answer an empty `ActionNames`, `PolicyInputList` or
-# `PolicySourceArn` with a sentence of their own, "At least one ActionNames member is required.",
-# which no capture here moves. `PolicyInputList` keeps that only where the operation requires it,
-# which is `SimulateCustomPolicy`: on `SimulatePrincipalPolicy` the member is optional, so there
-# is no sentence in front of the walk to protect and the member is read here, a document held to
-# the 131072 characters and the printable set `policyDocumentType` declares. And `TagKeys` on the
-# untag operations is answered against the list as a whole, "Value at 'tagKeys'
+# eighty principals. And `TagKeys` on the untag operations is answered against the list as a whole, "Value at 'tagKeys'
 # failed to satisfy constraint: Member must satisfy constraint: [...]", where the walk names the
 # member that broke it under its own index: both forms are readings, and this is the one those
 # operations merged.
@@ -140,8 +134,6 @@ REQUIRED_BY_HAND = (
 # member the model declares rather than as the sentence that was never AWS's.
 MEMBERS_BY_HAND = {
     "CreateServiceLinkedRole": ("CustomSuffix",),
-    "SimulateCustomPolicy": ("ActionNames", "PolicyInputList"),
-    "SimulatePrincipalPolicy": ("ActionNames", "PolicySourceArn"),
     "UntagInstanceProfile": ("TagKeys",),
     "UntagMFADevice": ("TagKeys",),
     "UntagOpenIDConnectProvider": ("TagKeys",),
@@ -158,9 +150,27 @@ MEMBERS_BY_HAND = {
 # #6042, as "Member must satisfy enum value set: [Expired, Active, Inactive]", which is the order
 # AWS's own model declares rather than the order botocore lists. The values are the model's either
 # way and the check below holds them to it: only the order is read from the capture.
+# `ContextKeyTypeEnum`'s is the one AWS's evaluation suite records for a simulation
+# (wire/iam/ebecs-events-role-run-task-pass-role-simulation).
 ENUM_ORDER = {
     "statusType": ("Expired", "Active", "Inactive"),
+    "ContextKeyTypeEnum": ("binary", "ipList", "booleanList", "ip", "boolean", "numericList", "dateList", "numeric",
+                           "date", "stringList", "string", "binaryList"),
 }
+
+# Shapes whose value AWS leaves out of a message that quotes every other value, which this model
+# does not mark `sensitive`. AWS's evaluation suite records a simulation's `ResourcePolicy` over
+# its limit as "Value at 'resourcePolicy' failed to satisfy constraint"
+# (wire/iam/simulate-custom-policy-resource-policy-length-bound).
+NOT_QUOTED = ("policyDocumentType",)
+
+
+def not_quoted(model: dict, names: tuple[str, ...] = NOT_QUOTED) -> dict:
+    """`model` with each named shape marked `sensitive`, `NOT_QUOTED` by default."""
+    shapes = dict(model["shapes"])
+    for name in names:
+        shapes[name] = {**shapes[name], "sensitive": True}
+    return {**model, "shapes": shapes}
 
 
 def enum_order(model: dict, orders: dict[str, tuple[str, ...]] | None = None) -> dict:
@@ -254,16 +264,16 @@ def required_by_hand(model: dict, operations: tuple[str, ...] = REQUIRED_BY_HAND
 
 
 def prepare(model: dict) -> dict:
-    """The four readings this generator makes, in the order they apply: the required members an
-    operation answers for itself, the members it answers in a wording of its own, the enum whose set
-    AWS lists in an order of its own, and the member whose pattern AWS quotes in a text of its
-    own."""
-    return quoted_patterns(enum_order(members_by_hand(required_by_hand(model))))
+    """The five readings this generator makes, in the order they apply: the required members an
+    operation answers for itself, the members it answers in a wording of its own, the enums whose set
+    AWS lists in an order of its own, the shapes whose value AWS quotes nowhere, and the member whose
+    pattern AWS quotes in a text of its own."""
+    return quoted_patterns(not_quoted(enum_order(members_by_hand(required_by_hand(model)))))
 
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
-                               description=__doc__, operations=OPERATIONS, prepare=prepare)
+                               description=__doc__, operations=OPERATIONS, prepare=prepare, sensitive=True)
 
 
 if __name__ == "__main__":

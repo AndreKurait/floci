@@ -517,7 +517,9 @@ them and the older captures are stale, and this service answers the newer form, 
 check written by hand to a constraint read off the model, on every operation but four. The policy
 simulators, `SimulateCustomPolicy`, `SimulatePrincipalPolicy`, `GetContextKeysForCustomPolicy` and
 `GetContextKeysForPrincipalPolicy`, quote it, `Value 'short' at 'policySourceArn'`, as AWS's evaluation
-suite records them. STS keeps the value, which its own 2024
+suite records them. A required member left out is `Value null at 'actionNames'` there, an entry of a list is written
+with the members the request gives it, `PolicyIdentifier(policyArn=...)`, and a policy document is not quoted:
+`Value at 'resourcePolicy'`. STS keeps the value, which its own 2024
 capture carries and which is the same split recorded here for pattern and enum messages.
 
 A list is named the same way, with its members left out: a tag list over its limit, or one holding a
@@ -547,10 +549,7 @@ shape declared for it, answered ahead of the operation: `RoleName=` breaks its p
 its value set, `VersionId=` its pattern, and `PolicyDocument=` both its minimum length and its
 pattern, reported together. Only a member the request never carried reads as absent.
 
-The two members read by hand rather than through the model follow the same split. A blank
-`PolicySourceArn` is held to the 20 characters `arnType` declares, which is the answer
-`GetContextKeysForPrincipalPolicy` gives for the same member through the model, while one left out
-keeps the sentence the simulators answer it with, `PolicySourceArn is required.`. `ServiceName` on
+`ServiceName` on
 `CreateServiceSpecificCredential` declares no length, no pattern and no value set, so nothing ahead
 of the operation holds a blank: it reaches the operation, where a service name nothing supports is
 `NoSuchEntity` with the name echoed as the caller sent it.
@@ -1749,14 +1748,12 @@ in, and a boundary handed in still holds the simulation down where the stored on
 
 Either document is held to the shape the model declares for a policy document, 1 to 131072
 characters of the printable set the member lists, so one past that length is a 400
-`ValidationError` naming `policyInputList.1.member` or
-`permissionsBoundaryPolicyInputList.1.member`, under the index the request numbered it with and
-answered ahead of the simulation. On `SimulateCustomPolicy` a `PolicyInputList` document is held to
-neither the length nor the pattern: the member is carried by hand in the generated constraints there because that
-operation requires it and answers an empty list in its own wording, "At least one PolicyInputList
-member is required.", which the walk would reword into a null violation. It is optional here, so
-there is nothing of this operation's own in front of the walk and the member is read from the model
-with the rest.
+`ValidationError` naming `policyInputList` or `permissionsBoundaryPolicyInputList`, answered ahead of the simulation.
+`SimulateCustomPolicy` requires `PolicyInputList`, and both simulators require `ActionNames`.
+
+An action without a colon, such as `ecs.RunTask`, is an `InvalidInput`, "The action is invalid since it is missing
+names", and so is a resource that is neither `*` nor an ARN, "ResourceNames are not in a valid ARN format:
+data-agreements/dua-analytics-001." Both are recorded in AWS's evaluation suite.
 
 A document a request supplies is held to being a policy document on every operation that takes one,
 the two simulators and the two context-key readers alike. The member takes "the complete, valid

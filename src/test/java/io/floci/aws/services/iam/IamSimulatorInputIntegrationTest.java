@@ -13,6 +13,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.IamSimulationRequests.answer;
 import static org.hamcrest.Matchers.equalTo;
@@ -27,6 +29,8 @@ class IamSimulatorInputIntegrationTest {
 
     private static final String ACCOUNT = "616161616161";
     private static final String OBJECT = "arn:aws:s3:::floci-simulator-input/key";
+    /** The entries the model takes in a {@code PolicyExclusionList}. */
+    private static final int MAX_EXCLUSIONS = 256;
     private static final String CODE = "ErrorResponse.Error.Code";
     private static final String MESSAGE = "ErrorResponse.Error.Message";
     private static final String CUSTOM =
@@ -131,6 +135,64 @@ class IamSimulatorInputIntegrationTest {
         assertEquals("allowed", decision(simulateWithContext(key, wrong)));
         assertEquals("allowed", decision(simulateWithContext(key, wrong).formParam(
                 "ContextEntries.member.1.ContextKeyType", type + "List")));
+    }
+
+    @Test
+    void anActionAndAResourceAreHeldToTheirForm() {
+        String user = "arn:aws:iam::" + ACCOUNT + ":user/" + createUser();
+
+        refused(iam("SimulatePrincipalPolicy").formParam("PolicySourceArn", user), 400, "ValidationError",
+                "1 validation error detected: Value null at 'actionNames' failed to satisfy constraint:"
+                        + " Member must not be null");
+        for (RequestSpecification request : List.of(
+                iam("SimulatePrincipalPolicy").formParam("PolicySourceArn", user),
+                iam("SimulateCustomPolicy").formParam("PolicyInputList.member.1", allow("*")))) {
+            refused(request.formParam("ActionNames.member.1", "ecs.RunTask"), 400, "InvalidInput",
+                    "The action is invalid since it is missing names");
+        }
+        refused(simulatePrincipal(user).formParam("ResourceArns.member.1", "data-agreements/dua-analytics-001"), 400,
+                "InvalidInput", "ResourceNames are not in a valid ARN format: data-agreements/dua-analytics-001.");
+        assertEquals("allowed", answer(iam("SimulateCustomPolicy").formParam("PolicyInputList.member.1", allow("*"))
+                .formParam("ActionNames.member.1", "s3:*").formParam("ResourceArns.member.1", "*"))
+                .getString(CUSTOM + ".EvalDecision"));
+    }
+
+    @Test
+    void aContextEntrysTypeIsOneAwsLists() {
+        refused(simulateWithContext("ecs:cluster", "c").formParam("ContextEntries.member.1.ContextKeyType", "String"),
+                400, "ValidationError", "1 validation error detected: Value 'String' at"
+                        + " 'contextEntries.1.member.contextKeyType' failed to satisfy constraint: Member must satisfy"
+                        + " enum value set: [binary, ipList, booleanList, ip, boolean, numericList, dateList, numeric,"
+                        + " date, stringList, string, binaryList]");
+    }
+
+    @Test
+    void aResourcePolicyOverItsLimitIsNotQuoted() {
+        refused(simulateObject("arn:aws:iam::" + ACCOUNT + ":user/reader")
+                        .formParam("ResourcePolicy", "a".repeat(131_073)), 400, "ValidationError",
+                "1 validation error detected: Value at 'resourcePolicy' failed to satisfy constraint: Member must have"
+                        + " length less than or equal to 131072");
+    }
+
+    /** A quoted list writes each entry with the members the request gives it alone. */
+    @Test
+    void aListOfExclusionsOverItsLimitIsQuotedWithTheMembersEachEntryHas() {
+        String user = "arn:aws:iam::" + ACCOUNT + ":user/absent";
+        String policy = "arn:aws:iam::" + ACCOUNT + ":policy/excluded";
+        RequestSpecification request = simulatePrincipal(user)
+                .formParam("PolicyExclusionList.member.1.InlinePolicyIdentifier.PolicyName", "own")
+                .formParam("PolicyExclusionList.member.1.InlinePolicyIdentifier.AttachmentType", "user")
+                .formParam("PolicyExclusionList.member.1.InlinePolicyIdentifier.AttachmentName", "absent");
+        for (int i = 2; i <= MAX_EXCLUSIONS + 1; i++) {
+            request.formParam("PolicyExclusionList.member." + i + ".PolicyArn", policy + i);
+        }
+        String policies = IntStream.rangeClosed(2, MAX_EXCLUSIONS + 1)
+                .mapToObj(i -> ", PolicyIdentifier(policyArn=" + policy + i + ")").collect(Collectors.joining());
+
+        refused(request, 400, "ValidationError", "1 validation error detected: Value '[PolicyIdentifier("
+                + "inlinePolicyIdentifier=InlinePolicyIdentifierType(policyName=own, attachmentType=user,"
+                + " attachmentName=absent))" + policies + "]' at 'policyExclusionList' failed to satisfy constraint:"
+                + " Member must have length less than or equal to " + MAX_EXCLUSIONS);
     }
 
     private static List<RequestSpecification> forSource(String arn) {

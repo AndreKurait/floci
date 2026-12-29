@@ -91,9 +91,6 @@ public class IamQueryHandler {
 
     /** {@code markerType}'s maximum, which every marker issued has to fit to be accepted back. */
     private static final int MARKER_MAX_LENGTH = 320;
-    /** {@code arnType} on {@code PolicySourceArn}: 20 to 2048, no pattern. */
-    private static final int ARN_MIN_LENGTH = 20;
-    private static final int ARN_MAX_LENGTH = 2048;
     /** {@code serialNumberType} on every MFA member: 9 to 256, pattern {@code [\w+=/:,.@-]+}. */
     private static final int SERIAL_NUMBER_MIN_LENGTH = 9;
     private static final int SERIAL_NUMBER_MAX_LENGTH = 256;
@@ -2471,7 +2468,7 @@ public class IamQueryHandler {
      * a simulation that excludes nothing and hands nothing in resolves the context it always did.
      */
     private Response handleSimulatePrincipalPolicy(MultivaluedMap<String, String> params) {
-        String policySourceArn = validatedPolicySourceArn(params);
+        String policySourceArn = getParam(params, "PolicySourceArn");
         PolicyExclusions exclusions = PolicyExclusions.from(params);
         SuppliedPolicies inputDocuments = readablePolicyInputList(params);
         String inputBoundary = inputBoundaryDocument(params);
@@ -2484,7 +2481,7 @@ public class IamQueryHandler {
                 resourceArns);
         CallerContext caller = withInputDocuments(
                 iamService.resolvePolicySource(policySourceArn, exclusions), inputDocuments, inputBoundary);
-        List<String> actionNames = requireActionNames(params);
+        List<String> actionNames = simulatedActionNames(params);
         // Keyed without regard to case, as the evaluator compares condition key names: a value
         // the call supplied has to shadow a populated one however the call spelled the key.
         Map<String, List<String>> context = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
@@ -2557,13 +2554,13 @@ public class IamQueryHandler {
     }
 
     private Response handleSimulateCustomPolicy(MultivaluedMap<String, String> params) {
-        SuppliedPolicies policyInputList = requirePolicyInputList(params);
+        SuppliedPolicies policyInputList = readablePolicyInputList(params);
         // The reference requires a CallerArn beside a ResourcePolicy and supports no role's, and names no error
         // for either: a resource policy without a user to evaluate it for is left out.
         String callerArn = getParam(params, "CallerArn");
         String resourcePolicy = callerArn != null && callerArn.contains(":" + IamResourceType.USER.prefix())
                 ? readableResourcePolicy(params) : null;
-        List<String> actionNames = requireActionNames(params);
+        List<String> actionNames = simulatedActionNames(params);
         // Read before the scenario, as the principal simulation reads them, so a bad level and a
         // bad scenario are answered in the same order whichever operation was called.
         List<List<String>> scpLevels = organizationPolicyLevels(params);
@@ -2696,24 +2693,23 @@ public class IamQueryHandler {
     private record SuppliedPolicies(List<String> documents, List<PolicySource> sources) {
     }
 
-    private List<String> requireActionNames(MultivaluedMap<String, String> params) {
+    /** The actions a simulation is asked about. AWS refuses one without a colon. */
+    private List<String> simulatedActionNames(MultivaluedMap<String, String> params) {
         List<String> actionNames = getMemberList(params, "ActionNames");
-        if (actionNames.isEmpty()) {
-            throw new AwsException("ValidationError", "At least one ActionNames member is required.", 400);
+        if (actionNames.stream().anyMatch(name -> !name.contains(":"))) {
+            throw new AwsException("InvalidInput", "The action is invalid since it is missing names", 400);
         }
         return actionNames;
     }
 
-    private SuppliedPolicies requirePolicyInputList(MultivaluedMap<String, String> params) {
-        SuppliedPolicies supplied = readablePolicyInputList(params);
-        if (supplied.documents().isEmpty()) {
-            throw new AwsException("ValidationError", "At least one PolicyInputList member is required.", 400);
-        }
-        return supplied;
-    }
-
     private List<String> extractResourceArnsOrWildcard(MultivaluedMap<String, String> params) {
         List<String> resourceArns = getMemberList(params, "ResourceArns");
+        for (String resourceArn : resourceArns) {
+            if (!resourceArn.equals("*") && !AwsArnUtils.isArn(resourceArn)) {
+                throw new AwsException("InvalidInput",
+                        "ResourceNames are not in a valid ARN format: " + resourceArn + ".", 400);
+            }
+        }
         return resourceArns.isEmpty() ? ALL_RESOURCES : resourceArns;
     }
 
@@ -2985,14 +2981,14 @@ public class IamQueryHandler {
     }
 
     private Response handleGetContextKeysForCustomPolicy(MultivaluedMap<String, String> params) {
-        List<String> policyInputList = requirePolicyInputList(params).documents();
+        List<String> policyInputList = readablePolicyInputList(params).documents();
         List<String> keys = policyEvaluator.contextKeysReferencedIn(policyInputList);
         return Response.ok(AwsQueryResponse.envelope("GetContextKeysForCustomPolicy", AwsNamespaces.IAM,
                 contextKeyNamesXml(keys))).build();
     }
 
     private Response handleGetContextKeysForPrincipalPolicy(MultivaluedMap<String, String> params) {
-        String policySourceArn = validatedPolicySourceArn(params);
+        String policySourceArn = getParam(params, "PolicySourceArn");
         // "Only context keys referenced by the identity-based policies attached to the specified
         // entity, and any additional policies that you provide, are included": a grant the account
         // applies without attaching it is therefore not read here, though a simulation evaluates
@@ -3146,32 +3142,6 @@ public class IamQueryHandler {
         limit(paginator, params, 0);
         resumeIndex(action, List.of(), Function.identity(), params.getFirst(paginator.inputToken()),
                 markerScope(action, paginator, params));
-    }
-
-    /**
-     * {@code PolicySourceArn} held to the 20 to 2048 characters {@code arnType} declares, before
-     * the entity it names is resolved. IAM answers that minimum on a sibling ARN member with a
-     * {@code ValidationError} naming the length, so a value too short to be any ARN is refused on
-     * its shape rather than resolved to whatever follows its last slash. A blank is such a value:
-     * the request carried it, so it is held to the same minimum, which is the answer
-     * {@code GetContextKeysForPrincipalPolicy} gives for the same member through the walk.
-     *
-     * <p>A value that clears 20 characters and still parses as no ARN is left to the resolver
-     * below, which refuses it as {@code InvalidInput} on a capture of its own: the member publishes
-     * a length and no pattern, so there is no shape to hold it to here. An absent member is left
-     * there too, that resolver answering it in the operation's own sentence.
-     */
-    private String validatedPolicySourceArn(MultivaluedMap<String, String> params) {
-        String arn = getParam(params, "PolicySourceArn");
-        if (arn == null) {
-            return null;
-        }
-        String violation = IamValidationErrors.SIMULATOR_MESSAGES.lengthOutOfRange("policySourceArn", arn,
-                ARN_MIN_LENGTH, ARN_MAX_LENGTH);
-        if (violation != null) {
-            throw SmithyValidationErrors.validationError(violation);
-        }
-        return arn;
     }
 
     /**

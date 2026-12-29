@@ -588,7 +588,7 @@ def test_build_constraints_output_is_stable():
     # list: the required members an operation answers for itself and the members it answers in a
     # wording of its own.
     (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
-     {"prepare": regen_iam_shapes.prepare}),
+     {"prepare": regen_iam_shapes.prepare, "sensitive": True}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json",
      {"sensitive": True, "extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),

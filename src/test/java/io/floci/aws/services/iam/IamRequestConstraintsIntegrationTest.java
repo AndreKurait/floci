@@ -438,13 +438,9 @@ class IamRequestConstraintsIntegrationTest {
                     + " Member must have length greater than or equal to 5"));
     }
 
-    /**
-     * {@code PolicySourceArn} is read by hand on the simulators and through the walk on
-     * {@code GetContextKeysForPrincipalPolicy}. A blank is a value on either, so both hold it to
-     * the 20 characters {@code arnType} declares and answer in the same words.
-     */
+    /** A blank {@code PolicySourceArn} is a value, held to the 20 characters {@code arnType} declares. */
     @Test
-    void aBlankArnReadByHandBreaksItsLengthRatherThanReadingAsAbsent() {
+    void aBlankPolicySourceArnBreaksItsLengthRatherThanReadingAsAbsent() {
         String refusal = "1 validation error detected: Value '' at 'policySourceArn' failed to satisfy"
                 + " constraint: Member must have length greater than or equal to 20";
 
@@ -462,17 +458,14 @@ class IamRequestConstraintsIntegrationTest {
             .body(MESSAGE, equalTo(refusal));
     }
 
-    /**
-     * The member left out keeps the sentence the operation answers it with, which is the answer
-     * those two actions already carried and which no capture moves.
-     */
     @Test
-    void thatArnLeftOutKeepsTheOperationsOwnSentence() {
+    void thatArnLeftOutIsARequiredMember() {
         iam("SimulatePrincipalPolicy")
             .formParam("ActionNames.member.1", "s3:GetObject")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("PolicySourceArn is required."));
+            .body(MESSAGE, equalTo("1 validation error detected: Value null at 'policySourceArn' failed to satisfy"
+                    + " constraint: Member must not be null"));
     }
 
     /**
