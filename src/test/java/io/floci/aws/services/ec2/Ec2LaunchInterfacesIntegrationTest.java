@@ -285,7 +285,8 @@ class Ec2LaunchInterfacesIntegrationTest {
         assertAwsError("InvalidAddress.NotFound", 400, () -> ec2.releaseAddress(request -> request
                 .allocationId(allocation).networkBorderGroup("us-west-2-lax-1")));
         ec2.releaseAddress(request -> request.allocationId(allocation).networkBorderGroup("us-west-2"));
-        assertEquals(List.of(), ec2.describeAddresses(request -> request.allocationIds(allocation)).addresses());
+        assertAwsError("InvalidAllocationID.NotFound", 400,
+                () -> ec2.describeAddresses(request -> request.allocationIds(allocation)));
     }
 
     @Test

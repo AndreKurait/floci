@@ -6909,17 +6909,17 @@ class Ec2ServiceTest {
         legacy.setVpcId("vpc-0legacy000000000");
         legacy.setRegion("us-east-1");
         NatGatewayAddress address = new NatGatewayAddress();
-        address.setNetworkInterfaceId("eni-0legacy000000000");
+        address.setNetworkInterfaceId("eni-0123456789abcdef0");
         address.setPrivateIp("10.0.0.5");
         legacy.getNatGatewayAddresses().add(address);
         rawGateways.put("us-east-1::nat-0legacy000000000", legacy);
 
         NetworkInterface ni = service.describeNetworkInterfaces(service.callerAccountId(), "us-east-1",
-                List.of("eni-0legacy000000000"), Map.of()).networkInterfaces().getFirst();
+                List.of("eni-0123456789abcdef0"), Map.of()).networkInterfaces().getFirst();
         assertEquals("nat_gateway", ni.getInterfaceType());
         assertEquals("us-east-1a", ni.getAvailabilityZone());
         AwsException e = assertThrows(AwsException.class, () -> service.describeNetworkInterfaces(
-                "999999999999", "us-east-1", List.of("eni-0legacy000000000"), Map.of()));
+                "999999999999", "us-east-1", List.of("eni-0123456789abcdef0"), Map.of()));
         assertEquals("InvalidNetworkInterfaceID.NotFound", e.getErrorCode());
     }
 
@@ -10896,7 +10896,7 @@ class Ec2ServiceTest {
         Ec2Service service = mockModeService();
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.describeKeyPairs("us-east-1", List.of(), List.of("key-missing")));
+                () -> service.describeKeyPairs("us-east-1", List.of(), List.of("key-0123456789abcdef0")));
         assertEquals("InvalidKeyPair.NotFound", error.getErrorCode());
     }
 

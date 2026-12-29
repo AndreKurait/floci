@@ -126,7 +126,6 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1670,8 +1669,11 @@ public class Ec2QueryHandler {
 
     private Response handleDescribeIamInstanceProfileAssociations(MultivaluedMap<String, String> p, String region) {
         Ec2DescribePage page = Ec2DescribePage.of("DescribeIamInstanceProfileAssociations", p, optionalMaxResults(p));
-        List<IamInstanceProfileAssociation> associations = service.describeIamInstanceProfileAssociations(
-                region, getList(p, "AssociationId"), getFiltersList(p));
+        List<String> ids = getList(p, "AssociationId");
+        List<IamInstanceProfileAssociation> associations = Ec2DescribedIds.describe(ids, getFiltersList(p),
+                filters -> service.describeIamInstanceProfileAssociations(region, ids, filters),
+                IamInstanceProfileAssociation::associationId, Ec2DescribedIds.absent("InvalidAssociationID.NotFound",
+                        "An invalid association-id of '%s' was given"));
         PaginatedResult<IamInstanceProfileAssociation> shown = page.of(associations,
                 IamInstanceProfileAssociation::associationId);
         XmlBuilder xml = new XmlBuilder()
@@ -1962,6 +1964,7 @@ public class Ec2QueryHandler {
         List<String> ids = getList(p, "InstanceId");
         List<Instance> runningInstances = service.describeInstanceStatus(region, ids,
                 includeManagedResources(p), getFiltersList(p));
+        service.requireInstances(region, ids);
         PaginatedResult<Instance> shown = page.of(runningInstances, Instance::getInstanceId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstanceStatusResponse", AwsNamespaces.EC2)
@@ -2934,7 +2937,10 @@ public class Ec2QueryHandler {
         if (ids.isEmpty()) {
             ids = getList(p, "IpamIds.member");
         }
-        PaginatedResult<Ipam> shown = page.of(ipamService.describeIpams(region, ids), Ipam::getIpamId);
+        List<Ipam> ipams = ipamService.describeIpams(region, ids);
+        Ec2DescribedIds.requireEach(ids, ipams.stream().map(Ipam::getIpamId).toList(),
+                Ec2DescribedIds.absent("InvalidIpamId.NotFound", "The IPAM (%s) does not exist."));
+        PaginatedResult<Ipam> shown = page.of(ipams, Ipam::getIpamId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeIpamsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3474,8 +3480,9 @@ public class Ec2QueryHandler {
     private Response handleDescribePrefixLists(MultivaluedMap<String, String> p, String region) {
         Ec2DescribePage page = describePage("DescribePrefixLists", p);
         List<String> ids = getList(p, "PrefixListId");
-        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<PrefixList> lists = service.describePrefixLists(region, ids, filters);
+        List<PrefixList> lists = Ec2DescribedIds.describe(ids, getFiltersList(p),
+                filters -> service.describePrefixLists(region, ids, filters), PrefixList::getPrefixListId,
+                Ec2DescribedIds.absent("InvalidPrefixListId.NotFound", "The Prefix List Id '%s' does not exist"));
         PaginatedResult<PrefixList> shown = page.of(lists, PrefixList::getPrefixListId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribePrefixListsResponse", AwsNamespaces.EC2)
@@ -4007,6 +4014,7 @@ public class Ec2QueryHandler {
             MultivaluedMap<String, String> p, String region) {
         Ec2DescribePage page = describePage("GetTransitGatewayRouteTableAssociations", p, "TransitGatewayRouteTableId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
+        service.requireTransitGatewayRouteTable(region, routeTableId);
         PaginatedResult<TransitGatewayAssociation> associated =
                 page.of(service.associationsOf(region, routeTableId, getFiltersList(p)),
                         TransitGatewayAssociation::getTransitGatewayAttachmentId);
@@ -4051,8 +4059,10 @@ public class Ec2QueryHandler {
     private Response handleGetTransitGatewayRouteTablePropagations(
             MultivaluedMap<String, String> p, String region) {
         Ec2DescribePage page = describePage("GetTransitGatewayRouteTablePropagations", p, "TransitGatewayRouteTableId");
+        String routeTableId = p.getFirst("TransitGatewayRouteTableId");
+        service.requireTransitGatewayRouteTable(region, routeTableId);
         PaginatedResult<TransitGatewayRouteTablePropagation> propagations = page.of(
-                service.propagationsOf(region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p)),
+                service.propagationsOf(region, routeTableId, getFiltersList(p)),
                 TransitGatewayRouteTablePropagation::getTransitGatewayAttachmentId);
         XmlBuilder xml = new XmlBuilder()
                 .start("GetTransitGatewayRouteTablePropagationsResponse", AwsNamespaces.EC2)
@@ -4671,8 +4681,14 @@ public class Ec2QueryHandler {
         Ec2DescribePage page = describePage("DescribeSecurityGroups", p);
         List<String> groupIds = getList(p, "GroupId");
         List<String> groupNames = getList(p, "GroupName");
-        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<SecurityGroup> sgs = service.describeSecurityGroupsWithParticipants(region, groupIds, groupNames, filters);
+        List<SecurityGroup> sgs = Ec2DescribedIds.describe(groupIds, getFiltersList(p),
+                filters -> service.describeSecurityGroupsWithParticipants(region, groupIds, List.of(), filters),
+                SecurityGroup::getGroupId,
+                Ec2DescribedIds.absent("InvalidGroup.NotFound", "The security group '%s' does not exist"));
+        if (!groupNames.isEmpty()) {
+            Set<String> named = service.defaultVpcGroupIds(region, groupNames);
+            sgs = sgs.stream().filter(group -> named.contains(group.getGroupId())).toList();
+        }
         PaginatedResult<SecurityGroup> shown = page.of(sgs, SecurityGroup::getGroupId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSecurityGroupsResponse", AwsNamespaces.EC2)
@@ -4878,13 +4894,15 @@ public class Ec2QueryHandler {
 
     private Response handleDescribeSecurityGroupRules(MultivaluedMap<String, String> p, String region) {
         Ec2DescribePage page = describePage("DescribeSecurityGroupRules", p);
-        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
+        List<String> ids = getList(p, "SecurityGroupRuleId");
         // The AWS SDK sends the security group id as a filter with name "group-id". Rule ids can
         // arrive as the SecurityGroupRuleId.N parameter or the "security-group-rule-id" filter;
         // filters are conjunctive with parameters and with each other, so each one narrows the
         // rules the parameter names.
-        List<SecurityGroupRule> rules = service.describeSecurityGroupRulesMatching(
-                region, getList(p, "SecurityGroupRuleId"), filters);
+        List<SecurityGroupRule> rules = Ec2DescribedIds.describe(ids, getFiltersList(p),
+                filters -> service.describeSecurityGroupRulesMatching(region, ids, filters),
+                SecurityGroupRule::getSecurityGroupRuleId, Ec2DescribedIds.absent(
+                        "InvalidSecurityGroupRuleId.NotFound", "The security group rule ID '%s' does not exist"));
         PaginatedResult<SecurityGroupRule> shown = page.of(rules, SecurityGroupRule::getSecurityGroupRuleId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSecurityGroupRulesResponse", AwsNamespaces.EC2)
@@ -5721,8 +5739,9 @@ public class Ec2QueryHandler {
     private Response handleDescribeRouteTables(MultivaluedMap<String, String> p, String region) {
         Ec2DescribePage page = describePage("DescribeRouteTables", p);
         List<String> ids = getList(p, "RouteTableId");
-        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<RouteTable> rts = service.describeRouteTablesWithOwners(region, ids, filters);
+        List<RouteTable> rts = Ec2DescribedIds.describe(ids, getFiltersList(p),
+                filters -> service.describeRouteTablesWithOwners(region, ids, filters), RouteTable::getRouteTableId,
+                Ec2DescribedIds.absent("InvalidRouteTableID.NotFound", "The routeTable ID '%s' does not exist"));
         PaginatedResult<RouteTable> shown = page.of(rts, RouteTable::getRouteTableId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeRouteTablesResponse", AwsNamespaces.EC2)
@@ -5878,8 +5897,10 @@ public class Ec2QueryHandler {
     private Response handleDescribeVpcPeeringConnections(MultivaluedMap<String, String> p, String region) {
         Ec2DescribePage page = describePage("DescribeVpcPeeringConnections", p);
         List<String> ids = getList(p, "VpcPeeringConnectionId");
-        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<VpcPeeringConnection> connections = service.describeVpcPeeringConnections(region, ids, filters);
+        List<VpcPeeringConnection> connections = Ec2DescribedIds.describe(ids, getFiltersList(p),
+                filters -> service.describeVpcPeeringConnections(region, ids, filters),
+                VpcPeeringConnection::getVpcPeeringConnectionId, Ec2DescribedIds.absent(
+                        "InvalidVpcPeeringConnectionID.NotFound", "The vpcPeeringConnection ID '%s' does not exist"));
         PaginatedResult<VpcPeeringConnection> shown = page.of(connections,
                 VpcPeeringConnection::getVpcPeeringConnectionId);
         XmlBuilder xml = new XmlBuilder()
@@ -5988,8 +6009,9 @@ public class Ec2QueryHandler {
     private Response handleDescribeNetworkAcls(MultivaluedMap<String, String> p, String region) {
         Ec2DescribePage page = describePage("DescribeNetworkAcls", p);
         List<String> ids = getList(p, "NetworkAclId");
-        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<NetworkAcl> acls = service.describeNetworkAclsWithOwners(region, ids, filters);
+        List<NetworkAcl> acls = Ec2DescribedIds.describe(ids, getFiltersList(p),
+                filters -> service.describeNetworkAclsWithOwners(region, ids, filters), NetworkAcl::getNetworkAclId,
+                Ec2DescribedIds.absent("InvalidNetworkAclID.NotFound", "The networkAcl ID '%s' does not exist"));
         PaginatedResult<NetworkAcl> shown = page.of(acls, NetworkAcl::getNetworkAclId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeNetworkAclsResponse", AwsNamespaces.EC2)
@@ -6611,7 +6633,14 @@ public class Ec2QueryHandler {
             // The addresses named by PublicIp.N are the only ones the answer may carry.
             filters.add(Map.entry("public-ip", publicIps));
         }
-        List<Address> addrs = service.describeAddresses(region, allocationIds, filters);
+        List<Address> addrs = Ec2DescribedIds.describe(allocationIds, filters,
+                narrowed -> service.describeAddresses(region, allocationIds, narrowed), Address::getAllocationId,
+                Ec2DescribedIds.absent("InvalidAllocationID.NotFound", "The allocation ID '%s' does not exist"));
+        if (!publicIps.isEmpty()) {
+            Ec2DescribedIds.requireEach(publicIps, service.describeAddresses(region, List.of(), List.of()).stream()
+                            .map(Address::getPublicIp).toList(),
+                    Ec2DescribedIds.absent("InvalidAddress.NotFound", "Address '%s' not found."));
+        }
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAddressesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -6682,7 +6711,9 @@ public class Ec2QueryHandler {
         // publishes is served in the deployment's partition, where its ARNs are minted too.
         AwsPartition partition = AwsPartitions.byId(regionResolver.partitionForRegion(region));
         boolean allRegions = Boolean.parseBoolean(p.getFirst("AllRegions"));
-        Set<String> requested = new HashSet<>(getList(p, "RegionName"));
+        List<String> requested = getList(p, "RegionName");
+        Ec2DescribedIds.requireEach(requested, partition.regions().stream().map(AwsPartition.Region::id).toList(),
+                Ec2DescribedIds.absent("InvalidParameterValue", "Invalid region: [%s]"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeRegionsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -6893,6 +6924,7 @@ public class Ec2QueryHandler {
         if (versions.isEmpty()) {
             versions = getList(p, "Versions");
         }
+        service.requireLaunchTemplate(region, id, name);
         PaginatedResult<LaunchTemplate> launchTemplates = page.of(service.describeLaunchTemplateVersions(
                 region,
                 id,

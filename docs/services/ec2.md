@@ -1529,6 +1529,19 @@ DescribeFlowLogs, DescribeHosts and DescribeAddressesAttribute among them, so th
 not known to refuse it. Of the other actions that answer in pages, DescribeInstances, DescribeNetworkInterfaces and
 DescribeFleets refuse it too, and DescribeVolumes answers it.
 
+### IDs that are not there
+
+A describe action that names an ID which is not there is refused, with the code and text AWS uses for that action, and
+names the first such ID of the request; `DescribeInstances` and `DescribeInstanceStatus` name them all. The codes are
+those AWS's [evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/main/wire/ec2) records, such as
+`InvalidGroup.NotFound` for `DescribeSecurityGroups` and `InvalidParameterValue` for a Region name that
+`DescribeRegions` does not know. A filter only narrows what is named: an ID that is there and that a filter leaves out
+is no error. `DescribeSecurityGroups` looks a `GroupName` up in the default VPC alone, as AWS does; the `group-name`
+filter finds groups in every VPC.
+
+DescribeImages, DescribeInstanceTypes, DescribeAddressesAttribute, DescribeEgressOnlyInternetGateways, DescribeFlowLogs
+and DescribeVpcEndpointServices leave out what is not there instead.
+
 ### Client tokens
 
 A request sent again with its `ClientToken` is answered with what the first one made, as it is now, and makes nothing.

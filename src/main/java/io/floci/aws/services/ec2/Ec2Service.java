@@ -7257,6 +7257,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return key(region, routeTableId + "::" + destinationCidrBlock);
     }
 
+    /** Refuses a transit gateway route table that is not there, for an action that lists what belongs to one. */
+    void requireTransitGatewayRouteTable(String region, String routeTableId) {
+        getRequiredTransitGatewayRouteTable(region, routeTableId);
+    }
+
     private TransitGatewayRouteTable getRequiredTransitGatewayRouteTable(String region, String routeTableId) {
         if (routeTableId == null || routeTableId.isBlank()) {
             throw new AwsException("MissingParameter",
@@ -10300,6 +10305,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         // AWS refuses an unknown filter name before it looks at the page size.
         requireSupportedFilters(filterNames(filters), DESCRIBE_INSTANCES_FILTER_NAMES);
+        requireInstances(region, instanceIds);
         if (maxResults == null && nextToken == null) {
             return new PaginatedResult<>(describeInstances(region, instanceIds, filters, includeManaged), null);
         }
@@ -13395,16 +13401,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private Instance getRequiredInstance(String region, String instanceId) {
-        Instance inst = instances.get(key(region, instanceId))
-                .map(stored -> withCurrentClusterNode(callerAccountId(), region, stored)).orElse(null);
-        if (inst == null) {
-            inst = findExternalInstance(callerAccountId(), region, instanceId).orElse(null);
-        }
-        if (inst == null) {
-            throw new AwsException("InvalidInstanceID.NotFound", "The instance ID '" + instanceId + "' does not exist", 400);
-        }
+        return findInstance(region, instanceId).orElseThrow(() -> new AwsException("InvalidInstanceID.NotFound",
+                "The instance ID '" + instanceId + "' does not exist", 400));
+    }
 
-        return inst;
+    private Optional<Instance> findInstance(String region, String instanceId) {
+        return instances.get(key(region, instanceId))
+                .map(stored -> withCurrentClusterNode(callerAccountId(), region, stored))
+                .or(() -> findExternalInstance(callerAccountId(), region, instanceId));
+    }
+
+    /** Refuses a describe action that names instances which are not there, all of them in one text as AWS does. */
+    void requireInstances(String region, List<String> instanceIds) {
+        List<String> absent = instanceIds.stream().distinct().filter(id -> findInstance(region, id).isEmpty()).toList();
+        if (absent.isEmpty()) {
+            return;
+        }
+        throw new AwsException("InvalidInstanceID.NotFound", (absent.size() == 1 ? "The instance ID '%s' does not exist"
+                : "The instance IDs '%s' do not exist").formatted(String.join(", ", absent)), 400);
     }
 
     // ─── VPCs ──────────────────────────────────────────────────────────────────
@@ -18066,6 +18080,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The ids of the groups DescribeSecurityGroups names by {@code GroupName}, which AWS looks up in the default VPC as
+     * {@link #defaultVpcGroupIdByName} does, refusing the first name that VPC holds no group of.
+     */
+    Set<String> defaultVpcGroupIds(String region, List<String> groupNames) {
+        ensureDefaultResources(region);
+        return groupNames.stream().map(name -> defaultVpcGroupIdByName(region, name)
+                .orElseThrow(() -> groupNotFoundInDefaultVpc(region, name))).collect(Collectors.toSet());
+    }
+
+    /**
      * As {@link #defaultVpcGroupIdByName}, read as IAM's reads must, leaving the store as it is: the default VPC and
      * its groups are read in place, a pre-multi-account entry included and never moved, and nothing is created to
      * answer. A Region holding no VPC yet is given its default VPC and that VPC's {@code default} group by the call
@@ -22323,6 +22347,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         throw new AwsException("InvalidLaunchTemplateId.NotFound",
                 "The specified launch template does not exist.", 400);
+    }
+
+    /** Refuses a DescribeLaunchTemplateVersions request whose template, given by ID or by name, is not there. */
+    void requireLaunchTemplate(String region, String id, String name) {
+        if (isSet(id) && launchTemplateById(region, id).isEmpty()) {
+            throw new AwsException("InvalidLaunchTemplateId.NotFound",
+                    "The specified launch template, with template ID " + id + ", does not exist.", 400);
+        }
+        if (isSet(name) && matchingLaunchTemplates(region, List.of(), List.of(name), List.of()).isEmpty()) {
+            throw new AwsException("InvalidLaunchTemplateName.NotFoundException",
+                    "The specified launch template, with template name " + name + ", does not exist.", 400);
+        }
     }
 
     private int parseLaunchTemplateVersion(String version) {
