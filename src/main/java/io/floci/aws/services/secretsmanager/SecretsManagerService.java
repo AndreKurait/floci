@@ -16,6 +16,8 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -116,6 +118,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private final KmsService kmsService;
     private final List<ManagedSecretRotator> managedSecretRotators;
     private final CrossAccountReplicator crossAccount;
+    /** Holds the principals resource policies name; null where nothing does, as in tests of the secrets alone. */
+    private IamService iamService;
 
     // Fixed threads with an unbounded queue: a burst of rotations is queued, not rejected,
     // because RotateSecret documents no overload error.
@@ -983,7 +987,21 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
-        return storedByArn(arn).map(Secret::getResourcePolicy);
+        return storedByArn(arn).map(this::shownResourcePolicy);
+    }
+
+    /**
+     * The policy put on {@code secret} as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). The ids are
+     * read before the policy and set after it, so no policy is read with the ids of a later one.
+     */
+    public String shownResourcePolicy(Secret secret) {
+        Map<String, String> ids = secret.getPolicyPrincipalIds();
+        return PolicyPrincipalIds.shownBy(iamService, secret.getResourcePolicy(), ids);
+    }
+
+    @Inject
+    void policyPrincipals(IamService iamService) {
+        this.iamService = iamService;
     }
 
     /**
@@ -2990,8 +3008,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /**
-     * {@link #putResourcePolicy} with what {@code update} makes of the secret's policy, null when it has none, so that
-     * a policy put meanwhile is not lost.
+     * {@link #putResourcePolicy} with what {@code update} makes of the secret's policy as it is shown, null when it has
+     * none, so that a policy put meanwhile is not lost.
      */
     public Secret updateResourcePolicy(String secretId, UnaryOperator<String> update, String region) {
         Secret resolved = resolveSecret(secretId, region);
@@ -2999,12 +3017,21 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             Secret secret = resolveSecret(resolved.getArn(), region);
             throwIfPendingDeletion(secret);
             throwIfRegionReplica(secret);
-            String previous = secret.getResourcePolicy();
-            secret.setResourcePolicy(update.apply(previous));
-            persistToRegionsOrUndo(secret, region, () -> secret.setResourcePolicy(previous));
+            changeResourcePolicy(secret, update.apply(shownResourcePolicy(secret)), region);
             LOG.infov("Put resource policy on secret: {0}", secret.getName());
             return secret;
         }
+    }
+
+    private void changeResourcePolicy(Secret secret, String policy, String region) {
+        String previous = secret.getResourcePolicy();
+        Map<String, String> previousIds = secret.getPolicyPrincipalIds();
+        secret.setResourcePolicy(policy);
+        secret.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, policy));
+        persistToRegionsOrUndo(secret, region, () -> {
+            secret.setPolicyPrincipalIds(previousIds);
+            secret.setResourcePolicy(previous);
+        });
     }
 
     // Real AWS rejects GetResourcePolicy on a secret in its recovery window the same way it
@@ -3022,9 +3049,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             Secret secret = resolveSecret(resolved.getArn(), region);
             throwIfPendingDeletion(secret);
             throwIfRegionReplica(secret);
-            String previous = secret.getResourcePolicy();
-            secret.setResourcePolicy(null);
-            persistToRegionsOrUndo(secret, region, () -> secret.setResourcePolicy(previous));
+            changeResourcePolicy(secret, null, region);
             LOG.infov("Deleted resource policy on secret: {0}", secret.getName());
             return secret;
         }
