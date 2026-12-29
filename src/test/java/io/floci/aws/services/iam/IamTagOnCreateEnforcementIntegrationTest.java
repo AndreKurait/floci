@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.written;
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
@@ -77,7 +78,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
         deleteQueueLater(user.query("sqs", "CreateQueue").formParam("QueueName", queue + "-plain").post("/"));
         refused(user.query("sqs", "CreateQueue").formParam("QueueName", queue)
                 .formParam("Tag.1.Key", "team").formParam("Tag.1.Value", "blue").post("/").then(), "sqs:TagQueue");
-        refusedSqs(user.json("sqs", "AmazonSQS.CreateQueue", "1.0")
+        refusedJson(user.json("sqs", "AmazonSQS.CreateQueue", "1.0")
                 .body("{\"QueueName\":\"" + queue + "\",\"tags\":{\"team\":\"blue\"}}").post("/").then(), "sqs:TagQueue");
 
         // Allowed to create but not to tag, the caller is refused the create, not the tagging.
@@ -99,7 +100,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}," + allow("sqs:TagQueue"));
         refused(createQueue(user, queue, "red").then(), "sqs:CreateQueue");
         refused(user.query("sqs", "CreateQueue").formParam("QueueName", queue).post("/").then(), "sqs:CreateQueue");
-        refusedSqs(user.json("sqs", "AmazonSQS.CreateQueue", "1.0")
+        refusedJson(user.json("sqs", "AmazonSQS.CreateQueue", "1.0")
                 .body("{\"QueueName\":\"" + queue + "\",\"tags\":{\"team\":\"red\"}}").post("/").then(), "sqs:CreateQueue");
         deleteQueueLater(createQueue(user, queue, "blue"));
 
@@ -127,7 +128,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
         refused(user.query("sqs", "TagQueue").formParam("QueueUrl", url).formParam("Tag.1.Key", "team")
                 .formParam("Tag.1.Value", "red").post("/").then(), "sqs:TagQueue");
-        refusedSqs(user.json("sqs", "AmazonSQS.TagQueue", "1.0")
+        refusedJson(user.json("sqs", "AmazonSQS.TagQueue", "1.0")
                 .body("{\"QueueUrl\":\"" + url + "\",\"Tags\":{\"team\":\"red\"}}").post("/").then(), "sqs:TagQueue");
         user.query("sqs", "TagQueue").formParam("QueueUrl", url).formParam("Tag.1.Key", "team")
                 .formParam("Tag.1.Value", "blue").post("/").then().statusCode(200);
@@ -191,7 +192,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
         refused(user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "env")
                 .formParam("TagKey.2", "owner").post("/").then(), "sqs:UntagQueue");
-        refusedSqs(user.json("sqs", "AmazonSQS.UntagQueue", "1.0")
+        refusedJson(user.json("sqs", "AmazonSQS.UntagQueue", "1.0")
                 .body("{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"owner\"]}").post("/").then(), "sqs:UntagQueue");
         user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "env").post("/").then()
                 .statusCode(200);
@@ -1880,19 +1881,13 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     /** A Query service refuses with {@code AccessDenied}, a 403, naming the permission that is missing. */
     private static void refused(ValidatableResponse response, String action) {
-        response.statusCode(403).body(containsString("not authorized to perform: " + action));
+        response.statusCode(403).body(containsString("not authorized to perform: " + written(action)));
     }
 
-    /** JSON denials use the service-specific status and retain the missing permission. */
-    /** SQS answers its JSON protocol with the status of its Query protocol. */
-    private static void refusedSqs(ValidatableResponse response, String action) {
-        response.statusCode(403).body(containsString("com.amazon.coral.service#AccessDeniedException"))
-                .body(containsString("not authorized to perform: " + action));
-    }
-
+    /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400, and SQS as a 403. */
     private static void refusedJson(ValidatableResponse response, String action) {
-        response.statusCode(400).body(containsString("AccessDeniedException"))
-                .body(containsString("not authorized to perform: " + action));
+        response.statusCode(action.startsWith("sqs:") ? 403 : 400).body(containsString("AccessDeniedException"))
+                .body(containsString("not authorized to perform: " + written(action)));
     }
 
     private static void refusedRest(ValidatableResponse response, String action) {

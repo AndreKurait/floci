@@ -3104,7 +3104,8 @@ The message names the caller, the action, the resource and the policy type that 
 in the format the IAM User Guide gives most denials ("Access denied error message examples"):
 `User: <caller ARN> is not authorized to perform: <action> on resource: <resource> because no
 identity-based policy allows the <action> action`, or `... with an explicit deny in an identity-based
-policy: <policy ARN>` for an explicit deny, with no ARN when an inline policy denies. The caller is an
+policy: <policy ARN>` for an explicit deny, with no ARN when an inline policy denies. SQS writes the action in
+lower case (`sqs:sendmessage`), and SNS writes its namespace in upper case (`SNS:Publish`). The caller is an
 IAM user, the account root, or an assumed role's session (`assumed-role/<role>/<session>`). The policy
 type is the first that refuses, by its explicit deny or by the allow it lacks, in the order AWS was
 recorded naming them: service control policies, identity-based policies, the permissions boundary,
