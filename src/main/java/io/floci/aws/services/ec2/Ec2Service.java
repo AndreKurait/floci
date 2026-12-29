@@ -212,6 +212,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -2100,6 +2101,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         runInstancesReplay.recoverPending(recovery -> RequestScopes.runAs(recovery.account(), recovery.region(),
                 () -> compensateRunInstances(recovery.region(), recovery.allocations())));
         migrateTagsToRegionKeys();
+        correctOwners();
         correctInterfaceOwners();
         dropSecondInterfaceRecords();
         Consumer<Instance> persister = inst -> {
@@ -3001,6 +3003,122 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return getForOwner(subnets, holder, key(region, subnetId)).isPresent() ? holder : named;
         }
         return provenInterfaceOwner(region, networkInterfaceId, subnetId).orElse(named);
+    }
+
+    /**
+     * As {@link #correctInterfaceOwners}, for everything else on which earlier versions named the default account as
+     * the owner of what another account made. Each is in the store of the account that has it. The ARNs stay as they
+     * were given out. An instance that has no owner yet gets the account that has it. Runs once at startup.
+     */
+    void correctOwners() {
+        correctOwners(securityGroups, SecurityGroup::getOwnerId, SecurityGroup::setOwnerId);
+        correctOwners(securityGroupRules, SecurityGroupRule::getGroupOwnerId, SecurityGroupRule::setGroupOwnerId);
+        correctOwners(subnets, Subnet::getOwnerId, Subnet::setOwnerId);
+        correctOwners(routeTables, RouteTable::getOwnerId, RouteTable::setOwnerId);
+        correctOwners(internetGateways, InternetGateway::getOwnerId, InternetGateway::setOwnerId);
+        correctOwners(managedPrefixLists, ManagedPrefixList::getOwnerId, ManagedPrefixList::setOwnerId);
+        correctOwners(snapshots, Snapshot::getOwnerId, Snapshot::setOwnerId);
+        correctOwners(registeredImages, Image::getOwnerId, Image::setOwnerId);
+        correctOwners(capacityReservations, CapacityReservation::getOwnerId, CapacityReservation::setOwnerId);
+        correctOwners(transitGateways, TransitGateway::getOwnerId, TransitGateway::setOwnerId);
+        correctOwners(transitGatewayVpcAttachments, TransitGatewayVpcAttachment::getVpcOwnerId,
+                TransitGatewayVpcAttachment::setVpcOwnerId);
+        for (AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry
+                : entriesOfEveryAccount(transitGatewayVpcAttachments)) {
+            TransitGatewayVpcAttachment attachment = entry.value();
+            if (isMisnamed(transitGateways, entry.accountId(), attachment.getTransitGatewayOwnerId(),
+                    key(regionOfKey(entry.key()), attachment.getTransitGatewayId()))) {
+                attachment.setTransitGatewayOwnerId(entry.accountId());
+                putForOwner(transitGatewayVpcAttachments, entry, attachment);
+            }
+        }
+        correctGroupReferences();
+        for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
+            if (entry.value().getOwnerId() == null && entry.accountId() != null) {
+                entry.value().setOwnerId(entry.accountId());
+                putForOwner(instances, entry, entry.value());
+            }
+        }
+    }
+
+    private <T> void correctOwners(StorageBackend<String, T> store, Function<T, String> owner,
+                                   BiConsumer<T, String> rename) {
+        for (AccountAwareStorageBackend.AccountEntry<T> entry : entriesOfEveryAccount(store)) {
+            if (entry.accountId() != null && !defaultAccountId.equals(entry.accountId())
+                    && defaultAccountId.equals(owner.apply(entry.value()))) {
+                rename.accept(entry.value(), entry.accountId());
+                putForOwner(store, entry, entry.value());
+            }
+        }
+    }
+
+    /**
+     * Corrects the account of the groups that security group rules name, where the group is the rule's own account's.
+     * A rule that was authorized again since, and so is there with the right account too, is left alone.
+     */
+    private void correctGroupReferences() {
+        Set<String> right = new HashSet<>();
+        List<AccountAwareStorageBackend.AccountEntry<SecurityGroupRule>> rules =
+                entriesOfEveryAccount(securityGroupRules);
+        for (AccountAwareStorageBackend.AccountEntry<SecurityGroupRule> entry : rules) {
+            ReferencedSecurityGroup peer = entry.value().getReferencedGroupInfo();
+            if (peer != null && Objects.equals(entry.accountId(), peer.getUserId())) {
+                right.add(referenceKey(entry.accountId(), entry.value().getGroupId(), entry.value().isEgress(),
+                        identityOf(entry.value()), peer.getGroupId()));
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<SecurityGroupRule> entry : rules) {
+            SecurityGroupRule rule = entry.value();
+            ReferencedSecurityGroup peer = rule.getReferencedGroupInfo();
+            if (peer != null && peer.getGroupId() != null
+                    && isMisnamed(securityGroups, entry.accountId(), peer.getUserId(),
+                            key(regionOfKey(entry.key()), peer.getGroupId()))
+                    && !right.contains(referenceKey(entry.accountId(), rule.getGroupId(), rule.isEgress(),
+                            identityOf(rule), peer.getGroupId()))) {
+                peer.setUserId(entry.accountId());
+                putForOwner(securityGroupRules, entry, rule);
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<SecurityGroup> entry : entriesOfEveryAccount(securityGroups)) {
+            SecurityGroup group = entry.value();
+            boolean ingress = correctGroupReferences(entry, group.getIpPermissions(), false, right);
+            boolean egress = correctGroupReferences(entry, group.getIpPermissionsEgress(), true, right);
+            if (ingress || egress) {
+                putForOwner(securityGroups, entry, group);
+            }
+        }
+    }
+
+    private boolean correctGroupReferences(AccountAwareStorageBackend.AccountEntry<SecurityGroup> entry,
+                                           List<IpPermission> permissions, boolean egress, Set<String> right) {
+        boolean changed = false;
+        for (IpPermission permission : nullToEmpty(permissions)) {
+            for (UserIdGroupPair pair : nullToEmpty(permission.getUserIdGroupPairs())) {
+                if (pair.getGroupId() != null
+                        && isMisnamed(securityGroups, entry.accountId(), pair.getUserId(),
+                                key(regionOfKey(entry.key()), pair.getGroupId()))
+                        && !right.contains(referenceKey(entry.accountId(), entry.value().getGroupId(), egress,
+                                identityOf(permission), pair.getGroupId()))) {
+                    pair.setUserId(entry.accountId());
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static String referenceKey(String accountId, String groupId, boolean egress, String shape, String peer) {
+        return String.join("/", accountId, groupId, String.valueOf(egress), shape, peer);
+    }
+
+    /**
+     * Whether {@code named} is the default account, which has nothing under {@code resourceKey}, while
+     * {@code holder} has.
+     */
+    private <T> boolean isMisnamed(StorageBackend<String, T> store, String holder, String named, String resourceKey) {
+        return holder != null && defaultAccountId.equals(named) && !named.equals(holder)
+                && getForOwner(store, named, resourceKey).isEmpty()
+                && getForOwner(store, holder, resourceKey).isPresent();
     }
 
     /**
