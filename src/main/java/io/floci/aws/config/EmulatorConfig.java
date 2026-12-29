@@ -1158,6 +1158,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** The PostgREST image that answers the Data API of an app's backend. */
         @WithDefault("postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf")
         String dataApiImage();
+
+        /** The image that runs the sign-in of the backends; it needs Node.js and npm. */
+        @WithDefault("node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f")
+        String authImage();
+
+        /** When set, Floci uses this URL for the sign-in of the backends and starts no container for it. */
+        Optional<String> authUrl();
     }
 
     interface AmplifyUiBuilderServiceConfig {

@@ -357,14 +357,15 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
 - `GetBranch` returns where the database answers, and starts it if it is not running, as after a restart of Floci. The
   user `amplify_admin` owns the tables of the app. Floci does not check its password, and the connection has no TLS. The
   port is open on the loopback address only.
-- The databases and the PostgREST containers of the Data API are on a
+- The databases, the PostgREST containers of the Data API and the [sign-in](#sign-in) container are on a
   [backend network](../configuration/docker.md#backend-networks) of their own, which neither the builds and servers nor
   any other workload joins. When Floci runs in a container, nothing else reaches them, unless
   `FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK` puts them on `FLOCI_DOCKER_NETWORK`, where every container can connect.
 - The roles `anon`, `authenticated` and `service_role` and the schemas `auth`, `amplify` and `extensions` exist from the
-  start. Sign-in does not run yet.
+  start.
 - `GetBranch` returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
-  unit until one sets it. They do not limit the container, and the `backend` block of `amplify.jsonc` is not read yet.
+  unit until one sets it. They do not limit the container. Of the `backend` block of `amplify.jsonc`, Floci reads only
+  `auth`.
 - `DeleteBranch` deletes a branch, except that of `production`. `DeleteBackendFromApp` deletes those of every
   environment, and an app without a backend is left as it is. A new branch of the same name starts empty. A stack update
   that takes `Backend` out of the template deletes the data only once the whole update got through.
@@ -416,18 +417,48 @@ curl "$API/rest/products?select=id,name" -H "apikey: $KEY"
   the signature only with [`FLOCI_AUTH_VALIDATE_SIGNATURES`](../configuration/multi-account.md), so without it anyone
   who reaches Floci with the access key ID of such an identity, or with any if IAM is not enforced, can read and change
   every row.
-- A bearer token is refused until sign-in runs, so nothing runs as `authenticated`.
+- A request with the publishable key and the token of a signed-in user runs as `authenticated`, and `auth.uid()` is the
+  ID of the user.
 - Row-level security is on for every new table in `public`, and `anon` and `authenticated` cannot call a new function,
   until a migration grants access.
 - The errors, limits and statement timeouts are those of the Amplify User Guide. AWS documents the codes but few of the
   messages, so do not compare those. `THROTTLED` and `SERVICE_UNAVAILABLE` never occur.
-- Browsers can call it from the sites and custom domains of the environment. `trustedOrigins` is not read yet, so for
-  another origin, such as a dev server, set `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
+- Browsers can call it from the sites and custom domains of the environment, and from the `trustedOrigins` of the
+  [sign-in settings](#sign-in), such as a dev server.
 - The URL follows `FLOCI_HOSTNAME`, and a deployment keeps the one it was built with. AWS does not document the form of
   its own.
 - When Floci runs in Docker, publish it on the port it listens on, as with `4566:4566`. The URL has the published port,
   which browsers need, but builds and servers go to the container of Floci, where only its own port answers. With a
   random port, as Testcontainers maps one, they cannot call the backend.
+
+### Sign-in
+
+`/auth` signs the users of an app up and in with an email address and a password, for the client SDK
+(`@aws-amplifygen3/backend-client-js`) and any other client. It runs [Better Auth](https://better-auth.com), which
+Amplify's own runs on, at the version the client SDK names. One Node.js container serves all backends. The first request
+starts it, and it installs Better Auth from the npm registry, which can take a minute.
+
+```bash
+curl -c jar -X POST "$API/auth/sign-up/email" -H "apikey: $KEY" -H 'content-type: application/json' \
+  -d '{"email":"ann@example.com","password":"correct-horse","name":"Ann"}'
+TOKEN=$(curl -s -b jar "$API/auth/token" -H "apikey: $KEY" | jq -r .token)
+curl "$API/rest/notes" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
+```
+
+- The settings are the `auth` of `env.<name>.backend` in `amplify.jsonc`, or else of `backend`, or else those stored
+  with `UpdateEnvironment`. Without any, the branch keeps those it has, and a new one has the defaults. They take effect
+  when the deployment succeeds, and `GetBranch` returns them.
+- Settings that Amplify does not take fail the deployment with `CONFIG_RETRIEVAL_FAILED`, as does a `${env:NAME}` that
+  is no secret variable of the environment. A wildcard over a public suffix such as `https://*.co.uk` is not noticed.
+- Floci uses `appName`, `trustedOrigins`, `emailAndPassword`, `emailVerification`, `session` and `advanced`. It does not
+  use the others yet: there is no sign-in with a link, a code, a passkey or a provider, no second factor, no hosted page
+  and no admin API.
+- No email is sent yet. A password cannot be reset, and with `requireEmailVerification` no user can sign in.
+- A user token lasts 15 minutes and is refused as soon as its session ends. AWS takes up to 30 seconds for that.
+- The session cookie is `__Host-amplifygen3.session_token` when Floci serves HTTPS, and `amplifygen3.session_token`
+  otherwise, since browsers keep the first over HTTPS only.
+- `rateLimit` is not simulated, so nothing answers with `over_request_rate_limit`.
+- The users are in the database of the branch. Its `auth."user"` can be read and referred to as on AWS.
 
 ### Migrations
 
@@ -454,3 +485,5 @@ the app. The directory is `migrations` in the root of the source, unless the `Ba
 | `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f` | Docker image the builds and servers run in |
 | `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` | `postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325` | PostgreSQL image of the databases of a backend |
 | `FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE` | `postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf` | PostgREST image of the Data API of a backend |
+| `FLOCI_SERVICES_AMPLIFYGEN3_AUTH_IMAGE` | `node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f` | Image that runs the sign-in of backends; it needs Node.js and npm |
+| `FLOCI_SERVICES_AMPLIFYGEN3_AUTH_URL` | _(none)_ | `http://` URL of a sign-in server that runs already. When set, Floci starts no container for it |

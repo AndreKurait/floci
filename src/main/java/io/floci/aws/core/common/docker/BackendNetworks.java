@@ -48,7 +48,8 @@ import java.util.regex.Pattern;
  * <p>An internal network carries no published port, so a service whose clients outside Docker connect to a backend
  * itself, as Kafka's do, publishes the port on a relay instead. The relay is on the service's backend network and on
  * its publishing network ({@link #publishingNetwork}), a routed network that only a container labelled
- * {@link #PUBLISHER_LABEL} joins, and whose containers cannot reach each other.
+ * {@link #PUBLISHER_LABEL} joins, and whose containers cannot reach each other. A backend that loads something from
+ * outside at its start joins both in the same way, for the route alone, and publishes nothing.
  */
 @ApplicationScoped
 public class BackendNetworks implements ContainerTeardown {
@@ -59,7 +60,10 @@ public class BackendNetworks implements ContainerTeardown {
     public static final String COMPONENT = "backend-network";
     /** On a backing container: the service whose backend network it may join. */
     public static final String MEMBER_LABEL = FlociLabels.key("backend-network");
-    /** On a relay that publishes a backend's port: the publishing network it may join beside the backend network. */
+    /**
+     * On a relay that publishes a backend's port, or a backend that needs the way out: the publishing network it may
+     * join beside the backend network.
+     */
     public static final String PUBLISHER_LABEL = FlociLabels.key("backend-publisher");
     /** The opt-in that lets {@code floci.docker.network} take the backends of services without a key of their own. */
     static final String SHARED_KEY = "floci.docker.backends-on-docker-network";
@@ -178,9 +182,10 @@ public class BackendNetworks implements ContainerTeardown {
 
     /**
      * The routed network a relay publishes one of {@code service}'s backend ports from, made if missing, for a backend
-     * network that is internal and so carries no published port ({@link #joinsBackendNetwork}). Only a relay that
-     * carries {@link #publisherLabels} joins it, not the service's backends or Floci, and the relays on it cannot reach
-     * each other: each is there for the port it publishes alone.
+     * network that is internal and so carries no published port ({@link #joinsBackendNetwork}), nor any traffic to
+     * the outside. Only a container that carries {@link #publisherLabels} joins it, not the service's other backends
+     * or Floci, and those on it cannot reach each other: each is there for the port it publishes, or for what it
+     * loads, alone.
      *
      * @throws IllegalStateException as {@link #network(String, Optional)} does
      */

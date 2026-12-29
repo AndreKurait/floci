@@ -96,6 +96,7 @@ quarkus:
         - pricing-snapshots/**
         - ui/*.html
         - appsync/*.mjs
+        - amplifygen3/*
         - cloudfront/*.cjs
         - lambda/*.json
         - lambda/*.tsv
@@ -1701,6 +1702,8 @@ floci:
       build-image: "node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f"  # FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE
       database-image: "postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"  # FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE
       data-api-image: "postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf"  # FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE
+      # auth-url: http://floci-better-auth:3000 # set to skip the container that runs the sign-in of backends
+      auth-image: "node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"  # FLOCI_SERVICES_AMPLIFYGEN3_AUTH_IMAGE
     amplifyuibuilder:
       enabled: true
       # docker-network: floci-network
