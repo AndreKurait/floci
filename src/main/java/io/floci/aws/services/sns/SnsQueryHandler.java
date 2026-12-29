@@ -662,8 +662,8 @@ public class SnsQueryHandler {
 
     private Response handleTagResource(MultivaluedMap<String, String> params, String region) {
         String resourceArn = getParam(params, "ResourceArn");
-        Map<String, String> tags = extractSnsTags(params);
         try {
+            Map<String, String> tags = extractSnsTags(params);
             snsService.tagResource(resourceArn, tags, region);
             return Response.ok(AwsQueryResponse.envelopeEmptyResult("TagResource", AwsNamespaces.SNS)).build();
         } catch (AwsException e) {
@@ -680,6 +680,7 @@ public class SnsQueryHandler {
             tagKeys.add(key);
         }
         try {
+            SnsSubscriptionChecks.requireTagKeys(tagKeys);
             snsService.untagResource(resourceArn, tagKeys, region);
             return Response.ok(AwsQueryResponse.envelopeEmptyResult("UntagResource", AwsNamespaces.SNS)).build();
         } catch (AwsException e) {
@@ -720,14 +721,14 @@ public class SnsQueryHandler {
     }
 
     private Map<String, String> extractSnsTags(MultivaluedMap<String, String> params) {
-        Map<String, String> tags = new HashMap<>();
+        List<SnsSubscriptionChecks.GivenTag> tags = new ArrayList<>();
         for (int i = 1; ; i++) {
             String key = getParam(params, "Tags.member." + i + ".Key");
             String value = getParam(params, "Tags.member." + i + ".Value");
             if (key == null) break;
-            tags.put(key, value);
+            tags.add(new SnsSubscriptionChecks.GivenTag(key, value));
         }
-        return tags;
+        return SnsSubscriptionChecks.tags(tags);
     }
 
     private String getParam(MultivaluedMap<String, String> params, String name) {

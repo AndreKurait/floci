@@ -316,6 +316,20 @@ signed one removes it. Other subscriptions are removed by either.
 attributes, and `GetSubscriptionAttributes` never returns the token. A repeated `Subscribe` resends
 the confirmation, allowing recovery after the recipient fixes its queue policy.
 
+As on AWS, `Subscribe` and `SetSubscriptionAttributes` refuse with `InvalidParameter` a protocol SNS does not
+have, a queue subscription without an endpoint, a Lambda endpoint that is no ARN, a `RawMessageDelivery` other than
+`true` or `false` or one that is `true` for a Lambda function, and a `FilterPolicy` that is not JSON or compares
+with `numeric` something that is no number. A `Subscribe` without a protocol is a `ValidationError`. The protocol
+may be written in any letter case and is kept, and compared with the condition key `sns:Protocol`, in lower case.
+A subscription stored before with such a value keeps it, and a CloudFormation stack that goes back to its last
+state puts it back.
+
+`Unsubscribe` refuses a subscription that waits for its confirmation. Deleting the topic removes it, and so does
+the stack that made it.
+
+A tag key has 1 to 128 characters and a value up to 256; `CreateTopic`, `TagResource` and `UntagResource` answer
+`ValidationError` for another one.
+
 With IAM enforcement enabled, both confirmation and notification delivery require the destination
 queue's policy to allow `sqs:SendMessage` for the SNS service principal. The policy receives the
 topic's ARN as `aws:SourceArn` and its owning account as `aws:SourceAccount`.

@@ -125,17 +125,20 @@ public class SnsJsonHandler {
     private Response handleCreateTopic(JsonNode request, String region) {
         String name = JsonNodes.asText(request.path("Name"), null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
-        Map<String, String> tags = new HashMap<>();
-        JsonNode tagsNode = request.path("Tags");
-        if (tagsNode.isArray()) {
-            for (JsonNode tag : tagsNode) {
-                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
-            }
-        }
+        Map<String, String> tags = givenTags(request);
         Topic topic = snsService.createTopic(name, attributes, tags, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("TopicArn", topic.getTopicArn());
         return Response.ok(response).build();
+    }
+
+    private static Map<String, String> givenTags(JsonNode request) {
+        List<SnsSubscriptionChecks.GivenTag> tags = new ArrayList<>();
+        for (JsonNode tag : request.path("Tags")) {
+            tags.add(new SnsSubscriptionChecks.GivenTag(JsonNodes.asText(tag.path("Key")),
+                    JsonNodes.asText(tag.path("Value"))));
+        }
+        return SnsSubscriptionChecks.tags(tags);
     }
 
     private Response handleDeleteTopic(JsonNode request, String region) {
@@ -357,13 +360,7 @@ public class SnsJsonHandler {
 
     private Response handleTagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("ResourceArn"), null);
-        Map<String, String> tags = new HashMap<>();
-        JsonNode tagsNode = request.path("Tags");
-        if (tagsNode.isArray()) {
-            for (JsonNode tag : tagsNode) {
-                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
-            }
-        }
+        Map<String, String> tags = givenTags(request);
         snsService.tagResource(resourceArn, tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -377,6 +374,7 @@ public class SnsJsonHandler {
                 tagKeys.add(JsonNodes.asText(key));
             }
         }
+        SnsSubscriptionChecks.requireTagKeys(tagKeys);
         snsService.untagResource(resourceArn, tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }

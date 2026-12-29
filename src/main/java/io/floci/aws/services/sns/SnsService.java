@@ -884,6 +884,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public void deleteTopic(String topicArn, String region) {
+        SnsSubscriptionChecks.requireArn("TopicArn", topicArn);
         requireSnsArn(topicArn);
         runAsTopicOwner(topicArn, () -> deleteTopicOfOwner(topicArn, region));
     }
@@ -1444,11 +1445,32 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public SubscriptionCreation subscribeWithStatus(String topicArn, String protocol,
                                                     String endpoint, String region,
                                                     Map<String, String> attributes) {
+        SnsSubscriptionChecks.requireProtocol(protocol);
+        return subscribe(topicArn, protocol, endpoint, region, attributes, false);
+    }
+
+    /**
+     * Makes a subscription again that the topic had before a stack update that failed. SNS had taken its values, so
+     * they are not asked again.
+     */
+    public SubscriptionCreation restoreSubscription(String topicArn, String protocol, String endpoint, String region,
+                                                    Map<String, String> attributes) {
+        return subscribe(topicArn, protocol, endpoint, region, attributes, true);
+    }
+
+    private SubscriptionCreation subscribe(String topicArn, String givenProtocol, String endpoint, String region,
+                                           Map<String, String> attributes, boolean restoring) {
+        String protocol = SnsSubscriptionChecks.protocol(givenProtocol);
         if (findTopic(topicArn, region).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
         String subscriber = regionResolver.getAccountId();
         requireEndpointOfSubscriber(protocol, endpoint, subscriber, topicArn, attributes);
+        // One the topic has is answered as it is, however it came to have it.
+        if (!restoring && listSubscriptionsByTopic(topicArn, region).stream()
+                .noneMatch(held -> isOf(held, protocol, endpoint))) {
+            SnsSubscriptionChecks.require(givenProtocol, endpoint, attributes);
+        }
         // A subscription belongs to the topic, so it is stored with the topic's account, where the
         // topic's own fan-out looks for it, whichever account asked to subscribe.
         return asTopicOwner(topicArn, () -> {
@@ -1571,8 +1593,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 throw new AwsException("NotFound", "Topic does not exist.", 404);
             }
             for (Subscription existing : subscriptionsByTopic(topicArn, region)) {
-                if (protocol.equals(existing.getProtocol())
-                        && Objects.equals(endpoint, existing.getEndpoint())) {
+                if (isOf(existing, protocol, endpoint)) {
                     requireMatchingSubscriptionAttributes(existing, attributes);
                     subscription = existing;
                     break;
@@ -1611,6 +1632,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
 
         return new SubscriptionCreation(subscription, created);
+    }
+
+    private static boolean isOf(Subscription held, String protocol, String endpoint) {
+        return Objects.equals(protocol, held.getProtocol()) && Objects.equals(endpoint, held.getEndpoint());
     }
 
     private boolean ensureControlTowerManagedTopic(String topicArn, String region) {
@@ -1685,6 +1710,16 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public void unsubscribe(String subscriptionArn, String region) {
+        SnsSubscriptionChecks.requireArn("SubscriptionArn", subscriptionArn);
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            requireNotPending(subscriptionArn, region);
+            removeSubscription(subscriptionArn, region);
+            return null;
+        });
+    }
+
+    /** Removes a subscription a stack made, one that still waits for its confirmation too. */
+    public void discardSubscription(String subscriptionArn, String region) {
         asSubscriptionHolder(subscriptionArn, region, () -> {
             removeSubscription(subscriptionArn, region);
             return null;
@@ -1692,16 +1727,30 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /**
+     * Refuses to unsubscribe an endpoint that has not confirmed. A phone number is held to wait here alone: AWS
+     * confirms it with the subscription, so it may be unsubscribed.
+     */
+    private void requireNotPending(String subscriptionArn, String region) {
+        if (subscriptionStore.get(subKey(region, subscriptionArn)).filter(held -> !"sms".equals(held.getProtocol())
+                && "true".equals(held.getAttributes().get("PendingConfirmation"))).isPresent()) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: SubscriptionArn Reason:"
+                    + " Cannot unsubscribe a subscription that is pending confirmation", 400);
+        }
+    }
+
+    /**
      * Unsubscribes for a request without a signature, as the {@code UnsubscribeURL} of a delivered message sends it. A
      * subscription confirmed with {@code AuthenticateOnUnsubscribe} refuses it and stays.
      */
     public void unsubscribeUnsigned(String subscriptionArn, String region) {
+        SnsSubscriptionChecks.requireArn("SubscriptionArn", subscriptionArn);
         asSubscriptionHolder(subscriptionArn, region, () -> {
             if (subscriptionStore.get(subKey(region, subscriptionArn)).filter(subscription -> "true".equals(
                     subscription.getAttributes().get(CONFIRMATION_WAS_AUTHENTICATED))).isPresent()) {
                 throw new AwsException("AuthorizationError",
                         "This subscription may only be deleted by an authorized user.", 403);
             }
+            requireNotPending(subscriptionArn, region);
             removeSubscription(subscriptionArn, region);
             return null;
         });
@@ -1748,7 +1797,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
-        if (topicArn != null && findTopic(topicArn, region).isEmpty()) {
+        SnsSubscriptionChecks.requireArn("TopicArn", topicArn);
+        if (findTopic(topicArn, region).isEmpty()) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
         return pageOfList(asTopicOwner(topicArn, () -> subscriptionsByTopic(topicArn, region)),
@@ -2346,6 +2396,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public Map<String, String> getSubscriptionAttributes(String subscriptionArn, String region) {
+        SnsSubscriptionChecks.requireSubscriptionId(subscriptionArn);
         return asSubscriptionHolder(subscriptionArn, region, () -> subscriptionAttributes(subscriptionArn, region));
     }
 
@@ -2378,6 +2429,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
+        writeSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, false);
+    }
+
+    /** Gives a subscription back the attribute it had before a stack update that failed, a value SNS had taken. */
+    public void restoreSubscriptionAttribute(String subscriptionArn, String attributeName, String attributeValue,
+                                             String region) {
+        writeSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, true);
+    }
+
+    private void writeSubscriptionAttribute(String subscriptionArn, String attributeName, String attributeValue,
+                                            String region, boolean restoring) {
         requireWritableAttribute(attributeName);
         if (SUBSCRIPTION_REDRIVE_POLICY.equals(attributeName)) {
             String caller = regionResolver.getAccountId();
@@ -2391,7 +2453,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             if (SnsMessageArchive.REPLAY_POLICY.equals(attributeName)) {
                 setReplayPolicy(subscriptionArn, attributeValue, region);
             } else {
-                updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
+                updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, restoring);
             }
             return null;
         });
@@ -2404,14 +2466,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
         requireReplayPolicy(topicArn, policy, region);
         archive.inOrder(topicArn, () -> {
-            updateSubscriptionAttribute(subscriptionArn, SnsMessageArchive.REPLAY_POLICY, policy, region);
+            updateSubscriptionAttribute(subscriptionArn, SnsMessageArchive.REPLAY_POLICY, policy, region, false);
             subscriptionStore.get(key).ifPresent(sub -> replayArchive(sub, region));
             return null;
         });
     }
 
     private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
-                                             String attributeValue, String region) {
+                                             String attributeValue, String region, boolean restoring) {
         if (attributeName == null || attributeName.isBlank()) {
             throw new AwsException("InvalidParameter", "AttributeName is required.", 400);
         }
@@ -2425,6 +2487,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
             if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
                 requireFirehoseRoleArn(attributeValue);
+            }
+            // A value the subscription has is no change, however it came to have it.
+            if (!restoring && !Objects.equals(attributeValue, sub.getAttributes().get(attributeName))) {
+                SnsSubscriptionChecks.requireAttribute(sub.getProtocol(), attributeName, attributeValue);
             }
             // A store that refuses the write leaves the subscription the attributes it had (role ARN, filter policy,
             // redrive policy): delivery and authorization read them.
@@ -2623,6 +2689,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
+        SnsSubscriptionChecks.requireArn("ResourceArn", resourceArn);
         return asTopicOwner(resourceArn, () -> new LinkedHashMap<>(topicStore.get(topicKey(region, resourceArn))
                 .orElseThrow(SnsResourceNotFoundException::new).getTags()));
     }

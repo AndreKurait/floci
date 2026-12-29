@@ -150,6 +150,26 @@ class SnsTopicPolicyEnforcementIntegrationTest {
         publish(protocol, publisher, topicArn).statusCode(200);
     }
 
+    /** SNS keeps a subscription's protocol in lower case, so a policy is asked about that one, however it is written. */
+    @ParameterizedTest
+    @ValueSource(strings = {"sqs", "SQS", "Sqs"})
+    void aPolicyOnTheProtocolCountsHoweverTheRequestWritesIt(String protocol) {
+        String topicArn = createTopic(OWNER, "protocol-" + suffix());
+        String queueArn = "arn:aws:sqs:" + REGION + ":" + OWNER + ":orders";
+        String refused = createUser(OWNER, "refused-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sns:Subscribe","Resource":"*"},
+                  {"Effect":"Deny","Action":"sns:Subscribe","Resource":"*",
+                   "Condition":{"StringEquals":{"sns:Protocol":"sqs"}}}]}""");
+        String admitted = createUser(OWNER, "admitted-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sns:Subscribe","Resource":"*",
+                   "Condition":{"StringEquals":{"sns:Protocol":"sqs"}}}]}""");
+
+        sns(refused, "Subscribe", "TopicArn", topicArn, "Protocol", protocol, "Endpoint", queueArn).statusCode(403);
+        sns(admitted, "Subscribe", "TopicArn", topicArn, "Protocol", protocol, "Endpoint", queueArn).statusCode(200);
+    }
+
     /**
      * IAM User Guide, "AWS JSON policy elements: NotPrincipal": a Deny's NotPrincipal naming a user
      * without its account "might deny access to the entire account", and it "will always deny any IAM
