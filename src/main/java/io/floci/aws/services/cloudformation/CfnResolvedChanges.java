@@ -169,10 +169,11 @@ public final class CfnResolvedChanges {
     }
 
     /**
-     * Whether a rollback that writes {@code properties} once more gives {@code resource} what it was last written with:
-     * {@code engine} has the value of that deployment for each dynamic reference, or the digest of the property says
-     * that its references did not move. Asked within {@link CloudFormationTemplateEngine#readingOnce}, the values
-     * compared are the ones that are written.
+     * Why a rollback that writes {@code properties} once more may not give {@code resource} what it was last written
+     * with, or null where it does: {@code engine} has the value of that deployment for each dynamic reference, or the
+     * digest of the property says that its references did not move. Asked within
+     * {@link CloudFormationTemplateEngine#readingOnce}, the values compared are the ones that are written. The answer
+     * names the property and the kind of its references, never what they read.
      *
      * <p>A build that did not look for a reference that {@code Fn::Base64} encodes kept no digest for it. Such a
      * property is written with what the reference reads now, as that build did: that is what the update just wrote.
@@ -181,25 +182,39 @@ public final class CfnResolvedChanges {
      *                while its digests are those of the update that was to be undone, so they do not count. After
      *                {@link #skip} that stays so until the resource is written whole.
      */
-    static boolean resolvesAsWritten(JsonNode properties, CloudFormationTemplateEngine engine,
-                                     StackResource resource, boolean skipped) {
+    static String unlikeWritten(JsonNode properties, CloudFormationTemplateEngine engine, StackResource resource,
+                                boolean skipped) {
         String text = resource.getAttributes().get(LOOKUP_VALUES_ATTR);
         Map<String, String> recorded = skipped || text != null && text.startsWith(SKIPPED)
                 ? Map.of() : recorded(resource);
+        Map<String, String> kept = engine.deployedReferences();
         for (Map.Entry<String, JsonNode> property : properties.properties()) {
             JsonNode value = property.getValue();
-            if (CfnDynamicReferences.holdsOnlyKept(engine.dynamicReferenceText(value), engine.deployedReferences())) {
+            String references = engine.dynamicReferenceText(value);
+            if (CfnDynamicReferences.holdsOnlyKept(references, kept)) {
                 continue;
             }
+            String reads = property.getKey() + " reads a dynamic reference ("
+                    + String.join(", ", CfnDynamicReferences.kindsIn(references, kept)) + ")";
             String before = recorded.get(property.getKey());
-            boolean same = before != null ? before.equals(digest(engine.resolveNodeOmittingNoValue(value)))
-                    : CfnDynamicReferences.holdsOnlyKept(
-                            engine.resolveNodeWithoutDynamicReferences(value).toString(), engine.deployedReferences());
-            if (!same) {
-                return false;
+            if (before == null) {
+                if (CfnDynamicReferences.holdsOnlyKept(
+                        engine.resolveNodeWithoutDynamicReferences(value).toString(), kept)) {
+                    continue;
+                }
+                return reads + ", and it is not known what value it had";
+            }
+            try {
+                if (!before.equals(digest(engine.resolveNodeOmittingNoValue(value)))) {
+                    return reads + " and no longer resolves to the value it was last written with";
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv("The value of property {0} of {1} cannot be resolved for its rollback: {2}",
+                        property.getKey(), resource.getLogicalId(), e.getMessage());
+                return reads + " that cannot be resolved now";
             }
         }
-        return true;
+        return null;
     }
 
     /** Notes that a rollback skipped the resource, which an update that fails then keeps with the digests. */

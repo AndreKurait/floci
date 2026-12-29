@@ -92,6 +92,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -7045,34 +7046,46 @@ public class CloudFormationService implements ResourceProvider {
      * reached so far, and a {@code Fn::FindInMap} inside the arguments or in the entry reached checks all of Mappings.
      * Also a dynamic reference anywhere in the properties once intrinsics are resolved (a parameter, mapping or
      * {@code Fn::Sub} can carry one) that has another value by now, or may have
-     * ({@link CfnResolvedChanges#resolvesAsWritten}). Such a resource, or one whose properties no longer resolve, is
+     * ({@link CfnResolvedChanges#unlikeWritten}). Such a resource, or one whose properties no longer resolve, is
      * not replayed.
      * AWS forbids intrinsic functions in Mappings (CloudFormation User Guide, Mappings syntax). Floci resolves
      * them, so replaying a {@code Fn::FindInMap} against a mapping with an external lookup could read a new value.
      */
     private boolean canRestorePreviousProperties(StackResource previous, StackResource resource, RollbackDeployment deployment) {
-        if (deployment == null) {
+        return replays(previous, resource, deployment) && whyNotReplayed(previous, resource, deployment) == null;
+    }
+
+    /** Whether the resource is one to be rolled back by its previous properties, if these can be written again. */
+    private boolean replays(StackResource previous, StackResource resource, RollbackDeployment deployment) {
+        if (deployment == null || deployment.previous().deployedEngine() == null) {
             return false;
         }
-        JsonNode previousProperties = deployment.previous().resources().path(resource.getLogicalId()).path("Properties");
         boolean ownUpdateFailed = "UPDATE_FAILED".equals(resource.getStatus())
                 && (deployment.retry() || dispatcher.retainsFailedUpdateState(resource));
-        if (!("UPDATE_COMPLETE".equals(resource.getStatus()) || ownUpdateFailed)
-                || !resource.getResourceType().equals(previous.getResourceType()) || !dispatcher.rollsBackByPreviousProperties(previous)
-                || !ProvisionContext.isUpdate(previous.getPhysicalId()) || !previous.getPhysicalId().equals(resource.getPhysicalId())
-                || CfnResolvedChanges.containsExternalLookup(previousProperties)
+        return ("UPDATE_COMPLETE".equals(resource.getStatus()) || ownUpdateFailed)
+                && resource.getResourceType().equals(previous.getResourceType())
+                && dispatcher.rollsBackByPreviousProperties(previous)
+                && ProvisionContext.isUpdate(previous.getPhysicalId())
+                && previous.getPhysicalId().equals(resource.getPhysicalId());
+    }
+
+    /** What keeps the previous properties from being written again, or null where nothing does. Names no value. */
+    private static String whyNotReplayed(StackResource previous, StackResource resource,
+                                         RollbackDeployment deployment) {
+        JsonNode previousProperties = deployment.previous().resources().path(resource.getLogicalId()).path("Properties");
+        if (CfnResolvedChanges.containsExternalLookup(previousProperties)
                 || findInMapReadsExternalLookup(previousProperties, deployment.previous().mappings())) {
-            return false;
+            return "its previous properties read an export or a stack output, which can have another value by now";
         }
         try {
             JsonNode written = previousProperties(previous, deployment);
-            return written == null || CfnResolvedChanges.resolvesAsWritten(written,
-                    deployment.previous().deployedEngine(), previous,
-                    SKIPPED_RESOURCE_REASON.equals(previous.getStatusReason()));
+            return written == null ? null
+                    : CfnResolvedChanges.unlikeWritten(written, deployment.previous().deployedEngine(), previous,
+                            SKIPPED_RESOURCE_REASON.equals(previous.getStatusReason()));
         } catch (RuntimeException e) {
             LOG.warnv("Could not resolve the previous properties of {0} for rollback: {1}",
                     resource.getLogicalId(), e.getMessage());
-            return false;
+            return "its previous properties cannot be resolved now";
         }
     }
 
@@ -7113,19 +7126,17 @@ public class CloudFormationService implements ResourceProvider {
         return resource -> dispatcher.rollsBackByPreviousProperties(resource) ? message : unsupportedRollbackReason(resource);
     }
 
-    private boolean restoreByPreviousProperties(Stack stack, StackResource resource, StackResource previous,
-                                                RollbackDeployment deployment, String region) {
-        if (deployment == null || deployment.previous().deployedEngine() == null) {
-            return false;
-        }
-        AtomicBoolean restored = new AtomicBoolean();
+    /** @return null when the previous properties are written again, otherwise why not */
+    private String restoreByPreviousProperties(Stack stack, StackResource resource, StackResource previous,
+                                               RollbackDeployment deployment, String region) {
+        AtomicReference<String> obstacle = new AtomicReference<>();
         deployment.previous().deployedEngine().readingOnce(() -> {
-            if (canRestorePreviousProperties(previous, resource, deployment)) {
+            obstacle.set(whyNotReplayed(previous, resource, deployment));
+            if (obstacle.get() == null) {
                 writePreviousProperties(stack, resource, previous, deployment, region);
-                restored.set(true);
             }
         });
-        return restored.get();
+        return obstacle.get();
     }
 
     private void writePreviousProperties(Stack stack, StackResource resource, StackResource previous,
@@ -7367,10 +7378,16 @@ public class CloudFormationService implements ResourceProvider {
         } else if (restored == null
                 && !rollbackNestedStack(resource, previous, region, ownerAccount(stack), continuation)
                 && !rollbackUpdate(stack, resource, region, deployment)) {
-            restoredByPreviousProperties = restoreByPreviousProperties(stack, resource, previous, deployment, region);
+            boolean replays = replays(previous, resource, deployment);
+            String obstacle = replays
+                    ? restoreByPreviousProperties(stack, resource, previous, deployment, region) : null;
+            restoredByPreviousProperties = replays && obstacle == null;
             // A move leaves in the former place what was there: what the resource had, unless a rollback skipped it.
             if (!restoredByPreviousProperties
                     && !(undoesMove && !isLeft(previous) && dispatcher.holdsWhatItWrote(resource))) {
+                if (obstacle != null) {
+                    throw new IllegalStateException("Not rolled back: " + obstacle + ".");
+                }
                 return false;
             }
         }

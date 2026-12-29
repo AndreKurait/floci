@@ -107,6 +107,25 @@ class CloudFormationEncodedReferenceRollbackTest {
 
         assertEquals("two second", name);
         assertEquals("UPDATE_ROLLBACK_FAILED", status());
+        assertEquals("Not rolled back: DisplayName reads a dynamic reference (secretsmanager) and no longer resolves to "
+                + "the value it was last written with.", reason());
+    }
+
+    /** The reason names no secret and says nothing of the refusal, which only the log has. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aSecretThatCannotBeReadIsNamedByItsKind(boolean encoded) throws Exception {
+        String references = PARAMETER + " " + SECRET;
+        deploy("CREATE", references, encoded, "one", false);
+        whenRefused = () -> when(reads.secretString(eq("a"), any(), any(), any()))
+                .thenThrow(new AwsException("AccessDeniedException", "Not allowed to read a", 400));
+
+        deploy("UPDATE", references, encoded, "two", true);
+
+        assertEquals("two first first", name);
+        assertEquals("UPDATE_ROLLBACK_FAILED", status());
+        assertEquals("Not rolled back: DisplayName reads a dynamic reference (secretsmanager) that cannot be resolved "
+                + "now.", reason());
     }
 
     /**
@@ -114,8 +133,11 @@ class CloudFormationEncodedReferenceRollbackTest {
      * rollback of its stacks: the update has just written the value that is there now.
      */
     @ParameterizedTest
-    @CsvSource({"false, two second, UPDATE_ROLLBACK_FAILED", "true, one second, UPDATE_ROLLBACK_COMPLETE"})
-    void withoutADigestOnlyWhatIsEncodedIsWritten(boolean encoded, String expected, String status) throws Exception {
+    @CsvSource({"false, two second, UPDATE_ROLLBACK_FAILED, 'Not rolled back: DisplayName reads a dynamic reference "
+            + "(secretsmanager), and it is not known what value it had.'",
+        "true, one second, UPDATE_ROLLBACK_COMPLETE,"})
+    void withoutADigestOnlyWhatIsEncodedIsWritten(boolean encoded, String expected, String status, String reason)
+            throws Exception {
         deploy("CREATE", SECRET, encoded, "one", false);
         assertNotNull(stack().getResources().get("Topic").getAttributes()
                 .remove(CfnResolvedChanges.LOOKUP_VALUES_ATTR));
@@ -125,6 +147,7 @@ class CloudFormationEncodedReferenceRollbackTest {
 
         assertEquals(expected, name);
         assertEquals(status, status());
+        assertEquals(reason, reason());
     }
 
     /** The update that failed gave the topic a digest of its own, which counts for none of its rollbacks. */
@@ -268,6 +291,10 @@ class CloudFormationEncodedReferenceRollbackTest {
 
     private String status() {
         return stack().getStatus();
+    }
+
+    private String reason() {
+        return stack().getResources().get("Topic").getStatusReason();
     }
 
     private Stack stack() {

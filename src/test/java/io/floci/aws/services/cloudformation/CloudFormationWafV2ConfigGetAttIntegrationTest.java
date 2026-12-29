@@ -373,7 +373,8 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
                                     .stackName(stackName).logicalResourceId("Rule")).stackResourceDetail();
                             assertEquals(restoresFrequency ? "UPDATE_COMPLETE" : "UPDATE_FAILED", rule.resourceStatusAsString());
                             if (source == RulePropertySource.DIRECT_STACK_OUTPUT || source == RulePropertySource.MAPPED_STACK_OUTPUT) {
-                                assertEquals("Rollback is not implemented for AWS::Config::ConfigRule", rule.resourceStatusReason());
+                                assertEquals("Not rolled back: its previous properties read an export or a stack output, "
+                                        + "which can have another value by now.", rule.resourceStatusReason());
                             }
                         },
                         () -> {
@@ -434,8 +435,8 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
                             StackResourceDetail rule = cfn.describeStackResource(request -> request
                                     .stackName(stackName).logicalResourceId("Rule")).stackResourceDetail();
                             assertEquals("UPDATE_FAILED", rule.resourceStatusAsString());
-                            assertEquals("Rollback is not implemented for AWS::Config::ConfigRule",
-                                    rule.resourceStatusReason());
+                            assertEquals("Not rolled back: Description reads a dynamic reference (ssm) and no longer "
+                                    + "resolves to the value it was last written with.", rule.resourceStatusReason());
                         },
                         () -> assertEquals("Six_Hours", config.describeConfigRules(request -> request
                                 .configRuleNames(stackName)).configRules().getFirst().maximumExecutionFrequencyAsString()));
