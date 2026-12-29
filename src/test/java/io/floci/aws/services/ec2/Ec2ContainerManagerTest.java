@@ -5374,10 +5374,9 @@ class Ec2ContainerManagerTest {
         verify(harness.builder).withDevice("/dev/loop42", "/dev/loop42", "rw");
         verify(harness.builder).withCapAdd("SYS_RESOURCE");
         verify(harness.builder).withPrivileged(false);
-        ArgumentCaptor<List<String>> commands = ArgumentCaptor.forClass(List.class);
-        verify(harness.builder).withCmd(commands.capture());
-        assertEquals(List.of("exec sleep 2147483647"), commands.getValue(),
-                "Only the network helper receives a command override");
+        // Only the network helper gets a command of Floci's.
+        verify(harness.builder).withIdleProcess();
+        verify(harness.builder, never()).withCmd(anyList());
     }
 
     @Test

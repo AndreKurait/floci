@@ -966,8 +966,7 @@ public class SecurityGroupFirewallManager
                 .withDnsName(hostName)
                 // Workloads join this network namespace and use its resolver and hosts file.
                 .withEmbeddedDns()
-                .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of("exec sleep 2147483647"))
+                .withIdleProcess()
                 .withNetworkSysctl(CallerRelay.ACCEPT_MARK, "1")
                 .withNetworkSysctl(CallerRelay.REFLECT_MARK, "1")
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(service, resourceId, accountId, region))
@@ -3581,8 +3580,7 @@ public class SecurityGroupFirewallManager
                 .withDockerNetwork(dockerNetwork)
                 // Workloads join this network namespace and use its resolver and hosts file.
                 .withEmbeddedDns()
-                .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of("exec sleep 2147483647"))
+                .withIdleProcess()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(service, resourceId, accountId, region));
         if (portBindings != null) {
             portBindings.forEach((containerPort, hostPort) -> {

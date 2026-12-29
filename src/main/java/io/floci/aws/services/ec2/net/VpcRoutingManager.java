@@ -1345,7 +1345,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     .withNetworkSysctl("net.ipv4.ip_forward", "1")
                     .withNetworkSysctl("net.ipv4.conf.all.rp_filter", "0")
                     .withNetworkSysctl("net.ipv4.conf.default.rp_filter", "0")
-                    .withEntrypoint(List.of("sh", "-c")).withCmd(List.of("exec sleep 2147483647"))
+                    .withIdleProcess()
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                             NAT_SERVICE, id, runtime.account, runtime.region))
                     .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner()))

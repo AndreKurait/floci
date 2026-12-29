@@ -41,7 +41,8 @@ class Ec2MetadataNamespaceTest {
         assertEquals("test-network", spec.networkMode());
         assertEquals(List.of("192.0.2.53"), spec.dnsServers());
         assertEquals(List.of("sh", "-c"), spec.entrypoint());
-        assertEquals(List.of("exec sleep 2147483647"), spec.cmd());
+        assertEquals(List.of(ContainerBuilder.IDLE_COMMAND), spec.cmd());
+        assertTrue(spec.init());
         assertTrue(spec.linuxOptions().capAdd().contains("NET_ADMIN"));
         assertFalse(spec.privileged());
     }
@@ -81,7 +82,8 @@ class Ec2MetadataNamespaceTest {
         assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0",
                 "net.ipv6.conf.default.disable_ipv6", "0"), spec.linuxOptions().networkSysctls());
         assertEquals("test-network", spec.networkMode());
-        assertEquals(List.of("exec sleep 2147483647"), spec.cmd());
+        assertEquals(List.of(ContainerBuilder.IDLE_COMMAND), spec.cmd());
+        assertTrue(spec.init());
         assertTrue(spec.linuxOptions().capAdd().contains("NET_ADMIN"));
         assertFalse(spec.privileged());
     }

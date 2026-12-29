@@ -964,6 +964,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         manager.prepareHelper();
 
         verify(builder).withNetworkMode("none");
+        verify(builder).withIdleProcess();
     }
 
     /**

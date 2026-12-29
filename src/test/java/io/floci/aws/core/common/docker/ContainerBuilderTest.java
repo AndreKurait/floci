@@ -27,6 +27,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -692,6 +694,22 @@ class ContainerBuilderTest {
     }
 
     // Catches: a task definition's or an image's label deciding which VPC its container counts as in.
+    @Test
+    void aContainerThatOnlyKeepsRunningHasAnInitProcessAndIgnoresAStopRequest() throws Exception {
+        ContainerSpec spec = new TestFixture().builder.newContainer("alpine").withIdleProcess().build();
+
+        assertTrue(spec.init());
+        Process idle = new ProcessBuilder(Stream.concat(spec.entrypoint().stream(), spec.cmd().stream()).toList())
+                .redirectErrorStream(true).start();
+        try {
+            assertFalse(idle.waitFor(300, TimeUnit.MILLISECONDS), "it ended by itself");
+            idle.destroy();
+            assertFalse(idle.waitFor(300, TimeUnit.MILLISECONDS), "it ended at the stop request");
+        } finally {
+            idle.destroyForcibly();
+        }
+    }
+
     @Test
     void onlyTheServiceThatLaunchesAContainerSaysWhichVpcItIsIn() {
         TestFixture fixture = new TestFixture();
