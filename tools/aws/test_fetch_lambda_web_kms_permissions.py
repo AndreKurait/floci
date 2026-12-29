@@ -7,7 +7,10 @@ import pytest
 import fetch_lambda_web_kms_permissions as f
 
 LEAD = "To create a revision with a customer managed key, you need the following permissions on the AWS KMS key:"
-ITEMS = ("<code>kms:DescribeKey</code> – Required with the key.", "<code>kms:Decrypt</code> – Lambda calls it.")
+READER = ("Principals that read a revision with <code>GetWebFunctionRevision</code> also need <code>kms:Decrypt</code> "
+          "on the key to see its environment variables.")
+ITEMS = ("<code>kms:DescribeKey</code> – Required with the key.",
+         f"<code>kms:Decrypt</code> – Lambda calls it. {READER}")
 REVISIONS = "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"
 VIA = {"StringEquals": {"kms:ViaService": "lambda.us-east-1.amazonaws.com"}}
 CONTEXT = {"StringLike": {"kms:EncryptionContext:aws:lambda:WebFunctionRevisionArn": REVISIONS}}
@@ -40,6 +43,8 @@ def test_copies_what_the_creator_needs_and_the_policy_gives_it():
     built = f.build(served())
     assert built["_source"]["pages"] == [f.PAGE]
     assert built["required"] == {"sentence": LEAD, "actions": ["kms:DescribeKey", "kms:Decrypt"]}
+    assert built["reader"] == {"sentence": READER.replace("<code>", "").replace("</code>", ""),
+                               "operation": "GetWebFunctionRevision", "action": "kms:Decrypt"}
     # Not the statement of Lambda's own principal.
     assert built["creator"] == [
         {"actions": ["kms:Decrypt"], "viaService": "lambda.us-east-1.amazonaws.com",
@@ -53,6 +58,8 @@ def test_copies_what_the_creator_needs_and_the_policy_gives_it():
     (page(lead=LEAD.replace("you need", "you may need")), "the permissions on the key"),
     (page(items=()), "gives no list of AWS KMS actions"),
     (page(items=(*ITEMS, "every other action")), "gives no list of AWS KMS actions"),
+    (page(items=(ITEMS[0], "<code>kms:Decrypt</code> – Lambda calls it.")), "who sees a revision's environment"),
+    (page(items=(ITEMS[0], ITEMS[1].replace("also need", "may need"))), "who sees a revision's environment"),
     (page(policies=2), "gives 2 key policies"),
     (page(statements=(LAMBDA,)), "no statement of the key policy"),
     (page(statements=(statement("kms:Decrypt", CONTEXT),)), "a statement of another form"),
@@ -69,7 +76,7 @@ def test_drift_is_detected_and_the_date_changes_nothing():
     original = f.build(served())
     original["_source"]["retrieved"] = "2000-01-01"
     assert not f.stale(original, *f.fetch_all(served()))
-    assert f.stale(original, *f.fetch_all(served(page(items=ITEMS[:1]))))
+    assert f.stale(original, *f.fetch_all(served(page(items=ITEMS[1:]))))
 
 
 def test_the_vendored_file_is_written_and_verified(tmp_path, monkeypatch, capsys):
@@ -80,7 +87,7 @@ def test_the_vendored_file_is_written_and_verified(tmp_path, monkeypatch, capsys
     assert f.main([], fetch=served()) == 0
     assert json.loads(f.OUTPUT.read_text())["required"]["actions"] == ["kms:DescribeKey", "kms:Decrypt"]
     assert f.main(["--verify"], fetch=served()) == 0
-    assert f.main(["--verify"], fetch=served(page(items=ITEMS[:1]))) == 1
+    assert f.main(["--verify"], fetch=served(page(items=ITEMS[1:]))) == 1
     assert "make iam-authorized-actions-sync" in capsys.readouterr().err
 
     def unreachable(url):

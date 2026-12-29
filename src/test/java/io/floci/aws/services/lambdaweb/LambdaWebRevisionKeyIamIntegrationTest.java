@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.services.lambdaweb.LambdaWebRevisionKeyFixture.lambdaDecrypts;
@@ -29,6 +30,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * "To create a revision with a customer managed key, you need the following permissions on the AWS KMS key", and "The
@@ -151,6 +153,45 @@ class LambdaWebRevisionKeyIamIntegrationTest {
         allow();
         createFunction(caller, next, null).statusCode(202);
         createRevision(caller, null).statusCode(202);
+    }
+
+    // Catches: a revision's variables given to a caller who may not decrypt them, a read refused as a whole for that,
+    // or kms:Decrypt asked for where the revision has no key.
+    @Test
+    void theVariablesOfARevisionAreForThoseWhoMayDecryptWithItsKey() {
+        String key = LambdaWebRevisionKeyFixture.createKey(account, lambdaDecrypts("aws:SourceAccount", account));
+        String keyed = createWithVariables(key);
+        allow();
+        assertVariables(keyed, null);
+        read(keyed).body("kmsKeyArn", equalTo(key)).body("serviceConfig.executionRoleArn", equalTo(role));
+        allow(onlyWith(List.of("kms:Decrypt"), revisionsOf("other")));
+        assertVariables(keyed, null);
+        allow(statement("Allow", "kms:Decrypt", key), unless("kms:ViaService", "lambda.us-west-2.amazonaws.com"));
+        assertVariables(keyed, null);
+        allow(onlyWith(List.of("kms:Decrypt"), revisionsOf(standing)),
+                unless("kms:ViaService", "lambda.us-east-1.amazonaws.com"));
+        assertVariables(keyed, "dev");
+
+        allow();
+        assertVariables(createWithVariables(null), "dev");
+    }
+
+    private String createWithVariables(String key) {
+        return given().header("Authorization", auth(account, "lambda")).contentType("application/json")
+                .body(revision(key).replace("\"serviceConfig\": {",
+                        "\"serviceConfig\": {\"environmentVariables\": {\"STAGE\": \"dev\"}, "))
+                .post(BASE + "/" + standing + "/revisions").then().statusCode(202)
+                .body("serviceConfig.environmentVariables.STAGE", equalTo("dev")).extract().path("revisionId");
+    }
+
+    private void assertVariables(String revision, String stage) {
+        read(revision).body("serviceConfig.environmentVariables", stage == null ? nullValue()
+                : equalTo(Map.of("STAGE", stage)));
+    }
+
+    private ValidatableResponse read(String revision) {
+        return given().header("Authorization", auth(caller, "lambda"))
+                .get(BASE + "/" + standing + "/revisions/" + revision).then().statusCode(200);
     }
 
     private void assertRefused(ValidatableResponse response, String reason) {

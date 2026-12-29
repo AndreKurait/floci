@@ -566,6 +566,21 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
         }
     }
 
+    /**
+     * The revision as {@code caller} sees it. "Principals that read a revision with GetWebFunctionRevision also need
+     * kms:Decrypt on the key to see its environment variables"
+     * (https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html), so they are left out for a caller
+     * who can't decrypt them.
+     */
+    WebFunctionRevision readRevision(String region, String functionNameOrArn, String revisionIdOrArn, Caller caller) {
+        WebFunctionRevision revision = getRevision(region, functionNameOrArn, revisionIdOrArn);
+        if (revision.kmsKeyArn != null && revision.serviceConfig.environmentVariables != null
+                && !revisionKeys.decrypts(caller, revision.kmsKeyArn, revision.revisionArn)) {
+            revision.serviceConfig.environmentVariables = null;
+        }
+        return revision;
+    }
+
     public PaginatedResult<WebFunctionRevision> listRevisions(String region, String functionNameOrArn,
                                                               JsonNode request) {
         ListRequest list = parseListRequest(request);

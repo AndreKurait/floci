@@ -1481,6 +1481,27 @@ class LambdaWebServiceTest {
         }
     }
 
+    // Catches: the variables a caller doesn't see taken from the stored revision, whose environments need them.
+    @Test
+    void variablesLeftOutForACallerStayWithTheRevision() {
+        S3Service s3 = mock(S3Service.class);
+        LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
+        when(s3.openObject("code", "app.zip", null)).thenAnswer(inv -> object(LambdaCodeFixtures.nodeJsZip("")));
+        String key = "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000";
+        Caller caller = Caller.role(ROLE);
+        service.createFunction(REGION, createRequest("app"), caller);
+        ObjectNode encrypted = revisionConfig(30).put("kmsKeyArn", key);
+        ((ObjectNode) encrypted.get("serviceConfig")).putObject("environmentVariables").put("STAGE", "dev");
+        String revision = service.createRevision(REGION, "app", encrypted, caller).revisionId;
+
+        assertNull(service.readRevision(REGION, "app", revision, caller).serviceConfig.environmentVariables);
+        assertEquals(Map.of("STAGE", "dev"),
+                service.getRevision(REGION, "app", revision).serviceConfig.environmentVariables);
+        when(revisionKeys.decrypts(same(caller), eq(key), eq(ARN + "/revision/" + revision))).thenReturn(true);
+        assertEquals(Map.of("STAGE", "dev"),
+                service.readRevision(REGION, "app", revision, caller).serviceConfig.environmentVariables);
+    }
+
     @Test
     void lambdaMustBeAllowedToReadTheObjectVersionAfterTheSizeCheck() throws IOException {
         S3Service s3 = mock(S3Service.class);

@@ -10563,8 +10563,9 @@ WEB_VIA = "lambda.us-east-1.amazonaws.com"
 WEB_CONTEXT = {"key": "aws:lambda:WebFunctionRevisionArn", "holds": WEB_REVISIONS}
 WEB_KEY_SOURCE = {"required": {"actions": ["kms:DescribeKey", "kms:Decrypt"]},
                   "creator": [{"actions": ["kms:Decrypt"], "viaService": WEB_VIA, "context": WEB_CONTEXT},
-                              {"actions": ["kms:DescribeKey"], "viaService": WEB_VIA}]}
-WEB_OPERATIONS = ("CreateWebFunction", "CreateWebFunctionRevision", "GetWebFunction")
+                              {"actions": ["kms:DescribeKey"], "viaService": WEB_VIA}],
+                  "reader": {"operation": "GetWebFunctionRevision", "action": "kms:Decrypt"}}
+WEB_OPERATIONS = ("CreateWebFunction", "CreateWebFunctionRevision", "GetWebFunctionRevision", "GetWebFunction")
 WEB_KEY_REFERENCE = [
     {**service("lambda", {name: [f"lambda:{name}"] for name in WEB_OPERATIONS}),
      "Resources": [{"Name": "webFunctionRevision", "ARNFormats": [
@@ -10572,10 +10573,15 @@ WEB_KEY_REFERENCE = [
     DSQL_KEY_REFERENCE[1]]
 WEB_KEY_MODEL = {
     "metadata": {"endpointPrefix": "lambda"},
-    "operations": {name: {"input": {"shape": name}} for name in (*WEB_OPERATIONS, "CopyUnlisted")},
-    "shapes": {"CreateWebFunction": {"type": "structure", "members": {"revisionConfig": {"shape": "Revision"}}},
+    "operations": {name: {"input": {"shape": name}, "output": {"shape": f"{name}Answer"}}
+                   for name in (*WEB_OPERATIONS, "CopyUnlisted")},
+    "shapes": {"GetWebFunctionRevisionAnswer": {"type": "structure",
+                                                "members": {"serviceConfig": {"shape": "Service"}}},
+               "Service": {"type": "structure", "members": {"environmentVariables": {"shape": "Key"}}},
+               "CreateWebFunction": {"type": "structure", "members": {"revisionConfig": {"shape": "Revision"}}},
                "CreateWebFunctionRevision": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
                "GetWebFunction": {"type": "structure", "members": {"functionName": {"shape": "Key"}}},
+               "GetWebFunctionRevision": {"type": "structure", "members": {"revisionId": {"shape": "Key"}}},
                "CopyUnlisted": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
                "Revision": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
                "Key": {"type": "string"}}}
@@ -10593,7 +10599,8 @@ def test_creating_a_web_function_revision_with_a_key_needs_what_the_guide_lists(
              "undocumented": ["kms:EncryptionAlgorithm"]}]
     found = web_forwarded()
     # Not an operation that names no key, nor one the Service Reference does not list.
-    assert found == {"lambda": {"CreateWebFunction": uses, "CreateWebFunctionRevision": uses}}
+    assert found == {"lambda": {"CreateWebFunction": uses, "CreateWebFunctionRevision": uses,
+                                "GetWebFunctionRevision": uses[1:]}}
     document = anchored()
     document["forwarded"] = found
     assert r.validate(document, []) == []
@@ -10607,7 +10614,7 @@ def test_the_vendored_source_of_web_functions_gives_the_vendored_requests_and_wh
         {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],
          "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *use["undocumented"]]} for use in uses]}
     found = r.lambda_web_forwarded([WEB_KEY_REFERENCE[0], kms], r.load_lambda_web_kms_permissions())["lambda"]
-    assert found == {name: vendored["forwarded"]["lambda"][name] for name in WEB_OPERATIONS[:2]}
+    assert found == {name: vendored["forwarded"]["lambda"][name] for name in WEB_OPERATIONS[:3]}
     assert set(vendored["serviceGrants"]["lambda"]["kms"]) <= {use["action"] for use in uses}
 
 
@@ -10629,6 +10636,12 @@ def test_the_vendored_web_function_key_source_is_required(tmp_path):
         WEB_KEY_SOURCE["creator"][1]]}}, "no ARN the Service Reference gives"),
     ({"documents": [WEB_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
     ({"model": {**WEB_KEY_MODEL, "operations": {}}}, "no operation of Lambda names a kmsKeyArn"),
+    ({"source": {**WEB_KEY_SOURCE, "reader": {"operation": "GetWebFunction", "action": "kms:Decrypt"}}},
+     "no operation of Lambda that answers them"),
+    ({"source": {**WEB_KEY_SOURCE, "reader": {"operation": "Unlisted", "action": "kms:Decrypt"}}},
+     "no operation of Lambda that answers them"),
+    ({"source": {**WEB_KEY_SOURCE, "reader": {"operation": "GetWebFunctionRevision", "action": "kms:Encrypt"}}},
+     "no action of the revision's creator"),
 ])
 def test_a_web_function_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
