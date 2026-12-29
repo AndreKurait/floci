@@ -2191,8 +2191,7 @@ public class IamConditionContextResolver {
     }
 
     private static String requestAction(String operation) {
-        int colon = operation.indexOf(':');
-        return IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
+        return IamAuthorizedActions.actionOf(operation);
     }
 
     /**
