@@ -595,8 +595,9 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "publicAccessBlock")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutPublicAccessBlock"),
                         authorization);
-                String configuration = new String(body, StandardCharsets.UTF_8);
-                if (!S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
+                String configuration = requiredDocument(body, "PublicAccessBlockConfiguration");
+                if (!S3BlockPublicAccessSettings.holdsOnlyFlags(configuration)
+                        || !S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
                     throw malformedXml();
                 }
                 s3Service.putPublicAccessBlock(bucket, configuration);
@@ -6546,6 +6547,29 @@ public class S3Controller {
             }
         }
         return configuration;
+    }
+
+    /**
+     * The body of a settings request whose document S3's model requires: a request without a body is
+     * {@code MissingRequestBodyError}, any other is read as {@link #wholeDocument} reads it.
+     */
+    private static String requiredDocument(byte[] body, String root) {
+        if (body == null || body.length == 0) {
+            throw new AwsException("MissingRequestBodyError", "Request Body is empty", 400);
+        }
+        return wholeDocument(body, root);
+    }
+
+    /**
+     * The body of a settings request, one whole XML document with the root element {@code root}. A body that is cut
+     * off is {@code MalformedXML}, as the settings after the cut would otherwise be stored as not given.
+     */
+    private static String wholeDocument(byte[] body, String root) {
+        String xml = new String(body, StandardCharsets.UTF_8);
+        if (!root.equals(XmlParser.rootElementName(xml))) {
+            throw malformedXml();
+        }
+        return xml;
     }
 
     private static AwsException malformedXml() {

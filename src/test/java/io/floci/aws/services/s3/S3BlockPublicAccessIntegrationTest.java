@@ -2,6 +2,8 @@ package io.floci.aws.services.s3;
 
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.UUID;
 
@@ -9,6 +11,7 @@ import static io.floci.aws.testing.S3PublicAccessBlocks.configuration;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The write-time half of Block Public Access: {@code BlockPublicPolicy} and
@@ -333,6 +336,60 @@ class S3BlockPublicAccessIntegrationTest {
                 .when().put("/" + bucket + "?acl")
                 .then().statusCode(403)
                 .body(containsString("AccessDenied"));
+    }
+
+    /**
+     * S3 was recorded refusing the misspelled setting (aws-emulator-evaluation-suite,
+     * {@code wire/s3/pab-remediation-put-document-mistakes.json}).
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<PublicAccessBlockConfiguration><BlockPublicAcl>true</BlockPublicAcl></PublicAccessBlockConfiguration>",
+            "<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls>",
+            "<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>tr",
+            "<PublicAccessBlockConfiguration><BlockPublicAcls>false</BlockPublicAcls></PublicAccessBlockConfiguration>x",
+            "<Other><BlockPublicAcls>true</BlockPublicAcls></Other>",
+            "{\"BlockPublicAcls\": true}",
+            " "})
+    void aBodyThatIsNotAWholeConfigurationLeavesTheSettingsOn(String body) {
+        assertRefusedWithTheSettingsOn(body, "MalformedXML",
+                "The XML you provided was not well-formed or did not validate against our published schema");
+    }
+
+    /** The refusal S3 was recorded with in the same case of the suite. */
+    @Test
+    void aRequestWithoutABodyLeavesTheSettingsOn() {
+        assertRefusedWithTheSettingsOn("", "MissingRequestBodyError", "Request Body is empty");
+    }
+
+    /** The declaration, namespace, prefix and white space of the documents SDKs and other clients write. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PublicAccessBlockConfiguration"
+                    + " xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><IgnorePublicAcls>true</IgnorePublicAcls>"
+                    + "</PublicAccessBlockConfiguration>\n",
+            "<?xml version=\"1.0\" encoding=\"utf-16\"?><PublicAccessBlockConfiguration>"
+                    + "<IgnorePublicAcls>true</IgnorePublicAcls></PublicAccessBlockConfiguration>",
+            "\r\n<s3:PublicAccessBlockConfiguration xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\">\r\n"
+                    + "  <s3:IgnorePublicAcls>true</s3:IgnorePublicAcls>\r\n</s3:PublicAccessBlockConfiguration>"})
+    void aWholeConfigurationIsTakenHoweverItIsWritten(String body) {
+        String bucket = createBucket();
+        given().body(body).when().put("/" + bucket + "?publicAccessBlock").then().statusCode(200);
+        String xml = given().when().get("/" + bucket + "?publicAccessBlock").then().statusCode(200).extract().asString();
+        assertEquals(new S3BlockPublicAccessSettings(false, true, false, false), S3BlockPublicAccessSettings.parse(xml));
+    }
+
+    private static void assertRefusedWithTheSettingsOn(String body, String code, String message) {
+        String bucket = createBucket();
+        putBucketPublicAccessBlock(bucket, true, true, true, true);
+        given().body(body)
+                .when().put("/" + bucket + "?publicAccessBlock")
+                .then().statusCode(400)
+                .body("Error.Code", equalTo(code))
+                .body("Error.Message", equalTo(message));
+        given().when().get("/" + bucket + "?publicAccessBlock")
+                .then().statusCode(200)
+                .body(equalTo(configuration(true, true, true, true)));
     }
 
     /**
