@@ -228,6 +228,34 @@ class EcsServicePersistenceTest {
         assertEquals(2, restarted.listTasks("app-cluster", null, null, "web-svc", REGION).size());
     }
 
+    /** Earlier versions stored a service that was created without a name under an empty one. */
+    @Test
+    void aServiceStoredWithoutANameIsReadUpdatedAndDeleted() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        EcsService first = serviceWithStorage(storage);
+        first.createCluster("app-cluster", Map.of(), REGION);
+        TaskDefinition td = first.registerTaskDefinition("web", List.of(container("app", "nginx:latest")),
+                NetworkMode.awsvpc, "256", "512", null, null, List.of("FARGATE"), null, REGION);
+        EcsServiceModel stored = first.createService("app-cluster", "web-svc", td.getTaskDefinitionArn(),
+                0, LaunchType.FARGATE, List.of(), awsvpcConfiguration(), Map.of(), REGION);
+        String arn = stored.getServiceArn().replace("web-svc", "");
+        StorageBackend<String, EcsServiceModel> services = storage.create("ecs", "ecs-services.json",
+                new TypeReference<>() {});
+        services.delete(REGION + "::app-cluster/web-svc");
+        stored.setServiceName("");
+        stored.setServiceArn(arn);
+        services.put(REGION + "::app-cluster/", stored);
+
+        EcsService reloaded = serviceWithStorage(storage);
+
+        assertEquals(List.of(arn), reloaded.listServices("app-cluster", REGION));
+        assertEquals(arn, reloaded.describeServices("app-cluster", List.of(""), REGION).getFirst().getServiceArn());
+        assertEquals("", reloaded.describeServices("app-cluster", List.of(arn), REGION).getFirst().getServiceName());
+        assertEquals(1, reloaded.updateService("app-cluster", "", null, 1, null, REGION).getDesiredCount());
+        assertEquals("INACTIVE", reloaded.deleteService("app-cluster", arn, true, REGION).getStatus());
+        assertEquals(List.of(), reloaded.listServices("app-cluster", REGION));
+    }
+
     private static ContainerDefinition container(String name, String image) {
         ContainerDefinition cd = new ContainerDefinition();
         cd.setName(name);

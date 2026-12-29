@@ -385,6 +385,11 @@ The task protection and task set operations require a `cluster`, as on AWS, and 
 `InvalidParameterException` without one. The tag operations find a task, like every other resource, by
 its full ARN in the request's account and Region.
 
+`CreateService` refuses a `serviceName` that is missing or empty, has other characters than letters, digits,
+hyphens and underscores, or is longer than 255 characters, with AWS's `InvalidParameterException`. An
+`AWS::ECS::Service` without a `ServiceName` gets a generated one. A service that an earlier version of Floci
+stored under such a name can still be read, updated and deleted.
+
 A created service reports the documented defaults: `propagateTags` is `NONE` and
 `healthCheckGracePeriodSeconds` is `0` when the request sets neither. A `role` is accepted only on
 a load-balanced service whose task definition does not use `awsvpc`, which is the only case AWS

@@ -5,7 +5,10 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -100,6 +103,40 @@ class EcsErrorMessagesIntegrationTest {
         expectError("CreateService", "{\"cluster\":\"errmsg-td-cluster\",\"serviceName\":\"s\","
                 + "\"taskDefinition\":\"errmsg-no-family:1\",\"desiredCount\":0}",
                 400, "ClientException", "TaskDefinition not found.");
+    }
+
+    // ── CreateService with a name AWS does not take ───────────────────────────
+
+    /** The error and its text are recorded for a name with a space in it; a missing name is read as an empty one. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "errmsg-name-missing | '{'                      | ''",
+            "errmsg-name-null    | '{\"serviceName\":null,'   | ''",
+            "errmsg-name-empty   | '{\"serviceName\":\"\",'     | ''",
+            "errmsg-name-space   | '{\"serviceName\":\"a b!\",' | 'a b!'",
+            "errmsg-name-slash   | '{\"serviceName\":\"a/b\",'  | 'a/b'"})
+    void aServiceNameAwsDoesNotTakeIsRefused(String cluster, String start, String name) {
+        ok("CreateCluster", "{\"clusterName\":\"" + cluster + "\"}");
+        String td = registerTaskDef(cluster);
+
+        expectError("CreateService", start + "\"cluster\":\"" + cluster + "\",\"taskDefinition\":\"" + td
+                + "\",\"desiredCount\":0}", 400, "InvalidParameterException",
+                "ServiceName must match ^[a-zA-Z0-9\\-_]{1,255}$, but was " + name);
+
+        call("ListServices", "{\"cluster\":\"" + cluster + "\"}").then().statusCode(200)
+                .body("serviceArns", empty());
+    }
+
+    @Test
+    void aServiceNameHasUpTo255Characters() {
+        ok("CreateCluster", "{\"clusterName\":\"errmsg-name-long\"}");
+        String create = "{\"cluster\":\"errmsg-name-long\",\"taskDefinition\":\"" + registerTaskDef("errmsg-name-long")
+                + "\",\"desiredCount\":0,\"serviceName\":\"%s\"}";
+        String longest = "Az-09_" + "x".repeat(249);
+
+        ok("CreateService", create.formatted(longest));
+        expectError("CreateService", create.formatted(longest + "x"), 400, "InvalidParameterException",
+                "ServiceName must match ^[a-zA-Z0-9\\-_]{1,255}$, but was " + longest + "x");
     }
 
     // ── DeleteService without force on a scaled service ───────────────────────
