@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -209,6 +210,9 @@ class RedshiftDataStatementStore {
         String clusterIdentifier;
         /** Set instead of {@code clusterIdentifier} for a statement run against a serverless workgroup. */
         String workgroupName;
+        /** The name of the workgroup {@code workgroupName} gives the name or the ARN of. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String workgroup;
         String database;
         String dbUser;
         List<String> dbGroups = List.of();
@@ -255,6 +259,7 @@ class RedshiftDataStatementStore {
             copy.statementName = statementName;
             copy.clusterIdentifier = clusterIdentifier;
             copy.workgroupName = workgroupName;
+            copy.workgroup = workgroup;
             copy.database = database;
             copy.dbUser = dbUser;
             copy.dbGroups = dbGroups;

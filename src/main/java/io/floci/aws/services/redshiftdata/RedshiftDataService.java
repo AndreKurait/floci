@@ -43,6 +43,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
@@ -56,11 +57,15 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class RedshiftDataService implements Resettable, AccountPurgeable, StoredResourceArns {
 
     private static final int PAGE_SIZE = 1000;
+    private static final String ALL_STATUSES = "ALL";
+    private static final List<String> STATUS_FILTERS = Stream.concat(Stream.of(ALL_STATUSES),
+            Arrays.stream(RedshiftDataStatementStore.Status.values()).map(Enum::name)).sorted().toList();
     static final Pattern AUTO_COMMIT_SQL = Pattern.compile(
             "(?is)\\A(?:\\s+|--[^\\r\\n]*(?:\\r?\\n|$)|/\\*.*?\\*/)*"
                     + "(?:VACUUM\\b|(?:CREATE|DROP)\\s+(?:DATABASE|TABLESPACE)\\b|ALTER\\s+SYSTEM\\b"
@@ -434,6 +439,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         stored.accountId = arn.accountId();
         stored.region = region;
         stored.resourceArn = target.arn();
+        stored.workgroup = target.workgroupName();
         stored.withEvent = JsonNodes.asBoolean(request.path("WithEvent"), false);
         stored.expiresAt = store.expiresAt(stored.createdAt);
         if (stored.withEvent && requestContext != null && requestContext.getAccessKeyId() != null) {
@@ -1184,9 +1190,29 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
 
     // ── ListStatements ─────────────────────────────────────────────────────
 
+    /**
+     * The statements the filters leave, newest first. As the API reference has them: "By default, only finished
+     * statements are shown"; {@code ALL} is "a status value that includes all query statuses"; a name is "a prefix that
+     * matches the beginning of the statement name", matched with its letter case; and a cluster and a workgroup are not
+     * named together.
+     */
     public ObjectNode listStatements(JsonNode request) {
         String nameFilter = textOrNull(request, "StatementName");
         String statusFilter = textOrNull(request, "Status");
+        if (statusFilter == null) {
+            statusFilter = RedshiftDataStatementStore.Status.FINISHED.name();
+        } else if (!STATUS_FILTERS.contains(statusFilter)) {
+            throw new AwsException("ValidationException",
+                    "Status must be one of " + String.join(", ", STATUS_FILTERS) + ".", 400);
+        }
+        String status = ALL_STATUSES.equals(statusFilter) ? null : statusFilter;
+        String cluster = textOrNull(request, "ClusterIdentifier");
+        String workgroup = textOrNull(request, "WorkgroupName");
+        String database = textOrNull(request, "Database");
+        if (cluster != null && workgroup != null) {
+            throw new AwsException("ValidationException",
+                    "ClusterIdentifier and WorkgroupName cannot both be specified.", 400);
+        }
         // AWS treats 0 or absent as the default and rejects anything above the documented
         // maximum of 100. Clamping 0 up also stops a follower looping on a static NextToken.
         int maxResults = JsonNodes.asInt(request.path("MaxResults"), 100);
@@ -1198,8 +1224,11 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         int offset = decodeToken(textOrNull(request, "NextToken"));
 
         List<RedshiftDataStatementStore.StoredStatement> all = store.values().stream()
-                .filter(s -> nameFilter == null || nameFilter.equals(s.statementName))
-                .filter(s -> statusFilter == null || statusFilter.equalsIgnoreCase(s.status.name()))
+                .filter(s -> nameFilter == null || s.statementName != null && s.statementName.startsWith(nameFilter))
+                .filter(s -> status == null || status.equals(s.status.name()))
+                .filter(s -> cluster == null || cluster.equals(s.clusterIdentifier))
+                .filter(s -> workgroup == null || s.workgroupName != null && ranOnWorkgroup(s, workgroup))
+                .filter(s -> database == null || database.equals(s.database))
                 .sorted(Comparator.comparing((RedshiftDataStatementStore.StoredStatement s) -> s.createdAt).reversed())
                 .toList();
 
@@ -1234,6 +1263,12 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
             response.put("NextToken", encodeToken(end));
         }
         return response;
+    }
+
+    /** Whether {@code workgroup}, a name or an ARN, names the workgroup the statement ran on, however it named it. */
+    private static boolean ranOnWorkgroup(RedshiftDataStatementStore.StoredStatement statement, String workgroup) {
+        return workgroup.equals(statement.workgroupName) || workgroup.equals(statement.resourceArn)
+                || workgroup.equals(statement.workgroup);
     }
 
     // ── CancelStatement ────────────────────────────────────────────────────

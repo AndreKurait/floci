@@ -69,7 +69,8 @@ class SchedulerRedshiftDataAccountIntegrationTest {
 
         // Statement was stored under SCHEDULE_ACCOUNT
         JsonNode scheduledStatements = RequestScopes.callAs(SCHEDULE_ACCOUNT,
-                () -> redshiftDataService.listStatements(JsonNodeFactory.instance.objectNode()));
+                () -> redshiftDataService.listStatements(
+                        JsonNodeFactory.instance.objectNode().put("Status", "ALL")));
         assertEquals(1, scheduledStatements.path("Statements").size());
         String statementId = scheduledStatements.path("Statements").path(0).path("Id").asString();
 
@@ -79,7 +80,8 @@ class SchedulerRedshiftDataAccountIntegrationTest {
         awaitFailed(statementId);
 
         // Statement is not visible under default account
-        JsonNode defaultStatements = redshiftDataService.listStatements(JsonNodeFactory.instance.objectNode());
+        JsonNode defaultStatements = redshiftDataService.listStatements(
+                        JsonNodeFactory.instance.objectNode().put("Status", "ALL"));
         assertEquals(0, defaultStatements.path("Statements").size());
 
         AwsException exception = assertThrows(AwsException.class,
@@ -95,7 +97,8 @@ class SchedulerRedshiftDataAccountIntegrationTest {
 
         // Statement was stored under SCHEDULE_ACCOUNT
         JsonNode scheduledStatements = RequestScopes.callAs(SCHEDULE_ACCOUNT,
-                () -> redshiftDataService.listStatements(JsonNodeFactory.instance.objectNode()));
+                () -> redshiftDataService.listStatements(
+                        JsonNodeFactory.instance.objectNode().put("Status", "ALL")));
         assertEquals(1, scheduledStatements.path("Statements").size());
         String statementId = scheduledStatements.path("Statements").path(0).path("Id").asString();
 
@@ -105,7 +108,8 @@ class SchedulerRedshiftDataAccountIntegrationTest {
         awaitFailed(statementId);
 
         // Statement is not visible under default account
-        JsonNode defaultStatements = redshiftDataService.listStatements(JsonNodeFactory.instance.objectNode());
+        JsonNode defaultStatements = redshiftDataService.listStatements(
+                        JsonNodeFactory.instance.objectNode().put("Status", "ALL"));
         assertEquals(0, defaultStatements.path("Statements").size());
 
         AwsException exception = assertThrows(AwsException.class,
