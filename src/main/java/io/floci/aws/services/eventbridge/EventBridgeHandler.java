@@ -536,7 +536,7 @@ public class EventBridgeHandler {
                 entries.add(entry);
             }
         }
-        EventBridgeService.PutEventsResult result = eventBridgeService.putEventsFromRequest(entries, region);
+        EventBridgeService.PutEventsResult result = eventBridgeService.putEventsOfCaller(entries, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("FailedEntryCount", result.failedCount());
         ArrayNode resultEntries = response.putArray("Entries");
