@@ -1,14 +1,11 @@
-package io.floci.aws.services.cloudwatch.insights;
+package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlParser.XmlElement;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchDetectorsAndRulesHandler;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsQueryHandler;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -27,15 +24,14 @@ class CloudWatchInsightRulesProtocolTest {
     private static final String BODY = "{\"Schema\":{\"Name\":\"CloudWatchLogRule\",\"Version\":1},"
             + "\"LogGroupNames\":[\"/example/service\"],\"LogFormat\":\"JSON\","
             + "\"Contribution\":{\"Keys\":[\"$.client\"],\"Filters\":[]},\"AggregateOn\":\"Count\"}";
-    private final CloudWatchInsightRulesService service = new CloudWatchInsightRulesService(
-            AccountAwareStorageBackend.inMemory("111122223333"), new RegionResolver(REGION, "111122223333"));
-    private final CloudWatchInsightRulesHandler rules = new CloudWatchInsightRulesHandler(service);
+    private final InsightRuleService service = new InsightRuleService(
+            new InMemoryStorageFactory("111122223333"), new RegionResolver(REGION, "111122223333"));
     private final CloudWatchDetectorsAndRulesHandler operations = new CloudWatchDetectorsAndRulesHandler(null, service,
             new RegionResolver(REGION, "111122223333"), MAPPER);
     private final CloudWatchMetricsQueryHandler query =
-            new CloudWatchMetricsQueryHandler(null, null, null, rules, null, null, null, operations);
+            new CloudWatchMetricsQueryHandler(null, null, null, null, null, null, operations, service);
     private final CloudWatchMetricsJsonHandler json =
-            new CloudWatchMetricsJsonHandler(null, null, null, MAPPER, rules, null, null, null, operations);
+            new CloudWatchMetricsJsonHandler(null, null, null, MAPPER, null, null, null, operations, service);
 
     @Test
     void queryCreateJsonUpdateQueryTagsAndJsonDeleteShareOneRule() throws Exception {
@@ -58,7 +54,7 @@ class CloudWatchInsightRulesProtocolTest {
         String arn = service.arn("rule", REGION);
         query.handle("TagResource", parameters(Map.of("ResourceARN", arn,
                 "Tags.member.1.Key", "team", "Tags.member.1.Value", "second")), REGION);
-        assertEquals(Map.of("team", "second"), service.listTags(arn, REGION));
+        assertEquals(Map.of("team", "second"), service.listTagsForResource(arn, REGION));
         ObjectNode delete = MAPPER.createObjectNode();
         delete.putArray("RuleNames").add("rule");
         ObjectNode response = (ObjectNode) json.handle("DeleteInsightRules", delete, REGION).getEntity();
@@ -68,7 +64,7 @@ class CloudWatchInsightRulesProtocolTest {
 
     @Test
     void malformedTypesAndMembersCannotChangeExistingRules() {
-        service.put("rule", BODY, "DISABLED", false, Map.of("team", "keep"), REGION);
+        service.put("rule", "DISABLED", BODY, false, Map.of("team", "keep"), REGION);
         String arn = service.arn("rule", REGION);
         for (String index : new String[] {"-1", "+1", " 1", "one"}) {
             assertThrows(AwsException.class, () -> query.handle("DeleteInsightRules",
@@ -83,7 +79,7 @@ class CloudWatchInsightRulesProtocolTest {
                 .put("RuleDefinition", BODY).put("RuleState", "DISABLED").put("ApplyOnTransformedLogs", "false");
         assertThrows(AwsException.class, () -> json.handle("PutInsightRule", malformed, REGION));
         assertEquals(BODY, service.describe(null, null, REGION).items().getFirst().definition());
-        assertEquals(Map.of("team", "keep"), service.listTags(arn, REGION));
+        assertEquals(Map.of("team", "keep"), service.listTagsForResource(arn, REGION));
     }
 
     private static MultivaluedMap<String, String> parameters(Map<String, String> values) {

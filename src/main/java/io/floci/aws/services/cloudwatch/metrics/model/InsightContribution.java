@@ -1,4 +1,4 @@
-package io.floci.aws.services.cloudwatch.insights.model;
+package io.floci.aws.services.cloudwatch.metrics.model;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
 

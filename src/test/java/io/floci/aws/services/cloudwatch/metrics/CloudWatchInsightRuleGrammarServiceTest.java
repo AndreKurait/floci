@@ -1,13 +1,12 @@
-package io.floci.aws.services.cloudwatch.insights;
+package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleReportService.Report;
+import io.floci.aws.services.cloudwatch.metrics.model.InsightRule;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -59,15 +58,15 @@ class CloudWatchInsightRuleGrammarServiceTest {
 
     @Test
     void fourKeysFourAndFiltersAndTenOrPrefixesCountNestedArrayCombinations() {
-        CloudWatchInsightRulesService service = service(new InMemoryStorage<>(), ACCOUNT);
-        service.put("rule", MULTI, "ENABLED", false, Map.of(), REGION);
+        InsightRuleService service = service(new InMemoryStorage<>(), ACCOUNT);
+        service.put("rule", "ENABLED", MULTI, false, Map.of(), REGION);
         ingest(service, GROUP, List.of(MATCH, MATCH.replace("\"status\":500", "\"status\":400")));
-        InsightRuleReport before = report(service);
-        assertEquals(2, before.aggregate());
-        assertEquals(2, before.unique());
+        Report before = report(service);
+        assertEquals(2, before.aggregateValue());
+        assertEquals(2, before.uniqueCount());
         assertEquals(Set.of(List.of("agent", "400", "example", "west"),
                         List.of("agent", "500", "example", "west")),
-                Set.copyOf(before.contributors().stream().map(InsightRuleReport.Contributor::keys).toList()));
+                Set.copyOf(before.contributors().stream().map(InsightRuleReportService.Contributor::keys).toList()));
         ingest(service, GROUP, List.of(
                 MATCH.replace("\"status\":500", "\"status\":200"),
                 MATCH.replace("\"GET\"", "\"get\""),
@@ -78,22 +77,22 @@ class CloudWatchInsightRuleGrammarServiceTest {
         ingest(service, "/example/unselected", List.of(MATCH));
         assertEquals(before, report(service));
         ingest(service, GROUP + "/child", List.of(MATCH));
-        assertEquals(3, report(service).aggregate());
-        assertEquals(2, report(service).unique());
+        assertEquals(3, report(service).aggregateValue());
+        assertEquals(2, report(service).uniqueCount());
         assertEquals(List.of("agent", "500", "example", "west"),
                 report(service).contributors().getFirst().keys());
     }
 
     @Test
     void referencedNumericBoundsAndMissingFieldsExcludeOnlyIneligibleEvents() {
-        CloudWatchInsightRulesService service = service(new InMemoryStorage<>(), ACCOUNT);
-        service.put("rule", SIMPLE, "ENABLED", false, Map.of(), REGION);
+        InsightRuleService service = service(new InMemoryStorage<>(), ACCOUNT);
+        service.put("rule", "ENABLED", SIMPLE, false, Map.of(), REGION);
         ingest(service, GROUP, List.of(
                 "{\"client\":-1000000000}", "{\"client\":1000000000}", "{\"client\":0}",
                 "{\"client\":\"1000000001\"}"));
-        InsightRuleReport before = report(service);
-        assertEquals(4, before.aggregate());
-        assertEquals(4, before.unique());
+        Report before = report(service);
+        assertEquals(4, before.aggregateValue());
+        assertEquals(4, before.uniqueCount());
         assertEquals(Set.of("-1000000000", "0", "1000000000", "1000000001"),
                 Set.copyOf(before.contributors().stream().map(contributor -> contributor.keys().getFirst()).toList()));
         ingest(service, GROUP, List.of(
@@ -103,36 +102,36 @@ class CloudWatchInsightRuleGrammarServiceTest {
                 "{\"client\":\"trailing-document\"} {}"));
         assertEquals(before, report(service));
         ingest(service, GROUP, List.of("{\"client\":\"next-valid\"}"));
-        assertEquals(5, report(service).aggregate());
+        assertEquals(5, report(service).aggregateValue());
     }
 
     @Test
     void asciiKeysAtOneKilobyteCoalesceOnlyAfterTheDocumentedTruncationBoundary() {
-        CloudWatchInsightRulesService service = service(new InMemoryStorage<>(), ACCOUNT);
-        service.put("rule", SIMPLE, "ENABLED", false, Map.of(), REGION);
+        InsightRuleService service = service(new InMemoryStorage<>(), ACCOUNT);
+        service.put("rule", "ENABLED", SIMPLE, false, Map.of(), REGION);
         String boundary = "a".repeat(1024);
         String shorter = "a".repeat(1023);
         ingest(service, GROUP, List.of(message(boundary), message(boundary + "suffix"), message(shorter)));
-        InsightRuleReport report = report(service);
-        assertEquals(3, report.aggregate());
-        assertEquals(2, report.unique());
+        Report report = report(service);
+        assertEquals(3, report.aggregateValue());
+        assertEquals(2, report.uniqueCount());
         assertEquals(List.of(boundary), report.contributors().getFirst().keys());
-        assertEquals(2, report.contributors().getFirst().aggregate());
+        assertEquals(2, report.contributors().getFirst().value());
         assertEquals(List.of(shorter), report.contributors().get(1).keys());
-        assertEquals(1, report.contributors().get(1).aggregate());
+        assertEquals(1, report.contributors().get(1).value());
     }
 
     @Test
     void unevaluatedAndOverLimitRulesPreserveEveryStoredRuleTagAndContribution() throws Exception {
         InMemoryStorage<String, InsightRule> backend = new InMemoryStorage<>();
-        CloudWatchInsightRulesService service = service(backend, ACCOUNT);
-        CloudWatchInsightRulesService other = service(backend, OTHER_ACCOUNT);
-        service.put("rule", SIMPLE, "ENABLED", false, Map.of("owner", "first"), REGION);
-        service.put("rule", SIMPLE, "DISABLED", false, Map.of("owner", "other-region"), OTHER_REGION);
-        other.put("rule", SIMPLE, "DISABLED", false, Map.of("owner", "other-account"), REGION);
+        InsightRuleService service = service(backend, ACCOUNT);
+        InsightRuleService other = service(backend, OTHER_ACCOUNT);
+        service.put("rule", "ENABLED", SIMPLE, false, Map.of("owner", "first"), REGION);
+        service.put("rule", "DISABLED", SIMPLE, false, Map.of("owner", "other-region"), OTHER_REGION);
+        other.put("rule", "DISABLED", SIMPLE, false, Map.of("owner", "other-account"), REGION);
         ingest(service, GROUP, List.of(message("original")));
         Map<String, InsightRule> before = snapshot(backend);
-        InsightRuleReport original = report(service);
+        Report original = report(service);
         List<String> unsupported = new ArrayList<>();
         unsupported.add(SIMPLE.replace("\"Count\"", "\"Sum\"").replace("\"Filters\"", "\"ValueOf\":\"$.bytes\",\"Filters\""));
         unsupported.add(SIMPLE.replace("\"JSON\"", "\"CLF\""));
@@ -161,8 +160,8 @@ class CloudWatchInsightRuleGrammarServiceTest {
             assertRefused(service, backend, before, original, definition, "InvalidParameterValue");
         }
         ingest(service, GROUP, List.of(message("after-refusals")));
-        assertEquals(2, report(service).aggregate());
-        assertEquals(Map.of("owner", "first"), service.listTags(service.arn("rule", REGION), REGION));
+        assertEquals(2, report(service).aggregateValue());
+        assertEquals(Map.of("owner", "first"), service.listTagsForResource(service.arn("rule", REGION), REGION));
         assertEquals(before.get(OTHER_ACCOUNT + "/" + REGION + "::rule"),
                 snapshot(backend).get(OTHER_ACCOUNT + "/" + REGION + "::rule"));
         assertEquals(before.get(ACCOUNT + "/" + OTHER_REGION + "::rule"),
@@ -183,9 +182,9 @@ class CloudWatchInsightRuleGrammarServiceTest {
             "\"IsPresent\":true           | number text small flag",
             "\"IsPresent\":false          | none null"})
     void aFilterSelectsEventsByItsOperator(String operator, String expected) {
-        CloudWatchInsightRulesService service = service(new InMemoryStorage<>(), ACCOUNT);
-        service.put("rule", SIMPLE.replace("\"Filters\":[]", "\"Filters\":[{\"Match\":\"$.http.status\"," + operator + "}]"),
-                "ENABLED", false, Map.of(), REGION);
+        InsightRuleService service = service(new InMemoryStorage<>(), ACCOUNT);
+        service.put("rule", "ENABLED", SIMPLE.replace("\"Filters\":[]",
+                        "\"Filters\":[{\"Match\":\"$.http.status\"," + operator + "}]"), false, Map.of(), REGION);
 
         ingest(service, GROUP, List.of(
                 "{\"client\":\"number\",\"http\":{\"status\":500}}", "{\"client\":\"text\",\"http\":{\"status\":\"text\"}}",
@@ -197,12 +196,12 @@ class CloudWatchInsightRuleGrammarServiceTest {
                 .map(contributor -> contributor.keys().getFirst()).collect(Collectors.toSet()));
     }
 
-    private static void assertRefused(CloudWatchInsightRulesService service,
+    private static void assertRefused(InsightRuleService service,
                                       InMemoryStorage<String, InsightRule> backend,
-                                      Map<String, InsightRule> before, InsightRuleReport original,
+                                      Map<String, InsightRule> before, Report original,
                                       String definition, String code) {
         AwsException failure = assertThrows(AwsException.class,
-                () -> service.put("rule", definition, "ENABLED", false, Map.of("owner", "changed"), REGION));
+                () -> service.put("rule", "ENABLED", definition, false, Map.of("owner", "changed"), REGION));
         assertEquals(code, failure.getErrorCode());
         assertEquals(400, failure.getHttpStatus());
         assertEquals(before, snapshot(backend));
@@ -213,7 +212,7 @@ class CloudWatchInsightRuleGrammarServiceTest {
         return MAPPER.createObjectNode().put("client", value).toString();
     }
 
-    private static void ingest(CloudWatchInsightRulesService service, String group, List<String> messages) {
+    private static void ingest(InsightRuleService service, String group, List<String> messages) {
         List<LogEvent> events = new ArrayList<>();
         for (String message : messages) {
             LogEvent event = new LogEvent();
@@ -224,14 +223,13 @@ class CloudWatchInsightRuleGrammarServiceTest {
         service.ingest(new LogEventsIngested(ACCOUNT, REGION, group, "events", events));
     }
 
-    private static InsightRuleReport report(CloudWatchInsightRulesService service) {
-        return service.report("rule", BASE, BASE.plusSeconds(120), 60, 100, "Sum",
+    private static Report report(InsightRuleService service) {
+        return InsightRuleReports.report(service, "rule", BASE, BASE.plusSeconds(120), 60, 100, "Sum",
                 List.of("SampleCount"), REGION);
     }
 
-    private static CloudWatchInsightRulesService service(InMemoryStorage<String, InsightRule> backend, String account) {
-        return new CloudWatchInsightRulesService(new AccountAwareStorageBackend<>(backend, null, account),
-                new RegionResolver(REGION, account), () -> BASE.plusSeconds(180).toEpochMilli());
+    private static InsightRuleService service(InMemoryStorage<String, InsightRule> backend, String account) {
+        return InsightRuleReports.service(backend, account, BASE.plusSeconds(180));
     }
 
     private static Map<String, InsightRule> snapshot(InMemoryStorage<String, InsightRule> backend) {

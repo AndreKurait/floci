@@ -49,8 +49,8 @@ class DynamoDbInsightRuleReportServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"), null, null, null, mapper, 0, 0, 0, clock);
         dynamoDb = new NativeDynamoDbJsonHandler(service, null, null, mapper);
-        cloudWatch = new CloudWatchMetricsJsonHandler(null, null, null, mapper, null, null, null,
-                new InsightRuleReportService(List.of(new DynamoDbInsightRules(service))), null);
+        cloudWatch = new CloudWatchMetricsJsonHandler(null, null, null, mapper, null, null,
+                new InsightRuleReportService(List.of(new DynamoDbInsightRules(service))), null, null);
         createTable();
 
         clock.advance(Duration.ofMinutes(3));

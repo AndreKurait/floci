@@ -3,8 +3,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
-import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleService;
+import io.floci.aws.services.cloudwatch.metrics.model.InsightRule;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -26,9 +26,9 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
     private static final String TAG_KEYS = "FlociInsightRuleTagKeys";
     private static final String SNAPSHOT = "FlociInsightRuleSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private final CloudWatchInsightRulesService service;
+    private final InsightRuleService service;
 
-    public CloudWatchInsightRuleCfnProvisioner(CloudWatchInsightRulesService service) {
+    public CloudWatchInsightRuleCfnProvisioner(InsightRuleService service) {
         this.service = service;
     }
 

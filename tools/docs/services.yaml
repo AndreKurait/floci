@@ -577,7 +577,6 @@ deferred_handlers:
   - { path: services/cloudwatch/logs/CloudWatchLogsExportHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
   - { path: services/cloudwatch/logs/CloudWatchLogsIndexPolicyHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
   - { path: services/cloudwatch/logs/CloudWatchLogsDataProtectionHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
-  - { path: services/cloudwatch/insights/CloudWatchInsightRulesHandler.java }  # multi-table doc (nested handler)
   - { path: services/cloudwatch/metrics/CloudWatchDetectorsAndRulesHandler.java }  # multi-table doc (nested handler, reached through the two below)
   - { path: services/cloudwatch/metrics/CloudWatchMetricsJsonHandler.java }  # multi-table doc (nested handler)
   - { path: services/cloudwatch/metrics/CloudWatchMetricsQueryHandler.java }  # multi-table doc (nested handler)

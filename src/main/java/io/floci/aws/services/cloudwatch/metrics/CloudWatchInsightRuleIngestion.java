@@ -1,4 +1,4 @@
-package io.floci.aws.services.cloudwatch.insights;
+package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
@@ -10,10 +10,10 @@ import org.jboss.logging.Logger;
 @ApplicationScoped
 public class CloudWatchInsightRuleIngestion {
     private static final Logger LOG = Logger.getLogger(CloudWatchInsightRuleIngestion.class);
-    private final CloudWatchInsightRulesService service;
+    private final InsightRuleService service;
     private final boolean enabled;
 
-    public CloudWatchInsightRuleIngestion(CloudWatchInsightRulesService service, EmulatorConfig config) {
+    public CloudWatchInsightRuleIngestion(InsightRuleService service, EmulatorConfig config) {
         this.service = service;
         this.enabled = config.services().cloudwatchlogs().enabled() && config.services().cloudwatchmetrics().enabled();
     }

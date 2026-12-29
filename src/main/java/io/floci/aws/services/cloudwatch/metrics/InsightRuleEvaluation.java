@@ -1,11 +1,10 @@
-package io.floci.aws.services.cloudwatch.insights;
+package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsException;
-import io.floci.aws.services.cloudwatch.metrics.InsightRuleDefinition;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleSource.Minute;
+import io.floci.aws.services.cloudwatch.metrics.model.InsightRule;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -14,10 +13,14 @@ import tools.jackson.databind.node.MissingNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -28,7 +31,7 @@ import java.util.stream.Stream;
  * empty one: rules of the rest of the syntax, of transformed log events, and of the schemas
  * {@code stored-insight-rule-schemas} names.
  */
-public record InsightRuleEvaluation(List<String> groups, List<String> keys, List<Filter> filters) {
+record InsightRuleEvaluation(List<String> groups, List<String> keys, List<Filter> filters) {
     private static final String SCHEMA = "CloudWatchLogRule/1";
     private static final ObjectReader JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build().readerFor(JsonNode.class);
@@ -37,7 +40,7 @@ public record InsightRuleEvaluation(List<String> groups, List<String> keys, List
     private static final Pattern COMPONENT = Pattern.compile("\\.([A-Za-z][A-Za-z0-9]*)|\\[([0-9]+)\\]");
 
     /** A field and what its value has to be. A field that the event does not have only fits IsPresent false. */
-    public record Filter(String path, String operator, JsonNode operand) {
+    record Filter(String path, String operator, JsonNode operand) {
         boolean selects(JsonNode event) {
             if ("IsPresent".equals(operator)) {
                 // "The isPresent works only with values in the leaf node of JSON properties."
@@ -86,7 +89,7 @@ public record InsightRuleEvaluation(List<String> groups, List<String> keys, List
     }
 
     /** The schema of a stored definition as DescribeInsightRules gives it: its name and version. */
-    public static String schemaOf(String definition) {
+    static String schemaOf(String definition) {
         JsonNode schema = read(definition).path("Schema");
         return JsonNodes.asText(schema.path("Name")) + "/" + JsonNodes.asText(schema.path("Version"));
     }
@@ -94,6 +97,20 @@ public record InsightRuleEvaluation(List<String> groups, List<String> keys, List
     /** How Floci evaluates {@code rule}, or empty when it only stores it. */
     static Optional<InsightRuleEvaluation> of(InsightRule rule) {
         return rule.applyOnTransformedLogs() ? Optional.empty() : of(rule.definition());
+    }
+
+    /** What {@code rule} counted, a sample of value 1 for each event; empty when Floci does not evaluate it. */
+    static Optional<InsightRuleSource.InsightRule> counted(InsightRule rule) {
+        return of(rule).map(evaluation -> {
+            Map<Long, Map<List<String>, Double>> counts = new TreeMap<>();
+            rule.history().forEach(counted -> counts.computeIfAbsent(counted.timestamp(), ignored -> new HashMap<>())
+                    .merge(counted.keys(), (double) counted.count(), Double::sum));
+            List<Minute> minutes = counts.entrySet().stream().map(minute -> new Minute(
+                    Instant.ofEpochMilli(minute.getKey()), minute.getValue(),
+                    (long) minute.getValue().values().stream().mapToDouble(Double::doubleValue).sum(), 1, 1)).toList();
+            return new InsightRuleSource.InsightRule(evaluation.keys(), InsightRuleReportService.MAX_CONTRIBUTORS,
+                    minutes, "SampleCount");
+        });
     }
 
     private static Optional<InsightRuleEvaluation> of(String definition) {

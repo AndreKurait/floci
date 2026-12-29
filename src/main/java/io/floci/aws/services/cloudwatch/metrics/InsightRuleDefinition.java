@@ -16,7 +16,7 @@ import java.util.function.Predicate;
  * are recorded for a body it cannot parse and for a missing key. The words for a key with a value the syntax does not
  * allow follow those.
  */
-public final class InsightRuleDefinition {
+final class InsightRuleDefinition {
 
     private static final String SCHEMA_NAME = "CloudWatchLogRule";
     private static final int SCHEMA_VERSION = 1;
@@ -36,7 +36,7 @@ public final class InsightRuleDefinition {
     }
 
     /** The schema of {@code definition} as DescribeInsightRules names it, {@code CloudWatchLogRule/1}. */
-    public static String schemaOf(String definition) {
+    static String schemaOf(String definition) {
         if (definition == null) {
             throw CloudWatchMetricsException.missingParameterMessage(
                     "MISSING_RULE_BODY: The RuleBody parameter must be present.");
@@ -112,7 +112,7 @@ public final class InsightRuleDefinition {
     }
 
     /** A field to look at and the one operator to look at it with. */
-    public static boolean isFilter(JsonNode node) {
+    static boolean isFilter(JsonNode node) {
         return node.isObject() && node.size() == 2 && node.path("Match").isString()
                 && OPERATORS.entrySet().stream()
                 .anyMatch(operator -> node.has(operator.getKey())
