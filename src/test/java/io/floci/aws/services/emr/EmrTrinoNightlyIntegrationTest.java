@@ -2,8 +2,10 @@ package io.floci.aws.services.emr;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.PullImageResultCallback;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.DockerAvailability;
@@ -70,7 +72,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code trino-exchange-manager} spools a fault-tolerant query in the cluster's HDFS. A
  * cluster with no step starts its Trino as it becomes ready, and a client outside the cluster queries it through Floci
  * on the cluster's own host. With {@code trino-password-authenticator}, Trino checks passwords against a file a
- * bootstrap action wrote, over HTTPS alone. A core node runs a Trino worker, which runs the cluster's queries.
+ * bootstrap action wrote, over HTTPS alone. A core node runs a Trino worker, which runs the cluster's queries. With a
+ * security configuration's PEM certificates, its Trino reaches the metastore over TLS.
  *
  * <p>A nightly check: it pulls the Trino image of {@code emr-7.5.0}'s Trino, 446, about 1 GB, and the release's Spark
  * and Hive images.
@@ -97,6 +100,9 @@ class EmrTrinoNightlyIntegrationTest {
 
     @Inject
     DockerClient docker;
+
+    @Inject
+    EmulatorConfig config;
 
     private S3Client s3;
     private String bucket;
@@ -148,7 +154,7 @@ class EmrTrinoNightlyIntegrationTest {
 
         String step = trinoStep("SHOW CATALOGS; " + tables(schema));
 
-        assertEquals("COMPLETED", state(step), () -> logs(step));
+        assertCompleted(step);
         String logs = logs(step);
         // Its one catalog, as EMR's Trino has the catalogs the cluster configures, and its sums.
         assertTrue(logs.contains("\"hive\"\n\"system\"") || logs.contains("\"system\"\n\"hive\""), logs);
@@ -178,7 +184,7 @@ class EmrTrinoNightlyIntegrationTest {
 
         String step = trinoStep(tables(schema));
 
-        assertEquals("COMPLETED", state(step), () -> logs(step));
+        assertCompleted(step);
         assertTrue(logs(step).contains("\"apple\",\"10\"\n\"pear\",\"5\""), () -> logs(step));
         assertEquals(List.of("sales", "totals"), glue.getTables(request -> request.databaseName(schema)).tableList()
                 .stream().map(Table::name).sorted().toList());
@@ -216,7 +222,7 @@ class EmrTrinoNightlyIntegrationTest {
                 + s3Uri("iceberg/") + "'); CREATE TABLE iceberg." + schema + ".nation AS SELECT nationkey, name FROM "
                 + "tpch.tiny.nation; SELECT count(*) FROM iceberg." + schema + ".nation");
 
-        assertEquals("COMPLETED", state(step), () -> logs(step));
+        assertCompleted(step);
         String logs = logs(step);
         assertTrue(logs.contains("\"hive\"\n\"iceberg\"\n\"system\"\n\"tpch\""), logs);
         assertTrue(logs.contains("\"25\""), logs);
@@ -270,7 +276,7 @@ class EmrTrinoNightlyIntegrationTest {
                 echo "plain $(ask -u alice:secret1)"
                 """);
 
-        assertEquals("COMPLETED", state(step), () -> logs(step));
+        assertCompleted(step);
         String logs = logs(step);
         assertTrue(logs.contains("right 200\nwrong 401\nplain 403"), logs);
         String host = clusterId.toLowerCase(Locale.ROOT) + "." + EmrTrino.HOST_LABEL + ".localhost:" + RestAssured.port;
@@ -294,12 +300,35 @@ class EmrTrinoNightlyIntegrationTest {
                 + "SELECT count(*) FROM hive." + schema + ".nation; "
                 + "SELECT coordinator, count(*) FROM system.runtime.nodes GROUP BY coordinator ORDER BY coordinator");
 
-        assertEquals("COMPLETED", state(query), () -> logs(query));
+        assertCompleted(query);
         String logs = logs(query);
         assertTrue(logs.contains("\"25\"\n"), logs);
         assertTrue(logs.contains("\"false\",\"1\"\n\"true\",\"1\""), logs);
         assertFalse(s3.listObjectsV2(request -> request.bucket(bucket).prefix("warehouse/nation/")).contents()
                 .isEmpty());
+    }
+
+    // With PEM certificates for encryption in transit, the metastore serves TLS alone, and Trino reads through it the
+    // table a Hive step made there. The coordinator leaves the query to the core node's worker, so both of them started
+    // with a hive catalog that trusts the certificates.
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES)
+    void trinoReadsAHiveTableThroughTheMetastoreThatServesTlsWithTheClustersPemCertificates() {
+        startCluster("[]", null, 1, "[{\"Name\":\"Hive\"},{\"Name\":\"Trino\"}]",
+                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, "trino-in-transit-", cleanup));
+
+        assertCompleted(EmrRequests.addStep(clusterId, "hive", "command-runner.jar", "hive", "-e", """
+                create external table sales (id int, item string, qty int)
+                  row format delimited fields terminated by ',' location '%s';
+                create table totals location '%s' as select item, sum(qty) as total from sales group by item;
+                """.formatted(s3Uri("data/sales/"), s3Uri("warehouse/totals/"))));
+        EmrCertificateFixtures.assertMetastoreServesTls(docker,
+                ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-node-1-1"));
+        String query = trinoStep("SELECT item, total FROM hive.default.totals ORDER BY item");
+
+        assertCompleted(query);
+        String logs = logs(query);
+        assertTrue(logs.contains("\"apple\",\"10\"\n\"pear\",\"5\""), logs);
     }
 
     // In-transit encryption with PEM certificates: Trino's coordinator and the core node's worker serve HTTPS alone, on
@@ -315,7 +344,7 @@ class EmrTrinoNightlyIntegrationTest {
 
         String query = trinoStep("SELECT count(*) FROM tpch.tiny.nation; "
                 + "SELECT coordinator, count(*) FROM system.runtime.nodes GROUP BY coordinator ORDER BY coordinator");
-        assertEquals("COMPLETED", state(query), () -> logs(query));
+        assertCompleted(query);
         String logs = logs(query);
         assertTrue(logs.contains("\"25\"\n"), logs);
         assertTrue(logs.contains("\"false\",\"1\"\n\"true\",\"1\""), logs);
@@ -324,7 +353,7 @@ class EmrTrinoNightlyIntegrationTest {
                 host=${FLOCI_TRINO_SERVER#https://}
                 echo "http $(curl -s -o /dev/null -w '%{http_code}' "http://${host%:*}:8889/v1/info")"
                 """);
-        assertEquals("COMPLETED", state(ports), () -> logs(ports));
+        assertCompleted(ports);
         String answers = logs(ports);
         assertTrue(answers.matches("(?s)server https://ip-[0-9-]+\\.ec2\\.internal:8446\nhttp 000\n.*"), answers);
         String host = clusterId.toLowerCase(Locale.ROOT) + "." + EmrTrino.HOST_LABEL + ".localhost:" + RestAssured.port;
@@ -351,7 +380,7 @@ class EmrTrinoNightlyIntegrationTest {
                 TRINO_PASSWORD=secret2 trino-cli --user alice --password --execute 'SELECT 1' || echo wrong
                 """);
 
-        assertEquals("COMPLETED", state(step), () -> logs(step));
+        assertCompleted(step);
         String logs = logs(step);
         assertTrue(logs.contains("\"1\"\nright\nwrong"), logs);
     }
@@ -383,13 +412,19 @@ class EmrTrinoNightlyIntegrationTest {
     // The same with the security configuration of that name, unless it is null.
     private void startCluster(String configurations, String bootstrapActions, int coreNodes,
                               String securityConfiguration) {
+        startCluster(configurations, bootstrapActions, coreNodes, "[{\"Name\":\"Trino\"}]", securityConfiguration);
+    }
+
+    // The same with applications in place of Trino alone.
+    private void startCluster(String configurations, String bootstrapActions, int coreNodes, String applications,
+                              String securityConfiguration) {
         ObjectNode request = JSON.createObjectNode().put("Name", "trino").put("ReleaseLabel", "emr-7.5.0")
                 .put("LogUri", s3Uri("logs/"));
         if (securityConfiguration != null) {
             request.put("SecurityConfiguration", securityConfiguration);
         }
         try {
-            request.set("Applications", JSON.readTree("[{\"Name\":\"Trino\"}]"));
+            request.set("Applications", JSON.readTree(applications));
             request.set("Configurations", JSON.readTree(configurations));
             if (bootstrapActions != null) {
                 request.set("BootstrapActions", JSON.readTree(bootstrapActions));
@@ -446,8 +481,10 @@ class EmrTrinoNightlyIntegrationTest {
         return EmrRequests.addStep(clusterId, "trino", "command-runner.jar", "trino-cli", "--execute", statements);
     }
 
-    private String state(String stepId) {
-        return awaitStep(clusterId, stepId).jsonPath().getString("Step.Status.State");
+    private void assertCompleted(String stepId) {
+        Response ended = awaitStep(clusterId, stepId);
+        assertEquals("COMPLETED", ended.jsonPath().getString("Step.Status.State"),
+                () -> EmrRequests.stepFailureMessage(ended, () -> logs(stepId)));
     }
 
     // What a step wrote to its standard output, then its standard error.

@@ -351,6 +351,36 @@ class Gen3AccessTest {
     }
 
     @Test
+    void aDisabledUserCannotSignInWithIdentityCenter() {
+        User user = user("DISABLED");
+        put(TEAM);
+        enable("production", "{}");
+        Response refused = visit(null, null);
+        String state = query(refused).get("state");
+
+        assertEquals(403, signIn.team(state, "ann").getStatus());
+
+        user.setAttributes(MAPPER.createObjectNode().put("UserStatus", "ENABLED"));
+        assertEquals(303, signIn.team(state, "ann").getStatus());
+    }
+
+    @Test
+    void aUserDisabledLaterLosesTheSite() {
+        User user = user("ENABLED");
+        put(TEAM);
+        enable("production", "{}");
+        Response refused = visit(null, null);
+        String visitor = cookie(refused, Gen3SignIn.VISITOR_COOKIE);
+        String session = cookie(ticket(signIn.team(query(refused).get("state"), "ann"), visitor),
+                Gen3SignIn.SESSION_COOKIE);
+        assertNull(visit(session, visitor));
+
+        user.setAttributes(MAPPER.createObjectNode().put("UserStatus", "DISABLED"));
+
+        assertEquals(403, visit(session, visitor).getStatus());
+    }
+
+    @Test
     void aLocalSiteSignsInAtALocalName() {
         put(oidc(""));
         enable("production", "{}");
@@ -385,6 +415,14 @@ class Gen3AccessTest {
     private Gen3IdentityProvider put(String config) {
         return access.putProvider("shop", json("{\"IdentityProviderName\":\"own\",\"IdentityProviderConfig\":" + config
                 + "}"), REGION);
+    }
+
+    /** The user "ann" of the identity store. */
+    private User user(String status) {
+        User user = new User("u1", STORE, MAPPER.createObjectNode().put("UserStatus", status), "", "");
+        when(identityStores.findUserByName(STORE, "ann")).thenReturn(Optional.of(user));
+        when(identityStores.findUser(STORE, "u1")).thenReturn(Optional.of(user));
+        return user;
     }
 
     private void enable(String environment, String request) {

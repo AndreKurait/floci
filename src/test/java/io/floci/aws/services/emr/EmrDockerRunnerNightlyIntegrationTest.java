@@ -55,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.emr.EmrCertificateFixtures.CERTIFICATE_FILE;
 import static io.floci.aws.testing.EmrRequests.awaitStep;
 import static io.floci.aws.testing.EmrRequests.emr;
 import static io.floci.aws.testing.EmrRequests.terminateClusterAndAwaitCleanup;
@@ -101,9 +102,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 print(word + "\\t" + str(counts[word]))
             """;
 
-    // Where a check of a cluster's TLS writes the zip file's certificate in a node's container, and the curl that
-    // fetches a page trusting it, its answer an error where the fetch fails.
-    private static final String CERTIFICATE_FILE = "/tmp/floci-ca.pem";
+    // The curl that fetches a page trusting the zip file's certificate, its answer an error where the fetch fails.
     private static final String CURL_TRUSTING_CERTIFICATE = "curl -sSf -m 20 --cacert " + CERTIFICATE_FILE + " ";
     // The Release Guide's commands for a HiveServer2 client on the primary node, which read the trust store and its
     // password out of /etc/hadoop/conf/ssl-server.xml ("In-transit encryption in HiveServer2").
@@ -149,31 +148,23 @@ class EmrDockerRunnerNightlyIntegrationTest {
         put("side/reducer.py", REDUCER);
     }
 
-    @Test
-    void aStreamingWordCountStepReadsItsInputAndWritesItsCountsInFlocisS3() {
-        startCluster("[]");
-
-        assertEquals("COMPLETED", runSingleTaskStreamingStep("command-runner.jar",
-                "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
-                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("out/")));
-        assertEquals(WORD_COUNTS, counts("out/"));
-    }
-
     /**
-     * The cluster's {@code AWS/ElasticMapReduce} metrics through CloudWatch's API, with what its primary node says: the
-     * streaming word count's one application, and the bytes it read from Floci's S3 and wrote there, in the five
-     * minutes it ran in. Each of those is published by a tick at its end; the application's own publisher may publish
-     * one again, with the same counts from the same window, so each period's maximum is its count. The JobHistory
-     * server may list the job only some time after it ends, so the five minutes are published again until it does.
+     * A streaming word count step reads its input from Floci's S3 and writes its counts there. The cluster's
+     * {@code AWS/ElasticMapReduce} metrics through CloudWatch's API, with what its primary node says: the step's one
+     * application, and the bytes it read from Floci's S3 and wrote there, in the five minutes it ran in. Each of those
+     * is published by a tick at its end; the application's own publisher may publish one again, with the same counts
+     * from the same window, so each period's maximum is its count. The JobHistory server may list the job only some
+     * time after it ends, so the five minutes are published again until it does. The counts are read last, so the
+     * test's own reads of the output are in none of the cluster's metrics.
      */
     @Test
-    void theClustersMetricsCountItsStepsApplicationAndTheBytesItMovedInS3() {
+    void aStreamingWordCountStepWritesItsCountsInFlocisS3AndTheClustersMetricsCountItsApplicationAndBytes() {
         startCluster("[]");
         long first = Math.floorDiv(Instant.now().getEpochSecond(), 300) * 300;
 
         assertEquals("COMPLETED", runSingleTaskStreamingStep("command-runner.jar",
                 "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
-                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("metrics-out/")));
+                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("out/")));
         long last = Math.floorDiv(Instant.now().getEpochSecond(), 300) * 300;
 
         try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "000000000000",
@@ -192,6 +183,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
             assertTrue(countedOver(cloudWatch, "MemoryTotalMB", first, last) > 0);
             assertTrue(countedOver(cloudWatch, "LiveDataNodes", first, last) > 0);
         }
+        assertEquals(WORD_COUNTS, counts("out/"));
     }
 
     // A metric's maximum in each five minutes from first to last, in seconds since the epoch, summed.
@@ -242,7 +234,13 @@ class EmrDockerRunnerNightlyIntegrationTest {
         String container = ContainerStorageHelper.dockerName(config, "emr-" + stepId);
         await("step " + stepId + "'s command to sleep").atMost(Duration.ofMinutes(5))
                 .pollInterval(Duration.ofSeconds(1))
-                .until(() -> sleeping(container));
+                .until(() -> {
+                    Response step = emr("DescribeStep",
+                            "{\"ClusterId\":\"" + clusterId + "\",\"StepId\":\"" + stepId + "\"}")
+                            .then().statusCode(200).extract().response();
+                    EmrRequests.requireUnfinishedStep(step);
+                    return sleeping(container);
+                });
     }
 
     private boolean sleeping(String container) {
@@ -502,11 +500,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
         // That step's Hive kept its tables in the cluster's metastore, which serves TLS with it too from emr-7.3.0,
         // valid for the primary node's name, and a Spark SQL step reads one back through it, as Spark's defaults from
         // emr-7.4.0 have it trust the metastore's certificate.
-        ContainerExec.Result metastore = trustingCertificate(core, "openssl s_client -connect"
-                + " \"$FLOCI_HDFS_HOST:9083\" -CAfile " + CERTIFICATE_FILE + " -verify_return_error"
-                + " -verify_hostname \"$FLOCI_HDFS_HOST\" < /dev/null");
-        assertEquals(0, metastore.exitCode(), metastore.summary());
-        assertTrue(metastore.stdout().contains("Verify return code: 0 (ok)"), metastore.stdout());
+        EmrCertificateFixtures.assertMetastoreServesTls(lifecycle.getDockerClient(), core);
         assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c",
                 "spark-sql -S -e 'SELECT x * 10 + n FROM tls_counts' | grep -qx 11"));
         // Its HiveServer2, started as the cluster got ready, serves TLS with the zip file's certificate, valid for the
@@ -733,12 +727,9 @@ class EmrDockerRunnerNightlyIntegrationTest {
         cleanup.register(() -> terminateClusterAndAwaitCleanup(clusterId, emrService));
     }
 
-    // Runs command with bash in container, the zip file's certificate written to CERTIFICATE_FILE first, its output
-    // merged, two minutes given.
+    // Runs command with bash in container, the zip file's certificate in CERTIFICATE_FILE.
     private ContainerExec.Result trustingCertificate(String container, String command) {
-        return ContainerExec.runMerged(lifecycle.getDockerClient(), container, new String[]{"bash", "-c",
-                "printf '%s' \"$1\" > " + CERTIFICATE_FILE + " && " + command, "_",
-                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        return EmrCertificateFixtures.trustingCertificate(lifecycle.getDockerClient(), container, command);
     }
 
     // Fetches each of urls from container, trusting the zip file's certificate, the command failing at the first one
