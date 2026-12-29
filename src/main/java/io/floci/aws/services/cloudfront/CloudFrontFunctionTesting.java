@@ -14,7 +14,6 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -30,7 +29,6 @@ public class CloudFrontFunctionTesting {
 
     private static final Pattern NAME = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
     private final AccountAwareStorageBackend<CloudFrontFunction> functions;
-    private final AccountAwareStorageBackend<Map<String, String>> tags;
     private final CloudFrontService service;
     private final CloudFrontFunctionRuntime runtime;
     private final RegionResolver regions;
@@ -41,8 +39,6 @@ public class CloudFrontFunctionTesting {
                              RegionResolver regions, ObjectMapper mapper) {
         this.functions = factory.create("cloudfront", "cloudfront-functions.json",
                 new TypeReference<Map<String, CloudFrontFunction>>() {});
-        this.tags = factory.create("cloudfront", "cloudfront-tags.json",
-                new TypeReference<Map<String, Map<String, String>>>() {});
         this.service = service;
         this.runtime = runtime;
         this.regions = regions;
@@ -107,24 +103,6 @@ public class CloudFrontFunctionTesting {
                     function.getStatus(), function.getRuntime() == null ? "cloudfront-js-2.0" : function.getRuntime(),
                     function.getComment() == null ? "" : function.getComment(), code,
                     List.of());
-        });
-    }
-
-    public Map<String, String> currentTags(String name) {
-        requireName(name);
-        String account = functions.accountId();
-        String partition = regions.getPartition();
-        return service.readFunctionState(() -> {
-            if (find(account, name, "DEVELOPMENT").isEmpty() && find(account, name, "LIVE").isEmpty()) {
-                return Map.of();
-            }
-            String arn = AwsArnUtils.Arn.global(partition, "cloudfront", account, CloudFrontResourceType.FUNCTION.prefix() + name).toString();
-            Map<String, String> current = tags.getForAccount(account, arn)
-                    .or(() -> tags.getLegacyForAccount(account, arn)).orElse(Map.of());
-            if (current.entrySet().stream().anyMatch(entry -> entry.getKey() == null || entry.getValue() == null)) {
-                throw invalid("The stored function tags are invalid.");
-            }
-            return Map.copyOf(current);
         });
     }
 

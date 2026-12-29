@@ -293,6 +293,20 @@ class MemoryDbServiceTest {
         }
     }
 
+    // Catches: a policy decided on the tags of a group of another account, Region or partition with the same name.
+    @Test
+    void iamReadsTheTagsOfExactlyTheParameterGroupNamed() {
+        String arn = service.createParameterGroup("orders", "memorydb_valkey7", null, Map.of("team", "blue"),
+                "us-east-1").arn();
+
+        assertEquals(Map.of("team", "blue"), service.storedTags(arn));
+        for (String other : List.of(arn.replace("000000000000", "111111111111"), arn.replace("us-east-1", "eu-west-1"),
+                arn.replace("arn:aws:", "arn:aws-cn:"), arn + "/more", "*")) {
+            assertEquals(Map.of(), service.storedTags(other), other);
+        }
+        assertEquals(Map.of(), service.storedTags(null));
+    }
+
     /** An earlier Floci stored the name as the request had it. */
     @Test
     void aGroupIsInUseByAClusterThatNamesItInCapitals() {

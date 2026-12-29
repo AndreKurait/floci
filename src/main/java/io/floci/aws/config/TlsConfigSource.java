@@ -331,10 +331,6 @@ public class TlsConfigSource implements ConfigSource {
         return AwsEndpointSpoofing.endpointSuffixes();
     }
 
-    private List<String> awsSpoofSans() {
-        return new AwsEndpointSpoofing().certificateSans(TlsConfigSource::propertyVisibleToTls);
-    }
-
 
     private void generateServerCert(Path tlsDir, Path certFile, Path keyFile, FlociCertificateAuthority ca) {
         try {

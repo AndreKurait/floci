@@ -17,10 +17,6 @@ public enum TimestreamInfluxDbResourceType implements ArnResourcePrefix {
         this.typeName = typeName;
     }
 
-    public String typeName() {
-        return typeName;
-    }
-
     @Override
     public String prefix() {
         return typeName + "/";

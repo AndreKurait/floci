@@ -3,7 +3,6 @@ package io.floci.aws.services.memorydb;
 import io.floci.aws.core.common.AwsArnUtils;
 import tools.jackson.databind.JsonNode;
 
-import java.util.Locale;
 import java.util.Set;
 
 /** Shared canonical identity for the handler, primary IAM action and tagged create. */
@@ -32,27 +31,6 @@ public final class MemoryDbParameterGroupTarget {
         } catch (IllegalArgumentException failure) {
             return false;
         }
-    }
-
-    public static String arn(String partition, String region, String account, String name) {
-        return new AwsArnUtils.Arn(partition, "memorydb", region, account, PREFIX + name).toString();
-    }
-
-    public static String createdArn(JsonNode body, String partition, String region, String account) {
-        String name = text(body, "ParameterGroupName");
-        return name == null || name.isEmpty() ? "*"
-                : arn(partition, region, account, name.toLowerCase(Locale.ROOT));
-    }
-
-    public static String resourceArn(String operation, JsonNode body, String partition, String region, String account) {
-        if ("memorydb:CreateParameterGroup".equals(operation)) {
-            return "*";
-        }
-        if (TAG_ACTIONS.contains(operation)) {
-            String selected = text(body, "ResourceArn");
-            return selected == null ? "*" : selected;
-        }
-        return createdArn(body, partition, region, account);
     }
 
     private static String text(JsonNode body, String name) {

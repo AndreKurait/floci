@@ -86,12 +86,6 @@ public class ExecuteApiResourcePolicy {
         return refusal(methodArn, verifiedCaller, Map.of());
     }
 
-    public String refusal(String methodArn, String verifiedCaller, String sourceIp) {
-        Map<String, List<String>> conditions = sourceIp == null ? Map.of()
-                : Map.of("aws:SourceIp", List.of(sourceIp));
-        return refusal(methodArn, verifiedCaller, conditions);
-    }
-
     /** Adds the secure-transport fact observed by the entry point, rather than a request header. */
     public String refusal(String methodArn, String verifiedCaller, String sourceIp, boolean secureTransport) {
         return refusal(methodArn, verifiedCaller, transportConditions(sourceIp, secureTransport));

@@ -124,7 +124,7 @@ public class FederatedMaterializer {
         this.loadTimeout = Objects.requireNonNull(loadTimeout, "loadTimeout must not be null");
     }
 
-    protected FederatedMaterializer() {
+    private FederatedMaterializer() {
         this.targetResolver = null;
         this.metadataWriter = null;
         this.maxRows = DEFAULT_MAX_ROWS;

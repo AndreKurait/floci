@@ -50,7 +50,7 @@ class CloudFrontFunctionMonitorIntegrationTest {
         try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<CloudFrontFunctionSnapshot> snapshot = workers.submit(() -> service.readFunctionState(() -> {
                 CloudFrontFunctionSnapshot value = testing.capture("000000000000", "aws", name, "DEVELOPMENT", etag);
-                assertEquals(Map.of("owner", "original"), testing.currentTags(name));
+                assertEquals(Map.of("owner", "original"), service.listTagsForResource(arn));
                 captured.countDown();
                 await(release);
                 return value;

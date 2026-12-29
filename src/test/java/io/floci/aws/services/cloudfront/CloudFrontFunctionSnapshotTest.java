@@ -17,7 +17,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -54,7 +53,7 @@ class CloudFrontFunctionSnapshotTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"memory", "persistent", "hybrid", "wal"})
-    void scopedAndLegacySnapshotsAndTagsLeaveRawStorageUnchanged(String mode) throws Exception {
+    void scopedAndLegacySnapshotsLeaveRawStorageUnchanged(String mode) throws Exception {
         try (Fixture fixture = new Fixture(mode)) {
             CloudFrontFunction legacy = function("DEVELOPMENT", "old", CODE);
             fixture.functions.put(NAME, legacy);
@@ -64,7 +63,6 @@ class CloudFrontFunctionSnapshotTest {
             Set<String> functionKeys = fixture.functions.keys();
             Set<String> tagKeys = fixture.tags.keys();
             assertEquals(CODE, fixture.testing.capture(ACCOUNT, "aws", NAME, "DEVELOPMENT", "old").code());
-            assertEquals(Map.of("owner", "legacy"), fixture.testing.currentTags(NAME));
             assertEquals(404, assertThrows(AwsException.class,
                     () -> fixture.testing.capture(OTHER, "aws", NAME, "DEVELOPMENT", "old")).getHttpStatus());
             fixture.flush();
@@ -81,7 +79,6 @@ class CloudFrontFunctionSnapshotTest {
             tagKeys = fixture.tags.keys();
             assertEquals(CODE + "// scoped",
                     fixture.testing.capture(ACCOUNT, "aws", NAME, "DEVELOPMENT", "current").code());
-            assertEquals(Map.of("owner", "scoped"), fixture.testing.currentTags(NAME));
             assertEquals(CODE + "// foreign",
                     fixture.testing.capture(OTHER, "aws", NAME, "DEVELOPMENT", "foreign").code());
             assertEquals(arn("aws-cn"),
@@ -125,6 +122,18 @@ class CloudFrontFunctionSnapshotTest {
                     () -> fixture.testing.capture(ACCOUNT, "aws", NAME, "DEVELOPMENT", "current")).getHttpStatus());
             fixture.flush();
             assertEquals(before, files());
+        }
+    }
+
+    /** IAM's own lookup of a function's tags finds those an image from before accounts stored, and then the scoped. */
+    @Test
+    void aFunctionsTagsAreFoundByItsArnWhicheverImageStoredThem() throws Exception {
+        try (Fixture fixture = new Fixture("memory")) {
+            fixture.tags.put(arn("aws"), Map.of("owner", "legacy"));
+            assertEquals(Map.of("owner", "legacy"), fixture.keyValueStores.storedTags(arn("aws")));
+            fixture.tags.put(ACCOUNT + "/" + arn("aws"), Map.of("owner", "scoped"));
+            assertEquals(Map.of("owner", "scoped"), fixture.keyValueStores.storedTags(arn("aws")));
+            assertEquals(Map.of(), fixture.keyValueStores.storedTags(arn("aws-cn")));
         }
     }
 
@@ -205,6 +214,7 @@ class CloudFrontFunctionSnapshotTest {
         private final StorageBackend<String, Map<String, String>> tags;
         private final AtomicInteger evaluations = new AtomicInteger();
         private final CloudFrontFunctionTesting testing;
+        private final CloudFrontKeyValueStoreService keyValueStores;
 
         private Fixture(String mode) {
             functions = store(mode, "functions", FUNCTIONS);
@@ -222,6 +232,7 @@ class CloudFrontFunctionSnapshotTest {
             when(service.readFunctionState(any())).thenAnswer(invocation -> invocation.getArgument(0, Supplier.class).get());
             RegionResolver regions = mock(RegionResolver.class);
             when(regions.getPartition()).thenReturn("aws");
+            keyValueStores = new CloudFrontKeyValueStoreService(factory, regions);
             testing = new CloudFrontFunctionTesting(factory, service, (capture, event) -> {
                 CloudFrontFunctionSnapshot snapshot = capture.get();
                 evaluations.incrementAndGet();

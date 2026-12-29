@@ -2886,15 +2886,6 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
         return new PreviewRepository(caller, region, logicalKey, new Repository(repo));
     }
 
-    /** IAM must not initialize a generation, refresh a URI, migrate a row, or contact the registry. */
-    public Map<String, String> lifecyclePreviewTags(String name, String registryId, String region) {
-        try {
-            return new HashMap<>(previewRepository(name, registryId, region).repository().getTags());
-        } catch (AwsException e) {
-            return Map.of();
-        }
-    }
-
     private Optional<Repository> readPreviewRepository(String account, String logicalKey, String region, String name) {
         Optional<Repository> result;
         if (repoStore instanceof AccountAwareStorageBackend<Repository> aware) {

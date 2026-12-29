@@ -67,12 +67,6 @@ public class EmrServerlessEventPublisher {
         return captureStateChange(run, run.getState(), previousState);
     }
 
-    /** Publishes a transition through the legacy entry point without retaining the mutable run. */
-    void jobRunStateChange(JobRun run, String state, String previousState) {
-        queue(List.of(captureStateChange(run, state, previousState)));
-        publishQueued();
-    }
-
     Event captureStateChange(JobRun run, String state, String previousState) {
         ObjectNode detail = objectMapper.createObjectNode()
                 .put("jobRunId", run.getJobRunId())

@@ -652,14 +652,6 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 "Scheduled actions support ECS desired count and Lambda provisioned concurrency.", 400);
     }
 
-    private static Instant parseSchedule(String schedule) {
-        validateScheduleSyntax(schedule);
-        if (!schedule.startsWith("at(")) {
-            throw new AwsException("ValidationException", "Only at() schedules have a single deadline.", 400);
-        }
-        return parseAt(schedule, null);
-    }
-
     private static void requireMaxFifty(List<String> values, String member) {
         if (values != null && values.size() > 50) {
             throw new AwsException("ValidationException", "1 validation error detected: Value '["

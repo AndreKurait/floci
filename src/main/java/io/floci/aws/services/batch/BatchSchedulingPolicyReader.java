@@ -2,9 +2,6 @@ package io.floci.aws.services.batch;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SystemTags;
-import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Fairshare;
-import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Quota;
-import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Share;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -14,17 +11,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 /** Strict parsing opt-in for the new policy APIs; existing Batch readers are unchanged. */
 @ApplicationScoped
 public class BatchSchedulingPolicyReader {
-    private static final Pattern SHARE = Pattern.compile("[A-Za-z0-9]{1,255}\\*?");
     private final ObjectReader reader;
 
     @Inject
@@ -46,93 +39,6 @@ public class BatchSchedulingPolicyReader {
         } catch (JacksonException failure) {
             throw invalid("Malformed JSON request body.");
         }
-    }
-
-    public static String text(JsonNode request, String member, boolean required) {
-        JsonNode value = request.get(member);
-        if (value == null || value.isNull()) {
-            if (required) {
-                throw invalid(member + " is required.");
-            }
-            return null;
-        }
-        if (!value.isTextual()) {
-            throw invalid(member + " must be a string.");
-        }
-        return value.textValue();
-    }
-
-    public static int integer(JsonNode request, String member, int fallback, int minimum, int maximum) {
-        JsonNode value = request.get(member);
-        if (value == null || value.isNull()) {
-            return fallback;
-        }
-        if (!value.isIntegralNumber() || !value.canConvertToInt()
-                || value.intValue() < minimum || value.intValue() > maximum) {
-            throw invalid(member + " must be an integer between " + minimum + " and " + maximum + ".");
-        }
-        return value.intValue();
-    }
-
-    public static Fairshare fairshare(JsonNode value) {
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        if (!value.isObject()) {
-            throw invalid("fairsharePolicy must be an object.");
-        }
-        int decay = integer(value, "shareDecaySeconds", 0, 0, 604800);
-        int reservation = integer(value, "computeReservation", 0, 0, 99);
-        List<Share> shares = new ArrayList<>();
-        JsonNode distribution = value.get("shareDistribution");
-        if (distribution != null && !distribution.isNull()) {
-            if (!distribution.isArray() || distribution.size() > 500) {
-                throw invalid("shareDistribution must be an array with at most 500 entries.");
-            }
-            for (JsonNode entry : distribution) {
-                if (!entry.isObject()) {
-                    throw invalid("Each shareDistribution entry must be an object.");
-                }
-                String identifier = text(entry, "shareIdentifier", true);
-                if (!SHARE.matcher(identifier).matches() || identifier.length() > 255) {
-                    throw invalid("shareIdentifier must be 1-255 ASCII alphanumerics with an optional terminal *.");
-                }
-                for (Share previous : shares) {
-                    if (overlap(previous.shareIdentifier(), identifier)) {
-                        throw invalid("shareIdentifiers must be unique and their prefixes must not overlap.");
-                    }
-                }
-                float weight = 1.0F;
-                JsonNode selected = entry.get("weightFactor");
-                if (selected != null && !selected.isNull()) {
-                    if (!selected.isNumber()) {
-                        throw invalid("weightFactor must be a number.");
-                    }
-                    weight = selected.floatValue();
-                    if (!Float.isFinite(weight) || weight < 0.0001F || weight > 999.9999F) {
-                        throw invalid("weightFactor must be between 0.0001 and 999.9999.");
-                    }
-                }
-                shares.add(new Share(identifier, weight));
-            }
-        }
-        return new Fairshare(decay, reservation, shares);
-    }
-
-    private static boolean overlap(String first, String second) {
-        return first.equals(second)
-                || first.endsWith("*") && second.startsWith(first.substring(0, first.length() - 1))
-                || second.endsWith("*") && first.startsWith(second.substring(0, second.length() - 1));
-    }
-
-    public static Quota quota(JsonNode value) {
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        if (!value.isObject() || !"FIFO".equals(text(value, "idleResourceAssignmentStrategy", true))) {
-            throw invalid("quotaSharePolicy requires idleResourceAssignmentStrategy FIFO.");
-        }
-        return new Quota("FIFO");
     }
 
     public static Map<String, String> tags(JsonNode request, boolean required) {
@@ -168,14 +74,6 @@ public class BatchSchedulingPolicyReader {
             }
         });
         return Map.copyOf(tags);
-    }
-
-    public static List<String> tagKeys(List<String> keys) {
-        if (keys == null || keys.isEmpty() || keys.size() > 50) {
-            throw invalid("tagKeys must contain 1-50 keys.");
-        }
-        keys.forEach(BatchSchedulingPolicyReader::tagKey);
-        return List.copyOf(keys);
     }
 
     private static void tagKey(String key) {

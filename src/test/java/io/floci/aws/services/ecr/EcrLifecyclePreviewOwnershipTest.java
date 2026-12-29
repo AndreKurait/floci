@@ -43,7 +43,7 @@ class EcrLifecyclePreviewOwnershipTest {
             EcrService caller = new EcrService(repositories, metadata, new InMemoryStorage<>(), owner.manager,
                     mock(EmulatorConfig.class), new RegionResolver(REGION, ACCOUNT));
             Set<String> before = Set.copyOf(rows.keys());
-            assertTrue(caller.lifecyclePreviewTags(NAME, null, REGION).isEmpty());
+            assertTrue(caller.storedTags(arn(REGION, other)).isEmpty());
             assertEquals("RepositoryNotFoundException", assertThrows(AwsException.class,
                     () -> caller.getLifecyclePolicyPreview(NAME, null, List.of(), null, null, null, REGION)).getErrorCode());
             assertEquals("InvalidParameterException", assertThrows(AwsException.class,
@@ -52,20 +52,24 @@ class EcrLifecyclePreviewOwnershipTest {
             assertSame(legacy, rows.get(KEY).orElseThrow());
             String logical = REGION + "::" + other + "::" + NAME;
             rows.put(other + "/" + logical, new Repository(legacy));
-            assertTrue(caller.lifecyclePreviewTags(NAME, null, REGION).isEmpty());
+            assertTrue(caller.storedTags(arn(REGION, other)).isEmpty());
             Repository valid = new Repository(legacy);
             valid.setRegistryId(other);
-            valid.setRepositoryArn(AwsArnUtils.Arn.of("ecr", REGION, other, "repository/" + NAME).toString());
+            valid.setRepositoryArn(arn(REGION, other));
             valid.setRepositoryGeneration(UUID.randomUUID().toString());
             valid.setTags(Map.of("team", "other-account"));
             rows.put(other + "/" + logical, valid);
-            assertEquals(Map.of("team", "other-account"), caller.lifecyclePreviewTags(NAME, null, REGION));
+            assertEquals(Map.of("team", "other-account"), caller.storedTags(arn(REGION, other)));
             caller.startLifecyclePolicyPreview(NAME, null, countPolicy(), REGION);
             assertNotNull(rows.get(other + "/" + logical).orElseThrow().getLifecyclePolicyPreview());
             assertNull(legacy.getLifecyclePolicyPreview());
             assertNull(legacy.getRepositoryGeneration());
             assertSame(legacy, rows.get(KEY).orElseThrow());
-            assertTrue(caller.lifecyclePreviewTags(NAME, null, "us-west-2").isEmpty());
+            assertTrue(caller.storedTags(arn("us-west-2", other)).isEmpty());
         }
+    }
+
+    private static String arn(String region, String account) {
+        return AwsArnUtils.Arn.of("ecr", region, account, "repository/" + NAME).toString();
     }
 }

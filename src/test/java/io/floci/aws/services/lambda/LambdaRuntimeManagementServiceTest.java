@@ -171,9 +171,6 @@ class LambdaRuntimeManagementServiceTest {
         Set<String> functionKeys = Set.copyOf(rawFunctions.keys());
         Set<String> aliasKeys = Set.copyOf(rawAliases.keys());
         assertEquals("Auto", service.get(REGION, "legacy", "live").configuration().updateRuntimeOn());
-        assertEquals(Map.of("owner", "team", "empty", ""),
-                service.authorizationTags(REGION, ACCOUNT, "legacy", "live"));
-        assertEquals(Map.of(), service.authorizationTags(REGION, "111111111111", "legacy", "live"));
         assertEquals(functionKeys, rawFunctions.keys());
         assertEquals(aliasKeys, rawAliases.keys());
         assertNull(legacy.getRuntimeManagementGeneration());

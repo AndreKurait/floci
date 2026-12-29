@@ -70,12 +70,6 @@ final class HistoryChain {
                 clock, new DataKeyUse(dataKey, grantedAtNanos), executionArn);
     }
 
-    /** A legacy child without a customer key; its events are counted, not kept. */
-    static HistoryChain ofChildExecution() {
-        return new HistoryChain(new CountOnlyHistory(event -> { }), new AtomicLong(), new AtomicBoolean(), null, 0L,
-                Clock.systemUTC(), new DataKeyUse(DataKeyRenewal.NONE, 0L), null);
-    }
-
     /** A child execution counts its own events and shares its parent's clock and customer key. */
     HistoryChain childExecution() {
         return childExecution(event -> { });

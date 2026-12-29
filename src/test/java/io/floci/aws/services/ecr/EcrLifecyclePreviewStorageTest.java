@@ -112,7 +112,7 @@ class EcrLifecyclePreviewStorageTest {
             rows.put(KEY, legacy);
             rows.delete(ACCOUNT + "/" + KEY);
             Set<String> before = Set.copyOf(rows.keys());
-            assertEquals(Map.of("team", "blue", "empty", ""), fixture.service.lifecyclePreviewTags(NAME, null, REGION));
+            assertEquals(Map.of("team", "blue", "empty", ""), fixture.service.storedTags(legacy.getRepositoryArn()));
             assertEquals(before, rows.keys());
             assertSame(legacy, rows.get(KEY).orElseThrow());
             assertNull(legacy.getRepositoryGeneration());

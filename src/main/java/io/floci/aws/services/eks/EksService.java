@@ -46,7 +46,6 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.AccessEntry;
-import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.AssociateEncryptionConfigRequest;
 import io.floci.aws.services.eks.model.AssociateIdentityProviderConfigRequest;
 import io.floci.aws.services.eks.model.CertificateAuthority;
@@ -2814,10 +2813,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     boolean isInstanceJoined(String clusterName, String instanceId) {
         return clusterManager.isInstanceJoined(describeCluster(clusterName), instanceId);
-    }
-
-    public PaginatedResult<AccessPolicy> listAccessPolicies(Integer maxResults, String nextToken) {
-        return EksAccessPolicyCatalog.list(regionResolver.getPartition(), maxResults, nextToken);
     }
 
     public List<String> listClusters() {

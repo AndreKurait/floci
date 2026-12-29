@@ -5355,10 +5355,6 @@ public class IamConditionContextResolver {
                 .map(target -> new AthenaQueryTarget(target.resource(), target.context())).toList();
     }
 
-    /** One transaction item keeps its action, table and condition keys together. */
-    record DynamoDbTransactionItem(String action, String resource, Map<String, List<String>> context) {
-    }
-
     /**
      * The condition keys of one check of an operation whose request's parts each take an action (see
      * {@link RequestResources#targets}): those {@link #resolve} gives the request for {@code action} when the check

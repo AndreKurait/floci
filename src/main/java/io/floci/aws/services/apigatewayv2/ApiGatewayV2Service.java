@@ -604,14 +604,6 @@ public class ApiGatewayV2Service {
         authorizerStore.put(authorizerKey(region, apiId, restored.getAuthorizerId()), restored);
     }
 
-    /** Replaces template-owned credentials, including clearing a removed CloudFormation property. */
-    public void replaceAuthorizerCredentials(String region, String apiId, String authorizerId,
-                                              String credentialsArn) {
-        Authorizer resource = getAuthorizer(region, apiId, authorizerId);
-        resource.setAuthorizerCredentialsArn(credentialsArn);
-        authorizerStore.put(authorizerKey(region, apiId, authorizerId), resource);
-    }
-
     public Authorizer updateAuthorizer(String region, String apiId, String authorizerId,
                                        Map<String, Object> request) {
         Authorizer auth = getAuthorizer(region, apiId, authorizerId);

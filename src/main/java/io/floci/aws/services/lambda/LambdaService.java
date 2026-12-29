@@ -1053,17 +1053,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
-    /** Live resource tags for the same strictly scoped target as the recursion settings APIs. */
-    public Map<String, String> recursionResourceTags(String region, String functionName) {
-        String accountId = regionResolver.getAccountId();
-        String name = recursionFunctionName(region, accountId, functionName);
-        String arn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.FUNCTION.prefix() + name).toString();
-        synchronized (lockForConcurrencyOp(arn)) {
-            Map<String, String> tags = recursionFunction(accountId, region, name).getTags();
-            return tags == null ? Map.of() : new HashMap<>(tags);
-        }
-    }
-
     public String putFunctionRecursionConfig(String region, String functionName, String recursiveLoop) {
         validateRecursiveLoop(recursiveLoop);
         String account = regionResolver.getAccountId();

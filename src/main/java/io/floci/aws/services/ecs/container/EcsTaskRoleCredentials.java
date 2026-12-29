@@ -89,16 +89,6 @@ public class EcsTaskRoleCredentials {
     }
 
     /**
-     * As {@link #issue(String, String, String, String, Instant)}, the session further limited by {@code sessionPolicy},
-     * an inline session policy as AssumeRole takes one: the session may do only what both the role's policies and it
-     * allow. Null for none. A current session issued under another policy is revoked and replaced.
-     */
-    public synchronized Optional<String> issue(String workloadArn, String roleArn, String accountId,
-                                               String sessionName, String sessionPolicy, Instant now) {
-        return issue(workloadArn, roleArn, accountId, sessionName, sessionPolicy, null, now);
-    }
-
-    /**
      * As {@link #issue(String, String, String, String, Instant)}, minting each session after the workload's first only
      * while {@code renewable} holds, where it is asked each time the workload's session enters its rotation window, the
      * credentials endpoint's lookups included. While it does not, the session the workload has is still its current

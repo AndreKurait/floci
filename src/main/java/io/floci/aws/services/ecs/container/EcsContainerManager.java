@@ -381,11 +381,6 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 efsService, vpcNetworks, null);
     }
 
-    /** Replaces how a task's containers reach a Floci URL naming host.docker.internal. */
-    void useHostAlias(EcsHostAlias hostAlias) {
-        this.hostAlias = hostAlias;
-    }
-
     /** Replaces what decides whether a role a task names can be assumed for it. */
     void useRoleTrust(EcsRoleTrust roleTrust) {
         this.roleTrust = roleTrust;

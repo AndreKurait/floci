@@ -70,8 +70,6 @@ class LambdaRuntimeManagementStorageTest {
         raw.put(logical, one);
         raw.delete(ACCOUNT + "/" + logical);
         Set<String> keys = raw.keys();
-        assertTrue(service(functions).authorizationTags(REGION, ACCOUNT, "legacy-no-arn", null).isEmpty());
-        assertTrue(service(functions).authorizationTags(REGION, otherAccount, "legacy-no-arn", null).isEmpty());
         assertThrows(AwsException.class, () -> service(functions).get(REGION, "legacy-no-arn", null));
         assertEquals(keys, raw.keys());
         assertArrayEquals(first, MAPPER.writeValueAsBytes(raw.get(logical).orElseThrow()));

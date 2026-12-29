@@ -434,10 +434,6 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
      * The suffixes Floci resolves to itself: the built-in ones, {@code floci.hostname}, the extra suffixes
      * and whatever each {@link DnsSuffixSource} contributes, in that order.
      */
-    public static SequencedSet<String> emulatorSuffixes(EmulatorConfig config) {
-        return emulatorSuffixes(config, List.of());
-    }
-
     public static SequencedSet<String> emulatorSuffixes(EmulatorConfig config, Iterable<DnsSuffixSource> sources) {
         SequencedSet<String> suffixes = new LinkedHashSet<>(BUILTIN_SUFFIXES);
         config.hostname().ifPresent(suffixes::add);
@@ -1550,11 +1546,6 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
      * empty one included, as it does for a standard address query under an emulator suffix.
      */
     private Optional<DnsAnswer> resolveFromRecordSources(String name, int type, boolean authoritative,
-                                                         String listenerAddress, DnsClientVpcSource.ClientVpc origin) {
-        return resolveFromRecordSources(name, type, authoritative, listenerAddress, origin, false);
-    }
-
-    private Optional<DnsAnswer> resolveFromRecordSources(String name, int type, boolean authoritative,
                                                          String listenerAddress, DnsClientVpcSource.ClientVpc origin,
                                                          boolean ownAnswersFirst) {
         return resolveFromRecordSources(name, type, authoritative, listenerAddress, origin, ownAnswersFirst, null);
@@ -1785,10 +1776,6 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
         }
         appendOpt(resp, payload);
         return resp.array();
-    }
-
-    byte[] buildPublicResponse(byte[] query, short txId, int questionOffset, int questionEnd, DnsAnswer answer) {
-        return buildPublicResponse(query, txId, questionOffset, questionEnd, answer, false);
     }
 
     private byte[] buildPublicResponse(byte[] query, short txId, int questionOffset, int questionEnd,
