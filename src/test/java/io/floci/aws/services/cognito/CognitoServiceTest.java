@@ -1024,7 +1024,7 @@ class CognitoServiceTest {
             "UPPERCASE123!",
             "NoNumbersHere!",
             "NoSymbols1234",
-            "NoSymbols 123"
+            "' NoSymbols123 '"
     })
     void signUpRejectsPasswordsThatDoNotMatchTheUserPoolPolicy(String password) {
         UserPool pool = createPoolWithStrictPasswordPolicy();
@@ -1054,6 +1054,75 @@ class CognitoServiceTest {
         , Map.of(), Map.of());
 
         assertEquals("alice@example.com", user.getUsername());
+    }
+
+    /** The policy AWS gives a pool created without one, and its answers. An inner space counts as a symbol. */
+    @ParameterizedTest
+    @CsvSource({
+            "Shor1!a, Password not long enough",
+            "lowercase1!, Password must have uppercase characters",
+            "UPPERCASE1!, Password must have lowercase characters",
+            "NoNumbers!, Password must have numeric characters",
+            "NoSymbols1, Password must have symbol characters",
+            "' NoSymbols1 ', Password must have symbol characters",
+            "Pass word1,"
+    })
+    void aPoolCreatedWithoutAPasswordPolicyHasAwsDefault(String password, String missing) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool",
+                "Policies", Map.of("SignInPolicy", DEFAULT_SIGN_IN_POLICY)), "us-east-1");
+        String poolId = pool.getId();
+        UserPoolClient client = openClient(service, poolId, "c", false);
+        service.adminCreateUser(poolId, "bob", Map.of(), "TempPass1!");
+        service.adminSetUserPassword(poolId, "bob", "Perm1234!", true);
+        Map<?, ?> tokens = (Map<?, ?>) service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "bob", "PASSWORD", "Perm1234!")).get("AuthenticationResult");
+        Map<String, Executable> requests = new LinkedHashMap<>();
+        requests.put("Password did not conform with policy: ", () -> service.signUp(
+                client.getClientId(), "alice", password, Map.of(), Map.of(), Map.of()));
+        requests.put("Password did not conform with password policy: ",
+                () -> service.adminCreateUser(poolId, "carol", Map.of(), password));
+        requests.put("Password does not conform to policy: ",
+                () -> service.changePassword((String) tokens.get("AccessToken"), "Perm1234!", password));
+
+        for (Map.Entry<String, Executable> request : requests.entrySet()) {
+            if (missing == null) {
+                assertDoesNotThrow(request.getValue());
+            } else {
+                AwsRefusals.assertRefused("InvalidPasswordException", 400, request.getKey() + missing,
+                        request.getValue());
+            }
+        }
+        assertEquals(missing == null ? 3 : 1, service.listUsers(poolId, null).size());
+    }
+
+    /** A pool stored without a policy before new ones got AWS's default stays without. */
+    @Test
+    void aStoredPoolWithoutAPasswordPolicyGetsNone() {
+        String poolId = service.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1").getId();
+        UserPool stored = poolStore.get(poolId).orElseThrow();
+        stored.setPolicies(new HashMap<>());
+        poolStore.put(poolId, stored);
+
+        service.adminCreateUser(poolId, "bob", Map.of(), "weak");
+        service.updateUserPool(Map.of("UserPoolId", poolId, "MfaConfiguration", "OFF"), "us-east-1");
+        service.updateUserPool(Map.of("UserPoolId", poolId,
+                "Policies", Map.of("SignInPolicy", DEFAULT_SIGN_IN_POLICY)), "us-east-1");
+
+        assertEquals(Map.of("SignInPolicy", DEFAULT_SIGN_IN_POLICY), service.describeUserPool(poolId).getPolicies());
+        service.adminSetUserPassword(poolId, "bob", "weak", true);
+    }
+
+    @Test
+    void policiesWithoutAPasswordPolicyKeepThePools() {
+        UserPool pool = createPoolWithStrictPasswordPolicy();
+        Object policy = service.describeUserPool(pool.getId()).getPolicies().get("PasswordPolicy");
+        Map<String, Object> factors = Map.of("AllowedFirstAuthFactors", List.of("PASSWORD", "EMAIL_OTP"));
+
+        service.updateUserPool(Map.of("UserPoolId", pool.getId(),
+                "Policies", Map.of("SignInPolicy", factors)), "us-east-1");
+
+        assertEquals(Map.of("PasswordPolicy", policy, "SignInPolicy", factors),
+                service.describeUserPool(pool.getId()).getPolicies());
     }
 
     @Test
@@ -3601,11 +3670,11 @@ class CognitoServiceTest {
     void initiateAuthWorksAfterPasswordIsSet() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
         service.adminCreateUser(pool.getId(), "bob", Map.of("email", "bob@example.com"), null);
-        service.adminSetUserPassword(pool.getId(), "bob", "Perm1!", true);
+        service.adminSetUserPassword(pool.getId(), "bob", "Perm1234!", true);
         UserPoolClient client = openClient(service, pool.getId(), "c", false);
 
         Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
-                Map.of("USERNAME", "bob", "PASSWORD", "Perm1!"));
+                Map.of("USERNAME", "bob", "PASSWORD", "Perm1234!"));
         assertNotNull(((Map<String, Object>) result.get("AuthenticationResult")).get("AccessToken"));
     }
 
@@ -4974,8 +5043,7 @@ class CognitoServiceTest {
     void createUserPoolDefaultsTheSignInPolicyToPasswordAlone(String tier) {
         UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool", "UserPoolTier", tier), "us-east-1");
 
-        assertEquals(Map.of("SignInPolicy", DEFAULT_SIGN_IN_POLICY),
-                service.describeUserPool(pool.getId()).getPolicies());
+        assertEquals(DEFAULT_SIGN_IN_POLICY, service.describeUserPool(pool.getId()).getPolicies().get("SignInPolicy"));
     }
 
     /**

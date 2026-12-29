@@ -2010,8 +2010,9 @@ class CognitoLambdaTriggersTest {
         when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
                 .thenReturn(ok(migrationResp));
 
+        // AWS takes a password outside the pool's policy here, so that it can migrate the user.
         Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
-                Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!"));
+                Map.of("USERNAME", "newcomer", "PASSWORD", "weak"));
 
         Map<String, Object> auth = (Map<String, Object>) result.get("AuthenticationResult");
         assertNotNull(auth, "Migrated user should authenticate successfully");
