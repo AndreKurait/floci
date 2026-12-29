@@ -1626,8 +1626,9 @@ def said_apart(resource_type: str, operation: str, read: set[str]) -> dict[str, 
 
 def entry_members(path: str) -> list[str]:
     """The member at a path, with what tells the entry it is in from others: `Variables.*(name).value`, by `name`. A
-    list counted (`NodeGroupConfiguration.count()`, `PreferredAvailabilityZones.distinct()`) is the list."""
-    path = path.removesuffix(".count()").removesuffix(".distinct()")
+    list counted (`NodeGroupConfiguration.count()`, `PreferredAvailabilityZones.distinct()`) is the list, and one asked
+    whether the request gives it (`source.buildspec.given()`) is the member."""
+    path = path.removesuffix(".count()").removesuffix(".distinct()").removesuffix(".given()")
     return [ENTRY.sub(".*", path), *(ENTRY.sub(".*", path[:entry.start()]) + f".*.{entry[1]}"
                                      for entry in ENTRY.finditer(path))]
 

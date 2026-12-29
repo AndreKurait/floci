@@ -668,6 +668,41 @@ class IamConditionContextResolverTest {
                 project.toString());
     }
 
+    /** A build's request has its project's settings as {@code ...Override} members, and none of its own. */
+    @Test
+    void aBuildHoldsTheKeysOfTheSettingsItOverrides() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"projectName":"p","buildspecOverride":"version: 0.2","serviceRoleOverride":"arn:aws:iam::1:role/r",
+                 "privilegedModeOverride":true,"logsConfigOverride":{},"cacheOverride":null,"imageOverride":" ",
+                 "environmentVariablesOverride":[{"name":"STAGE","value":"BETA"}],
+                 "secondarySourcesOverride":[{"sourceIdentifier":"a","buildspec":"a.yml"},
+                                             {"sourceIdentifier":"b","buildspec":"b.yml"},{"sourceIdentifier":"c"}],
+                 "buildBatchConfigOverride":{"serviceRole":"batch"}}"""));
+        Map<String, List<String>> given = Map.ofEntries(
+                Map.entry("codebuild:source", List.of("true")),
+                Map.entry("codebuild:source.buildspec", List.of("true")),
+                Map.entry("codebuild:serviceRole", List.of("arn:aws:iam::1:role/r")),
+                Map.entry("codebuild:environment", List.of("true")),
+                Map.entry("codebuild:environment.privilegedMode", List.of("true")),
+                Map.entry("codebuild:environment.environmentVariables", List.of("true")),
+                Map.entry("codebuild:environment.environmentVariables.name", List.of("STAGE")),
+                Map.entry("codebuild:environment.environmentVariables.value", List.of("BETA")),
+                Map.entry("codebuild:environment.environmentVariables/STAGE.value", List.of("BETA")),
+                Map.entry("codebuild:logsConfig", List.of("true")),
+                Map.entry("codebuild:secondarySources", List.of("true")),
+                Map.entry("codebuild:secondarySources.buildspec", List.of("true")),
+                Map.entry("codebuild:secondarySources.sourceIdentifier", List.of("a", "b", "c")),
+                Map.entry("codebuild:secondarySources/a.buildspec", List.of("true")),
+                Map.entry("codebuild:secondarySources/b.buildspec", List.of("true")));
+        assertEquals(given, resolver.resolve("codebuild", "codebuild:StartBuild", request));
+
+        Map<String, List<String>> batch = new HashMap<>(given);
+        batch.put("codebuild:buildBatchConfig", List.of("true"));
+        batch.put("codebuild:buildBatchConfig.serviceRole", List.of("batch"));
+        assertEquals(batch, resolver.resolve("codebuild", "codebuild:StartBuildBatch", request));
+    }
+
     /**
      * Encryption context pairs whose keys differ only in letter case each keep their own {@code kms:EncryptionContext}
      * key, and the case-folded key grant constraints are matched with holds both values, in either order of the JSON,
