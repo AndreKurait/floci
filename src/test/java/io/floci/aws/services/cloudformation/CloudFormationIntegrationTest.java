@@ -7978,8 +7978,8 @@ class CloudFormationIntegrationTest {
                 .formParam("Version", "2016-11-15")
                 .formParam("GroupName.1", groupName)
                 .when().post("/")
-                .then().statusCode(200)
-                .body(not(containsString(groupName)));
+                .then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidGroup.NotFound"));
 
         given()
                 .formParam("Action", "CreateStack")

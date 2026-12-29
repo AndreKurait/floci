@@ -117,10 +117,10 @@ class Ec2RamSharedParticipantViewIntegrationTest extends RamSharedSubnetFixture 
 
         assertTrue(memberEc2.describeRouteTables(request -> request.filters(
                 Filter.builder().name("vpc-id").values(other.vpc()).build())).routeTables().isEmpty());
-        assertTrue(memberEc2.describeRouteTables(request -> request.routeTableIds(apart.route()))
-                .routeTables().isEmpty());
-        assertTrue(memberEc2.describeNetworkAcls(request -> request.networkAclIds(apart.acl()))
-                .networkAcls().isEmpty());
+        assertAwsError("InvalidRouteTableID.NotFound", 400, () -> memberEc2
+                .describeRouteTables(request -> request.routeTableIds(apart.route())));
+        assertAwsError("InvalidNetworkAclID.NotFound", 400, () -> memberEc2
+                .describeNetworkAcls(request -> request.networkAclIds(apart.acl())));
         assertAwsError("InvalidInternetGatewayID.NotFound", 400, () -> memberEc2
                 .describeInternetGateways(request -> request.internetGatewayIds(apart.igw())));
         assertAwsError("InvalidInternetGatewayID.NotFound", 400, () -> memberEc2
@@ -143,10 +143,10 @@ class Ec2RamSharedParticipantViewIntegrationTest extends RamSharedSubnetFixture 
 
         unshare(share);
 
-        assertTrue(memberEc2.describeRouteTables(request -> request.routeTableIds(gear.route()))
-                .routeTables().isEmpty());
-        assertTrue(memberEc2.describeNetworkAcls(request -> request.networkAclIds(gear.acl()))
-                .networkAcls().isEmpty());
+        assertAwsError("InvalidRouteTableID.NotFound", 400, () -> memberEc2
+                .describeRouteTables(request -> request.routeTableIds(gear.route())));
+        assertAwsError("InvalidNetworkAclID.NotFound", 400, () -> memberEc2
+                .describeNetworkAcls(request -> request.networkAclIds(gear.acl())));
         assertAwsError("InvalidInternetGatewayID.NotFound", 400, () -> memberEc2
                 .describeInternetGateways(request -> request.internetGatewayIds(gear.igw())));
         assertAwsError("InvalidDhcpOptionsID.NotFound", 400, () -> memberEc2

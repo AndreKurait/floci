@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -103,8 +102,8 @@ class Ec2VpcPeeringConnectionCrossAccountIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .body("DescribeVpcPeeringConnectionsResponse.vpcPeeringConnectionSet", emptyOrNullString());
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidVpcPeeringConnectionID.NotFound"));
 
         given()
             .formParam("Action", "AcceptVpcPeeringConnection")
@@ -128,8 +127,8 @@ class Ec2VpcPeeringConnectionCrossAccountIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .body("DescribeVpcPeeringConnectionsResponse.vpcPeeringConnectionSet", emptyOrNullString());
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidVpcPeeringConnectionID.NotFound"));
     }
 
     /** The actual accepter account can see and accept it. */
@@ -269,8 +268,8 @@ class Ec2VpcPeeringConnectionCrossAccountIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .body("DescribeVpcPeeringConnectionsResponse.vpcPeeringConnectionSet", emptyOrNullString());
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidVpcPeeringConnectionID.NotFound"));
 
         given()
             .formParam("Action", "ModifyVpcPeeringConnectionOptions")
