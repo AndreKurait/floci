@@ -591,6 +591,9 @@ RDS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-kms-permissions.json"
 # What who creates a Neptune DB cluster under a KMS key needs on it: the user guide's page, as
 # tools/aws/fetch_neptune_kms_permissions.py copies it.
 NEPTUNE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/neptune-kms-permissions.json"
+# What an EFS file system encrypted with a KMS key needs of AWS KMS, whose credentials EFS asks it with and the
+# encryption context it sends: the user guide's pages, as tools/aws/fetch_efs_kms_permissions.py copies them.
+EFS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/efs-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2589,6 +2592,14 @@ def load_neptune_kms_permissions(source: Path = NEPTUNE_KMS_PERMISSIONS) -> dict
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_efs_kms_permissions(source: Path = EFS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon EFS user guide's sentences on the AWS KMS permissions an encrypted file system needs, on
+    whose credentials EFS asks AWS KMS with, and on the encryption context it sends. The file is required: without it a
+    caller could have a file system encrypted with a key that caller may not use, with nothing beside the operation's
+    own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3130,6 +3141,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **ecr_forwarded(documents, load_ecr_kms_permissions(), via_services),
             **rds_forwarded(documents, load_rds_kms_permissions(), via_services),
             **neptune_forwarded(documents, load_neptune_kms_permissions(), via_services),
+            **efs_forwarded(documents, load_efs_kms_permissions(), via_services),
             **route53_forwarded(documents)}
 
 
@@ -8674,11 +8686,7 @@ def neptune_forwarded(documents: list[dict], source: dict, via_services: dict[st
         if action == CREATE_GRANT:
             uses.append({**use, "request": dict.fromkeys((*UNDOCUMENTED_GRANT, "Operations"))})
             continue
-        # A key of several parts, kms:EncryptionContext:${EncryptionContextKey}, stands for every key of its map.
-        keys = {":".join(key.split(":")[:2]) + (":*" if key.count(":") > 1 else "")
-                for key in listed.get("ActionConditionKeys") or []}
-        unsaid = sorted(keys - {use.get("viaService"), CALLER_ACCOUNT_KEY})
-        uses.append({**use, **({"undocumented": unsaid} if unsaid else {})})
+        uses.append({**use, **_undocumented(use, listed)})
     listed = {operation.get("Name") for operation in rds.get("Operations") or []}
     names = [name for name in sorted(listed.intersection(_operations_taking(model, RDS_KEY_MEMBER)))
              if NEPTUNE_CLUSTER_MEMBER in _answered_members(model, name)]
@@ -8688,10 +8696,110 @@ def neptune_forwarded(documents: list[dict], source: dict, via_services: dict[st
     return {"neptune": {name: [dict(use) for use in uses] for name in names}}
 
 
+def _undocumented(use: dict, listed: dict, sent: tuple[str, ...] = ()) -> dict:
+    """What a forwarded request (`use`) has as `undocumented`: the condition keys the reference gives its action
+    (`listed`) beside `kms:ViaService`, the caller's account and those the request is known to send (`sent`)."""
+    # A key of several parts, kms:EncryptionContext:${EncryptionContextKey}, stands for every key of its map.
+    keys = {":".join(key.split(":")[:2]) + (":*" if key.count(":") > 1 else "")
+            for key in listed.get("ActionConditionKeys") or []}
+    unsaid = sorted(keys - {use.get("viaService"), CALLER_ACCOUNT_KEY, *sent})
+    return {"undocumented": unsaid} if unsaid else {}
+
+
 def _answered_members(model: dict, operation: str) -> set[str]:
     """The members of `operation`'s answer in botocore's `model`."""
     output = (model["operations"][operation].get("output") or {}).get("shape")
     return set((model["shapes"].get(output) or {}).get("members") or {})
+
+
+EFS_VIA_SERVICE_NAME = "Amazon Elastic File System (Amazon EFS)"
+# The CloudFormation type whose create handler makes a file system, and botocore's name of the key a request names.
+EFS_FILE_SYSTEM = "AWS::EFS::FileSystem"
+EFS_KEY_MEMBER = "KmsKeyId"
+# The condition keys an encryption context gives a request to AWS KMS: its pairs and their keys.
+KMS_CONTEXT_KEYS = ("kms:EncryptionContext:*", "kms:EncryptionContextKeys")
+
+
+def efs_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None,
+                  kms_model: dict | None = None, handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an EFS operation making a file system has EFS make as the caller, on the KMS key the request
+    names for it, from the user guide (`source`, `load_efs_kms_permissions`): "When a file system is created or
+    rerplicated to a file system in the same account, Amazon EFS uses a Forward Access Session (FAS) to make KMS calls
+    using the caller's credentials". The operations are those the Service Reference lists whose request names a
+    `KmsKeyId` in botocore's `model` of EFS, itself or in a member of its own: CreateFileSystem, and
+    CreateReplicationConfiguration in a destination.
+
+    The guide lists the permissions a file system needs, but not which of them making one does. AWS's create handler of
+    AWS::EFS::FileSystem does (`handlers`, the vendored CloudFormation handler permissions): it calls EFS as whom the
+    stack acts as, with kms:DescribeKey, kms:GenerateDataKeyWithoutPlaintext and kms:CreateGrant. The guide has to
+    require each. The one it requires beside them, kms:Decrypt, is for the data EFS reads later, which EFS does by the
+    grant it is given.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of EFS's row in the AWS KMS guide (`via_services`, `load_via_services`). A request that takes an
+    encryption context in botocore's model of AWS KMS (`kms_model`) carries the guide's, "The file system ID" under
+    its key. What the guide doesn't say is undecided: each member of the grant is None, and `undocumented` names the
+    other condition keys the reference gives an action. None carries `calledVia`.
+
+    Another endpoint than EFS's, a context of anything but the file system's ID, no such operation, or an action the
+    guide doesn't require or the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    efs = by_name.get("elasticfilesystem")
+    if efs is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("efs")
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(EFS_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives {EFS_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(EFS_VIA_SERVICE_NAME)}, not the endpoint of its operations in the Region, "
+                         f"{model['metadata']['endpointPrefix']}")
+    context = source["context"]
+    identified = "${" + context["value"].replace(" ", "") + "}"
+    if not any(arn.lower().endswith("/" + identified.lower())
+               for resource in efs.get("Resources") or [] for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the encryption context of EFS is {context['value']}, which no ARN of the Service Reference "
+                         f"ends with")
+    taking = set(_operations_taking(kms_model, "EncryptionContext"))
+    needed = [action for action in handlers[EFS_FILE_SYSTEM]["handlers"]["create"] if action.startswith("kms:")]
+    uses = []
+    for action in needed:
+        listed, kinds = _action_and_types(by_name, action)
+        if action not in source["required"]["actions"] or listed is None or kinds != ["key"]:
+            raise ValueError(f"the create handler of {EFS_FILE_SYSTEM} needs {action}, an action the EFS guide does "
+                             f"not require or the Service Reference does not give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], via.group("endpoint"))
+        if action == CREATE_GRANT:
+            uses.append({**use, "request": dict.fromkeys((*UNDOCUMENTED_GRANT, "Operations"))})
+        elif action.split(":")[1] in taking:
+            uses.append({**use, "context": {"member": "EncryptionContext", "pairs": {context["key"]: "name"}},
+                         **_undocumented(use, listed, KMS_CONTEXT_KEYS)})
+        else:
+            uses.append({**use, **_undocumented(use, listed)})
+    names = [operation["Name"] for operation in efs.get("Operations") or []
+             if EFS_KEY_MEMBER in _members_at_any_depth(model, operation["Name"])]
+    if not uses or not names:
+        raise ValueError(f"no operation of EFS names a {EFS_KEY_MEMBER}, or the create handler of {EFS_FILE_SYSTEM} "
+                         f"needs no AWS KMS action any more")
+    return {"elasticfilesystem": {name: [dict(use) for use in uses] for name in sorted(names)}}
+
+
+def _members_at_any_depth(model: dict, operation: str) -> set[str]:
+    """The members of `operation`'s request in botocore's `model`, those its structures, lists and maps hold too."""
+    names, seen = set(), set()
+    left = [((model["operations"].get(operation) or {}).get("input") or {}).get("shape")]
+    while left:
+        shape = left.pop()
+        if shape in seen or shape is None:
+            continue
+        seen.add(shape)
+        spec = model["shapes"].get(shape) or {}
+        members = spec.get("members") or {}
+        names.update(members)
+        left += [held["shape"] for held in (*members.values(), spec.get("member"), spec.get("value")) if held]
+    return names
 
 
 ECR_VIA_SERVICE_NAME = "Amazon Elastic Container Registry (Amazon ECR)"
@@ -13213,6 +13321,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_ecr_kms_permissions
+                import fetch_efs_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
@@ -13266,6 +13375,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_rds_kms_permissions.fetch_all, "Amazon RDS and Amazon Aurora user guides"),
                     (NEPTUNE_KMS_PERMISSIONS, load_neptune_kms_permissions(), fetch_neptune_kms_permissions,
                      fetch_neptune_kms_permissions.fetch_all, "Amazon Neptune user guide"),
+                    (EFS_KMS_PERMISSIONS, load_efs_kms_permissions(), fetch_efs_kms_permissions,
+                     fetch_efs_kms_permissions.fetch_all, "Amazon EFS user guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),

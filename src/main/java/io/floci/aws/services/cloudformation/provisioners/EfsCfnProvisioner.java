@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -79,12 +80,15 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     private final EfsService efsService;
     private final EfsFileSystemPolicies policies;
     private final EfsCfnReplication replications;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public EfsCfnProvisioner(EfsService efsService, EfsFileSystemPolicies policies) {
+    public EfsCfnProvisioner(EfsService efsService, EfsFileSystemPolicies policies,
+                             CfnOperationCaller operationCaller) {
         this.efsService = efsService;
         this.policies = policies;
         this.replications = new EfsCfnReplication(efsService);
+        this.operationCaller = operationCaller;
     }
 
     /**
@@ -230,7 +234,8 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         // created and the displaced one is deleted once the update commits.
         FileSystem prior = ctx.isUpdate() ? findFileSystem(ctx.priorPhysicalId(), region) : null;
         boolean reuse = prior != null
-                && !createOnlyChanged(prior, encrypted, kmsKeyId, performanceMode, availabilityZone);
+                && !createOnlyChanged(prior, encrypted, performanceMode, availabilityZone)
+                && Objects.equals(priorKey(prior, ctx), kmsKeyId);
 
         // CloudFormation changes only what the template changed. Any other setting stays as it is on the file system,
         // though it was changed outside the stack: nobody was asked whether they may write that one.
@@ -258,7 +263,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             request.setBackup(backupOnCreate(desired.backupStatus(), availabilityZone != null));
             request.setTags(toTags(desired.tags()));
             ctx.requireCreate(r, props, prior != null);
-            fileSystem = efsService.createFileSystem(request, region);
+            fileSystem = efsService.createFileSystem(request, region, operationCaller.caller(region));
         }
         String fileSystemId = fileSystem.getFileSystemId();
         r.setPhysicalId(fileSystemId);
@@ -272,7 +277,8 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                     if (reuse) {
                         MovedTags.move(r, props, ctx, fileSystemId, fileSystemTags());
                     }
-                    replications.reconcile(region, fileSystemId, desired.replication());
+                    replications.reconcile(region, fileSystemId, desired.replication(),
+                            operationCaller.caller(region));
                 });
     }
 
@@ -612,12 +618,20 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static boolean createOnlyChanged(FileSystem prior, boolean encrypted, String kmsKeyId,
-                                             PerformanceMode performanceMode, String availabilityZone) {
+    /**
+     * The key of {@code prior} as the previous template names it, which may be by an alias, or the ARN the file system
+     * has where that template is not known.
+     */
+    private static String priorKey(FileSystem prior, ProvisionContext ctx) {
+        ObjectNode values = ctx.priorValues();
+        return values == null ? prior.getKmsKeyId() : blankToNull(JsonNodes.asText(values.path("KmsKeyId")));
+    }
+
+    private static boolean createOnlyChanged(FileSystem prior, boolean encrypted, PerformanceMode performanceMode,
+                                             String availabilityZone) {
         String desiredPerformance = performanceMode == null ? PerformanceMode.generalPurpose.name()
                 : performanceMode.name();
         return Boolean.TRUE.equals(prior.getEncrypted()) != encrypted
-                || !Objects.equals(prior.getKmsKeyId(), kmsKeyId)
                 || !desiredPerformance.equals(prior.getPerformanceMode())
                 || !Objects.equals(prior.getAvailabilityZoneName(), availabilityZone);
     }
