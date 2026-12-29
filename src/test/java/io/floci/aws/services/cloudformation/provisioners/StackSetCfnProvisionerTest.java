@@ -9,16 +9,20 @@ import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InstanceOverrides;
 import io.floci.aws.services.cloudformation.StackSetService;
+import io.floci.aws.services.cloudformation.StackSetService.InstanceTargets;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
+import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -42,6 +46,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -54,6 +59,10 @@ class StackSetCfnProvisionerTest {
     private static final String TEMPLATE = "{\"Resources\":{}}";
     private static final String ADMINISTRATOR = "arn:aws:iam::000000000000:role/Administrator";
     private static final String SET_ID = "set:11111111-2222-3333-4444-555555555555";
+    private static final String UNIT = "ou-root-unit0001";
+    private static final String BELOW = "ou-root-unit0002";
+    private static final String FILTER_LEFT_OUT =
+            "AccountFilterType should be specified when both OrganizationalUnitIds and Accounts are provided";
 
     private final StackSetService stackSets = mock(StackSetService.class);
     private final CloudFormationService cfn = mock(CloudFormationService.class);
@@ -135,13 +144,7 @@ class StackSetCfnProvisionerTest {
         instance.setAccount("111111111111");
         instance.setRegion("us-east-1");
         when(stackSets.listStackInstances("set", null, null)).thenReturn(List.of(instance));
-        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
-                .thenReturn(new StackSetOperation("op", "set", "CREATE"));
-        when(stackSets.deleteStackInstances(anyString(), any(), any(), any(), anyBoolean(), any()))
-                .thenReturn(new StackSetOperation("op", "set", "DELETE"));
-        StackSetOperation done = new StackSetOperation("op", "set", "UPDATE");
-        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any(), any())).thenReturn(done);
-        when(stackSets.updateStackInstances(anyString(), any(), any(), any(), any(), any())).thenReturn(done);
+        operationsSucceed();
 
         assertEquals(List.of(), asked(resource(), properties(), null));
         assertEquals(List.of("cloudformation:CreateStackInstances"), asked(resource(), inRegions("us-east-1"), null));
@@ -164,22 +167,19 @@ class StackSetCfnProvisionerTest {
         instance.setAccount("111111111111");
         instance.setRegion("us-east-1");
         when(stackSets.listStackInstances("set", null, null)).thenReturn(List.of(instance));
-        StackSetOperation done = new StackSetOperation("op", "set", "UPDATE");
-        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any())).thenReturn(done);
-        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any(), any())).thenReturn(done);
-        when(stackSets.updateStackInstances(anyString(), any(), any(), any(), any(), any())).thenReturn(done);
+        operationsSucceed();
         ObjectNode teal = overriding("teal", "us-east-1");
 
         provisioner.provision(provisioned(), teal, changing(teal, teal));
-        verify(stackSets, never()).updateStackInstances(anyString(), any(), any(), any(), any(), any());
+        verify(stackSets, never()).updateStackInstances(anyString(), any(), any(), any());
 
         for (String shade : List.of("coral", "")) {
             ObjectNode after = shade.isEmpty() ? inRegions("us-east-1", "eu-west-1")
                     : overriding(shade, "us-east-1", "eu-west-1");
             provisioner.provision(provisioned(), after, changing(teal, after));
             ArgumentCaptor<InstanceOverrides> overrides = ArgumentCaptor.forClass(InstanceOverrides.class);
-            verify(stackSets).updateStackInstances(eq("set"), eq(List.of("111111111111")), eq(List.of("us-east-1")),
-                    eq(List.of()), isNull(), overrides.capture());
+            verify(stackSets).updateStackInstances(eq("set"), eq(ofTheAccount("us-east-1")), isNull(),
+                    overrides.capture());
             assertEquals(shade.isEmpty() ? Map.of() : Map.of("Shade", shade), overrides.getValue().of("111111111111",
                     "us-east-1", Map.of("Shade", "teal")));
             clearInvocations(stackSets);
@@ -189,15 +189,13 @@ class StackSetCfnProvisionerTest {
     @Test
     void anUpdateOfTheInstancesAloneLeavesTheStackSetAndSoDoesItsRollback() {
         when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
-        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
-                .thenReturn(new StackSetOperation("op", "set", "CREATE"));
+        operationsSucceed();
         when(stackSets.currentInstances("set")).thenReturn(Set.of("111111111111:us-east-1"));
         StackResource resource = provisioned();
 
         provisioner.provision(resource, inRegions("us-east-1", "eu-west-1"), changing(inRegions("us-east-1"),
                 inRegions("us-east-1", "eu-west-1")));
-        verify(stackSets).createStackInstances("set", List.of("111111111111"), List.of("us-east-1", "eu-west-1"),
-                List.of(), null, null);
+        verify(stackSets).createStackInstances(eq("set"), eq(ofTheAccount("us-east-1", "eu-west-1")), isNull(), any());
         assertTrue(provisioner.rollbackUpdate(resource));
 
         verify(stackSets).restoreParameterOverrides("set", Map.of(), Set.of("111111111111:us-east-1"), true);
@@ -214,7 +212,7 @@ class StackSetCfnProvisionerTest {
         when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         StackSetOperation ended = new StackSetOperation("op", "set", "CREATE");
         ended.setStatus(status);
-        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any())).thenReturn(ended);
+        when(stackSets.createStackInstances(anyString(), any(InstanceTargets.class), any(), any())).thenReturn(ended);
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(provisioned(),
                 inRegions("us-east-1", "eu-west-1"), changing(inRegions("us-east-1"),
@@ -223,11 +221,132 @@ class StackSetCfnProvisionerTest {
         assertEquals("Stack set operation op was unexpectedly stopped or failed", failure.getMessage());
     }
 
+    /**
+     * What an update deletes where it takes other accounts of a unit than the template before, and what its rollback
+     * does: "only" those named, or "all" of the unit "but" these. An account that had an instance before keeps it.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "all,         A B C, only A,      all but A,   ''",
+            "all,         A B C, all but A,   only A,      ''",
+            "only A B,    A B,   all,         '',          all but A B",
+            "only A B,    A B C, all,         '',          all but A B C",
+            "only A B,    A B,   only B C,    only A,      only C",
+            "only A B,    A B C, only B C,    only A,      ''",
+            "only A B,    A B,   all but B,   only B,      all but B A",
+            "all but A,   B C,   all,         '',          only A",
+            "all but A,   A B C, all,         '',          ''",
+            "all but A,   B C,   only A B,    all but A B, only A",
+            "all but A B, C D,   all but B C, only C,      only A"})
+    void anUpdateDeletesTheAccountsOfAUnitItNoLongerTakes(String before, String instances, String after,
+                                                          String deleted, String deletedByRollback) {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        operationsSucceed();
+        StackResource resource = serviceManaged();
+        when(stackSets.listStackInstances("set", null, null)).thenReturn(Arrays.stream(instances.split(" "))
+                .map(letter -> instance(letter, UNIT)).toList());
+
+        provisioner.provision(resource, ofUnit(before), changing(ofUnit(before), ofUnit(after)));
+
+        verifyNoneDeleted();
+        clearInvocations(stackSets);
+        provisioner.provision(resource, ofUnit(after), changing(ofUnit(before), ofUnit(after)));
+
+        verify(stackSets).createStackInstances(eq("set"), eq(unit(after)), isNull(), any());
+        verifyDeleted(deleted);
+        clearInvocations(stackSets);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verifyDeleted(deletedByRollback);
+        verify(stackSets).createStackInstances(eq("set"), eq(unit(before)), isNull(), any());
+    }
+
+    /** The update moves an instance to a unit below the one it was made for: only the unit goes from it again. */
+    @Test
+    void aRollbackLeavesAnInstanceTheUpdateGaveAnotherUnit() {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        operationsSucceed();
+        StackResource resource = serviceManaged();
+        when(stackSets.listStackInstances("set", null, null)).thenReturn(List.of(instance("A", UNIT)));
+        ObjectNode moved = ofUnit("all but A");
+        moved.withArray("StackInstancesGroup").add(ofUnit("only A").path("StackInstancesGroup").get(0));
+        moved.path("StackInstancesGroup").get(1).path("DeploymentTargets").asObject()
+                .putArray("OrganizationalUnitIds").add(BELOW);
+
+        provisioner.provision(resource, moved, changing(ofUnit("all"), moved));
+
+        verifyDeleted("only A");
+        clearInvocations(stackSets);
+        when(stackSets.listStackSetAutoDeploymentTargets("set")).thenReturn(List.of(
+                new StackSetAutoDeploymentTarget("set", UNIT, List.of("us-east-1")),
+                new StackSetAutoDeploymentTarget("set", BELOW, List.of("us-east-1"))));
+        when(stackSets.listStackInstances("set", null, null))
+                .thenReturn(List.of(instance("A", BELOW)), List.of(instance("A", BELOW, UNIT)));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        InOrder order = inOrder(stackSets);
+        order.verify(stackSets).createStackInstances(eq("set"), eq(unit("all")), isNull(), any());
+        order.verify(stackSets).deleteStackInstances("set", new InstanceTargets(null, List.of(BELOW),
+                List.of("us-east-1"), List.of(accountOf("A")), "INTERSECTION"), null);
+        verify(stackSets).deleteStackInstances(anyString(), any(), any());
+    }
+
+    /** Two groups that take accounts of one unit take what either of them does. */
+    @Test
+    void theAccountsTwoGroupsTakeOfAUnitAddUp() {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        operationsSucceed();
+        ObjectNode both = ofUnit("only A");
+        both.withArray("StackInstancesGroup").add(ofUnit("all but A B").path("StackInstancesGroup").get(0));
+
+        provisioner.provision(serviceManaged(), both, changing(ofUnit("all"), both));
+
+        verifyDeleted("only B");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "INTERSECTION |   |   | Accounts should be specified when Account-level Targeting is enabled",
+            "             | A |   | " + FILTER_LEFT_OUT,
+            "NONE         | A |   | " + FILTER_LEFT_OUT,
+            "UNION        | A |   | UNION is not a valid AccountFilterType",
+            "             |   | s | DeploymentTargets.AccountsUrl is not supported. Give the accounts as Accounts."})
+    void aGroupThatDoesNotTellTheAccountsItTakesOfAUnitIsRefused(String filter, String account, String url,
+                                                                 String message) {
+        ObjectNode properties = ofUnit("all");
+        ObjectNode targets = properties.path("StackInstancesGroup").get(0).path("DeploymentTargets").asObject();
+        if (filter != null) {
+            targets.put("AccountFilterType", filter);
+        }
+        if (account != null) {
+            targets.putArray("Accounts").add(accountOf(account));
+        }
+        if (url != null) {
+            targets.put("AccountsUrl", "s3://bucket/accounts.csv");
+        }
+
+        assertRefused(properties, message);
+    }
+
+    @Test
+    void anInstanceIsNamedByOneGroupAlone() {
+        ObjectNode twice = inRegions("us-east-1");
+        twice.withArray("StackInstancesGroup").add(
+                overriding("teal", "eu-west-1", "us-east-1").path("StackInstancesGroup").get(0));
+        assertRefused(twice, "Stack instance [111111111111,us-east-1] is duplicated");
+
+        ObjectNode filtered = ofUnit("only A");
+        ObjectNode other = ofUnit("only B").path("StackInstancesGroup").get(0).asObject();
+        other.putArray("ParameterOverrides").addObject().put("ParameterKey", "Shade").put("ParameterValue", "teal");
+        filtered.withArray("StackInstancesGroup").add(other);
+        assertRefused(filtered, "An OrganizationalUnitIds cannot be associated with more than one Parameters set");
+    }
+
     /** Where the rollback may not undo it and is skipped, the next update does. */
     @Test
     void anUpdateThatFailsHalfWayIsStillToBeUndone() {
         when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
-        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
+        when(stackSets.createStackInstances(anyString(), any(InstanceTargets.class), any(), any()))
                 .thenThrow(new AwsException("OperationInProgressException", "busy", 409));
 
         StackResource failed = ProvisionContexts.provisionUpdate(provisioner, provisioned(),
@@ -242,8 +361,7 @@ class StackSetCfnProvisionerTest {
     @Test
     void aStackSetWithATemplateUrlIsUpdatedWithItsInstances() {
         when(cfn.resolveTemplateBody(any(), eq("https://s3/one"), any())).thenReturn(TEMPLATE);
-        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
-                .thenReturn(new StackSetOperation("op", "set", "CREATE"));
+        operationsSucceed();
         ObjectNode one = inRegions("us-east-1").put("TemplateURL", "https://s3/one");
         ObjectNode two = inRegions("us-east-1", "eu-west-1").put("TemplateURL", "https://s3/one");
         one.remove("TemplateBody");
@@ -295,6 +413,89 @@ class StackSetCfnProvisionerTest {
         return asked;
     }
 
+    private void assertRefused(ObjectNode properties, String message) {
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), properties, changing(properties(), properties)));
+
+        assertEquals("InvalidRequest: " + message, refusal.getErrorCode() + ": " + refusal.getMessage());
+        verifyNoInteractions(stackSets);
+    }
+
+    private void operationsSucceed() {
+        StackSetOperation done = new StackSetOperation("op", "set", "UPDATE");
+        when(stackSets.createStackInstances(anyString(), any(InstanceTargets.class), any(), any())).thenReturn(done);
+        when(stackSets.updateStackInstances(anyString(), any(), any(), any())).thenReturn(done);
+        when(stackSets.deleteStackInstances(anyString(), any(), any())).thenReturn(done);
+    }
+
+    private void verifyDeleted(String accounts) {
+        if (accounts.isEmpty()) {
+            verifyNoneDeleted();
+        } else {
+            verify(stackSets).deleteStackInstances("set", unit(accounts), null);
+        }
+    }
+
+    private void verifyNoneDeleted() {
+        verify(stackSets, never()).deleteStackInstances(anyString(), any(), any());
+    }
+
+    /** A stack set of a service-managed resource that has the unit as its target. */
+    private StackResource serviceManaged() {
+        StackResource resource = provisioned();
+        resource.getAttributes().put("__FlociStackSetInputs",
+                "{\"name\":\"set\",\"permissionModel\":\"SERVICE_MANAGED\"}");
+        StackSet held = stackSet();
+        held.setPermissionModel("SERVICE_MANAGED");
+        when(stackSets.mutateStackSetResource(eq(SET_ID), any())).thenAnswer(invocation -> {
+            Consumer<StackSet> update = invocation.getArgument(1);
+            update.accept(held);
+            return true;
+        });
+        when(stackSets.listStackSetAutoDeploymentTargets("set")).thenReturn(List.of(
+                new StackSetAutoDeploymentTarget("set", UNIT, List.of("us-east-1"))));
+        return resource;
+    }
+
+    private static ObjectNode ofUnit(String accounts) {
+        InstanceTargets unit = unit(accounts);
+        ObjectNode properties = properties().put("PermissionModel", "SERVICE_MANAGED");
+        ObjectNode group = properties.putArray("StackInstancesGroup").addObject();
+        ObjectNode targets = group.putObject("DeploymentTargets");
+        targets.putArray("OrganizationalUnitIds").add(UNIT);
+        if (unit.accountFilterType() != null) {
+            unit.unitAccounts().forEach(targets.put("AccountFilterType", unit.accountFilterType())
+                    .putArray("Accounts")::add);
+        }
+        group.putArray("Regions").add("us-east-1");
+        return properties;
+    }
+
+    /** The unit's instances in accounts as "all", "only A B" or "all but A". */
+    private static InstanceTargets unit(String accounts) {
+        String filter = accounts.startsWith("only ") ? "INTERSECTION" : accounts.equals("all") ? null : "DIFFERENCE";
+        List<String> named = filter == null ? List.of()
+                : Arrays.stream(accounts.substring(accounts.startsWith("only ") ? 5 : 8).split(" "))
+                        .map(StackSetCfnProvisionerTest::accountOf).toList();
+        return new InstanceTargets(null, List.of(UNIT), List.of("us-east-1"), named, filter);
+    }
+
+    private static StackInstance instance(String letter, String... units) {
+        StackInstance instance = new StackInstance();
+        instance.setAccount(accountOf(letter));
+        instance.setRegion("us-east-1");
+        instance.setDeploymentTargetIds(List.of(units));
+        return instance;
+    }
+
+    private static String accountOf(String letter) {
+        return String.valueOf(letter.charAt(0) - 'A' + 1).repeat(12);
+    }
+
+    private static InstanceTargets ofTheAccount(String... regions) {
+        return new InstanceTargets(List.of("111111111111"), null, List.of(regions), null, null);
+    }
+
     private static ObjectNode inRegions(String... regions) {
         ObjectNode properties = properties();
         ObjectNode group = properties.putArray("StackInstancesGroup").addObject();
@@ -322,7 +523,10 @@ class StackSetCfnProvisionerTest {
         checked.delete("AWS::CloudFormation::StackSet", SET_ID, "us-east-1");
         verify(stackSets).deleteStackSetWithInstances("set");
 
-        when(stackSets.listStackInstances("set", null, null)).thenReturn(List.of(new StackInstance()));
+        StackInstance instance = new StackInstance();
+        instance.setAccount("111111111111");
+        instance.setRegion("us-east-1");
+        when(stackSets.listStackInstances("set", null, null)).thenReturn(List.of(instance));
         assertThrows(AwsException.class, () -> checked.delete("AWS::CloudFormation::StackSet", SET_ID, "us-east-1"));
         verify(stackSets).deleteStackSetWithInstances("set");
     }

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.StackSetService.InstanceTargets;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
@@ -135,10 +136,37 @@ class StackSetAutoDeploymentOperationTest {
         StackSetOperation deleted = service.deleteStackInstances(SET, List.of(), regions, List.of(TARGET), false);
 
         assertEquals("STOPPED", deleted.getStatus());
-        assertEquals(targeted, service.listStackSetAutoDeploymentTargets(SET).stream()
-                .flatMap(target -> target.getRegions().stream()).collect(Collectors.joining(" ")));
+        assertEquals(targeted, targetedRegions());
         assertEquals(instances, service.listStackInstances(SET, null, null).stream().map(StackInstance::getRegion)
                 .collect(Collectors.joining(" ")));
+    }
+
+    /** A unit of which a delete takes some accounts stays a target in the Regions where another keeps an instance. */
+    @Test
+    void aDeleteOfSomeAccountsDropsTheUnitWhereNoInstanceOfItIsLeft() {
+        OrganizationAccount account = organizations.describeAccount(MANAGEMENT, ACCOUNT);
+        OrganizationAccount other = new OrganizationAccount();
+        other.setId(OTHER_ACCOUNT);
+        other.setStatus("ACTIVE");
+        when(organizations.listAccountsForParent(MANAGEMENT, TARGET)).thenReturn(List.of(account, other));
+        when(cloudFormation.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        InstanceTargets one = new InstanceTargets(null, List.of(TARGET), List.of(REGION, OTHER_REGION),
+                List.of(ACCOUNT), "INTERSECTION");
+        service.createStackInstances(SET, one, null, ParameterOverrides.UNCHANGED);
+        service.createStackInstances(SET, List.of(), List.of(REGION), List.of(TARGET), null);
+        assertEquals("us-east-1 us-west-2", targetedRegions());
+
+        assertEquals("SUCCEEDED", service.deleteStackInstances(SET, one, null).getStatus());
+
+        assertEquals("us-east-1", targetedRegions());
+        assertEquals(List.of(OTHER_ACCOUNT + " us-east-1"), service.listStackInstances(SET, null, null).stream()
+                .map(instance -> instance.getAccount() + " " + instance.getRegion()).toList());
+    }
+
+    private String targetedRegions() {
+        return service.listStackSetAutoDeploymentTargets(SET).stream()
+                .flatMap(target -> target.getRegions().stream()).collect(Collectors.joining(" "));
     }
 
     @Test
