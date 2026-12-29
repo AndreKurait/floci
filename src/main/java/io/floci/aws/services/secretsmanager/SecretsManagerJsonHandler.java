@@ -20,7 +20,6 @@ import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -31,7 +30,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -76,13 +74,15 @@ public class SecretsManagerJsonHandler {
     private final IamConditionContextResolver conditions;
     private final SecretKeyAuthorizer keys;
     private final SecretsManagerEventPublisher eventPublisher;
+    private final ResourcePolicyValidator policies;
 
     @Inject
     public SecretsManagerJsonHandler(SecretsManagerService service, ObjectMapper objectMapper,
                                      IamEnforcementFilter iamEnforcementFilter,
                                      RoleResourceAccessAuthorizer roleAccess, ServiceCallAuthorizer serviceCalls,
                                      IamConditionContextResolver conditions, SecretKeyAuthorizer keys,
-                                     SecretsManagerEventPublisher eventPublisher) {
+                                     SecretsManagerEventPublisher eventPublisher,
+                                     ResourcePolicyValidator policies) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.iamEnforcementFilter = iamEnforcementFilter;
@@ -91,6 +91,7 @@ public class SecretsManagerJsonHandler {
         this.conditions = conditions;
         this.keys = keys;
         this.eventPublisher = eventPublisher;
+        this.policies = policies;
     }
 
     /** The secrets the service finds, random suffix included, for a caller naming the resources of a request. */
@@ -125,7 +126,7 @@ public class SecretsManagerJsonHandler {
             case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
             case "UpdateSecretVersionStage" -> () -> handleUpdateSecretVersionStage(request, region);
-            case "ValidateResourcePolicy" -> () -> handleValidateResourcePolicy(request, region);
+            case "ValidateResourcePolicy" -> () -> handleValidateResourcePolicy(request);
             case "ReplicateSecretToRegions" -> () -> handleReplicateSecretToRegions(request, region, caller);
             case "RemoveRegionsFromReplication" -> () -> handleRemoveRegionsFromReplication(request, region);
             case "StopReplicationToReplica" -> () -> handleStopReplicationToReplica(request, region);
@@ -959,11 +960,11 @@ public class SecretsManagerJsonHandler {
         return Response.ok(response).build();
     }
 
-    /** Refuses a policy other than the default, the one policy a request may attach or delete. */
-    private static void requireDefaultPolicy(JsonNode request) {
+    /** Refuses a policy other than the default, the one policy {@code operation} may attach or delete. */
+    private static void requireDefaultPolicy(String operation, JsonNode request) {
         if (!namesDefaultPolicy(request)) {
             throw new AwsException("InvalidParameterException",
-                    "Invalid parameter: PolicyName must be " + DEFAULT_POLICY + ".", 400);
+                    "Resource policy name is not valid for " + operation + ".", 400);
         }
     }
 
@@ -978,10 +979,10 @@ public class SecretsManagerJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         if (!namesDefaultPolicy(request)) {
             String managed = ReplicationAccess.replication().policy().name();
-            String policy = SecretsManagerService.managedPolicy(secret)
-                    .filter(held -> managed.equals(JsonNodes.asText(request.path("PolicyName"))))
+            String named = JsonNodes.asText(request.path("PolicyName"));
+            String policy = SecretsManagerService.managedPolicy(secret).filter(held -> managed.equals(named))
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Secrets Manager can't find the specified resource policy.", 400));
+                            "Secrets Manager can't find the specified policy for PolicyName: " + named, 400));
             return Response.ok(response.put("ARN", secret.getArn()).put("Name", secret.getName())
                     .put("PolicyName", managed).put("ResourcePolicy", policy)).build();
         }
@@ -991,20 +992,16 @@ public class SecretsManagerJsonHandler {
         // AWS omits ResourcePolicy entirely when no policy is attached; the terraform provider
         // reads the absent field as "no policy" rather than as an error.
         if (secret.getResourcePolicy() != null) {
-            response.put("ResourcePolicy", secret.getResourcePolicy());
+            response.put("ResourcePolicy", ResourcePolicyForm.of(secret.getResourcePolicy()));
         }
         return Response.ok(response).build();
     }
 
     private Response handlePutResourcePolicy(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        requireDefaultPolicy(request);
+        requireDefaultPolicy("PutResourcePolicy", request);
         String resourcePolicy = request.hasNonNull("ResourcePolicy") ? JsonNodes.asText(request.get("ResourcePolicy")) : null;
-        Optional<AwsErrorResponse> refusal = ResourcePolicyValidator.refusal(resourcePolicy,
-                JsonBooleanCoercion.checked(request.path("BlockPublicPolicy")));
-        if (refusal.isPresent()) {
-            return Response.status(400).entity(refusal.get()).build();
-        }
+        policies.requirePut(resourcePolicy, JsonBooleanCoercion.checked(request.path("BlockPublicPolicy")));
 
         Secret secret = service.putResourcePolicy(secretId, resourcePolicy, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -1130,54 +1127,22 @@ public class SecretsManagerJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleValidateResourcePolicy(JsonNode request, String region) {
-        String resourcePolicy = request.hasNonNull("ResourcePolicy")
-                ? JsonNodes.asText(request.get("ResourcePolicy")) : null;
-        if (resourcePolicy == null || resourcePolicy.isBlank()) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "Invalid parameter: ResourcePolicy must not be null or empty."))
-                    .build();
-        }
-
-        // SecretId is optional on this operation, but a caller that names a secret expects the
-        // usual not-found handling rather than a silent pass.
-        if (request.hasNonNull("SecretId")) {
-            service.describeSecret(JsonNodes.asText(request.path("SecretId")), region);
-        }
-
-        JsonNode parsedPolicy;
-        try {
-            parsedPolicy = objectMapper.readTree(resourcePolicy);
-        } catch (JacksonException e) {
-            parsedPolicy = null;
-        }
-        if (parsedPolicy == null || !parsedPolicy.isObject()) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("MalformedPolicyDocumentException",
-                            "The resource policy is not a valid JSON policy document."))
-                    .build();
-        }
-
-        List<ResourcePolicyValidator.ValidationError> errors =
-                ResourcePolicyValidator.validate(parsedPolicy);
-
+    /** The policy alone is read: AWS answers for a secret that does not exist or is pending deletion as for any. */
+    private Response handleValidateResourcePolicy(JsonNode request) {
+        List<ResourcePolicyValidator.ValidationError> errors = policies.findings(
+                request.hasNonNull("ResourcePolicy") ? JsonNodes.asText(request.get("ResourcePolicy")) : null);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("PolicyValidationPassed", errors.isEmpty());
-        ArrayNode errorNodes = objectMapper.createArrayNode();
+        ArrayNode errorNodes = response.putArray("ValidationErrors");
         for (ResourcePolicyValidator.ValidationError error : errors) {
-            ObjectNode node = objectMapper.createObjectNode();
-            node.put("CheckName", error.checkName());
-            node.put("ErrorMessage", error.errorMessage());
-            errorNodes.add(node);
+            errorNodes.addObject().put("CheckName", error.checkName()).put("ErrorMessage", error.errorMessage());
         }
-        response.set("ValidationErrors", errorNodes);
         return Response.ok(response).build();
     }
 
     private Response handleDeleteResourcePolicy(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        requireDefaultPolicy(request);
+        requireDefaultPolicy("DeleteResourcePolicy", request);
         Secret secret = service.deleteResourcePolicy(secretId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());

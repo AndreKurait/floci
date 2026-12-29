@@ -31,7 +31,7 @@ public class SecretsManagerResourcePolicyProvider implements ResourcePolicyProvi
         if (ResourcePolicyProvider.regionalArn(resourceArn, "secretsmanager").isEmpty()) {
             return List.of();
         }
-        String own = secrets.storedResourcePolicy(resourceArn).orElse(null);
+        String own = secrets.storedResourcePolicy(resourceArn).map(ResourcePolicyForm::of).orElse(null);
         String managed = secrets.storedManagedPolicy(resourceArn).orElse(null);
         if (managed == null) {
             return ResourcePolicyProvider.attached(objectMapper, resourceArn, own);

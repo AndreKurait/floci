@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
@@ -295,7 +296,11 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
 
     private String policy(Kind kind, String target) {
         return switch (kind) {
-            case SECRET -> secrets.getResourcePolicy(request -> request.secretId(target)).resourcePolicy();
+            case SECRET -> {
+                // Secrets Manager answers with the policy laid out over several lines.
+                String policy = secrets.getResourcePolicy(request -> request.secretId(target)).resourcePolicy();
+                yield policy == null ? null : JacksonConfig.jsonMapper().readTree(policy).toString();
+            }
             case QUEUE -> queues.getQueueAttributes(request -> request.queueUrl(target)
                     .attributeNames(QueueAttributeName.POLICY)).attributes().get(QueueAttributeName.POLICY);
             case TOPIC -> {

@@ -391,8 +391,17 @@ aws secretsmanager validate-resource-policy \
   no managed rotation.
 - **`ValidateResourcePolicy` and `BlockPublicPolicy` check for wildcard principals only.** AWS runs
   the policy through Zelkova; a pass here is weaker than a pass on AWS. `PutResourcePolicy` with
-  `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —
-  leaves such a policy alone when the flag is absent.
+  `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and, as on AWS,
+  leaves such a policy alone when the flag is absent. `ValidateResourcePolicy` reads the policy alone and
+  does not look for the secret.
+- **A resource policy is held to what Secrets Manager takes.** `PutResourcePolicy`, `ValidateResourcePolicy` and
+  `AWS::SecretsManager::ResourcePolicy` refuse one with `MalformedPolicyDocumentException` when it is no JSON object,
+  has an unknown `Version`, a statement without a principal or a resource, an action of another service, or an `AWS`
+  principal that is neither `*`, an account, a role's or user's unique ID nor a whole ARN. A role or a user it names has
+  to exist in Floci, in whichever account. A policy stored earlier stays as it is, and a stack's rollback puts the
+  earlier one back unchecked.
+- **`GetResourcePolicy` gives the policy back in Secrets Manager's form**: indented, its elements in a fixed order and
+  `Effect` spelled `Allow` or `Deny`, which is also how it is read when it decides a request.
 - **A request is held to the API model**, generated from botocore's: a value outside a member's length, range, pattern
   or enum, and a required member left out, get one `ValidationException` that names every violation in AWS's words. As
   on AWS, `SecretId`, a `KmsKeyId` of more than 2,048 characters and the `Filters` of `BatchGetSecretValue` have

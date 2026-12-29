@@ -44,9 +44,10 @@ public class CfnResourcePolicies {
     public CfnResourcePolicies(SecretsManagerService secrets, SqsService queues, SnsService topics,
                                CloudWatchLogsService logs, KinesisService streams, S3VectorsService vectors,
                                EcrService registry, BedrockService guardrails,
-                               BedrockAgentCoreResourcePolicyService agentCore, CfnResourceAccess access) {
+                               BedrockAgentCoreResourcePolicyService agentCore, CfnResourceAccess access,
+                               ResourcePolicyValidator secretPolicies) {
         this.stores = Map.of(
-                ResourcePolicyCfnProvisioner.SECRET, new Secrets(secrets, access),
+                ResourcePolicyCfnProvisioner.SECRET, new Secrets(secrets, access, secretPolicies),
                 ResourcePolicyCfnProvisioner.QUEUE, new Queues(queues, access),
                 ResourcePolicyCfnProvisioner.TOPIC, new Topics(topics, access),
                 ResourcePolicyCfnProvisioner.LOGS, new LogsPolicies(logs, access),
@@ -92,7 +93,8 @@ public class CfnResourcePolicies {
         void delete(String id, String region);
     }
 
-    private record Secrets(SecretsManagerService secrets, CfnResourceAccess access) implements Store {
+    private record Secrets(SecretsManagerService secrets, CfnResourceAccess access,
+                           ResourcePolicyValidator policies) implements Store {
 
         @Override
         public String id(String target, String region) {
@@ -116,10 +118,12 @@ public class CfnResourcePolicies {
 
         @Override
         public void put(String id, Policy policy, String region) {
-            ResourcePolicyValidator.refusal(policy.document(), Boolean.TRUE.equals(policy.blockPublic()))
-                    .ifPresent(refusal -> {
-                        throw new AwsException(refusal.type(), refusal.message(), 400);
-                    });
+            policies.requirePut(policy.document(), Boolean.TRUE.equals(policy.blockPublic()));
+            restore(id, policy, region);
+        }
+
+        @Override
+        public void restore(String id, Policy policy, String region) {
             secrets.putResourcePolicy(id, policy.document(), region);
         }
 

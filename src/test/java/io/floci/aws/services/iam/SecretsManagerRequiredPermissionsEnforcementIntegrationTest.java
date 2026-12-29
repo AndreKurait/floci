@@ -38,7 +38,8 @@ class SecretsManagerRequiredPermissionsEnforcementIntegrationTest {
 
     private static final String ACCOUNT_ID = "000000000000";
     private static final String POLICY = """
-            {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"*","Resource":"*"}}""";
+            {"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"AWS":"000000000000"},\
+            "Action":"*","Resource":"*"}}""";
 
     @TestHTTPResource("/")
     static URI baseUri;

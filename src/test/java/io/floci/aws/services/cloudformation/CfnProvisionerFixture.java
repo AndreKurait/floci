@@ -543,6 +543,7 @@ import io.floci.aws.services.sagemaker.SageMakerModelPackageGroupService;
 import io.floci.aws.services.sagemaker.SageMakerNotebookService;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.secretsmanager.ResourcePolicyValidator;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.securityhub.SecurityHubAutomationRulesService;
@@ -1259,7 +1260,8 @@ final class CfnProvisionerFixture {
                     && kinesisService != null) {
                 discovered.add(new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secretsManagerService,
                         sqsService, snsService, logsService, kinesisService, s3VectorsService, ecrService, bedrockService,
-                        mock(BedrockAgentCoreResourcePolicyService.class), CfnResourceAccesses.unchecked())));
+                        mock(BedrockAgentCoreResourcePolicyService.class), CfnResourceAccesses.unchecked(),
+                        new ResourcePolicyValidator(arn -> true))));
             }
             if (wafV2Service != null) {
                 discovered.add(new WafV2CfnProvisioner(wafV2Service));

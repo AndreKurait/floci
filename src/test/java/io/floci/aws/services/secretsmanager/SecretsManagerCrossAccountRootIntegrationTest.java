@@ -9,6 +9,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.SecretsManagerException;
@@ -66,6 +67,53 @@ class SecretsManagerCrossAccountRootIntegrationTest {
                     "Principal":{"AWS":"arn:aws:iam::%s:root"},\
                     "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}""".formatted(OTHER)));
             assertEquals("shared", other.getSecretValue(request -> request.secretId(arn)).secretString());
+        }
+    }
+
+    /** As a trust policy does, a secret's policy names a role that exists, in whichever account. */
+    @Test
+    void aPolicyNamesARoleOfAnotherAccountOnceItExists() {
+        String name = "policy-role-" + UUID.randomUUID().toString().substring(0, 8);
+        String role = "arn:aws:iam::" + OTHER + ":role/" + name;
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"allow","Principal":{"AWS":"%s"},\
+                "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}""".formatted(role);
+        try (SecretsManagerClient owner = client(OWNER);
+             IamClient iam = AwsTestClients.create(IamClient.builder(), OTHER, Region.US_EAST_1, baseUri)) {
+            owner.createSecret(request -> request.name(name).secretString("shared"));
+            cleanup.register(() -> {
+                try (SecretsManagerClient admin = client(OWNER)) {
+                    admin.deleteSecret(request -> request.secretId(name).forceDeleteWithoutRecovery(true));
+                }
+            });
+
+            SecretsManagerException refused = assertThrows(SecretsManagerException.class,
+                    () -> owner.putResourcePolicy(request -> request.secretId(name).resourcePolicy(policy)));
+            assertEquals("MalformedPolicyDocumentException", refused.awsErrorDetails().errorCode());
+            assertEquals("This resource policy contains an unsupported principal.",
+                    refused.awsErrorDetails().errorMessage());
+
+            iam.createRole(request -> request.roleName(name).assumeRolePolicyDocument("""
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},\
+                    "Action":"sts:AssumeRole"}]}""".formatted(OTHER)));
+            cleanup.register(() -> {
+                try (IamClient admin = AwsTestClients.create(IamClient.builder(), OTHER, Region.US_EAST_1, baseUri)) {
+                    admin.deleteRole(request -> request.roleName(name));
+                }
+            });
+            owner.putResourcePolicy(request -> request.secretId(name).resourcePolicy(policy));
+            assertEquals("""
+                    {
+                      "Version" : "2012-10-17",
+                      "Statement" : [ {
+                        "Effect" : "Allow",
+                        "Principal" : {
+                          "AWS" : "%s"
+                        },
+                        "Action" : "secretsmanager:GetSecretValue",
+                        "Resource" : "*"
+                      } ]
+                    }""".formatted(role), owner.getResourcePolicy(request -> request.secretId(name)).resourcePolicy());
         }
     }
 

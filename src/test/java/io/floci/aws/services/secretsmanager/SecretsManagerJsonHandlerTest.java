@@ -64,7 +64,8 @@ class SecretsManagerJsonHandlerTest {
         when(keys.access(any(), any())).thenReturn(SecretKeyAccess.UNCHECKED);
         handler = new Requests(new SecretsManagerJsonHandler(service, MAPPER, mock(IamEnforcementFilter.class),
                 mock(RoleResourceAccessAuthorizer.class), mock(ServiceCallAuthorizer.class),
-                mock(IamConditionContextResolver.class), keys, mock(SecretsManagerEventPublisher.class)));
+                mock(IamConditionContextResolver.class), keys, mock(SecretsManagerEventPublisher.class),
+                new ResourcePolicyValidator(arn -> !arn.endsWith("/absent"))));
     }
 
     /** The handler as a signed request reaches it. */
@@ -953,7 +954,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode getBody = (ObjectNode) getResponse.getEntity();
         assertThat(getBody.get("ARN").asString(), is(arn));
         assertThat(getBody.get("Name").asString(), is("policy-secret"));
-        assertThat(getBody.get("ResourcePolicy").asString(), is(SCOPED_RESOURCE_POLICY));
+        assertThat(getBody.get("ResourcePolicy").asString(), is(SCOPED_RESOURCE_POLICY_RETURNED));
     }
 
     @Test
@@ -1010,8 +1011,10 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode other = put.deepCopy().put("PolicyName", "other");
         assertRefused("InvalidParameterException", "PutResourcePolicy", other);
-        assertRefused("InvalidParameterException", "DeleteResourcePolicy", other);
-        assertRefused("ResourceNotFoundException", "GetResourcePolicy", other);
+        assertRefusal("InvalidParameterException", "Resource policy name is not valid for DeleteResourcePolicy.",
+                "DeleteResourcePolicy", other);
+        assertRefusal("ResourceNotFoundException",
+                "Secrets Manager can't find the specified policy for PolicyName: other", "GetResourcePolicy", other);
         assertMaxResultsRefused("ListResourcePolicies", request.deepCopy(), 100);
         assertRefused("InvalidNextTokenException", "ListResourcePolicies", request.deepCopy().put("NextToken", "x"));
 
@@ -1063,16 +1066,89 @@ class SecretsManagerJsonHandlerTest {
         assertRefused("ValidationException", "PutResourcePolicy", empty);
     }
 
-    @Test
-    void putResourcePolicyRejectsMalformedPolicyJson() {
-        String arn = createSecretReturningArn("malformed-policy-secret");
+    /** Each policy and the text AWS was recorded refusing it with, by PutResourcePolicy or ValidateResourcePolicy. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "not-a-json-policy | syntax",
+            "[] | syntax",
+            "{'Version':'2099-01-01','Statement':[{'Effect':'Allow','Principal':'*','Action':'*','Resource':'*'}]} | syntax",
+            "{'Version':20121017,'Statement':[{'Effect':'Allow','Principal':'*','Action':'*','Resource':'*'}]} | syntax",
+            "{'Statement':[{'Effect':'Allow','Action':'secretsmanager:GetSecretValue','Resource':'*'}]} | syntax",
+            "{'Statement':{'Effect':'Allow','Action':'secretsmanager:GetSecretValue','Resource':'*'}} | syntax",
+            "{'Statement':[{'Effect':'Allow','Principal':{'AWS':'arn:aws:iam::*:root'},'Action':'*','Resource':'*'}]}"
+                    + " | syntax",
+            "{'Statement':[{'Effect':'Allow','Principal':{'AWS':['*','not-an-arn']},'Action':'*','Resource':'*'}]}"
+                    + " | principal",
+            "{'Statement':[{'Effect':'Deny','Principal':{'AWS':'arn:aws:iam::123456789012:role/absent'},'Action':'*',"
+                    + "'Resource':'*'}]} | principal",
+            "{'Statement':[{'Effect':'Allow','Principal':'*','Action':['secretsmanager:GetSecretValue','s3:GetObject'],"
+                    + "'Resource':'*'}]} | action",
+            "{'Statement':[{'Effect':'Allow','Principal':'*','Action':'secretsmanager:GetSecretValue'}]} | element"})
+    void aPolicySecretsManagerDoesNotTakeIsRefused(String policy, String refusal) {
+        createSecret("policy-secret");
+        String message = switch (refusal) {
+            case "syntax" -> "This resource policy contains a syntax error.";
+            case "principal" -> "This resource policy contains an unsupported principal.";
+            case "action" -> "The Action element can contain only * or secretsmanager actions.";
+            default -> "A required element is missing from the policy.";
+        };
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", "policy-secret")
+                .put("ResourcePolicy", policy.replace('\'', '"'));
+        assertRefusal("MalformedPolicyDocumentException", message, "PutResourcePolicy", request);
+        assertRefusal("MalformedPolicyDocumentException", message, "ValidateResourcePolicy", request);
+        assertThat(answer("GetResourcePolicy", MAPPER.createObjectNode().put("SecretId", "policy-secret"))
+                .has("ResourcePolicy"), is(false));
+    }
 
-        ObjectNode put = MAPPER.createObjectNode();
-        put.put("SecretId", arn);
-        put.put("ResourcePolicy", "not-a-json-policy");
-        Response response = handler.handle("PutResourcePolicy", put, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("MalformedPolicyDocumentException"));
+    @ParameterizedTest
+    @ValueSource(strings = {"'*'", "{'AWS':'123456789012'}", "{'AWS':123456789012}",
+            "{'AWS':['arn:aws:iam::123456789012:role/app','arn:aws:iam::210987654321:user/team/ann']}",
+            "{'AWS':'arn:aws:sts::123456789012:assumed-role/app/session'}", "{'AWS':'AROAEXAMPLEEXAMPLE1'}",
+            "{'Service':'lambda.amazonaws.com'}", "{'Federated':'cognito-identity.amazonaws.com'}"})
+    void aPolicyMayNameEveryKindOfPrincipal(String principal) {
+        createSecret("policy-secret");
+        String policy = ("{'Statement':[{'Effect':'Deny','Principal':" + principal
+                + ",'Action':['*','SecretsManager:GetSecretValue'],'Resource':'*'}]}").replace('\'', '"');
+        assertThat(putResourcePolicy("policy-secret", policy, true).getStatus(), is(200));
+    }
+
+    /** As recorded: a condition's operators come back in another order than they were put in. */
+    @Test
+    void getResourcePolicyGivesThePolicyBackInAwsForm() {
+        createSecret("policy-secret");
+        putResourcePolicy("policy-secret", """
+                {"Statement":[{"Condition":{"StringEquals":{"aws:PrincipalTag/Team":["a","b"]},\
+                "IpAddress":{"aws:SourceIp":["203.0.113.0/24"]},"DateGreaterThan":{"aws:CurrentTime":\
+                "2023-01-01T00:00:00Z"},"Bool":{"aws:SecureTransport":"true"}},"Resource":"*",\
+                "Action":["secretsmanager:GetSecretValue","secretsmanager:DescribeSecret"],\
+                "Principal":"*","Effect":"deny","Sid":"One"}],"Version":"2012-10-17"}""", null);
+        String returned = answer("GetResourcePolicy", MAPPER.createObjectNode().put("SecretId", "policy-secret"))
+                .get("ResourcePolicy").asString();
+        assertThat(returned, is("""
+                {
+                  "Version" : "2012-10-17",
+                  "Statement" : [ {
+                    "Sid" : "One",
+                    "Effect" : "Deny",
+                    "Principal" : "*",
+                    "Action" : [ "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret" ],
+                    "Resource" : "*",
+                    "Condition" : {
+                      "StringEquals" : {
+                        "aws:PrincipalTag/Team" : [ "a", "b" ]
+                      },
+                      "Bool" : {
+                        "aws:SecureTransport" : "true"
+                      },
+                      "DateGreaterThan" : {
+                        "aws:CurrentTime" : "2023-01-01T00:00:00Z"
+                      },
+                      "IpAddress" : {
+                        "aws:SourceIp" : [ "203.0.113.0/24" ]
+                      }
+                    }
+                  } ]
+                }"""));
     }
 
     @Test
@@ -2088,10 +2164,7 @@ class SecretsManagerJsonHandlerTest {
     @Test
     void putResourcePolicyBlocksAWildcardPrincipalWhenBlockPublicPolicyIsSet() {
         createSecret("blocked-policy");
-        Response response = putResourcePolicy("blocked-policy", RESOURCE_POLICY, true);
-
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("PublicPolicyException"));
+        assertPublicPolicyRefused("blocked-policy", RESOURCE_POLICY);
     }
 
     @Test
@@ -2099,10 +2172,12 @@ class SecretsManagerJsonHandlerTest {
         // The principal may be written as a list of principals, and a wildcard among them
         // is everyone.
         createSecret("blocked-list-policy");
-        Response response = putResourcePolicy("blocked-list-policy", LIST_RESOURCE_POLICY, true);
+        assertPublicPolicyRefused("blocked-list-policy", LIST_RESOURCE_POLICY);
+    }
 
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("PublicPolicyException"));
+    private void assertPublicPolicyRefused(String secretName, String policy) {
+        assertRefusal("PublicPolicyException", PUBLIC_ACCESS, "PutResourcePolicy", MAPPER.createObjectNode()
+                .put("SecretId", secretName).put("ResourcePolicy", policy).put("BlockPublicPolicy", true));
     }
 
     /**
@@ -2116,8 +2191,7 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretId", "blocked-string-policy");
         req.put("ResourcePolicy", RESOURCE_POLICY);
         req.put("BlockPublicPolicy", "TRUE");
-        Response blocked = handler.handle("PutResourcePolicy", req, REGION);
-        assertThat(((AwsErrorResponse) blocked.getEntity()).type(), is("PublicPolicyException"));
+        assertRefusal("PublicPolicyException", PUBLIC_ACCESS, "PutResourcePolicy", req);
 
         req.put("BlockPublicPolicy", 1);
         AwsException refused = assertThrows(AwsException.class,
@@ -2596,6 +2670,20 @@ class SecretsManagerJsonHandlerTest {
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
             "Principal":{"AWS":"arn:aws:iam::123456789012:root"},\
             "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}""";
+    private static final String SCOPED_RESOURCE_POLICY_RETURNED = """
+            {
+              "Version" : "2012-10-17",
+              "Statement" : [ {
+                "Effect" : "Allow",
+                "Principal" : {
+                  "AWS" : "arn:aws:iam::123456789012:root"
+                },
+                "Action" : "secretsmanager:GetSecretValue",
+                "Resource" : "*"
+              } ]
+            }""";
+    private static final String PUBLIC_ACCESS =
+            "You can not attach a resource policy that grants Public access to your secret.";
 
     @Test
     void validateResourcePolicyPassesAScopedPolicy() {
@@ -2620,9 +2708,18 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode body = (ObjectNode) handler.handle("ValidateResourcePolicy", req, REGION).getEntity();
         assertThat(body.get("PolicyValidationPassed").asBoolean(), is(false));
-        assertThat(body.get("ValidationErrors").size(), greaterThan(0));
-        assertThat(body.get("ValidationErrors").get(0).get("CheckName").asString(),
-                is("REFLEXIVE_PRINCIPAL_CHECK"));
+        assertThat(body.get("ValidationErrors").size(), is(1));
+        assertThat(body.get("ValidationErrors").get(0).get("CheckName").asString(), is("BlockPublicPolicyCheck"));
+        assertThat(body.get("ValidationErrors").get(0).get("ErrorMessage").asString(), is(PUBLIC_ACCESS));
+    }
+
+    @Test
+    void validateResourcePolicyFindsAStatementWithoutAnAction() {
+        ObjectNode body = answer("ValidateResourcePolicy", MAPPER.createObjectNode().put("ResourcePolicy",
+                SCOPED_RESOURCE_POLICY.replace("\"Action\":\"secretsmanager:GetSecretValue\",", "")));
+        assertThat(body.get("PolicyValidationPassed").asBoolean(), is(false));
+        assertThat(body.get("ValidationErrors").toString(),
+                is("[{\"CheckName\":\"MalformedCheck\",\"ErrorMessage\":\"Missing required field Action\"}]"));
     }
 
     @Test
@@ -2637,27 +2734,20 @@ class SecretsManagerJsonHandlerTest {
     }
 
     @Test
-    void validateResourcePolicyRejectsMalformedJson() {
-        ObjectNode req = MAPPER.createObjectNode();
-        req.put("ResourcePolicy", "not json at all");
-        Response response = handler.handle("ValidateResourcePolicy", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("MalformedPolicyDocumentException"));
-    }
-
-    @Test
     void validateResourcePolicyRequiresAPolicy() {
         assertRefused("ValidationException", "ValidateResourcePolicy", MAPPER.createObjectNode());
     }
 
+    /** AWS was recorded passing a policy for a secret that does not exist, and for one pending deletion. */
     @Test
-    void validateResourcePolicyOnAnUnknownSecretThrowsResourceNotFound() {
-        // SecretId is optional, but when given it must resolve.
-        ObjectNode req = MAPPER.createObjectNode();
-        req.put("SecretId", "nope");
-        req.put("ResourcePolicy", SCOPED_RESOURCE_POLICY);
-        assertThat(expectAwsException("ValidateResourcePolicy", req).getErrorCode(),
-                is("ResourceNotFoundException"));
+    void validateResourcePolicyReadsThePolicyAlone() {
+        createSecret("deleted-secret");
+        answer("DeleteSecret", MAPPER.createObjectNode().put("SecretId", "deleted-secret"));
+        for (String secretId : List.of("nope", "deleted-secret")) {
+            ObjectNode request = MAPPER.createObjectNode().put("SecretId", secretId)
+                    .put("ResourcePolicy", SCOPED_RESOURCE_POLICY);
+            assertThat(answer("ValidateResourcePolicy", request).get("PolicyValidationPassed").asBoolean(), is(true));
+        }
     }
 
     @Test
