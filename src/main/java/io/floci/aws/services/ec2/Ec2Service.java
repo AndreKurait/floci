@@ -8174,6 +8174,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 suppliedEni.setStatus("in-use");
                                 suppliedEni.setPrimaryIpv6(eni.isPrimaryIpv6());
                                 persistLaunchResource(networkInterfaces, key(region, suppliedEni.getNetworkInterfaceId()), suppliedEni, attempt);
+                                attachOtherRecords(callerAccountId(), region, suppliedEni);
                                 // An Elastic IP the interface kept from an earlier instance is this one's
                                 // public address; with a container, the launch re-points it once it runs.
                                 Address carried = primaryElasticAddress(region, inst);
@@ -34273,7 +34274,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     requireAttachableNetworkInterface(region, networkInterfaceId);
             requireNoServiceNetworkInterfaceCleanup(held.account(), region, networkInterfaceId);
             NetworkInterface ni = held.value();
-            requireNotTaken(ni);
+            requireNotTaken(held.account(), region, ni);
             Instance inst = getRequiredInstance(region, instanceId);
             if (!List.of("running", "stopped").contains(inst.getState().getName())) {
                 throw new AwsException("IncorrectInstanceState",
@@ -34334,6 +34335,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setAttachment(attachment);
         ni.setStatus("in-use");
         putNetworkInterface(account, region, ni);
+        attachOtherRecords(account, region, ni);
 
         InstanceNetworkInterface attached = new InstanceNetworkInterface();
         attached.setNetworkInterfaceId(ni.getNetworkInterfaceId());
@@ -34612,6 +34614,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             markReleased(ni);
             putNetworkInterface(held.account(), region, ni);
             detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
+            releaseOtherRecords(held.account(), region, ni.getNetworkInterfaceId());
             instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             unpluggedInstance = holder;
             unpluggedInterface = device;
@@ -35346,7 +35349,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
             NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-            requireNotTaken(ni);
+            requireNotTaken(callerAccountId(), region, ni);
             return ni;
         }
     }
@@ -35366,6 +35369,63 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static boolean isTaken(NetworkInterface ni) {
         return ni.getAttachment() != null || "in-use".equals(ni.getStatus());
+    }
+
+    /** As {@link #requireNotTaken(NetworkInterface)}, by the record of {@code account} and by {@link #otherRecords}. */
+    private void requireNotTaken(String account, String region, NetworkInterface ni) {
+        requireNotTaken(ni);
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, ni.getNetworkInterfaceId())) {
+            if (!isLeftAttached(region, other)) {
+                releaseIfHostIsGone(other.accountId(), region, other.value()).ifPresent(Ec2Service::requireNotTaken);
+            }
+        }
+    }
+
+    /**
+     * The records other accounts than {@code account} have of its interface. An earlier version made a second one in
+     * the account an interface was lent to, and the start keeps both where it can't tell whose the interface is
+     * ({@link #dropSecondInterfaceRecords}). It is one interface, so an attach and a detach write them all.
+     */
+    private List<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> otherRecords(String account, String region,
+                                                                                         String networkInterfaceId) {
+        return networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware
+                ? aware.findAllAccountEntries(key(region, networkInterfaceId)).stream()
+                        .filter(entry -> !account.equals(entry.accountId())).toList()
+                : List.of();
+    }
+
+    /** Whether the instance a record names is there without the interface: another account's record was detached. */
+    private boolean isLeftAttached(String region, AccountAwareStorageBackend.AccountEntry<NetworkInterface> record) {
+        NetworkInterface ni = record.value();
+        if (ni.getAttachment() == null || ni.getAttachment().getInstanceId() == null) {
+            return false;
+        }
+        Instance host = host(record.accountId(), region, ni.getAttachment());
+        return !isMissingOrTerminated(host) && host.getNetworkInterfaces().stream()
+                .noneMatch(eni -> ni.getNetworkInterfaceId().equals(eni.getNetworkInterfaceId()));
+    }
+
+    /** Only the record of {@code account} can go with the instance: the other may be the owner's, and is freed then. */
+    private void attachOtherRecords(String account, String region, NetworkInterface attached) {
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, attached.getNetworkInterfaceId())) {
+            NetworkInterfaceAttachment attachment = attached.getAttachment().copy();
+            attachment.setDeleteOnTermination(false);
+            other.value().setAttachment(attachment);
+            other.value().setStatus("in-use");
+            putNetworkInterface(other.accountId(), region, other.value());
+        }
+    }
+
+    private void releaseOtherRecords(String account, String region, String networkInterfaceId) {
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, networkInterfaceId)) {
+            if (isLeftAttached(region, other)) {
+                markReleased(other.value());
+                putNetworkInterface(other.accountId(), region, other.value());
+            }
+        }
     }
 
     // ─── Pagination token encoding / decoding ──────────────────────────────────

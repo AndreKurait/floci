@@ -3087,6 +3087,97 @@ class Ec2ServiceTest {
         assertEquals("111111111111", attached.getOwnerId());
     }
 
+    /** Whichever of the two accounts asks, an interface with two records is attached and free in both. */
+    @ParameterizedTest
+    @CsvSource({"222222222222, 222222222222", "222222222222, 111111111111"})
+    void attachingAndDetachingAnInterfaceOfTwoRecordsWritesBoth(String attaching, String detaching) {
+        InterfaceStores stores = new InterfaceStores();
+        String both = stores.interfaceOfTwoRecords();
+        stores.context.setAccountId(attaching);
+        Instance instance = stores.instanceWith(
+                publicSubnet(stores.service, "us-east-1", "10.246.0.0/24"), both);
+        String attachment = instance.getNetworkInterfaces().get(1).getAttachmentId();
+
+        assertEquals(List.of("in-use " + attachment, "in-use " + attachment), stores.states(both));
+        assertNotSame(stores.record("111111111111", both).getAttachment(),
+                stores.record("222222222222", both).getAttachment());
+
+        stores.context.setAccountId(detaching);
+        stores.service.detachNetworkInterface("us-east-1", attachment, false);
+
+        assertEquals(List.of("available null", "available null"), stores.states(both));
+        assertEquals(1, stores.instances.getForAccount(attaching, "us-east-1::" + instance.getInstanceId())
+                .orElseThrow().getNetworkInterfaces().size());
+    }
+
+    @Test
+    void anInterfaceOfTwoRecordsGoesToOneInstanceAlone() {
+        InterfaceStores stores = new InterfaceStores();
+        Ec2Service service = stores.service;
+        String both = stores.interfaceOfTwoRecords();
+        stores.context.setAccountId("222222222222");
+        stores.instanceWith(publicSubnet(service, "us-east-1", "10.246.0.0/24"), both);
+        stores.context.setAccountId("111111111111");
+        List<String> before = stores.states(both);
+        // A record that an earlier version did not write when the other account attached the interface.
+        NetworkInterface owners = stores.record("111111111111", both);
+        owners.setAttachment(null);
+        owners.setStatus("available");
+        stores.interfaces.put("us-east-1::" + both, owners);
+
+        for (Executable taking : List.<Executable>of(
+                () -> stores.instanceWith(publicSubnet(service, "us-east-1", "10.247.0.0/24"), both),
+                () -> service.takeNetworkInterfaceForLaunch("us-east-1", both))) {
+            assertEquals("InvalidNetworkInterface.InUse", assertThrows(AwsException.class, taking).getErrorCode());
+        }
+        assertEquals(List.of("available null", before.getLast()), stores.states(both));
+    }
+
+    /** Its end deletes the record of its own account alone, if that. The other may be the owner's. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInstanceLaunchedWithAnInterfaceOfTwoRecordsHoldsBothUntilItsEnd(boolean deleteOnTermination) {
+        InterfaceStores stores = new InterfaceStores();
+        String both = stores.interfaceOfTwoRecords();
+        Instance launched = stores.service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                List.of(), null, null, List.of(), null, null, null, both, 0).getInstances().getFirst();
+        String attachment = launched.getNetworkInterfaces().getFirst().getAttachmentId();
+
+        assertEquals(List.of("in-use " + attachment, "in-use " + attachment), stores.states(both));
+
+        stores.service.modifyNetworkInterfaceAttribute("us-east-1", both, new Ec2Service.NetworkInterfaceAttributeChange(
+                List.of(), null, null, attachment, deleteOnTermination), false);
+        stores.service.terminateInstances("us-east-1", List.of(launched.getInstanceId()));
+
+        assertEquals(!deleteOnTermination,
+                stores.interfaces.getForAccount("111111111111", "us-east-1::" + both).isPresent());
+        stores.context.setAccountId("222222222222");
+        assertEquals(List.of("available"), stores.service.describeNetworkInterfaces("us-east-1", List.of(both), Map.of())
+                .networkInterfaces().stream().map(NetworkInterface::getStatus).toList());
+        assertNull(stores.record("222222222222", both).getAttachment());
+    }
+
+    /** An earlier version freed the one record alone: the other still names an instance that has the interface no more. */
+    @Test
+    void aRecordLeftAttachedHoldsTheInterfaceNoMore() {
+        InterfaceStores stores = new InterfaceStores();
+        Ec2Service service = stores.service;
+        String both = stores.interfaceOfTwoRecords();
+        stores.context.setAccountId("222222222222");
+        Instance first = stores.instanceWith(publicSubnet(service, "us-east-1", "10.246.0.0/24"), both);
+        NetworkInterfaceAttachment left = stores.record("111111111111", both).getAttachment().copy();
+        service.detachNetworkInterface("us-east-1", left.getAttachmentId(), false);
+        NetworkInterface owners = stores.record("111111111111", both);
+        owners.setAttachment(left);
+        owners.setStatus("in-use");
+        stores.interfaces.putForAccount("111111111111", "us-east-1::" + both, owners);
+
+        String again = service.attachNetworkInterface("us-east-1", both, first.getInstanceId(), 1).getAttachmentId();
+
+        assertNotEquals(left.getAttachmentId(), again);
+        assertEquals(List.of("in-use " + again, "in-use " + again), stores.states(both));
+    }
+
     /** Its attachment names the interface's owner as the instance's, too, which does not have that instance. */
     @Test
     void theOwnerOfALentInterfaceDetachesNothingByTheBorrowersSecondRecord() {
@@ -3179,6 +3270,28 @@ class Ec2ServiceTest {
                         "ec2-network-interfaces.json", interfaces, "ec2-instances.json", instances,
                         "ec2-subnets.json", subnets), contexts),
                 contexts);
+
+        /** An interface of 111111111111 that 222222222222 has a record of as well, each as its own. */
+        private String interfaceOfTwoRecords() {
+            context.setAccountId("111111111111");
+            String id = service.createNetworkInterface("us-east-1", publicSubnet(service, "us-east-1", "10.245.0.0/24"),
+                    null, "10.245.0.10", List.of(), List.of(), List.of()).getNetworkInterfaceId();
+            NetworkInterface second = record("111111111111", id).copy();
+            second.setOwnerId("222222222222");
+            interfaces.putForAccount("222222222222", "us-east-1::" + id, second);
+            return id;
+        }
+
+        private NetworkInterface record(String account, String networkInterfaceId) {
+            return interfaces.getForAccount(account, "us-east-1::" + networkInterfaceId).orElseThrow();
+        }
+
+        /** The status and the attachment of the interface in the records of the two accounts. */
+        private List<String> states(String networkInterfaceId) {
+            return Stream.of("111111111111", "222222222222").map(account -> record(account, networkInterfaceId))
+                    .map(ni -> ni.getStatus() + " " + (ni.getAttachment() == null ? null
+                            : ni.getAttachment().getAttachmentId())).toList();
+        }
 
         /** A running instance of the calling account with {@code networkInterfaceId} as its second interface. */
         private Instance instanceWith(String subnetId, String networkInterfaceId) {
