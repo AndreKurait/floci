@@ -157,7 +157,10 @@ class TaggingApiActionsTest {
         assertEquals(bucket.checkedOn(), bucket.alsoOn());
     }
 
-    /** The Service Reference gives {@code s3:UntagResource} the values of tags for some of its types alone. */
+    /**
+     * The Service Reference gives {@code s3:UntagResource} the values of tags for some of its types alone, and
+     * {@code route53:ChangeTagsForResource} its keys in the row of one type.
+     */
     @Test
     void anActionTakesTheKeysTheServiceReferenceListsForIt() {
         assertEquals(Optional.of(new TaggingApiActions.RequestKeys(true, true, true)),
@@ -166,6 +169,14 @@ class TaggingApiActionsTest {
                 TaggingApiActions.requestKeys("sqs:UntagQueue"));
         assertEquals(Optional.of(new TaggingApiActions.RequestKeys(true, false, true)),
                 TaggingApiActions.requestKeys("s3:UntagResource"));
+        assertEquals(Optional.of(new TaggingApiActions.RequestKeys(true, true, true)),
+                TaggingApiActions.requestKeys("kinesis:AddTagsToStream"));
+        assertEquals(Optional.of(new TaggingApiActions.RequestKeys(false, false, true)),
+                TaggingApiActions.requestKeys("kinesis:UntagResource"));
+        assertEquals(Optional.of(new TaggingApiActions.RequestKeys(true, false, false)),
+                TaggingApiActions.requestKeys("route53:ChangeTagsForResource"));
+        assertEquals(Optional.of(new TaggingApiActions.RequestKeys(true, true, true)),
+                TaggingApiActions.requestKeys("apigateway:POST"));
         assertEquals(Optional.empty(), TaggingApiActions.requestKeys("s3:PutBucketTagging"));
         assertEquals(Optional.empty(), TaggingApiActions.requestKeys("nothing:TagResource"));
     }
@@ -194,6 +205,13 @@ class TaggingApiActionsTest {
         assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
                 TaggingApiActions.needed(INSTANCE, Side.TAG).conditions("ec2:CreateTags", tags, null));
         assertEquals(Map.of(), TaggingApiActions.needed(BUCKET, Side.TAG).conditions("s3:PutBucketTagging", tags, null));
+        String stream = "arn:aws:kinesis:us-east-1:000000000000:stream/orders";
+        for (String action : List.of("kinesis:AddTagsToStream", "kinesis:TagResource")) {
+            assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
+                    TaggingApiActions.needed(stream, Side.TAG).conditions(action, tags, null));
+        }
+        assertEquals(Map.of("aws:TagKeys", List.of("team")), TaggingApiActions.needed(stream, Side.UNTAG)
+                .conditions("kinesis:RemoveTagsFromStream", null, List.of("team")));
     }
 
     /**

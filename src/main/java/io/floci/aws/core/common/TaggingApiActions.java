@@ -141,13 +141,15 @@ public final class TaggingApiActions {
 
     /**
      * The request-tag keys that {@code action}, which gives or takes the tags of a resource, takes from its request, or
-     * empty where the file gives it none: another service's, or one whose request has no such keys.
+     * empty where the file gives it none for any type: another service's, or one whose request has no such keys.
      */
     public static Optional<RequestKeys> requestKeys(String action) {
         String namespace = action.substring(0, action.indexOf(':'));
         List<List<String>> listed = Holder.TABLE.namespaces().getOrDefault(namespace, Map.of()).values().stream()
-                .map(entry -> entry.requestKeys().get(action)).filter(Objects::nonNull).toList();
-        return listed.isEmpty() ? Optional.empty() : Optional.of(new RequestKeys(
+                .filter(entry -> entry.requestKeys().containsKey(action)
+                        || entry.sides().values().stream().anyMatch(actions -> actions.contains(action)))
+                .map(entry -> entry.requestKeys().getOrDefault(action, List.of())).toList();
+        return listed.stream().allMatch(List::isEmpty) ? Optional.empty() : Optional.of(new RequestKeys(
                 listed.stream().anyMatch(keys -> keys.contains(REQUEST_TAG)),
                 listed.stream().allMatch(keys -> keys.contains(REQUEST_TAG)),
                 listed.stream().allMatch(keys -> keys.contains(TAG_KEYS))));

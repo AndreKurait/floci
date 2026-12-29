@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_iam_tagging_api_actions.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "retrieved": "2026-12-28", "inputs": ["src/main/resources/aws/iam-request-resources.json", "tools/aws/sources/tagging-api-permissions.json", "src/main/resources/aws/rest-routes.json", "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/sources/service-authorization-tagging-actions.json", "tools/aws/sources/tagging-api-exceptions.json"], "note": "Each type's tag and untag candidates, any one of which will do, the actions it also needs, every one, and the request-tag keys each action takes. make iam-tagging-api-actions-verify checks every entry against AWS."},
+  "_source": {"generator": "tools/aws/regen_iam_tagging_api_actions.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "retrieved": "2026-12-29", "inputs": ["src/main/resources/aws/iam-request-resources.json", "tools/aws/sources/tagging-api-permissions.json", "src/main/resources/aws/rest-routes.json", "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/sources/service-authorization-tagging-actions.json", "tools/aws/sources/tagging-api-exceptions.json"], "note": "Each type's tag and untag candidates, any one of which will do, the actions it also needs, every one, and the request-tag keys each action takes. make iam-tagging-api-actions-verify checks every entry against AWS."},
   "namespaces": {
     "access-analyzer": {
       "Analyzer": {"tag": ["access-analyzer:TagResource"], "untag": ["access-analyzer:UntagResource"], "requestKeys": {"access-analyzer:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "access-analyzer:UntagResource": ["aws:TagKeys"]}}
@@ -11,7 +11,7 @@
       "certificate": {"tag": ["acm:AddTagsToCertificate"], "untag": ["acm:RemoveTagsFromCertificate"], "requestKeys": {"acm:AddTagsToCertificate": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "acm:RemoveTagsFromCertificate": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}}
     },
     "acm-pca": {
-      "certificate-authority": {"tag": ["acm-pca:TagCertificateAuthority"], "untag": ["acm-pca:UntagCertificateAuthority"], "requestKeys": {"acm-pca:TagCertificateAuthority": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "acm-pca:UntagCertificateAuthority": ["aws:TagKeys"]}}
+      "certificate-authority": {"tag": ["acm-pca:TagCertificateAuthority"], "untag": ["acm-pca:UntagCertificateAuthority"], "requestKeys": {"acm-pca:TagCertificateAuthority": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "acm-pca:UntagCertificateAuthority": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}}
     },
     "airflow": {
       "environment": {"tag": ["airflow:TagResource"], "untag": ["airflow:UntagResource"], "requestKeys": {"airflow:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "airflow:UntagResource": ["aws:TagKeys"]}}
@@ -670,10 +670,10 @@
       "vpc-connection": {"tag": ["kafka:TagResource"], "untag": ["kafka:UntagResource"], "requestKeys": {"kafka:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "kafka:UntagResource": ["aws:TagKeys"]}}
     },
     "kinesis": {
-      "channel": {"tag": ["kinesis:TagResource"], "untag": ["kinesis:UntagResource"]},
-      "consumer": {"tag": ["kinesis:TagResource"], "untag": ["kinesis:UntagResource"]},
-      "queue": {"tag": ["kinesis:TagResource"], "untag": ["kinesis:UntagResource"]},
-      "stream": {"tag": ["kinesis:AddTagsToStream", "kinesis:TagResource"], "untag": ["kinesis:RemoveTagsFromStream", "kinesis:UntagResource"]}
+      "channel": {"tag": ["kinesis:TagResource"], "untag": ["kinesis:UntagResource"], "requestKeys": {"kinesis:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "kinesis:UntagResource": ["aws:TagKeys"]}},
+      "consumer": {"tag": ["kinesis:TagResource"], "untag": ["kinesis:UntagResource"], "requestKeys": {"kinesis:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "kinesis:UntagResource": ["aws:TagKeys"]}},
+      "queue": {"tag": ["kinesis:TagResource"], "untag": ["kinesis:UntagResource"], "requestKeys": {"kinesis:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "kinesis:UntagResource": ["aws:TagKeys"]}},
+      "stream": {"tag": ["kinesis:AddTagsToStream", "kinesis:TagResource"], "untag": ["kinesis:RemoveTagsFromStream", "kinesis:UntagResource"], "requestKeys": {"kinesis:AddTagsToStream": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "kinesis:RemoveTagsFromStream": ["aws:TagKeys"], "kinesis:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "kinesis:UntagResource": ["aws:TagKeys"]}}
     },
     "kinesisanalytics": {
       "application": {"tag": ["kinesisanalytics:TagResource"], "untag": ["kinesisanalytics:UntagResource"], "requestKeys": {"kinesisanalytics:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "kinesisanalytics:UntagResource": ["aws:TagKeys"]}},
@@ -901,7 +901,7 @@
     },
     "route53": {
       "healthcheck": {"tag": ["route53:ChangeTagsForResource"], "untag": ["route53:ChangeTagsForResource"]},
-      "healthchecksource": {"tag": ["route53:ChangeTagsForResource"], "untag": ["route53:ChangeTagsForResource"]},
+      "healthchecksource": {"tag": ["route53:ChangeTagsForResource"], "untag": ["route53:ChangeTagsForResource"], "requestKeys": {"route53:ChangeTagsForResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}},
       "hostedzone": {"tag": ["route53:ChangeTagsForResource"], "untag": ["route53:ChangeTagsForResource"]}
     },
     "route53resolver": {
