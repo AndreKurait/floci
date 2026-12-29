@@ -2084,6 +2084,13 @@ public class NativeDynamoDbJsonHandler {
                 .flatMap(JsonNode::valueStream);
     }
 
+    private void requireReadableBatchValues(JsonNode attributes) {
+        for (Map.Entry<String, JsonNode> attribute : attributes.properties()) {
+            DynamoDbAttributeValueValidator.requireName(attribute.getKey());
+            requirePartiQLParameter(attribute.getValue(), 1);
+        }
+    }
+
     private Response handleBatchWriteItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), true);
@@ -2105,12 +2112,8 @@ public class NativeDynamoDbJsonHandler {
         // BatchWriteItem still reads a value the way a PartiQL parameter is read.
         for (List<JsonNode> writes : items.values()) {
             for (JsonNode writeReq : writes) {
-                for (JsonNode value : writeReq.path("PutRequest").path("Item")) {
-                    requirePartiQLParameter(value, 1);
-                }
-                for (JsonNode value : writeReq.path("DeleteRequest").path("Key")) {
-                    requirePartiQLParameter(value, 1);
-                }
+                requireReadableBatchValues(writeReq.path("PutRequest").path("Item"));
+                requireReadableBatchValues(writeReq.path("DeleteRequest").path("Key"));
             }
         }
 
@@ -4322,12 +4325,22 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
+    private static void requireNoNullMember(JsonNode attr) {
+        for (String setType : List.of("SS", "NS", "BS")) {
+            String problem = DynamoDbAttributeValueValidator.nullMemberProblem(setType, attr.path(setType));
+            if (problem != null) {
+                throw new AwsException("ValidationException", problem, 400);
+            }
+        }
+    }
+
     private void checkAttrSets(JsonNode attr) {
         if (attr == null) return;
         if (DynamoDbAttributeValueValidator.hasFalseNull(attr)) {
             throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.FALSE_NULL, 400);
         }
+        requireNoNullMember(attr);
         if (attr.has("SS")) {
             JsonNode ss = attr.get("SS");
             if (ss.isEmpty()) throw new AwsException("ValidationException",
@@ -5572,15 +5585,17 @@ public class NativeDynamoDbJsonHandler {
         if (value.has("N")) {
             DynamoDbNumberUtils.requirePartiQLParameterNumber(JsonNodes.asText(value.get("N")));
         } else if (value.has("NS")) {
+            requireNoNullMember(value);
             DynamoDbNumberUtils.requirePartiQLParameterNumberSet(value.get("NS"));
         }
         switch (DynamoDbAttributeValueValidator.typeOf(value)) {
             case "M" -> {
                 Map<String, JsonNode> members = HashMap.newHashMap(value.get("M").size());
                 value.get("M").properties().forEach(member -> members.put(member.getKey(), member.getValue()));
-                for (JsonNode member : members.values()) {
+                members.forEach((name, member) -> {
+                    DynamoDbAttributeValueValidator.requireName(name);
                     requirePartiQLParameter(member, level + 1);
-                }
+                });
             }
             case "L" -> {
                 for (JsonNode member : value.get("L")) {
