@@ -15,6 +15,7 @@ import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironmentTier;
 import io.floci.aws.services.elasticbeanstalk.model.ConfigurationOptionSetting;
 import io.floci.aws.services.elasticbeanstalk.model.ResourceLifecycle;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackedMap;
 import io.floci.core.storage.StorageBatch;
@@ -204,26 +205,48 @@ public class ElasticBeanstalkService implements Resettable {
         templates.entrySet().removeIf(e -> e.getKey().startsWith(prefix));
     }
 
-    public synchronized BeanstalkApplicationVersion createApplicationVersion(String region, String applicationName,
-                                                               String versionLabel, String description,
-                                                               boolean autoCreateApplication,
-                                                               String sourceBundleBucket,
-                                                               String sourceBundleKey,
-                                                               Map<String, String> tags) {
+    /** Creates a version for the signer of the request, who has to be able to read its source bundle. */
+    public BeanstalkApplicationVersion createApplicationVersion(String region, String applicationName,
+                                                                String versionLabel, String description,
+                                                                boolean autoCreateApplication,
+                                                                String sourceBundleBucket, String sourceBundleKey,
+                                                                Map<String, String> tags) {
+        return createApplicationVersion(region, applicationName, versionLabel, description, autoCreateApplication,
+                sourceBundleBucket, sourceBundleKey, tags,
+                () -> storage.requireReadable(sourceBundleBucket, sourceBundleKey));
+    }
+
+    /**
+     * Creates a version for {@code creator}, the identity a CloudFormation stack acts as, which has to be able to read
+     * its source bundle. It is null with IAM enforcement off alone.
+     */
+    public BeanstalkApplicationVersion createApplicationVersion(Caller creator, String region, String applicationName,
+                                                                String versionLabel, String description,
+                                                                String sourceBundleBucket, String sourceBundleKey) {
+        return createApplicationVersion(region, applicationName, versionLabel, description, false,
+                sourceBundleBucket, sourceBundleKey, Map.of(),
+                () -> storage.requireReadable(creator, sourceBundleBucket, sourceBundleKey, region));
+    }
+
+    private synchronized BeanstalkApplicationVersion createApplicationVersion(
+            String region, String applicationName, String versionLabel, String description,
+            boolean autoCreateApplication, String sourceBundleBucket, String sourceBundleKey, Map<String, String> tags,
+            Runnable readable) {
         requireName(applicationName, "ApplicationName");
         requireName(versionLabel, "VersionLabel");
         requireTags(tags);
         BeanstalkApplication app = applications.get(appKey(region, applicationName));
-        if (app == null && autoCreateApplication) {
-            app = createApplication(region, applicationName, null, Map.of());
-        }
-        if (app == null) {
+        if (app == null && !autoCreateApplication) {
             throw noApplication(applicationName);
         }
         String key = versionKey(region, applicationName, versionLabel);
         if (versions.containsKey(key)) {
             throw new AwsException("InvalidParameterValue",
                     "Application Version " + versionLabel + " already exists.", 400);
+        }
+        readable.run();
+        if (app == null) {
+            app = createApplication(region, applicationName, null, Map.of());
         }
         Instant now = Instant.now();
         BeanstalkApplicationVersion version = new BeanstalkApplicationVersion();

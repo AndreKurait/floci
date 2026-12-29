@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticbeanstalk.ElasticBeanstalkService;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
@@ -26,10 +27,13 @@ public class ElasticBeanstalkVersionCfnProvisioner extends InPlaceCfnLifecycle {
     private static final int NAME_MAX = 100;
 
     private final ElasticBeanstalkService beanstalk;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public ElasticBeanstalkVersionCfnProvisioner(ElasticBeanstalkService beanstalk) {
+    public ElasticBeanstalkVersionCfnProvisioner(ElasticBeanstalkService beanstalk,
+                                                 CfnOperationCaller operationCaller) {
         this.beanstalk = beanstalk;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -75,8 +79,8 @@ public class ElasticBeanstalkVersionCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             String label = ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false);
             JsonNode source = structure(values, "SourceBundle");
-            beanstalk.createApplicationVersion(region, application, label, description, false,
-                    text(source, "S3Bucket"), text(source, "S3Key"), Map.of());
+            beanstalk.createApplicationVersion(operationCaller.caller(region), region, application, label, description,
+                    text(source, "S3Bucket"), text(source, "S3Key"));
             r.setPhysicalId(application + SEPARATOR + label);
         } else {
             change(r, null, Map.of(), ctx, () -> beanstalk.updateApplicationVersion(region, application,
