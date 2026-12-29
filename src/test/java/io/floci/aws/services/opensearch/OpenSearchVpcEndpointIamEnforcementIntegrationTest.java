@@ -61,6 +61,18 @@ class OpenSearchVpcEndpointIamEnforcementIntegrationTest {
         given().header("Authorization", authorization)
         .when().get("/2021-01-01/opensearch/domain/orders/vpcEndpoints")
         .then().statusCode(403);
+
+        for (String domain : new String[] {"/2021-01-01/opensearch/domain/orders", "/2015-01-01/es/domain/orders"}) {
+            for (String operation : new String[] {"authorizeVpcEndpointAccess", "revokeVpcEndpointAccess"}) {
+                given().header("Authorization", authorization).contentType("application/json")
+                        .body("{\"Account\": \"111122223333\"}")
+                .when().post(domain + "/" + operation)
+                .then().statusCode(403);
+            }
+            given().header("Authorization", authorization)
+            .when().get(domain + "/listVpcEndpointAccess")
+            .then().statusCode(403);
+        }
     }
 
     private String userAllowed(String action) {
