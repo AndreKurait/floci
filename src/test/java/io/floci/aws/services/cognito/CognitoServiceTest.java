@@ -1667,15 +1667,46 @@ class CognitoServiceTest {
         assertEquals(1, service.listUserPoolClients(poolId).size());
         assertEquals(scopes, service.describeUserPoolClient(poolId, client.getClientId()).getAllowedOAuthScopes());
 
-        // A client keeps the scopes and providers that are gone, and a new one cannot take them.
+        // A client keeps the scopes that are gone, and a new one cannot take them.
         service.updateResourceServer(poolId, "notes", "notes", List.of(scope("read")));
-        service.deleteIdentityProvider(poolId, "MySSO");
         assertEquals(scopes, clientOf(poolId, client.getClientId(), scopes, providers).getAllowedOAuthScopes());
         AwsRefusals.assertRefused("ScopeDoesNotExistException", 400, "Invalid scope requested: notes/write",
                 () -> clientOf(poolId, null, scopes, List.of("COGNITO")));
-        AwsRefusals.assertRefused("InvalidParameterException", 400,
-                "The provider MySSO does not exist for User Pool " + poolId + ".",
-                () -> clientOf(poolId, null, List.of("openid"), providers));
+    }
+
+    @Test
+    void aDeletedIdentityProviderIsTakenOutOfTheClientsThatNameIt() {
+        String poolId = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1").getId();
+        String otherPool = service.createUserPool(Map.of("PoolName", "OtherPool"), "us-east-1").getId();
+        for (String pool : List.of(poolId, otherPool)) {
+            service.createIdentityProvider(pool, "MySSO", "OIDC", Map.of(), null, null);
+        }
+        service.createIdentityProvider(poolId, "Partner", "OIDC", Map.of(), null, null);
+        List<String> scopes = List.of("openid");
+        String both = clientOf(poolId, null, scopes, List.of("COGNITO", "MySSO", "Partner")).getClientId();
+        String only = clientOf(poolId, null, scopes, List.of("MySSO")).getClientId();
+        String without = clientOf(poolId, null, scopes, List.of("Partner")).getClientId();
+        String elsewhere = clientOf(otherPool, null, scopes, List.of("MySSO")).getClientId();
+        UserPoolClient before = service.userPoolClientSettings(poolId, both);
+
+        service.deleteIdentityProvider(poolId, "MySSO");
+        for (String clientId : Arrays.asList(null, both, only)) {
+            AwsRefusals.assertRefused("InvalidParameterException", 400,
+                    "The provider MySSO does not exist for User Pool " + poolId + ".",
+                    () -> clientOf(poolId, clientId, scopes, List.of("MySSO")));
+        }
+        // Nor does the undo of a stack's update bring it back.
+        service.restoreUserPoolClientSettings(before);
+        service.createIdentityProvider(poolId, "MySSO", "OIDC", Map.of(), null, null);
+
+        assertEquals(List.of("COGNITO", "Partner"), providersOf(poolId, both));
+        assertEquals(List.of(), providersOf(poolId, only));
+        assertEquals(List.of("Partner"), providersOf(poolId, without));
+        assertEquals(List.of("MySSO"), providersOf(otherPool, elsewhere));
+    }
+
+    private List<String> providersOf(String poolId, String clientId) {
+        return service.describeUserPoolClient(poolId, clientId).getSupportedIdentityProviders();
     }
 
     /** Creates a client, or with a {@code clientId} updates it. */

@@ -1546,7 +1546,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             client.setSupportedIdentityProviders(List.of("COGNITO"));
         }
         requireExistingScopes(userPoolId, client.getAllowedOAuthScopes(), List.of());
-        requireExistingProviders(userPoolId, client.getSupportedIdentityProviders(), List.of());
         client.setClientId(clientId);
         client.setUserPoolId(userPoolId);
         client.setGenerateSecret(generateSecret);
@@ -1572,6 +1571,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         synchronized (poolLock(userPoolId)) {
             // Deleted meanwhile, the pool would leave this client to the next one of its id.
             describeUserPoolRefusingSilently(userPoolId);
+            requireExistingProviders(userPoolId, client.getSupportedIdentityProviders(), List.of());
             clientStore.put(clientId, client);
         }
         LOG.infov("Created User Pool Client: {0} for pool {1}", clientId, userPoolId);
@@ -1841,12 +1841,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /** Refuses an identity provider that the pool does not have, but for one the client {@code held} already. */
     private void requireExistingProviders(String userPoolId, List<String> providers, List<String> held) {
         for (String provider : providers) {
-            if (!"COGNITO".equals(provider) && !held.contains(provider)
-                    && identityProviderStore.get(identityProviderKey(userPoolId, provider)).isEmpty()) {
+            if (!held.contains(provider) && !hasProvider(userPoolId, provider)) {
                 throw new AwsException("InvalidParameterException",
                         "The provider " + provider + " does not exist for User Pool " + userPoolId + ".", 400);
             }
         }
+    }
+
+    private boolean hasProvider(String userPoolId, String provider) {
+        return "COGNITO".equals(provider)
+                || identityProviderStore.get(identityProviderKey(userPoolId, provider)).isPresent();
     }
 
     /**
@@ -1874,13 +1878,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /**
      * Puts back the settings {@link #userPoolClientSettings} copied, exactly as they were, which
      * {@link #updateUserPoolClient} cannot do since it applies a create's defaults and normalization.
-     * The client's id, secrets and branding stay as they are now.
+     * An identity provider deleted since then stays out. The client's id, secrets and branding stay as
+     * they are now.
      */
     public UserPoolClient restoreUserPoolClientSettings(UserPoolClient settings) {
         UserPoolClient restored;
         synchronized (poolLock(settings.getUserPoolId())) {
             restored = copyOf(describeUserPoolClient(settings.getUserPoolId(), settings.getClientId()));
             copyUserPoolClientSettings(copyOf(settings), restored);
+            restored.setSupportedIdentityProviders(normalizeStringList(restored.getSupportedIdentityProviders())
+                    .stream().filter(provider -> hasProvider(settings.getUserPoolId(), provider)).toList());
             restored.setLastModifiedDate(System.currentTimeMillis() / 1000L);
             clientStore.put(restored.getClientId(), restored);
         }
@@ -2243,10 +2250,24 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /**
+     * Deletes the provider and takes it out of the app clients that name it, as AWS does. A later provider of the
+     * same name then signs nobody in to them until they name it again.
+     */
     public void deleteIdentityProvider(String userPoolId, String providerName) {
-        synchronized (identityProviderLock) {
+        synchronized (poolLock(userPoolId)) {
             describeIdentityProvider(userPoolId, providerName);
-            identityProviderStore.delete(identityProviderKey(userPoolId, providerName));
+            for (UserPoolClient stored : listUserPoolClients(userPoolId)) {
+                List<String> left = new ArrayList<>(normalizeStringList(stored.getSupportedIdentityProviders()));
+                if (left.remove(providerName)) {
+                    UserPoolClient client = copyOf(stored);
+                    client.setSupportedIdentityProviders(left);
+                    clientStore.put(client.getClientId(), client);
+                }
+            }
+            synchronized (identityProviderLock) {
+                identityProviderStore.delete(identityProviderKey(userPoolId, providerName));
+            }
         }
     }
 
