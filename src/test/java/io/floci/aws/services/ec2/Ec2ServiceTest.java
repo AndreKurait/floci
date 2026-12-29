@@ -5516,6 +5516,51 @@ class Ec2ServiceTest {
         }
     }
 
+    /** Catches: a caller with a timeout that asks again for a slow detachment and is told there is no attachment. */
+    @Test
+    void aDetachmentIsAnsweredBeforeTheDeviceIsGone() throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        String extra = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(), List.of())
+                .getNetworkInterfaceId();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(30, TimeUnit.SECONDS));
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        try {
+            String attachment = service.beginNetworkInterfaceAttachment(region, extra, instance.getInstanceId(), 1, 0)
+                    .getAttachmentId();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                service.beginNetworkInterfaceDetachment(region, attachment, false);
+                service.beginNetworkInterfaceDetachment(region, attachment, false);
+            });
+
+            assertEquals(List.of(extra), interfacesWithAttachmentStatus(service, region, "detaching"));
+            assertEquals(List.of(instance.getInstanceId()),
+                    instancesWithAttachmentStatus(service, region, "detaching"));
+            verify(manager, never()).unplugNetworkInterface(any(), any());
+
+            release.countDown();
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("available",
+                    service.describeNetworkInterfaces(region, List.of(extra), Map.of()).networkInterfaces().getFirst()
+                            .getStatus()));
+            verify(manager, timeout(10_000)).unplugNetworkInterface(any(), any());
+            assertEquals(List.of(), instancesWithAttachmentStatus(service, region, "detaching"));
+            assertEquals("InvalidAttachmentID.NotFound", assertThrows(AwsException.class,
+                    () -> service.beginNetworkInterfaceDetachment(region, attachment, false)).getErrorCode());
+        } finally {
+            release.countDown();
+        }
+    }
+
     private static List<String> interfacesWithAttachmentStatus(Ec2Service service, String region, String status) {
         return service.describeNetworkInterfaces(region, List.of(), Map.of("attachment.status", List.of(status)))
                 .networkInterfaces().stream().map(NetworkInterface::getNetworkInterfaceId).toList();
