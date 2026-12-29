@@ -4944,6 +4944,7 @@ public class Ec2ContainerManager {
         // As for start: the lifecycle worker has no request context, and native VPC address
         // spaces are keyed by account, so the default account would find no subnet at all.
         String accountId = instance.getOwnerId() != null ? instance.getOwnerId() : regionResolver.getAccountId();
+        AtomicBoolean startedAgain = new AtomicBoolean();
         apiReboots.merge(containerId, 1, Integer::sum);
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
             if (instance.getState() != expected || expected == null || !"running".equals(expected.getName())
@@ -4962,6 +4963,7 @@ public class Ec2ContainerManager {
                     dockerClient.restartContainerCmd(containerId).exec();
                 }
                 restarted = true;
+                startedAgain.set(true);
                 guestReboots.forget(instance);
                 releaseNativeGuest(instance, containerId);
                 refreshStartedContainerAddresses(instance, containerId, protectedNamespace(instance));
@@ -4974,9 +4976,9 @@ public class Ec2ContainerManager {
                 LOG.debugv(e, "Interrupted address refresh after rebooting EC2 container {0}", containerId);
             } catch (Exception e) {
                 LOG.warnv("Error rebooting EC2 container {0}: {1}", containerId, e.getMessage());
-                startAfterFailedReboot(instance, containerId, expected);
+                boolean mayRun = startAfterFailedReboot(instance, containerId, expected);
+                startedAgain.set(restarted || mayRun);
             } finally {
-                watchForGuestShutdown(instance, containerId);
                 protectedWorkload = isProtected(containerId);
                 // Even a restart that reported an error may have given the container a new namespace; it is
                 // programmed again. The instance stays running throughout, so others keep their routes through it,
@@ -4988,22 +4990,35 @@ public class Ec2ContainerManager {
                     setUpGuestWhileRunning(instance, containerId, expected, restarted && !protectedWorkload);
                 }
             }
-        }), callbackCompleted).whenComplete((ignored, failure) ->
-                apiReboots.computeIfPresent(containerId, (id, count) -> count > 1 ? count - 1 : null));
+        }), callbackCompleted).whenComplete((ignored, failure) -> {
+            apiReboots.computeIfPresent(containerId, (id, count) -> count > 1 ? count - 1 : null);
+            // Armed only now: the watch reports one exit, and while the reboot is recorded that exit counts as its
+            // own. Docker answers at once for a guest that has ended in the meantime. A container that could not be
+            // started again is not watched: its old exit would count as a new one, and reboot or stop the instance.
+            if (startedAgain.get()) {
+                watchForGuestShutdown(instance, containerId);
+            }
+        });
     }
 
-    /** A failed reboot must not leave the guest stopped, which Auto Scaling would take for a dead instance. */
-    private void startAfterFailedReboot(Instance instance, String containerId, InstanceState expected) {
+    /**
+     * A failed reboot must not leave the guest stopped, which Auto Scaling would take for a dead instance.
+     *
+     * @return false if Docker reports the container stopped even so; true also if Docker gives no answer
+     */
+    private boolean startAfterFailedReboot(Instance instance, String containerId, InstanceState expected) {
         if (instance.getState() != expected || lifecycleManager.isContainerRunning(containerId)) {
-            return;
+            return lifecycleManager.probeContainer(containerId) != ContainerLiveness.NOT_RUNNING;
         }
         try {
             dockerClient.startContainerCmd(containerId).exec();
             releaseNativeGuest(instance, containerId);
             LOG.infov("Started EC2 container {0} again after its reboot failed", containerId);
+            return true;
         } catch (RuntimeException failure) {
             LOG.warnv("Could not start EC2 container {0} again after its reboot failed: {1}",
                     containerId, failure.getMessage());
+            return lifecycleManager.probeContainer(containerId) != ContainerLiveness.NOT_RUNNING;
         }
     }
 
