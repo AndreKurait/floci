@@ -95,7 +95,7 @@ public final class IamServiceTestHelper {
 
     /**
      * Like {@link #iamServiceWithAccessKey}, but on account-aware storage, as production runs, with
-     * the key owned by {@code accountId}, so code that asks which account a key belongs to sees it.
+     * the key and its user owned by {@code accountId}, so code that asks which account a key belongs to sees it.
      */
     public static IamService iamServiceWithAccessKeyInAccount(String accessKeyId, String secretAccessKey,
                                                              String accountId) {
@@ -121,8 +121,12 @@ public final class IamServiceTestHelper {
             AccountAwareStorageBackend<AccessKey> accessKeys =
                     new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, defaultAccountId);
             accessKeys.putForAccount(accountId, accessKeyId, new AccessKey(accessKeyId, secretAccessKey, "test-user"));
+            AccountAwareStorageBackend<IamUser> users =
+                    new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, defaultAccountId);
+            users.putForAccount(accountId, "test-user", new IamUser("AIDATESTUSER", "test-user", "/",
+                    "arn:aws:iam::" + accountId + ":user/test-user"));
 
-            return constructor.newInstance(null, null, null, null, accessKeys, null, null,
+            return constructor.newInstance(users, null, null, null, accessKeys, null, null,
                     new RegionResolver("us-east-1", defaultAccountId));
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Failed to construct IamService test fixture", e);
