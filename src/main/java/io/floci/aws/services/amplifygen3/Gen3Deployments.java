@@ -520,7 +520,7 @@ public class Gen3Deployments implements Resettable {
             deployments.put(ended);
             if (Gen3Deployment.SUCCEEDED.equals(status)) {
                 if (isLatestOnBranch(ended)) {
-                    branches.live(current.get());
+                    branches.live(current.get(), ended.endedAt());
                 }
                 aliases.deployed(ended);
             }
@@ -580,6 +580,7 @@ public class Gen3Deployments implements Resettable {
     @Override
     public void afterReset() {
         resetFence.afterReset();
+        deployments.afterReset();
     }
 
     @Override

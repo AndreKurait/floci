@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.VolumeOptions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.model.Instance;
@@ -14,11 +15,6 @@ import io.floci.core.docker.ContainerExec;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
@@ -172,39 +168,26 @@ public class EcsInstanceVolumes {
         if (found.equals("directory")) {
             try {
                 fill(docker, guest, path, volume, labels);
-            } catch (RuntimeException | IOException failure) {
+            } catch (RuntimeException failure) {
                 containers.removeOwnedVolume(volume);
-                throw failure instanceof IOException io
-                        ? new UncheckedIOException("Could not copy " + path + " of " + instance.getInstanceId(), io)
-                        : (RuntimeException) failure;
+                throw failure;
             }
         }
         return volume;
     }
 
-    /** Through a file, so that a Docker client with a single connection can do it, and a container that never starts. */
-    private static void fill(DockerClient docker, String guest, String path, String volume, Map<String, String> labels)
-            throws IOException {
-        Path spool = Files.createTempFile("floci-instance-volume", null);
+    /** Through a container that never starts. */
+    private static void fill(DockerClient docker, String guest, String path, String volume, Map<String, String> labels) {
+        Mount mount = new Mount().withType(MountType.VOLUME).withSource(volume).withTarget(MOUNT)
+                .withVolumeOptions(new VolumeOptions().withNoCopy(true));
+        String helper = docker.createContainerCmd(docker.inspectContainerCmd(guest).exec().getImageId())
+                .withEntrypoint(MOUNT).withLabels(labels)
+                .withHostConfig(HostConfig.newHostConfig().withNetworkMode("none").withMounts(List.of(mount)))
+                .exec().getId();
         try {
-            try (InputStream archive = docker.copyArchiveFromContainerCmd(guest, path + "/.").exec();
-                 OutputStream out = Files.newOutputStream(spool)) {
-                archive.transferTo(out);
-            }
-            Mount mount = new Mount().withType(MountType.VOLUME).withSource(volume).withTarget(MOUNT)
-                    .withVolumeOptions(new VolumeOptions().withNoCopy(true));
-            String helper = docker.createContainerCmd(docker.inspectContainerCmd(guest).exec().getImageId())
-                    .withEntrypoint(MOUNT).withLabels(labels)
-                    .withHostConfig(HostConfig.newHostConfig().withNetworkMode("none").withMounts(List.of(mount)))
-                    .exec().getId();
-            try (InputStream content = Files.newInputStream(spool)) {
-                docker.copyArchiveToContainerCmd(helper).withRemotePath(MOUNT).withCopyUIDGID(true)
-                        .withTarInputStream(content).exec();
-            } finally {
-                docker.removeContainerCmd(helper).withForce(true).withRemoveVolumes(true).exec();
-            }
+            ContainerFiles.copyFolder(docker, guest, path, helper, MOUNT);
         } finally {
-            Files.deleteIfExists(spool);
+            docker.removeContainerCmd(helper).withForce(true).withRemoveVolumes(true).exec();
         }
     }
 }
