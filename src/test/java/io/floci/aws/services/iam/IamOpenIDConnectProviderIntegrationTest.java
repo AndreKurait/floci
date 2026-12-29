@@ -213,7 +213,7 @@ class IamOpenIDConnectProviderIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
+            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
     }
 
     /**

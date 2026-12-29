@@ -179,7 +179,7 @@ class IamOidcProviderCfnProvisionerTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             {'ClientIdList':['a']} | ValidationError
-            {'Url':'http://idp.example.com'} | ValidationError
+            {'Url':'http://idp.example.com'} | InvalidInput
             {'Url':'https://taken.example.com'} | EntityAlreadyExists
             {'Url':'https://idp.example.com','ThumbprintList':['short']} | ValidationError
             {'Url':'https://idp.example.com','ContextProvider':{'SubjectTypeValue':'user'}} | ValidationError

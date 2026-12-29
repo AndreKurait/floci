@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.ClosedAccountLookup;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
@@ -355,8 +356,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int MIN_SSH_PUBLIC_KEY_BITS = 2048;
     private static final int MAX_SSH_PUBLIC_KEY_BODY_LENGTH = 16384;
     /** GetSSHPublicKey's Encoding: "To retrieve the public key in ssh-rsa format, use SSH." */
-    /** certificateIdType is 24 to 128 of [\w]+, so a 32-character id sits inside that. */
-    private static final int SIGNING_CERTIFICATE_ID_LENGTH = 32;
     /** Two of {@code statusType}'s values, which this service writes itself where the model reads the set. */
     private static final String CREDENTIAL_STATUS_ACTIVE = "Active";
     private static final String CREDENTIAL_STATUS_EXPIRED = "Expired";
@@ -5517,8 +5516,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * caller cannot store something unusable: the model defines MalformedCertificate on this
      * operation and it cannot be answered without reading the material.
      *
-     * <p>Unlike a server certificate there is no private key and no name. The generated
-     * {@code CertificateId} is the handle, and its status starts as {@code Active}.
+     * <p>Unlike a server certificate there is no private key and no name. The {@code CertificateId} is the handle,
+     * the certificate's SHA-1 in base32 as AWS's evaluation suite records it, and its status starts as {@code Active}.
      */
     public SigningCertificate uploadSigningCertificate(String userName, String certificateBody) {
         if (certificateBody == null || certificateBody.isBlank()) {
@@ -5526,15 +5525,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     "The request must contain the parameter CertificateBody.", 400);
         }
         checkMaterialLength(certificateBody, "CertificateBody", MAX_CERTIFICATE_BODY_LENGTH);
-        X509Certificate parsed = parseUploadedCertificate(certificateBody,
-                "Certificate " + certificateBody + " is malformed.");
+        String malformed = "Certificate " + certificateBody + " is malformed.";
+        byte[] encoded;
+        try {
+            encoded = parseUploadedCertificate(certificateBody, malformed).getEncoded();
+        } catch (CertificateEncodingException e) {
+            LOG.debugv("Could not re-encode an uploaded signing certificate: {0}", e.getMessage());
+            throw new AwsException("MalformedCertificate", malformed, 400);
+        }
         synchronized (signingCertificateLock) {
             // Confirmed under the lock, not before it: DeleteUser checks for certificates holding
             // the same lock, so the two cannot interleave into a certificate owned by a user that
             // no longer exists.
             getUser(userName);
             // A certificate the user already has is answered as it is stored, and one of another user is refused.
-            Optional<SigningCertificate> same = storedSigningCertificateMatching(parsed);
+            Optional<SigningCertificate> same = storedSigningCertificateMatching(encoded);
             if (same.isPresent()) {
                 if (userName.equals(same.get().getUserName())) {
                     return same.get();
@@ -5550,7 +5555,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             SigningCertificate stored = new SigningCertificate();
             stored.setUserName(userName);
-            stored.setCertificateId(randomId(SIGNING_CERTIFICATE_ID_LENGTH));
+            stored.setCertificateId(Totp.base32Encode(Digests.sha1Digest().digest(encoded)));
             stored.setCertificateBody(certificateBody);
             stored.setStatus(CREDENTIAL_STATUS_ACTIVE);
             stored.setUploadDate(Instant.now());
@@ -5605,16 +5610,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * form rather than the PEM text so that the same certificate re-wrapped or re-indented still
      * counts as the same one.
      */
-    private Optional<SigningCertificate> storedSigningCertificateMatching(X509Certificate candidate) {
-        byte[] encoded;
-        try {
-            encoded = candidate.getEncoded();
-        } catch (CertificateEncodingException e) {
-            // A certificate that just parsed should always re-encode. Treating it as unique is the
-            // safe direction: it refuses nothing the model accepts.
-            LOG.debugv("Could not re-encode an uploaded signing certificate: {0}", e.getMessage());
-            return Optional.empty();
-        }
+    private Optional<SigningCertificate> storedSigningCertificateMatching(byte[] encoded) {
         return signingCertificates.scan(key -> true).stream().filter(stored -> {
             try {
                 return Arrays.equals(encoded,
@@ -5632,8 +5628,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * Stores an SSH public key against a user. AWS accepts the body in {@code ssh-rsa} form or as
-     * PEM, so both are read, and the body is kept exactly as it arrived: a caller that uploaded
-     * PEM gets that PEM back rather than a re-encoding of it.
+     * PEM, so both are read, and the body is kept exactly as it arrived, which is also what the upload answers.
      *
      * <p>A body no key can be read from is {@code UnrecognizedPublicKeyEncoding}, an {@code ssh-rsa} line whose
      * second field is no key among them, and a key that is read but can't be used is {@code InvalidPublicKey}. AWS
@@ -5684,7 +5679,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * The key in the requested encoding. {@code Encoding} is required and is one of SSH or PEM, which
+     * The key in the requested encoding, an {@code ssh-rsa} line without the comment it was uploaded with, as AWS's
+     * evaluation suite records it. {@code Encoding} is required and is one of SSH or PEM, which
      * {@link IamRequestShapes} holds it to, so a stored PEM key asked for as SSH is converted, and the other way
      * round.
      */
@@ -5694,12 +5690,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             String body = stored.getSshPublicKeyBody();
             boolean storedAsPem = SshPublicKeys.looksLikePem(body);
             boolean wantPem = "PEM".equals(encoding);
-            // Returned unchanged when the encoding already matches, so a body is only ever
-            // rewritten to answer a request for the other form. Re-encoding it anyway would drop
-            // an OpenSSH line's trailing comment and re-wrap a caller's PEM.
-            String wanted = storedAsPem == wantPem
-                    ? body
-                    : convertSshPublicKey(body, wantPem);
+            // A PEM asked for as PEM is answered with the line wrapping its caller gave it.
+            String wanted = storedAsPem && wantPem ? body : convertSshPublicKey(body, wantPem);
             // A copy, so re-encoding for one reader never rewrites what is stored.
             SshPublicKey view = new SshPublicKey();
             view.setUserName(stored.getUserName());
@@ -5732,7 +5724,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
-    /** The key re-encoded into the other accepted form. */
+    /** The key encoded in the form asked for. */
     private String convertSshPublicKey(String body, boolean toPem) {
         RSAPublicKey key = readSshPublicKey(body);
         return toPem ? SshPublicKeys.toPem(key) : SshPublicKeys.toOpenSsh(key);
@@ -6672,7 +6664,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw new AwsException("ValidationError", "The request must contain the parameter Url.", 400);
         }
         if (!url.startsWith("https://")) {
-            throw new AwsException("ValidationError",
+            throw new AwsException("InvalidInput",
                     "The OpenID Connect provider URL must begin with https://.", 400);
         }
         if (url.length() > MAX_OIDC_URL_LENGTH) {
@@ -10151,11 +10143,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     private void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId,
                                             boolean heldToBeingAttachable) {
-        String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.USER,
-                heldToBeingAttachable);
         synchronized (resourceNameLock) {
             IamUser user = boundaryUser(userName);
             requireSameUser(user, userName, expectedUserId);
+            String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.USER,
+                    heldToBeingAttachable);
             commitField(users, userName, user, IamUser::getPermissionsBoundaryArn,
                     IamUser::setPermissionsBoundaryArn, canonicalArn);
         }
@@ -10178,8 +10170,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             IamUser user = boundaryUser(userName);
             requireSameUser(user, userName, expectedUserId);
             if (user.getPermissionsBoundaryArn() == null) {
-                throw new AwsException("NoSuchEntity",
-                        "User " + userName + " does not have a permissions boundary.", 404);
+                throw noBoundary(user.getUserId());
             }
             commitField(users, userName, user, IamUser::getPermissionsBoundaryArn,
                     IamUser::setPermissionsBoundaryArn, null);
@@ -10232,13 +10223,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             requireSameRole(role, roleName, expectedRoleId);
             requireNotServiceLinked(role, roleName, "DeleteRolePermissionsBoundary");
             if (role.getPermissionsBoundaryArn() == null) {
-                throw new AwsException("NoSuchEntity",
-                        "Role " + roleName + " does not have a permissions boundary.", 404);
+                throw noBoundary(role.getRoleId());
             }
             commitField(roles, roleName, role, IamRole::getPermissionsBoundaryArn,
                     IamRole::setPermissionsBoundaryArn, null);
         }
         LOG.infov("Deleted permissions boundary for role: {0}", roleName);
+    }
+
+    /** What AWS answers a boundary's removal with where there is none, the user or role named by its unique ID. */
+    private static AwsException noBoundary(String principalId) {
+        return new AwsException("NoSuchEntity", "Principal " + principalId + " does not have scope", 404);
     }
 
     private static void requireSameUser(IamUser user, String userName, String expectedUserId) {

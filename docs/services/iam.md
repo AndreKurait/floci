@@ -773,7 +773,7 @@ document AWS would refuse is stored.
 | Action | Description |
 |--------|-------------|
 | PutUserPermissionsBoundary | Sets a managed policy as a user's permissions boundary. |
-| DeleteUserPermissionsBoundary | Removes a user's permissions boundary. |
+| DeleteUserPermissionsBoundary | Removes a user's permissions boundary. Without one it answers 404 `NoSuchEntity`, "Principal <UserId> does not have scope", and `DeleteRolePermissionsBoundary` the same with the role's ID. |
 | PutRolePermissionsBoundary | Sets a managed policy as a role's permissions boundary. |
 | DeleteRolePermissionsBoundary | Removes a role's permissions boundary. |
 
@@ -1265,7 +1265,8 @@ provider: `InvalidInput` (HTTP 400) with `Creating an OIDC provider with an STS 
 partition is not supported. Within a partition, use AssumeRole instead of web identity federation.`, as
 AWS's evaluation suite records it.
 
-The URL must begin with `https://` and is at most 255 characters. It is not normalized, matching
+The URL must begin with `https://` (`InvalidInput` otherwise) and is at most 255 characters. It is not
+normalized, matching
 AWS: a trailing slash or a difference in case produces a separate provider rather than a
 duplicate.
 
@@ -2489,10 +2490,11 @@ request the reference asks for.
 | UpdateSSHPublicKey | Sets a key's status to `Active`, `Inactive` or `Expired`. |
 | DeleteSSHPublicKey | Deletes one of a user's SSH public keys. |
 
-AWS accepts the body "encoded in ssh-rsa format or PEM format", so both are read, and the body is
-kept exactly as it arrived: a caller that uploaded PEM gets that PEM back rather than a re-encoding
-of it. `GetSSHPublicKey` converts, because `Encoding` is required and decides the form of the
-response, so a key uploaded as `ssh-rsa` comes back as PEM when PEM is asked for.
+AWS accepts the body "encoded in ssh-rsa format or PEM format", so both are read, and the upload answers
+the body exactly as it arrived. `GetSSHPublicKey` converts, because `Encoding` is required and decides the
+form of the response, so a key uploaded as `ssh-rsa` comes back as PEM when PEM is asked for. An `ssh-rsa` line
+comes back without the comment it was uploaded with, as AWS's evaluation suite records it, and a PEM body as it was
+uploaded.
 
 `Fingerprint` is the MD5 of the OpenSSH blob, which is what AWS reports here. It is deliberately not
 the digest EC2 reports for the same key, which is taken over the DER: both are sixteen bytes of
@@ -2539,14 +2541,15 @@ stand-in and a session credential having no user record to name.
 
 | Action | Description |
 |--------|-------------|
-| UploadSigningCertificate | Stores an X.509 signing certificate against an IAM user and returns its generated `CertificateId`. |
+| UploadSigningCertificate | Stores an X.509 signing certificate against an IAM user and returns its `CertificateId`. |
 | ListSigningCertificates | Lists a user's signing certificates, with `Marker` and `MaxItems` paging. |
 | UpdateSigningCertificate | Sets a certificate's status to `Active`, `Inactive` or `Expired`. |
 | DeleteSigningCertificate | Deletes one of a user's signing certificates. |
 
 A signing certificate is not a server certificate: it belongs to a user rather than the account, it
-carries no private key, no name and no path, and the generated `CertificateId` is the only handle
-to it. The body is parsed on upload, because `MalformedCertificate`, `Certificate <body> is
+carries no private key, no name and no path, and the `CertificateId` is the only handle
+to it: the SHA-1 of the certificate in base32, as AWS's evaluation suite records it, so the same certificate has the
+same ID in every account. The body is parsed on upload, because `MalformedCertificate`, `Certificate <body> is
 malformed.`, cannot be answered without reading the material, and the status starts as `Active`.
 
 `UserName` is optional on all four operations. Left out, it resolves to the user owning the access
