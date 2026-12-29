@@ -712,10 +712,10 @@ dimension `LogGroupName`, and for all log groups of the account in the Region, w
   such as Lambda wrote it. A log group that is deleted within the minute still has it counted.
 - A minute without events has no datapoint. An alarm that is to notice when an application stops writing needs
   `TreatMissingData` set to `breaching`.
-- `IncomingBytes` is the length of each message in UTF-8 plus 26 bytes, before a data protection policy masks it. AWS
-  calls it "the volume of log events in uncompressed bytes" and gives no formula; the 26 bytes are those it counts for
-  each event in the size of a [`PutLogEvents`](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html)
-  batch.
+- `IncomingBytes` is the length of the messages in UTF-8, before a data protection policy masks them. AWS calls it "the
+  volume of log events in uncompressed bytes", which Floci takes as the messages alone, without the 26 bytes for each
+  event that count in the size of a
+  [`PutLogEvents`](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html) batch.
 - What came in since the last minute's metrics is not counted when Floci stops.
 - The other metrics of `AWS/Logs` are not published.
 - `FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED=false` turns the two off. While they are on, Floci deletes
@@ -1219,9 +1219,12 @@ unit share one entry, with the second and the statistics of each, which takes ab
 Nothing is lost by it: every period, statistic and percentile gives the same answer as before.
 
 Services that publish their own metrics fill the store without a `PutMetricData` call: an active SQS
-queue adds 8 to 11 datapoints a minute. Floci therefore keeps at most 100,000 entries per account in
-each namespace it publishes itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`,
-`AWS/MWAA`, `AWS/Prometheus` and `AWS/Logs` (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
+queue adds 8 to 11 datapoints a minute. Floci therefore keeps at most 100,000 entries per account
+(`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`) in each of these namespaces it publishes
+itself: `AWS/ApiGateway`, `AWS/ApplicationELB`, `AWS/DynamoDB`, `AWS/EBS`, `AWS/EC2`, `AWS/ECS`,
+`AWS/ElasticMapReduce`, `AWS/Events`, `AWS/GatewayELB`, `AWS/Lambda`, `AWS/Logs`, `AWS/MWAA`,
+`AWS/NetworkELB`, `AWS/Prometheus`, `AWS/Redshift`, `AWS/S3`, `AWS/SQS`, `AWS/States` and `AmazonMWAA`.
+The same goes for each namespace that [log events declare metrics for](#embedded-metric-format).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 entries there, by their first timestamp and whichever metrics they belong to, until nine tenths
 of the ceiling are left. A store loaded from disk above the ceiling is cut back the same way a
