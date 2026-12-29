@@ -136,7 +136,7 @@ ManagedPolicy	both	iam-policies.versions	an update makes a new version
 MemoryDBCluster	ba	memorydb-clusters.description	open: no AWS page says what dropping it does
 MemoryDBCluster	ba	memorydb-clusters.maintenanceWindow	open: no AWS page says what dropping it does
 MemoryDBCluster	ba	memorydb-clusters.snapshotRetentionLimit	open: no AWS page says what dropping it does
-MqConfiguration	both	amazonmq-configurations.configurations.<R>.revisions[]	each update adds a revision and the earlier ones stay, https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-creating-applying-configurations.html
+MqConfiguration	both	amazonmq-configurations.revisions[]	each update adds a revision and the earlier ones stay, https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-creating-applying-configurations.html
 MskCluster	ba	msk-clusters.currentBrokerSoftwareInfo.configurationArn	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.openMonitoring	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.rebalancing	open: no AWS page says what dropping it does

@@ -105,9 +105,9 @@ class RestCrossServiceRouteCollisionIntegrationTest {
     @CsvSource({
             "POST, /v1/configurations, 400",
             "GET, /v1/configurations, 200",
-            "GET, /v1/configurations/c-123, 400",
+            "GET, /v1/configurations/c-123, 404",
             "PUT, /v1/configurations/c-123, 400",
-            "DELETE, /v1/configurations/c-123, 400"
+            "DELETE, /v1/configurations/c-123, 404"
     })
     void mqConfigurationCallsReachTheirOwningService(String method, String path, int status) {
         given()
@@ -119,6 +119,20 @@ class RestCrossServiceRouteCollisionIntegrationTest {
         .then()
             .statusCode(status)
             .contentType(containsString("application/json"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"mq, true", "kafka, false"})
+    void configurationsAreListedByTheServiceTheRequestIsSignedFor(String service, boolean pageSizeInTheAnswer) {
+        // Only Amazon MQ's answer repeats the page size.
+        given()
+            .header("Authorization", PartitionMatrix.sigV4Auth("us-east-1", service))
+        .when()
+            .get("/v1/configurations")
+        .then()
+            .statusCode(200)
+            .body("containsKey('configurations')", equalTo(true))
+            .body("containsKey('maxResults')", equalTo(pageSizeInTheAnswer));
     }
 
     @Test
@@ -146,7 +160,7 @@ class RestCrossServiceRouteCollisionIntegrationTest {
                     assertEquals(2, mq.updateConfiguration(r -> r.configurationId(created.id())
                             .data(data).description("MQ revision")).latestRevision().revision());
                     assertEquals("MQ revision", mq.describeConfiguration(r -> r.configurationId(created.id()))
-                            .description());
+                            .latestRevision().description());
                     kafkaRequest(account).get("/v1/configurations/{arn}", kafkaArn).then().statusCode(200)
                             .body("latestRevision.revision", equalTo(1));
                 } finally {

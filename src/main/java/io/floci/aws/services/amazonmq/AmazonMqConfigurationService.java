@@ -2,467 +2,460 @@ package io.floci.aws.services.amazonmq;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
-import io.floci.aws.core.common.SystemTags;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.concurrent.ResetGate;
+import io.floci.aws.core.resource.ExplorerResource;
+import io.floci.aws.core.resource.ResourceProvider;
+import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.amazonmq.model.ConfigurationState;
-import io.floci.aws.services.amazonmq.model.ConfigurationState.Configuration;
-import io.floci.aws.services.amazonmq.model.ConfigurationState.Revision;
-import io.floci.aws.services.amazonmq.model.ConfigurationState.Scope;
+import io.floci.aws.services.amazonmq.model.MqConfiguration;
+import io.floci.aws.services.amazonmq.model.MqConfiguration.Revision;
+import io.floci.aws.services.amazonmq.model.MqEngine;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
-/** Standalone RabbitMQ configuration storage; no broker or engine work is performed here. */
+/** Amazon MQ's broker configurations: their revisions, their tags and the brokers holding them. */
 @ApplicationScoped
-public class AmazonMqConfigurationService implements Resettable {
+public class AmazonMqConfigurationService implements ResourceProvider, Resettable {
 
-    static final int MAX_CONFIGURATIONS = 50;
-    static final int MAX_REVISIONS = 300;
-    static final int MAX_RETIRED = 1_000;
-    static final int MAX_DOCUMENT_BYTES = 64 * 1024;
-    static final int MAX_SCOPE_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_MARKER_LENGTH = 2048;
-    private static final Pattern ID = Pattern.compile("c-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    private static final String CONFIGURATION_ID = "configuration-id";
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._~-]{1,150}");
-    private static final String ENGINE = "RABBITMQ";
-    private static final String AUTHENTICATION = "SIMPLE";
+    private static final String DEFAULT_STRATEGY = "simple";
+    private static final List<String> STRATEGIES = List.of(DEFAULT_STRATEGY, "ldap", "config_managed");
+    private static final int MIN_PAGE_SIZE = 5;
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final int DEFAULT_PAGE_SIZE = 20;
+    /** The revisions a configuration can have, a quota of the developer guide. */
+    private static final int MAX_REVISIONS = 300;
+    private static final String EMPTY_BROKER = "<broker xmlns=\"http://activemq.apache.org/schema/core\"/>";
+    /** What the first revision of a RabbitMQ configuration holds, as recorded with AWS. */
+    private static final String RABBITMQ_DEFAULTS = """
+            # Management header is set to true to enable Content-Type-Options, Frame-Options, and HSTS headers by default
+            secure.management.http.headers.enabled = true
+            # Default RabbitMQ delivery acknowledgement timeout is 30 minutes
+            consumer_timeout = 1800000
+            """;
 
-    private final AccountAwareStorageBackend<ConfigurationState> storage;
+    private final AmazonMqConfigurationStore storage;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final Supplier<String> ids;
-    private SignedMarkers markers = new SignedMarkers(MAX_MARKER_LENGTH);
-    private boolean resetting;
+    private final StripedLocks locks = new StripedLocks(64);
+    private final SignedMarkers markers = new SignedMarkers();
+    /** How many brokers being created hold each configuration, by account and key, until they are stored themselves. */
+    private final Map<String, Integer> reserved = new ConcurrentHashMap<>();
+    /** What stores a configuration is inside, so that one a reset overtakes is not there after it. */
+    private final ResetGate gate = new ResetGate("Amazon MQ configuration");
 
     @Inject
-    public AmazonMqConfigurationService(StorageFactory storageFactory, RegionResolver regionResolver) {
-        this(storageFactory.create("amazonmq", "amazonmq-configurations.json",
-                new TypeReference<Map<String, ConfigurationState>>() {}), regionResolver,
-                Clock.systemUTC(), () -> "c-" + UUID.randomUUID());
+    public AmazonMqConfigurationService(StorageFactory storageFactory, RegionResolver regionResolver, Clock clock) {
+        this(new AmazonMqConfigurationStore(storageFactory), regionResolver, clock, () -> "c-" + UUID.randomUUID());
     }
 
-    AmazonMqConfigurationService(AccountAwareStorageBackend<ConfigurationState> storage,
-                                 RegionResolver regionResolver, Clock clock, Supplier<String> ids) {
+    AmazonMqConfigurationService(AmazonMqConfigurationStore storage, RegionResolver regionResolver, Clock clock,
+                                 Supplier<String> ids) {
         this.storage = storage;
         this.regionResolver = regionResolver;
         this.clock = clock;
         this.ids = ids;
     }
 
-    public record Create(String name, String engineType, String engineVersion,
-                         String authenticationStrategy, Map<String, String> tags) {
-        public Create {
-            tags = tags == null ? Map.of() : Map.copyOf(tags);
-        }
+    /** What {@code UpdateConfiguration} stored, and what it took out of the data. */
+    public record Update(MqConfiguration configuration, List<ActiveMqConfigurationXml.Warning> warnings) {
     }
 
-    public record Page<T>(List<T> items, String nextToken) {
-        public Page {
-            items = List.copyOf(items);
-        }
+    /** A configuration and revision a broker being created takes, kept from being deleted until it is closed. */
+    public interface Reservation extends AutoCloseable {
+
+        /** The configuration as the broker reports it: its id and revision. */
+        Map<String, Object> reference();
+
+        @Override
+        void close();
     }
 
-    public Scope scope() {
-        return new Scope(regionResolver.getPartition(), regionResolver.getAccountId(), regionResolver.getRegion());
+    /** As {@code CreateConfiguration}; {@code authorizeTags} refuses the tags, if any, of the ARN it is given. */
+    public MqConfiguration create(String name, String engineType, String engineVersion, String authenticationStrategy,
+                                  Map<String, String> tags, Consumer<String> authorizeTags) {
+        return stored(() -> make(name, engineType, engineVersion, authenticationStrategy, tags, authorizeTags));
     }
 
-    public static String configurationId(String value) {
-        if (value == null || !ID.matcher(value).matches()) {
-            throw badRequest("Invalid configurationId");
+    private MqConfiguration make(String name, String engineType, String engineVersion, String authenticationStrategy,
+                                 Map<String, String> tags, Consumer<String> authorizeTags) {
+        if (name == null || !NAME.matcher(name).matches()) {
+            throw AmazonMqErrors.badRequest("Make sure your Configuration name only contains valid characters.",
+                    "name");
         }
-        return value;
-    }
-
-    public static String configurationArn(Scope scope, String id) {
-        return new AwsArnUtils.Arn(scope.partition(), "mq", scope.region(), scope.accountId(),
-                AmazonMqResourceType.CONFIGURATION.resource(configurationId(id))).toString();
-    }
-
-    public synchronized Configuration create(Create request, Consumer<String> authorizeTags) {
-        requireOpen();
-        if (request == null || request.name() == null || !NAME.matcher(request.name()).matches()) {
-            throw badRequest("Name must contain 1 to 150 letters, numbers, or . _ ~ -");
+        MqEngine engine = Arrays.stream(MqEngine.values())
+                .filter(candidate -> candidate.name().equalsIgnoreCase(engineType))
+                .findFirst()
+                .orElseThrow(() -> AmazonMqErrors.badRequest("Broker engine type [" + engineType
+                        + "] is invalid. Valid values are: " + Arrays.toString(MqEngine.values()), "engineType"));
+        List<String> versions = ConfigurationRules.versionsOf(engine);
+        String version = engineVersion == null ? versions.getFirst() : engineVersion;
+        if (!versions.contains(version)) {
+            throw AmazonMqErrors.badRequest("Broker engine version [" + version
+                    + "] is invalid for broker engine type ["
+                    + engine + "]. Valid values: " + versions + ".", "engineVersion");
         }
-        if (!ENGINE.equals(request.engineType())) {
-            throw badRequest("Only RABBITMQ configurations are supported");
+        String strategy = authenticationStrategy == null
+                ? DEFAULT_STRATEGY : authenticationStrategy.toLowerCase(Locale.ROOT);
+        if (!STRATEGIES.contains(strategy)) {
+            throw AmazonMqErrors.badRequest("Authentication strategy [" + authenticationStrategy
+                    + "] is invalid. Valid values: " + STRATEGIES, "authenticationStrategy");
         }
-        if (request.authenticationStrategy() != null && !AUTHENTICATION.equals(request.authenticationStrategy())) {
-            throw badRequest("Only SIMPLE authentication is supported");
-        }
-        String version = request.engineVersion() == null ? "3.13" : request.engineVersion();
-        if (version.isBlank() || bytes(version) > 64) {
-            throw badRequest("Invalid engineVersion");
-        }
-        validateTags(request.tags());
-        Scope scope = scope();
-        ConfigurationState before = load(scope);
-        if (before.configurations().size() >= MAX_CONFIGURATIONS) {
-            throw limit("Local configuration capacity reached");
-        }
-        String id = configurationId(ids.get());
-        if (before.configurations().containsKey(id) || before.retired().containsKey(id)) {
-            throw internal("Configuration identity collision");
-        }
+        String id = ids.get();
+        String region = regionResolver.getRegion();
         Instant now = clock.instant();
-        Configuration created = new Configuration(id, configurationArn(scope, id), request.name(), ENGINE,
-                version, AUTHENTICATION, now, request.tags(), List.of(new Revision(1, now, "", null)));
-        Map<String, Configuration> next = new LinkedHashMap<>(before.configurations());
-        next.put(id, created);
-        ConfigurationState candidate = new ConfigurationState(scope, next, before.retired());
-        validate(candidate, scope);
-        if (!created.tags().isEmpty()) {
-            if (authorizeTags == null) {
-                throw internal("Tagged creation requires an authorization callback");
+        MqConfiguration configuration = new MqConfiguration(id,
+                arn(regionResolver.getPartition(), region, regionResolver.getAccountId(), id), name, engine, version,
+                strategy, now, new LinkedHashMap<>(tags), List.of(firstRevision(name, engine, version, now)), false);
+        if (!tags.isEmpty()) {
+            authorizeTags.accept(configuration.arn());
+        }
+        storage.put(key(region, id), configuration);
+        return configuration;
+    }
+
+    /** What Amazon MQ puts in a configuration it makes. */
+    static Revision firstRevision(String name, MqEngine engine, String version, Instant created) {
+        return new Revision(1, created, "Auto-generated default for " + name + " on " + engine.displayName()
+                + " " + version, encoded(engine == MqEngine.ACTIVEMQ
+                ? ActiveMqConfigurationXml.sanitize(EMPTY_BROKER).xml() : RABBITMQ_DEFAULTS));
+    }
+
+    static String arn(String partition, String region, String accountId, String id) {
+        return new AwsArnUtils.Arn(partition, "mq", region, accountId,
+                AmazonMqResourceType.CONFIGURATION.resource(id)).toString();
+    }
+
+    public MqConfiguration describe(String id) {
+        return find(id).orElseThrow(
+                () -> AmazonMqErrors.notFound(cannotBeFoundMessage(id), CONFIGURATION_ID));
+    }
+
+    public PaginatedResult<MqConfiguration> list(int maxResults, String nextToken) {
+        String prefix = regionResolver.getRegion() + AmazonMqConfigurationStore.KEY_SEPARATOR;
+        List<MqConfiguration> configurations = storage.scan(key -> key.startsWith(prefix)).stream()
+                .filter(configuration -> !configuration.deleted())
+                .toList();
+        return Pagination.slice(configurations,
+                configuration -> "%020d".formatted(configuration.created().toEpochMilli()) + configuration.id(),
+                maxResults, nextToken, markers, regionResolver.getAccountId() + ":" + prefix,
+                AmazonMqConfigurationService::invalidToken);
+    }
+
+    public PaginatedResult<Revision> listRevisions(String id, int maxResults, String nextToken) {
+        MqConfiguration configuration = describe(id);
+        return Pagination.slice(configuration.revisions(), revision -> "%010d".formatted(revision.revision()),
+                maxResults, nextToken, markers, configuration.arn(), AmazonMqConfigurationService::invalidToken);
+    }
+
+    /** The page size a list request asks for, within the bounds Amazon MQ holds it to. */
+    static int pageSize(Integer maxResults) {
+        if (maxResults != null && (maxResults < MIN_PAGE_SIZE || maxResults > MAX_PAGE_SIZE)) {
+            throw AmazonMqErrors.badRequest("Max results value [" + maxResults + "] must be between [" + MIN_PAGE_SIZE
+                    + "] and [" + MAX_PAGE_SIZE + "].", "maxResults");
+        }
+        return maxResults == null ? DEFAULT_PAGE_SIZE : maxResults;
+    }
+
+    public Revision describeRevision(String id, String revision) {
+        return find(describe(id), revision,
+                message -> AmazonMqErrors.notFound(message, "configuration-revision"));
+    }
+
+    private static Revision find(MqConfiguration configuration, String number,
+                                 Function<String, AwsException> refusal) {
+        return configuration.revisions().stream()
+                .filter(revision -> String.valueOf(revision.revision()).equals(number))
+                .findFirst()
+                .orElseThrow(() -> refusal.apply("Revision [" + number + "] of configuration [" + configuration.id()
+                        + "] can't be found. Make sure it exists."));
+    }
+
+    /** Adds a revision holding {@code data}, the Base64 of the engine's own format. */
+    public Update update(String id, String data, String description) {
+        return stored(() -> revise(id, data, description));
+    }
+
+    private Update revise(String id, String data, String description) {
+        String key = key(regionResolver.getRegion(), id);
+        synchronized (lock(key)) {
+            MqConfiguration configuration = storage.get(key).orElseThrow(() -> AmazonMqErrors.notFound(
+                    "Configuration ID [" + id + "] could not be found. Check the ID and try again.", CONFIGURATION_ID));
+            if (configuration.deleted()) {
+                throw AmazonMqErrors.conflict("Concurrent update to Configuration [" + id
+                        + "]. Retry to create a new revision.", CONFIGURATION_ID);
             }
-            authorizeTags.accept(created.arn());
+            Accepted accepted = accepted(configuration.engine(), data);
+            int next = configuration.latest().revision() + 1;
+            if (next > MAX_REVISIONS) {
+                throw AmazonMqErrors.badRequest("Configuration ID [" + id + "] already has " + MAX_REVISIONS
+                        + " revisions, the most a configuration can have.", CONFIGURATION_ID);
+            }
+            MqConfiguration updated = configuration.withRevision(
+                    new Revision(next, clock.instant(), description, accepted.data()));
+            storage.put(key, updated);
+            return new Update(updated, accepted.warnings());
         }
-        commit(candidate);
-        return created;
     }
 
-    public synchronized Configuration describe(String id) {
-        requireOpen();
-        return existing(load(scope()), configurationId(id));
+    /** Whether the latest revision is what {@link #update} would add; a null description stands for any. */
+    public boolean holds(String id, String data, String description) {
+        MqConfiguration configuration = describe(id);
+        Revision latest = configuration.latest();
+        return accepted(configuration.engine(), data).data().equals(latest.data())
+                && (description == null || description.equals(latest.description()));
     }
 
-    public synchronized Configuration update(String id, String data, String description) {
-        requireOpen();
-        configurationId(id);
-        String accepted = document(data);
-        String acceptedDescription = description(description);
-        Scope scope = scope();
-        ConfigurationState before = load(scope);
-        if (before.retired().containsKey(id)) {
-            throw new AwsException("ConflictException", "Configuration has been deleted", 409);
+    /** What a revision keeps of the data of a request, and what was taken out of it. */
+    private record Accepted(String data, List<ActiveMqConfigurationXml.Warning> warnings) {
+    }
+
+    private static Accepted accepted(MqEngine engine, String data) {
+        String text = decoded(data);
+        if (engine == MqEngine.ACTIVEMQ) {
+            ActiveMqConfigurationXml.Sanitized sanitized = ActiveMqConfigurationXml.sanitize(text);
+            return new Accepted(encoded(sanitized.xml()), sanitized.warnings());
         }
-        Configuration current = existing(before, id);
-        if (current.revisions().size() >= MAX_REVISIONS) {
-            throw limit("Configuration revision capacity reached");
+        RabbitMqConfigurationData.check(text);
+        return new Accepted(encoded(text), List.of());
+    }
+
+    /** Takes the revisions after {@code latest} off again, for the rollback of a stack that added them. */
+    public void dropRevisionsAfter(String id, int latest) {
+        String key = key(regionResolver.getRegion(), id);
+        stored(() -> {
+            synchronized (lock(key)) {
+                MqConfiguration configuration = describe(id);
+                storage.put(key, configuration.withRevisions(configuration.revisions().stream()
+                        .filter(revision -> revision.revision() <= latest).toList()));
+            }
+            return null;
+        });
+    }
+
+    /** Deletes a configuration no broker holds, as {@code held} says of the stored ones. */
+    void delete(String id, Predicate<String> held) {
+        stored(() -> {
+            remove(id, held);
+            return null;
+        });
+    }
+
+    private void remove(String id, Predicate<String> held) {
+        String key = key(regionResolver.getRegion(), id);
+        synchronized (lock(key)) {
+            MqConfiguration configuration = describe(id);
+            if (reserved.containsKey(accountKey(key)) || held.test(id)) {
+                throw AmazonMqErrors.conflict("Configuration ID [" + id + "] is already in use. Remove the "
+                        + "configuration from all brokers and retry the request.", CONFIGURATION_ID);
+            }
+            storage.put(key, configuration.asDeleted());
         }
-        if (documentBytes(before) + decodedBytes(accepted) > MAX_SCOPE_BYTES) {
-            throw limit("Local configuration document capacity reached");
+    }
+
+    /**
+     * Keeps the configuration a {@code CreateBroker} request for a RabbitMQ broker names from being deleted while the
+     * broker starts, and settles the revision it takes, the latest one when it names none.
+     */
+    Reservation reserve(Map<String, Object> requested, String engineVersion) {
+        if (!(requested.get("id") instanceof String id)) {
+            throw AmazonMqErrors.badRequest("Specify the ID of the configuration.", "configuration");
         }
-        List<Revision> revisions = new ArrayList<>(current.revisions());
-        revisions.add(new Revision(revisions.size() + 1, clock.instant(), acceptedDescription, accepted));
-        Configuration updated = new Configuration(current.id(), current.arn(), current.name(), current.engineType(),
-                current.engineVersion(), current.authenticationStrategy(), current.created(), current.tags(), revisions);
-        Map<String, Configuration> next = new LinkedHashMap<>(before.configurations());
-        next.put(id, updated);
-        commit(new ConfigurationState(scope, next, before.retired()));
-        return updated;
-    }
+        String key = key(regionResolver.getRegion(), id);
+        String accountKey = accountKey(key);
+        synchronized (lock(key)) {
+            MqConfiguration configuration = find(id)
+                    .orElseThrow(() -> AmazonMqErrors.badRequest(cannotBeFoundMessage(id), "configuration"));
+            if (configuration.engine() != MqEngine.RABBITMQ) {
+                throw AmazonMqErrors.badRequest("Configuration ID [" + id + "] is for broker engine type ["
+                        + configuration.engine().displayName() + "], not [" + MqEngine.RABBITMQ.displayName() + "].",
+                        "configuration");
+            }
+            Revision revision = requestedRevision(configuration, requested.get("revision"));
+            if (engineVersion.startsWith("3.") && RabbitMqConfigurationData.hasSection(decoded(revision.data()))) {
+                throw AmazonMqErrors.badRequest("Configuration ID [" + id + "] has sections, which RabbitMQ ["
+                        + engineVersion + "] does not support.", "configuration");
+            }
+            reserved.merge(accountKey, 1, Integer::sum);
+            Map<String, Object> reference = Map.of("id", id, "revision", revision.revision());
+            return new Reservation() {
+                @Override
+                public Map<String, Object> reference() {
+                    return reference;
+                }
 
-    /** Gives the configuration exactly {@code tags}. */
-    public synchronized void putTags(String id, Map<String, String> tags) {
-        requireOpen();
-        Configuration current = existing(load(scope()), configurationId(id));
-        restore(new Configuration(current.id(), current.arn(), current.name(), current.engineType(),
-                current.engineVersion(), current.authenticationStrategy(), current.created(), Map.copyOf(tags),
-                current.revisions()));
-    }
-
-    /** Puts {@code earlier} back, a configuration as {@link #describe} gave it, without the revisions made since. */
-    public synchronized void restore(Configuration earlier) {
-        requireOpen();
-        Scope scope = scope();
-        ConfigurationState before = load(scope);
-        existing(before, configurationId(earlier.id()));
-        Map<String, Configuration> next = new LinkedHashMap<>(before.configurations());
-        next.put(earlier.id(), earlier);
-        commit(new ConfigurationState(scope, next, before.retired()));
-    }
-
-    public synchronized void delete(String id) {
-        requireOpen();
-        configurationId(id);
-        Scope scope = scope();
-        ConfigurationState before = load(scope);
-        existing(before, id);
-        Map<String, Configuration> next = new LinkedHashMap<>(before.configurations());
-        next.remove(id);
-        Map<String, Instant> retired = new LinkedHashMap<>(before.retired());
-        retired.put(id, clock.instant());
-        while (retired.size() > MAX_RETIRED) {
-            retired.remove(retired.keySet().iterator().next());
+                @Override
+                public void close() {
+                    reserved.computeIfPresent(accountKey, (held, count) -> count == 1 ? null : count - 1);
+                }
+            };
         }
-        commit(new ConfigurationState(scope, next, retired));
     }
 
-    public synchronized Revision revision(String id, String label) {
-        requireOpen();
-        Configuration current = existing(load(scope()), configurationId(id));
-        if (label == null || !label.matches("[1-9][0-9]{0,8}")) {
-            throw badRequest("Invalid configurationRevision");
+    private static Revision requestedRevision(MqConfiguration configuration, Object requested) {
+        if (requested == null) {
+            return configuration.latest();
         }
-        int number = Integer.parseInt(label);
-        if (number > current.revisions().size()) {
-            throw notFound("Configuration revision not found");
+        if (!(requested instanceof Integer number)) {
+            throw AmazonMqErrors.badRequest("The revision of the configuration must be a number.", "configuration");
         }
-        return current.revisions().get(number - 1);
+        return find(configuration, number.toString(),
+                message -> AmazonMqErrors.badRequest(message, "configuration"));
     }
 
-    public synchronized Page<Configuration> list(Integer maxResults, String nextToken) {
-        requireOpen();
-        Scope scope = scope();
-        int size = pageSize(maxResults);
-        String markerScope = markerScope(scope, "configurations", "", size);
-        String cursor = cursor(markerScope, nextToken);
-        List<Configuration> rows = load(scope()).configurations().values().stream()
-                .sorted(Comparator.comparing(Configuration::id))
-                .filter(row -> cursor == null || row.id().compareTo(cursor) > 0).limit(size + 1L).toList();
-        boolean more = rows.size() > size;
-        List<Configuration> page = more ? rows.subList(0, size) : rows;
-        return new Page<>(page, more ? markers.issue(markerScope, page.getLast().id()) : null);
+    /** The tags of the configuration an ARN names: none once it is deleted. */
+    Map<String, String> tags(String arn) {
+        return named(arn).tags();
     }
 
-    public synchronized Page<Revision> listRevisions(String id, Integer maxResults, String nextToken) {
-        requireOpen();
-        configurationId(id);
-        Scope scope = scope();
-        Configuration current = existing(load(scope), id);
-        int size = pageSize(maxResults);
-        String markerScope = markerScope(scope, "revisions", id, size);
-        String cursor = cursor(markerScope, nextToken);
-        int after = cursor == null ? 0 : Integer.parseInt(cursor);
-        List<Revision> rows = current.revisions().stream().filter(row -> row.revision() > after)
-                .limit(size + 1L).toList();
-        boolean more = rows.size() > size;
-        List<Revision> page = more ? rows.subList(0, size) : rows;
-        return new Page<>(page, more ? markers.issue(markerScope,
-                Integer.toString(page.getLast().revision())) : null);
+    /** Changes the tags of the configuration of the calling account and the request's Region an ARN names. */
+    public void changeTags(String arn, UnaryOperator<Map<String, String>> change) {
+        stored(() -> {
+            putTags(arn, change);
+            return null;
+        });
     }
 
-    /** Uses explicit account keys, so IAM inspection cannot migrate a legacy row or publish a change. */
-    public synchronized Map<String, String> tagsForAuthorization(String id) {
-        requireOpen();
-        Configuration current = load(scope()).configurations().get(configurationId(id));
-        return current == null ? Map.of() : current.tags();
+    private void putTags(String arn, UnaryOperator<Map<String, String>> change) {
+        synchronized (lock(key(regionResolver.getRegion(), idOf(arn)))) {
+            MqConfiguration configuration = named(arn);
+            if (configuration.deleted()) {
+                throw AmazonMqErrors.badRequest("The resource name (ARN) [" + arn + "] does not exist",
+                        "resource-arn");
+            }
+            storage.put(key(regionResolver.getRegion(), configuration.id()),
+                    configuration.withTags(change.apply(configuration.tags())));
+        }
     }
 
-    public static Map<String, String> requestTags(JsonNode tags) {
-        if (tags == null || tags.isNull()) {
+    /** The configuration, deleted or not, of the calling account and the request's Region whose whole ARN this is. */
+    private MqConfiguration named(String arn) {
+        return storage.get(key(regionResolver.getRegion(), idOf(arn)))
+                .filter(configuration -> arn.equals(configuration.arn()))
+                .orElseThrow(AmazonMqErrors::resourceNotFound);
+    }
+
+    /** The tags on the configuration an ARN names, read in the account and Region it names; empty for any other ARN. */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "mq")) {
             return Map.of();
         }
-        if (!tags.isObject()) {
-            throw badRequest("tags must be an object");
-        }
-        Map<String, String> result = new LinkedHashMap<>();
-        tags.properties().forEach(entry -> {
-            if (!entry.getValue().isString()) {
-                throw badRequest("Tag values must be strings");
-            }
-            result.put(entry.getKey(), entry.getValue().stringValue());
-        });
-        validateTags(result);
-        return Map.copyOf(result);
-    }
-
-    public static Map<String, List<String>> requestTagConditions(Map<String, String> tags) {
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        tags.forEach((key, value) -> conditions.put("aws:RequestTag/" + key, List.of(value)));
-        if (!tags.isEmpty()) {
-            conditions.put("aws:TagKeys", List.copyOf(tags.keySet()));
-        }
-        return Map.copyOf(conditions);
-    }
-
-    private ConfigurationState load(Scope scope) {
-        try {
-            ConfigurationState state = storage.getForAccount(scope.accountId(), scope.key())
-                    .orElseGet(() -> new ConfigurationState(scope, Map.of(), Map.of()));
-            validate(state, scope);
-            return state;
-        } catch (RuntimeException failure) {
-            throw internal("Configuration storage cannot be read consistently");
-        }
-    }
-
-    private void commit(ConfigurationState state) {
-        validate(state, state.scope());
-        try {
-            storage.putAllAtomicallyForAccount(state.scope().accountId(), Map.of(state.scope().key(), state));
-        } catch (RuntimeException failure) {
-            throw internal("Configuration storage could not commit the mutation");
-        }
-    }
-
-    private static void validate(ConfigurationState state, Scope scope) {
-        if (!scope.equals(state.scope()) || state.configurations().size() > MAX_CONFIGURATIONS
-                || state.retired().size() > MAX_RETIRED) {
-            throw internal("Invalid configuration scope");
-        }
-        state.configurations().forEach((key, value) -> {
-            if (value == null || !configurationId(key).equals(value.id())
-                    || !configurationArn(scope, key).equals(value.arn()) || value.name() == null
-                    || !NAME.matcher(value.name()).matches() || !ENGINE.equals(value.engineType())
-                    || !AUTHENTICATION.equals(value.authenticationStrategy()) || value.engineVersion() == null
-                    || value.engineVersion().isBlank() || bytes(value.engineVersion()) > 64 || value.created() == null
-                    || value.revisions().isEmpty() || value.revisions().size() > MAX_REVISIONS
-                    || !value.created().equals(value.revisions().getFirst().created())) {
-                throw internal("Invalid configuration identity or metadata");
-            }
-            validateTags(value.tags());
-            for (int index = 0; index < value.revisions().size(); index++) {
-                Revision revision = value.revisions().get(index);
-                if (revision.revision() != index + 1 || revision.created() == null
-                        || revision.description() == null || bytes(revision.description()) > 1024
-                        || (index == 0 ? revision.data() != null : revision.data() == null)) {
-                    throw internal("Invalid stored configuration revision");
-                }
-                if (revision.data() != null) {
-                    document(revision.data());
-                }
-            }
-        });
-        state.retired().forEach((key, retiredAt) -> {
-            configurationId(key);
-            if (retiredAt == null || state.configurations().containsKey(key)) {
-                throw internal("Invalid retired configuration identity");
-            }
-        });
-        if (documentBytes(state) > MAX_SCOPE_BYTES) {
-            throw internal("Invalid configuration document capacity");
-        }
-    }
-
-    private static long documentBytes(ConfigurationState state) {
-        return state.configurations().values().stream().flatMap(value -> value.revisions().stream())
-                .filter(revision -> revision.data() != null).mapToLong(revision -> decodedBytes(revision.data())).sum();
-    }
-
-    private static String document(String value) {
-        if (value == null || value.length() > 4 * ((MAX_DOCUMENT_BYTES + 2) / 3) + 2) {
-            throw badRequest("data must contain a base64 configuration document within the local limit");
-        }
-        String accepted = value.trim();
-        if (accepted.isEmpty() || decodedBytes(accepted) > MAX_DOCUMENT_BYTES) {
-            throw badRequest("data must contain a nonempty base64 configuration document within the local limit");
-        }
-        return accepted;
-    }
-
-    private static int decodedBytes(String value) {
-        try {
-            int length = Base64.getDecoder().decode(value).length;
-            if (length == 0) {
-                throw badRequest("Configuration data must not be empty");
-            }
-            return length;
-        } catch (IllegalArgumentException failure) {
-            throw badRequest("Configuration data is not valid base64");
-        }
-    }
-
-    private static String description(String value) {
-        String accepted = value == null ? "" : value;
-        if (bytes(accepted) > 1024) {
-            throw badRequest("description exceeds the local byte limit");
-        }
-        return accepted;
-    }
-
-    private static void validateTags(Map<String, String> tags) {
-        if (tags == null || SystemTags.counted(tags) > 50) {
-            throw badRequest("At most 50 tags are supported");
-        }
-        tags.forEach((key, value) -> {
-            if (key == null || key.isEmpty() || bytes(key) > 128 || value == null || bytes(value) > 256) {
-                throw badRequest("Invalid tag key or value");
-            }
-        });
-    }
-
-    private static int bytes(String value) {
-        return value.getBytes(StandardCharsets.UTF_8).length;
-    }
-
-    private static Configuration existing(ConfigurationState state, String id) {
-        Configuration result = state.configurations().get(id);
-        if (result == null) {
-            throw notFound("Configuration not found");
-        }
-        return result;
-    }
-
-    private static int pageSize(Integer requested) {
-        if (requested != null && (requested < 5 || requested > 100)) {
-            throw badRequest("maxResults must be between 5 and 100");
-        }
-        return requested == null ? 20 : requested;
-    }
-
-    private static String markerScope(Scope scope, String operation, String parent, int size) {
-        return scope.partition() + "/" + scope.accountId() + "/" + scope.region() + "/" + operation + "/" + parent
-                + "/" + size;
-    }
-
-    private String cursor(String scope, String marker) {
-        if (marker == null) {
-            return null;
-        }
-        if (marker.isEmpty() || marker.length() > MAX_MARKER_LENGTH) {
-            throw badRequest("Invalid nextToken");
-        }
-        String cursor = markers.cursorOf(scope, marker);
-        if (cursor == null) {
-            throw badRequest("Invalid or expired nextToken");
-        }
-        return cursor;
-    }
-
-    private void requireOpen() {
-        if (resetting) {
-            throw internal("Configuration service is resetting");
-        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return storage.readInAccount(parsed.accountId(), key(parsed.region(), idOf(arn)))
+                .filter(configuration -> arn.equals(configuration.arn()))
+                .map(MqConfiguration::tags)
+                .orElse(Map.of());
     }
 
     @Override
-    public synchronized void beforeReset() {
-        resetting = true;
+    public List<ExplorerResource> getResources() {
+        return storage.scan(key -> true).stream()
+                .filter(configuration -> !configuration.deleted())
+                .map(configuration -> {
+                    AwsArnUtils.Arn arn = AwsArnUtils.parse(configuration.arn());
+                    return new ExplorerResource(configuration.arn(), "mq:configuration", "mq", arn.region(),
+                            arn.accountId(), configuration.created(), configuration.tags());
+                })
+                .toList();
     }
 
     @Override
-    public synchronized void clear() {
-        markers = new SignedMarkers(MAX_MARKER_LENGTH);
+    public Set<SupportedResourceType> getSupportedResourceTypes() {
+        return Set.of(new SupportedResourceType("mq:configuration", "mq", true));
+    }
+
+    private Optional<MqConfiguration> find(String id) {
+        return storage.get(key(regionResolver.getRegion(), id)).filter(configuration -> !configuration.deleted());
+    }
+
+    private static String idOf(String arn) {
+        String resource = AwsArnUtils.parse(arn).resource();
+        String prefix = AmazonMqResourceType.CONFIGURATION.prefix();
+        return resource.startsWith(prefix) ? resource.substring(prefix.length()) : "";
+    }
+
+    private static String cannotBeFoundMessage(String id) {
+        return "Configuration ID [" + id + "] can't be found. Make sure it exists.";
+    }
+
+    private static AwsException invalidToken(String token) {
+        return AmazonMqErrors.badRequest("Invalid next token [" + token
+                + "]. Make sure you copied the token correctly.", "nextToken");
+    }
+
+    private static String encoded(String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String decoded(String data) {
+        try {
+            return new String(Base64.getDecoder().decode(data.strip()), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw AmazonMqErrors.unparsed("the data is not Base64");
+        }
+    }
+
+    private Object lock(String key) {
+        return locks.lockFor(accountKey(key));
+    }
+
+    private String accountKey(String key) {
+        return regionResolver.getAccountId() + ":" + key;
+    }
+
+    private static String key(String region, String id) {
+        return AmazonMqConfigurationStore.key(region, id);
+    }
+
+    private <T> T stored(Supplier<T> write) {
+        return gate.call(regionResolver.getAccountId(), write);
     }
 
     @Override
-    public synchronized void afterReset() {
-        resetting = false;
+    public void checkReset() {
+        gate.close();
     }
 
-    private static AwsException badRequest(String message) {
-        return new AwsException("BadRequestException", message, 400);
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
     }
 
-    private static AwsException notFound(String message) {
-        return new AwsException("NotFoundException", message, 404);
+    @Override
+    public void clear() {
+        // The reset empties the store itself.
     }
 
-    private static AwsException limit(String message) {
-        return new AwsException("ResourceLimitExceededException", message, 429);
-    }
-
-    private static AwsException internal(String message) {
-        return new AwsException("InternalServerErrorException", message, 500);
+    @Override
+    public void afterReset() {
+        gate.open();
     }
 }
