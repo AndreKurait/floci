@@ -4782,7 +4782,7 @@ class Ec2IntegrationTest {
     }
 
     @Test
-    @Order(101)
+    @Order(99)
     void disassociateAddress() {
         given()
             .formParam("Action", "DisassociateAddress")

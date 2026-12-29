@@ -6590,7 +6590,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisassociateAddress(MultivaluedMap<String, String> p, String region) {
-        service.disassociateAddress(region, p.getFirst("AssociationId"), dryRun(p));
+        service.disassociateAddress(region, requiredParam(p, "AssociationId"), dryRun(p));
         return booleanResponse("DisassociateAddress");
     }
 

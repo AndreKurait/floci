@@ -28669,13 +28669,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return addr;
     }
 
+    /** Takes the address of an association off what it is on; one that is not there is gone already. */
     public void disassociateAddress(String region, String associationId) {
-        disassociateAddress(region, associationId, false);
+        disassociateAddress(region, associationId, true, null);
     }
 
-    /** As above; with {@code dryRun} the checks are made and the address stays associated. */
+    /**
+     * DisassociateAddress: as above, but an association that is not there is refused, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_op_contract_disassociate_address.py">
+     * recorded</a>. With {@code dryRun} the other checks are made and the address stays associated.
+     */
     public void disassociateAddress(String region, String associationId, boolean dryRun) {
-        disassociateAddress(region, associationId, true, null, dryRun);
+        if (!disassociateAddress(region, associationId, true, null, dryRun)) {
+            throw new AwsException("InvalidAssociationID.NotFound",
+                    "The association ID '" + associationId + "' does not exist", 400);
+        }
     }
 
     private void disassociateAddress(String region, String associationId, boolean replacePublicAddress,
@@ -28683,8 +28691,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         disassociateAddress(region, associationId, replacePublicAddress, reservedPublicAddress, false);
     }
 
-    private void disassociateAddress(String region, String associationId, boolean replacePublicAddress,
-                                    String reservedPublicAddress, boolean dryRun) {
+    /** Whether the association was there. */
+    private boolean disassociateAddress(String region, String associationId, boolean replacePublicAddress,
+                                        String reservedPublicAddress, boolean dryRun) {
         ensureDefaultResources(region);
         // Under the lock NAT create and delete take, so the gateway check and the clear see the
         // same association.
@@ -28736,13 +28745,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     if (onPrimary && replacePublicAddress) {
                         releaseElasticAddress(region, holder, replacement);
                     }
-                    return;
+                    return true;
                 }
             }
-            // An association that is not there is no error, as for the real call.
+            // A dry run of the address calls is answered for an unknown resource too.
             if (dryRun) {
                 throw dryRunOperation();
             }
+            return false;
         }
     }
 
