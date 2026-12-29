@@ -6,7 +6,7 @@
     ],
     "fetcher": "tools/aws/fetch_cognito_kms_permissions.py",
     "retrieved": "2026-12-29",
-    "note": "The Amazon Cognito developer guide's sentences on the grant that whoever creates or updates a user pool with a custom sender trigger creates on its AWS KMS key, with the permission that takes and the pair of the grant's encryption context, and the service the requests come through."
+    "note": "The Amazon Cognito developer guide's sentences on the grant that whoever creates or updates a user pool with a custom sender trigger creates on its AWS KMS key, with the permission that takes and the pair of the grant's encryption context, the service the requests come through, and (`atRest`) which key a user pool is encrypted at rest with and what its example key policy allows Amazon Cognito and those who call it."
   },
   "symmetric": "Create a symmetric encryption key in AWS Key Management Service (AWS KMS).",
   "grant": {
@@ -18,5 +18,27 @@
       "holds": "us-west-2_EXAMPLE"
     }
   },
-  "viaService": "cognito-idp.us-east-1.amazonaws.com"
+  "viaService": "cognito-idp.us-east-1.amazonaws.com",
+  "atRest": {
+    "kinds": "Amazon Cognito supports only symmetric KMS keys in the same AWS Region as your user pool for user pool encryption at rest.",
+    "arn": "You can configure user pool encryption only with a KMS key ARN, not an alias.",
+    "trusts": "To use a customer managed key, your key must trust an Amazon Cognito service principal to perform encryption and decryption operations on the key.",
+    "principals": [
+      "cognito-idp.amazonaws.com",
+      "identitystore.amazonaws.com"
+    ],
+    "describing": [
+      "kms:DescribeKey"
+    ],
+    "using": [
+      "kms:Encrypt",
+      "kms:Decrypt",
+      "kms:ReEncrypt*",
+      "kms:GenerateDataKeyWithoutPlainText"
+    ],
+    "context": {
+      "key": "aws:cognito-idp:userpool-arn",
+      "holds": "arn:aws:cognito-idp:us-east-1:111122223333:userpool/us-east-1_EXAMPLE"
+    }
+  }
 }

@@ -174,6 +174,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The scope of every access token from an API sign-in such as InitiateAuth, and what the user's own operations need. */
     private static final String USER_ADMIN_SCOPE = "aws.cognito.signin.user.admin";
+    /** The kinds of keys a user pool is encrypted at rest with, as {@code KeyConfiguration.KeyType} names them. */
+    static final String AWS_OWNED_KEY = "AWS_OWNED_KEY";
+    static final String CUSTOMER_MANAGED_KEY = "CUSTOMER_MANAGED_KEY";
+    /** The pattern the API reference gives {@code KeyConfiguration.KmsKeyArn}, for the text of a refusal. */
+    private static final String KEY_ARN_PATTERN = "arn:" // partition-literal: Amazon Cognito's own text
+            + "[\\w+=/,.@-]+:[\\w+=/,.@-]+:([\\w+=/,.@-]*)?:[0-9]+:"
+            + "[\\w+=/,.@-]+(:[\\w+=/,.@-]+)?(:[\\w+=/,.@-]+)?";
     private static final List<String> API_SIGN_IN_SCOPES = List.of(USER_ADMIN_SCOPE);
     /**
      * Starts the refresh token field that holds an OAuth grant's scopes. A family id, a UUID, never
@@ -241,6 +248,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final byte[] simulatedUserKey = newSimulatedUserKey();
     private final CustomSenderCodeEncryptor customSenderCodeEncryptor;
     private final CognitoCustomSenderKeys customSenderKeys;
+    private final CognitoAtRestKeys atRestKeys;
     private final CognitoSesIdentityAccess sesIdentityAccess;
     private final TlsCertificateManager certificateManager;
     private final boolean enforceTokenValidityLimits;
@@ -283,7 +291,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             SesService sesService, SnsService snsService, KmsService kmsService, Clock clock,
             TlsCertificateManager certificateManager, ServiceCallAuthorizer serviceCallAuthorizer,
             ServiceRoleRequestAuthorizer serviceRoleRequests, ServiceRoleAuthorizer serviceRoles,
-            CognitoCustomSenderKeys customSenderKeys, CurrentVertxRequest currentRequest) {
+            CognitoCustomSenderKeys customSenderKeys, CognitoAtRestKeys atRestKeys,
+            CurrentVertxRequest currentRequest) {
         this(
                 storageFactory.create("cognito", "cognito-pools.json",
                         new TypeReference<Map<String, UserPool>>() {}),
@@ -316,6 +325,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 emulatorConfig.services().cognito().enforceTokenValidityLimits(),
                 new CustomSenderCodeEncryptor(kmsService),
                 customSenderKeys,
+                atRestKeys,
                 new CognitoSesIdentityAccess(serviceCallAuthorizer),
                 () -> RequestSourceAddress.ofCurrent(currentRequest)
         );
@@ -468,15 +478,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore, groupStore,
                 revokedTokenStore, authEventStore, baseUrl, cloudFrontDomainSuffix, regionResolver, triggers,
                 acmService, verificationCodeService, messageDispatcher, certificateManager, clock,
-                enforceTokenValidityLimits, customSenderCodeEncryptor, null, new CognitoSesIdentityAccess(null),
+                enforceTokenValidityLimits, customSenderCodeEncryptor, null, null, new CognitoSesIdentityAccess(null),
                 () -> null);
     }
 
     /**
      * As above, with what decides whether a caller may have Amazon Cognito use the key of a custom sender trigger and
-     * whether a user pool may send as Amazon Cognito from the SES identity its email configuration names, and the
-     * address a request came from. The constructors above take no custom sender trigger, check the identity's Region
-     * alone, as with IAM enforcement off, and know no address.
+     * the one a user pool is encrypted at rest with, and whether a user pool may send as Amazon Cognito from the SES
+     * identity its email configuration names, and the address a request came from. The constructors above take neither
+     * key, check the identity's Region alone, as with IAM enforcement off, and know no address.
      */
     CognitoService(StorageBackend<String, UserPool> poolStore,
             StorageBackend<String, UserPoolClient> clientStore,
@@ -497,6 +507,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             boolean enforceTokenValidityLimits,
             CustomSenderCodeEncryptor customSenderCodeEncryptor,
             CognitoCustomSenderKeys customSenderKeys,
+            CognitoAtRestKeys atRestKeys,
             CognitoSesIdentityAccess sesIdentityAccess,
             Supplier<String> requestAddress) {
         this.poolStore = poolStore;
@@ -517,6 +528,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.messageDispatcher = messageDispatcher;
         this.customSenderCodeEncryptor = customSenderCodeEncryptor;
         this.customSenderKeys = customSenderKeys;
+        this.atRestKeys = atRestKeys;
         this.sesIdentityAccess = sesIdentityAccess;
         this.certificateManager = certificateManager;
         this.enforceTokenValidityLimits = enforceTokenValidityLimits;
@@ -535,7 +547,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return createUserPool(request, region, null);
     }
 
-    /** Creates a user pool, {@code caller} using the KMS key of the custom sender triggers it has. */
+    /** Creates a user pool, {@code caller} using the KMS keys of its custom sender triggers and of its data. */
     @SuppressWarnings("unchecked")
     public UserPool createUserPool(Map<String, Object> request, String region, Caller caller) {
         String name = (String) request.get("PoolName");
@@ -556,6 +568,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (senderKey != null) {
             customSenderKeys.create(caller, senderKey, pool.getArn());
         }
+        pool.setAtRestKeyArn(atRestKey("CreateUserPool", request, caller, pool));
         sesIdentityAccess.check(request, pool.getArn());
 
         ensureSigningKeyId(pool);
@@ -581,6 +594,31 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return keyId;
     }
 
+    /**
+     * The customer managed key {@code request} has the user pool encrypted at rest with, once {@code caller} and Amazon
+     * Cognito may use it; null for an AWS owned key. By the API reference a request that names no key's ARN uses one of
+     * AWS's.
+     */
+    private @Nullable String atRestKey(String operation, Map<String, Object> request, Caller caller, UserPool pool) {
+        if (!(request.get("KeyConfiguration") instanceof Map<?, ?> configuration)) {
+            return null;
+        }
+        Object type = configuration.get("KeyType");
+        if (type != null && !AWS_OWNED_KEY.equals(type) && !CUSTOMER_MANAGED_KEY.equals(type)) {
+            throw validationError("Value '" + type + "' at 'keyConfiguration.keyType' failed to satisfy constraint: "
+                    + "Member must satisfy enum value set: [AWS_OWNED_KEY, CUSTOMER_MANAGED_KEY]");
+        }
+        if (AWS_OWNED_KEY.equals(type) || !(configuration.get("KmsKeyArn") instanceof String key)) {
+            return null;
+        }
+        if (!AwsArnUtils.isArn(key)) {
+            throw validationError("Value '" + key + "' at 'keyConfiguration.kmsKeyArn' failed to satisfy constraint: "
+                    + "Member must satisfy regular expression pattern: " + KEY_ARN_PATTERN);
+        }
+        atRestKeys.requireUsable(operation, caller, key, pool.getArn());
+        return key;
+    }
+
     private @Nullable String getClientIdOverride(Map<String, String> userPoolTags) {
         String overrideMode = ReservedTags.extractOverrideCognitoClientId(userPoolTags);
         if (overrideMode != null &&
@@ -595,7 +633,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return updateUserPool(request, region, null);
     }
 
-    /** Updates a user pool, {@code caller} using the KMS key of the custom sender triggers the request gives it. */
+    /** Updates a user pool, {@code caller} using the KMS keys the request gives its custom sender triggers and data. */
     public UserPool updateUserPool(Map<String, Object> request, String region, Caller caller) {
         String id = (String) request.get("UserPoolId");
         synchronized (poolLock(id)) {
@@ -608,6 +646,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 if (senderKey != null) {
                     customSenderKeys.update(caller, senderKey, updatedPool.getArn());
                 }
+            }
+            if (request.get("KeyConfiguration") != null) {
+                updatedPool.setAtRestKeyArn(atRestKey("UpdateUserPool", request, caller, updatedPool));
             }
             if (request.get("PoolName") instanceof String poolName && !poolName.isBlank()) {
                 updatedPool.setName(poolName);
@@ -682,6 +723,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         to.setAccountRecoverySetting(from.getAccountRecoverySetting());
         to.setUserAttributeUpdateSettings(from.getUserAttributeUpdateSettings());
         to.setUserPoolTier(from.getUserPoolTier());
+        to.setAtRestKeyArn(from.getAtRestKeyArn());
     }
 
     public void addCustomAttributes(String userPoolId, List<Map<String, Object>> customAttributes) {

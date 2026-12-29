@@ -1,5 +1,5 @@
-"""What the Amazon Cognito developer guide says of the key of a user pool's custom sender triggers is copied whole or
-not at all."""
+"""What the Amazon Cognito developer guide says of the key of a user pool's custom sender triggers and of the one it is
+encrypted at rest with is copied whole or not at all."""
 import json
 
 import pytest
@@ -21,7 +21,28 @@ def allowed(action, condition=None, **more):
 
 GRANTING = allowed("kms:CreateGrant", HOLDS)
 DECRYPTING = allowed("kms:Decrypt")
-THROUGH = allowed(["kms:DescribeKey"], {"StringEquals": {"kms:ViaService": [VIA]}})
+KINDS = ("Amazon Cognito supports only symmetric KMS keys in the same AWS Region as your user pool for user pool "
+         "encryption at rest.")
+KEY_ARN = "You can configure user pool encryption only with a KMS key ARN, not an alias."
+TRUSTS = ("To use a customer managed key, your key must trust an Amazon Cognito service principal to perform "
+          "encryption and decryption operations on the key.")
+PRINCIPALS = ["identitystore.amazonaws.com", "cognito-idp.amazonaws.com"]
+POOL = {"kms:EncryptionContext:aws:cognito-idp:userpool-arn": "arn:aws:cognito-idp:us-east-1:111122223333:userpool/id"}
+USING = ["kms:Encrypt", "kms:ReEncrypt*"]
+
+
+def to_cognito(actions, condition=None, principals=PRINCIPALS):
+    return allowed(actions, {"StringEquals": {"aws:SourceAccount": ["111122223333"]}, **(condition or {})},
+                   Principal={"Service": principals})
+
+
+def to_callers(actions, condition=None):
+    return allowed(actions, {"StringEquals": {"kms:ViaService": [VIA]}, **(condition or {})}, Principal={"AWS": "*"})
+
+
+ADMINISTERING = allowed("kms:*", Principal={"AWS": "arn:aws:iam::111122223333:root"})
+AT_REST = (to_cognito(["kms:DescribeKey"]), to_cognito(USING, {"StringLike": POOL}), to_callers(["kms:DescribeKey"]),
+           to_callers(USING, {"StringLike": POOL}), ADMINISTERING)
 
 
 def block(document):
@@ -35,10 +56,11 @@ def sender_page(symmetric=SYMMETRIC, creates=CREATES, needs=NEEDS, statements=(G
             f'<div class="prev-next"></div>')
 
 
-def rest_page(statements=(DECRYPTING, THROUGH, THROUGH)):
-    return (f'<div id="main-col-body"><h3 id="{f.REST_SECTION}">At rest</h3><p>It is encrypted.</p>'
-            f'{block({"Statement": [*statements]})}{block({"KeyConfiguration": {}})}</div>'
-            f'<div class="prev-next"></div>')
+def rest_page(statements=AT_REST, kinds=KINDS, named=KEY_ARN, trusts=TRUSTS):
+    exporting = [*statements, allowed("kms:Decrypt", Principal={"Service": ["delivery.logs.amazonaws.com"]})]
+    return (f'<div id="main-col-body"><h3 id="{f.REST_SECTION}">At rest</h3><p>It is encrypted.</p><p>{kinds} Not '
+            f'others.</p><p>{named}</p><p>{trusts}</p>{block({"Statement": [*statements]})}'
+            f'{block({"Statement": exporting})}{block({"KeyConfiguration": {}})}</div><div class="prev-next"></div>')
 
 
 def served(sender=None, rest=None):
@@ -52,6 +74,13 @@ def test_copies_who_creates_the_grant_and_what_it_holds():
     assert built["grant"] == {"creates": CREATES, "needs": NEEDS, "action": "kms:CreateGrant",
                               "context": {"key": "userpool-id", "holds": "us-west-2_EXAMPLE"}}
     assert built["viaService"] == VIA
+
+
+def test_copies_what_the_key_of_a_user_pool_allows_cognito_and_its_callers():
+    assert f.build(served())["atRest"] == {
+        "kinds": KINDS, "arn": KEY_ARN, "trusts": TRUSTS, "principals": sorted(PRINCIPALS),
+        "describing": ["kms:DescribeKey"], "using": USING,
+        "context": {"key": "aws:cognito-idp:userpool-arn", "holds": [*POOL.values()][0]}}
 
 
 @pytest.mark.parametrize("sender, rest, refusal", [
@@ -69,8 +98,20 @@ def test_copies_who_creates_the_grant_and_what_it_holds():
     (sender_page(statements=(allowed("kms:CreateGrant", {**HOLDS, "Bool": {"kms:GrantIsForAWSResource": "true"}}),)),
      None, "not to one pair of the encryption context"),
     (None, rest_page(statements=(DECRYPTING,)), "not to one service"),
-    (None, rest_page(statements=(THROUGH, allowed("kms:Encrypt", {"StringEquals": {"kms:ViaService": "other"}}))),
+    (None, rest_page(statements=(*AT_REST, allowed("kms:Encrypt", {"StringEquals": {"kms:ViaService": "other"}}))),
      "not to one service"),
+    (None, rest_page(kinds="Amazon Cognito supports KMS keys."), "the kinds of keys for encryption at rest"),
+    (None, rest_page(named="You can use an alias."), "how a user pool's key is named"),
+    (None, rest_page(trusts="Your key must trust you."), "whom a user pool's key has to trust"),
+    # Amazon Cognito's callers may do less than it may itself, and the reverse.
+    (None, rest_page(statements=(*AT_REST[:3], to_callers(["kms:Encrypt"], {"StringLike": POOL}))), "not the same"),
+    (None, rest_page(statements=(*AT_REST[1:],)), "not the same actions"),
+    (None, rest_page(statements=(*AT_REST[:2], to_callers(["kms:DescribeKey"]))), "not the same actions"),
+    (None, rest_page(statements=({**AT_REST[0], "Effect": "Deny"}, *AT_REST[1:])), "not the same actions"),
+    (None, rest_page(statements=(to_cognito(["kms:DescribeKey"], principals=PRINCIPALS[:1]), *AT_REST[1:])),
+     "not the same actions"),
+    (None, rest_page(statements=(to_cognito(USING, {"StringLike": {**POOL, "kms:EncryptionContext:a": "b"}}),
+                                 *AT_REST)), "not to one pair"),
 ])
 def test_a_page_in_another_form_is_refused(sender, rest, refusal):
     with pytest.raises(ValueError, match=refusal):

@@ -1431,6 +1431,12 @@ public class CognitoJsonHandler {
             node.set("UserAttributeUpdateSettings", objectMapper.valueToTree(p.getUserAttributeUpdateSettings()));
         }
         node.put("UserPoolTier", p.getUserPoolTier() != null ? p.getUserPoolTier() : "ESSENTIALS");
+        ObjectNode key = node.putObject("KeyConfiguration");
+        if (p.getAtRestKeyArn() == null) {
+            key.put("KeyType", CognitoService.AWS_OWNED_KEY);
+        } else {
+            key.put("KeyType", CognitoService.CUSTOMER_MANAGED_KEY).put("KmsKeyArn", p.getAtRestKeyArn());
+        }
 
         return node;
     }
