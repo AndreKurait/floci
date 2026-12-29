@@ -123,7 +123,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
         execute(apiId).statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("is not authorized to perform: sns:Publish"));
+                .body("message", containsString("is not authorized to perform: SNS:Publish"));
     }
 
     @Test
@@ -174,7 +174,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 caller(roleCleanup, allow("sns:Publish", topicArn + "-other")))
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("is not authorized to perform: sns:Publish"));
+                .body("message", containsString("is not authorized to perform: SNS:Publish"));
     }
 
     /**
@@ -188,7 +188,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 + "\",\"Condition\":" + EnforcementFixtures.condition("Bool", "aws:SecureTransport", "false") + "}";
 
         executeAs(apiId, "/send", caller(roleCleanup, overPlainHttp)).statusCode(403)
-                .body("message", containsString("is not authorized to perform: sns:Publish"));
+                .body("message", containsString("is not authorized to perform: SNS:Publish"));
     }
 
     /** As above, for an action no resource is named for. */
@@ -202,7 +202,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 + EnforcementFixtures.condition("Bool", "aws:SecureTransport", "false") + "}";
 
         executeAs(apiId, "/send", caller(roleCleanup, overPlainHttp)).statusCode(403)
-                .body("message", containsString("is not authorized to perform: sns:ListTopics"));
+                .body("message", containsString("is not authorized to perform: SNS:ListTopics"));
         executeAs(apiId, "/send", caller(roleCleanup, allow("sns:ListTopics", "*")))
                 .statusCode(200);
     }
@@ -241,7 +241,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
         executeAs(apiId, "/send", caller).statusCode(403)
-                .body("message", containsString("is not authorized to perform: sns:Publish"));
+                .body("message", containsString("is not authorized to perform: SNS:Publish"));
     }
 
     @Test
@@ -252,7 +252,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
         executeAs(apiId, "/send", caller).statusCode(403)
-                .body("message", containsString("is not authorized to perform: sns:Publish"));
+                .body("message", containsString("is not authorized to perform: SNS:Publish"));
     }
 
     @Test
@@ -268,7 +268,8 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String queue = createQueue();
         String apiId = sendMessageApi(queue, role(allow("sqs:SendMessage", queueArn(queue) + "-other")));
 
-        execute(apiId).statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
+        execute(apiId).statusCode(403).body(containsString("<Code>AccessDenied</Code>"))
+                .body(containsString("is not authorized to perform: sqs:sendmessage"));
     }
 
     /**
@@ -280,7 +281,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String apiId = createTaggedTopicApi(role(allow("sns:CreateTopic", "*")));
 
         execute(apiId).statusCode(403).body(containsString("<Code>AuthorizationError</Code>"))
-                .body(containsString("sns:TagResource"));
+                .body(containsString("SNS:TagResource"));
     }
 
     @Test
