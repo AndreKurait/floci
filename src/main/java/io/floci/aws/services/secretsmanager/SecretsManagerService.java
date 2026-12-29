@@ -86,7 +86,6 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private static final String AWS_MANAGED_KEY_ALIAS = KmsResourceType.ALIAS.prefix() + AWS_MANAGED_KEY;
     /** KMS's error code for a key it holds nothing under. */
     private static final String KEY_NOT_FOUND = "NotFoundException";
-    private static final Pattern SECRET_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9/_+=.@-]+");
     private static final Pattern ENDS_IN_RANDOM_SUFFIX = Pattern.compile(".+-[a-zA-Z0-9]{" + RANDOM_SUFFIX_LENGTH + "}");
     private static final Pattern WORD_BOUNDARY = Pattern.compile(
             "[^\\p{Alnum}]+|(?<=\\p{Lower})(?=\\p{Upper})|(?<=\\p{Alpha})(?=\\p{Digit})");
@@ -1523,7 +1522,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
             name = ENDS_IN_RANDOM_SUFFIX.matcher(named).matches() ? nameBeforeSuffix(named) : named;
         }
-        if (!SECRET_NAME_PATTERN.matcher(name).matches()) {
+        if (SecretsManagerRequestShapes.refusalOfSecretId(name).isPresent()) {
             return Optional.empty();
         }
         Secret secret = new Secret();
@@ -2745,6 +2744,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
         for (String secretId : secretIdList) {
             try {
+                checkSecretId(secretId, region);
                 Secret secret = resolveSecret(secretId, region);
                 authorizeEntry.accept(secret);
                 if (secret.getDeletedDate() != null) {
@@ -2912,7 +2912,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /**
-     * AWS accepts ASCII letters, numbers and {@code /_+=.@-} in a secret name, up to 512 chars.
+     * AWS accepts ASCII letters, numbers and {@code /_+=.@-} in a new secret's name. A {@code !} gets a refusal of its
+     * own, since it is in the names of the secrets other services manage. The length is the API model's to check.
      *
      * <p>Enforced at the wire layer rather than here on purpose. The service API is also floci's
      * internal one: RDS creates {@code rds!db-...} secrets, whose {@code !} the public constraint
@@ -2920,14 +2921,32 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * persisted by earlier versions. Validating here would make those unrepresentable.
      */
     public static void validateSecretName(String name) {
-        if (name == null || name.isEmpty() || name.length() > 512) {
-            throw new AwsException("InvalidParameterException",
-                    "Invalid name. Must be a minimum of 1 and a maximum of 512 characters.", 400);
+        if (!SecretsManagerRequestShapes.hasNameCharacters(name)) {
+            throw SecretsManagerRequestShapes.invalidName();
         }
-        if (!SECRET_NAME_PATTERN.matcher(name).matches()) {
-            throw new AwsException("InvalidParameterException",
-                    "Invalid name. Must be a valid name containing alphanumeric characters, "
-                            + "or any of the following: -/_+=.@", 400);
+        if (name.contains("!")) {
+            throw new AwsException("InvalidParameterException", "You provided an invalid name for the secret.", 400);
+        }
+    }
+
+    /**
+     * Refuses a {@code secretId} that is neither a name a secret can have nor the ARN of a secret. A secret an earlier
+     * version stored under such a name goes on being found by it.
+     */
+    void checkSecretId(String secretId, String region) {
+        Optional<AwsException> refusal = SecretsManagerRequestShapes.refusalOfSecretId(secretId);
+        if (refusal.isPresent() && !finds(secretId, region)) {
+            throw refusal.get();
+        }
+    }
+
+    private boolean finds(String secretId, String region) {
+        try {
+            resolveSecret(secretId, region);
+            return true;
+        } catch (AwsException missing) {
+            // Nothing is stored under it, so its form decides the answer.
+            return false;
         }
     }
 
@@ -3172,6 +3191,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    /** What the ARN of a secret says after {@code secret:}, or null for a value that is none. */
+    static String nameInArnOrNull(String value) {
+        return secretNameOrNull(parseOrNull(value));
     }
 
     /**

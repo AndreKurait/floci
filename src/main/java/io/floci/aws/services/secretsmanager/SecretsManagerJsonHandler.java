@@ -53,17 +53,12 @@ public class SecretsManagerJsonHandler {
             RequestShapeCheck.UNMEASURED_WORDING);
 
     private static final int MAX_FILTERS = 10;
-    private static final int MAX_BATCH_SECRET_IDS = 20;
     private static final String DEFAULT_POLICY = "default";
     /** What a request creating a cross-account replica can't include, its primary giving it. */
     private static final List<String> NOT_ON_REPLICA =
             List.of("SecretString", "SecretBinary", "Description", "AddReplicaRegions", "Type");
-    private static final List<String> REPLICA_RESTRICTIONS =
-            List.of("SameOrg", CrossAccountReplicator.NO_RESTRICTION);
+    private static final int MAX_FILTER_VALUE_LENGTH = 512;
     private static final String SORT_BY_CREATED_DATE = "created-date";
-    private static final List<String> SORT_BY_VALUES =
-            List.of(SORT_BY_CREATED_DATE, "last-accessed-date", "last-changed-date", "name");
-    private static final List<String> SORT_ORDER_VALUES = List.of("asc", "desc");
     /** The Valid Values of Filter.Key in the AWS Filter reference, which both filtered actions share. */
     private static final List<String> FILTER_KEYS =
             List.of("description", "name", "tag-key", "tag-value", "primary-region", "owning-service", "all");
@@ -140,6 +135,10 @@ public class SecretsManagerJsonHandler {
         }
         // A number for a boolean, which IAM gives no condition key, is refused before anything reads it.
         SHAPES.checkKnown(action, request);
+        SecretsManagerRequestShapes.check(action, request);
+        if (request.hasNonNull("SecretId")) {
+            service.checkSecretId(JsonNodes.asText(request.path("SecretId")), region);
+        }
         Response response = CrossAccountReplicator.servedFor(caller, served);
         if (response.getStatus() == 200 && ("PutSecretValue".equals(action) || "UpdateSecret".equals(action))) {
             eventPublisher.secretWritten(action, request, (JsonNode) response.getEntity(), region,
@@ -177,12 +176,6 @@ public class SecretsManagerJsonHandler {
         if (request.hasNonNull("SecretIdList")) {
             List<String> secretIdList = new ArrayList<>();
             request.path("SecretIdList").forEach(id -> secretIdList.add(JsonNodes.asText(id)));
-            if (secretIdList.size() > MAX_BATCH_SECRET_IDS) {
-                return Response.status(400)
-                        .entity(new AwsErrorResponse("InvalidParameterException",
-                                "SecretIdList can contain at most " + MAX_BATCH_SECRET_IDS + " items."))
-                        .build();
-            }
             SecretsManagerService.BatchGetSecretValueResult result = service.batchGetSecretValue(secretIdList,
                     region, secret -> authorizeEntry(caller, perEntry, secret.getArn(), region),
                     keys.access(caller, "BatchGetSecretValue"));
@@ -573,28 +566,30 @@ public class SecretsManagerJsonHandler {
     }
 
     /**
-     * Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. A filter
-     * whose key is absent or {@code null} is an invalid parameter, whereas a key the request does carry, but
-     * which is outside the Filter reference, breaks the shape's own constraint, which is what AWS's
-     * validation layer reports.
+     * Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. The API model has held
+     * ListSecrets' filters to its constraints before; BatchGetSecretValue answers for its own, in other words.
      */
     private List<SecretsManagerService.Filter> parseFilters(JsonNode request) {
         List<SecretsManagerService.Filter> filters = new ArrayList<>();
         JsonNode filtersNode = request.path("Filters");
         if (filtersNode.isArray()) {
-            int position = 0;
             for (JsonNode f : filtersNode) {
-                position++;
                 String key = JsonNodes.asText(f.path("Key"), null);
                 if (key == null) {
                     throw new AwsException("InvalidParameterException", "Invalid filter key.", 400);
                 }
                 if (!FILTER_KEYS.contains(key)) {
-                    throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(
-                            key, "filters." + position + ".member.key", FILTER_KEYS));
+                    throw new AwsException("InvalidParameterException", "Invalid filter Key: " + key, 400);
                 }
                 List<String> filterValues = new ArrayList<>();
                 f.path("Values").forEach(v -> filterValues.add(JsonNodes.asText(v)));
+                if (f.path("Values").isArray() && filterValues.isEmpty()) {
+                    throw new AwsException("InvalidParameterException", "Invalid filter values for key: " + key, 400);
+                }
+                if (filterValues.stream().anyMatch(value -> value.length() > MAX_FILTER_VALUE_LENGTH)) {
+                    throw new AwsException("InvalidParameterException",
+                            "Filter value length cannot exceed " + MAX_FILTER_VALUE_LENGTH + ".", 400);
+                }
                 filters.add(new SecretsManagerService.Filter(key, filterValues));
             }
         }
@@ -603,27 +598,11 @@ public class SecretsManagerJsonHandler {
 
     private Response handleListSecrets(JsonNode request, String region) {
         List<SecretsManagerService.Filter> filters = parseFilters(request);
-        if (filters.size() > MAX_FILTERS) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "Filters can contain at most " + MAX_FILTERS + " items."))
-                    .build();
-        }
 
-        // Neither member is required, so leaving one out is not a violation: SortBy falls back to the
-        // created-date listing the reference documents, and SortOrder to ascending, which is our own
-        // choice. Only a value the request actually sends can break the Valid Values constraint.
+        // Without them, SortBy falls back to the created-date listing the reference documents, and SortOrder to
+        // ascending, which is our own choice.
         String sortBy = request.hasNonNull("SortBy") ? JsonNodes.asText(request.path("SortBy")) : SORT_BY_CREATED_DATE;
-        if (!SORT_BY_VALUES.contains(sortBy)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(sortBy, "sortBy", SORT_BY_VALUES));
-        }
-
         String sortOrder = request.hasNonNull("SortOrder") ? JsonNodes.asText(request.path("SortOrder")) : "asc";
-        if (!SORT_ORDER_VALUES.contains(sortOrder)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(sortOrder, "sortOrder", SORT_ORDER_VALUES));
-        }
 
         boolean includePlannedDeletion = JsonBooleanCoercion.checked(request.path("IncludePlannedDeletion"));
         List<Secret> secrets = new ArrayList<>(service.listSecrets(region, filters, includePlannedDeletion));
@@ -841,8 +820,7 @@ public class SecretsManagerJsonHandler {
 
     private Response handleTagResource(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        // Tags is a required parameter; an absent list used to parse to empty and no-op.
-        if (!request.path("Tags").isArray() || request.path("Tags").isEmpty()) {
+        if (request.path("Tags").isEmpty()) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException",
                             "Tags must contain at least one tag."))
@@ -855,13 +833,6 @@ public class SecretsManagerJsonHandler {
 
     private Response handleUntagResource(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        // TagKeys is a required parameter; an absent list used to parse to empty and no-op.
-        if (!request.path("TagKeys").isArray() || request.path("TagKeys").isEmpty()) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "TagKeys must contain at least one key."))
-                    .build();
-        }
         List<String> tagKeys = new ArrayList<>();
         request.path("TagKeys").forEach(k -> tagKeys.add(JsonNodes.asText(k)));
         service.untagResource(secretId, tagKeys, region);
@@ -1126,11 +1097,7 @@ public class SecretsManagerJsonHandler {
     /** The association answers before AWS has copied the secret, so it reports the copy under way. */
     private Response handleAssociateCrossAccountReplica(JsonNode request, String region) {
         String restriction = JsonNodes.asText(request.path("ReplicaRestriction"), null);
-        if (restriction != null && !REPLICA_RESTRICTIONS.contains(restriction)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(restriction,
-                    "replicaRestriction", REPLICA_RESTRICTIONS));
-        }
-        String replicaArn = replicaArn(request);
+        String replicaArn = JsonNodes.asText(request.path("CrossAccountReplicaARN"));
         Secret primary = service.associateCrossAccountReplica(new CrossAccountReplicator.Association(
                 JsonNodes.asText(request.path("SecretId")), replicaArn, restriction,
                 JsonNodes.asText(request.path("ReplicationRoleARN"), null)), region);
@@ -1140,18 +1107,11 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleDisassociateCrossAccountReplica(JsonNode request, String region) {
-        String replicaArn = replicaArn(request);
+        String replicaArn = JsonNodes.asText(request.path("CrossAccountReplicaARN"));
         Secret primary = service.disassociateCrossAccountReplica(JsonNodes.asText(request.path("SecretId")),
                 replicaArn, region);
         return Response.ok(objectMapper.createObjectNode().put("ARN", primary.getArn())
                 .put("CrossAccountReplicaARN", replicaArn)).build();
-    }
-
-    private static String replicaArn(JsonNode request) {
-        if (!request.hasNonNull("CrossAccountReplicaARN")) {
-            throw new AwsException("InvalidParameterException", "You must provide CrossAccountReplicaARN.", 400);
-        }
-        return JsonNodes.asText(request.path("CrossAccountReplicaARN"));
     }
 
     private Response handleStopReplicationToReplica(JsonNode request, String region) {

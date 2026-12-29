@@ -346,7 +346,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_codebuild_shapes, "codebuild/2016-10-06", "codebuild-request-shapes.json", {}),
     (regen_ssm_shapes, "ssm/2014-11-06", "ssm-request-shapes.json",
      {"extend": regen_ssm_shapes.readings}),
-    (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json", {}),
+    (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json",
+     {"constraints": True, "sensitive": True, "prepare": regen_secretsmanager_shapes.prepare}),
     (regen_memorydb_shapes, "memorydb/2021-01-01", "memorydb-request-shapes.json", {}),
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
@@ -842,6 +843,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_elasticbeanstalk_shapes,
     regen_wafv2_api_key_shapes,
     regen_wafv2_shapes,
+    regen_secretsmanager_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
     doc = json.loads(script.OUTPUT.read_text(encoding="utf-8"))
@@ -976,6 +978,21 @@ def test_bedrock_runtime_shapes_carry_invoke_model_with_the_measured_trace_order
     assert doc["operations"]["InvokeModel"] == "InvokeModelRequest"
     assert doc["operations"]["InvokeModelWithResponseStream"] == "InvokeModelWithResponseStreamRequest"
     assert doc["shapes"]["Trace"]["enum"] == ["ENABLED", "ENABLED_FULL", "DISABLED"]
+
+
+def test_secretsmanager_shapes_leave_to_the_operation_what_aws_answers_there():
+    shapes = json.loads(regen_secretsmanager_shapes.OUTPUT.read_text(encoding="utf-8"))["shapes"]
+
+    for name, values in regen_secretsmanager_shapes.ENUM_ORDER.items():
+        assert shapes[name]["enum"] == values
+    named = [shape["members"]["SecretId"] for shape in shapes.values() if "SecretId" in shape.get("members", {})]
+    assert named and {name: shapes[name] for name in named} == {"SecretIdOfTheRequest": {"type": "string"}}
+    assert shapes[shapes["SecretIdListType"]["member"]]["max"] == 2048
+    assert "max" not in shapes[shapes["CreateSecretRequest"]["members"]["KmsKeyId"]]
+    batch = shapes[shapes["BatchGetSecretValueRequest"]["members"]["Filters"]]
+    assert batch == {"type": "list", "member": "BatchFilter"}
+    assert shapes[shapes["ListSecretsRequest"]["members"]["Filters"]]["max"] == 10
+    assert shapes["SecretStringType"]["sensitive"] and shapes["SecretBinaryType"]["sensitive"]
 
 
 def test_bedrock_runtime_prepare_refuses_a_trace_enum_the_model_changed():

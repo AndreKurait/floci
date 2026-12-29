@@ -219,6 +219,12 @@ public final class SmithyValidationErrors {
         /** As {@link #WITHOUT_VALUES_WHOLE} with the values quoted: what IAM's policy simulators answer. */
         public static final Violations QUOTED_WHOLE_NOT_NULL = new Violations(true, "Value", true, true);
 
+        /**
+         * As {@link #QUOTED}, a value of more than 64 characters cut after them: "Value 'aaaa ...' at 'description'",
+         * which is what Secrets Manager answers for a string and for a list.
+         */
+        public static final Violations QUOTED_SHORTENED = new Violations(true, "Value", false, false, 64);
+
         /** The member named as one of the input, "Value of the input at 'sortBy'", which is what ACM answers. */
         public static final Violations OF_THE_INPUT = new Violations(false, "Value of the input");
 
@@ -226,6 +232,8 @@ public final class SmithyValidationErrors {
         private final String subject;
         private final boolean whole;
         private final boolean nullRule;
+        /** The most characters quoted of a value, 0 for all of them. */
+        private final int longest;
 
         private Violations(boolean quoted, String subject) {
             this(quoted, subject, false, false);
@@ -236,10 +244,15 @@ public final class SmithyValidationErrors {
         }
 
         private Violations(boolean quoted, String subject, boolean whole, boolean nullRule) {
+            this(quoted, subject, whole, nullRule, 0);
+        }
+
+        private Violations(boolean quoted, String subject, boolean whole, boolean nullRule, int longest) {
             this.quoted = quoted;
             this.subject = subject;
             this.whole = whole;
             this.nullRule = nullRule;
+            this.longest = longest;
         }
 
         /** Whether a list is answered for whole, as {@link #QUOTED_WHOLE} has it. */
@@ -279,8 +292,13 @@ public final class SmithyValidationErrors {
 
         /** One violation naming {@code constraint}, carrying {@code value} where this form does. */
         public String constraint(String path, String value, String constraint) {
-            String member = subject + (quoted ? " '" + value + "' at '" : " at '");
+            String member = subject + (quoted ? " '" + shortened(value) + "' at '" : " at '");
             return member + path + "' failed to satisfy constraint: " + constraint;
+        }
+
+        private String shortened(String value) {
+            return longest == 0 || value.codePointCount(0, value.length()) <= longest ? value
+                    : value.substring(0, value.offsetByCodePoints(0, longest)) + " ...";
         }
 
         /** The violation for a number outside {@code min} to {@code max}, or null for one inside. */

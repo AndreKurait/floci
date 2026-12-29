@@ -36,7 +36,7 @@ final class CrossAccountReplicator {
     static final String IN_SYNC = "InSync";
     static final String FAILED = "Failed";
     static final String DETACHED = "Detached";
-    static final String NO_RESTRICTION = "NoRestriction";
+    private static final String NO_RESTRICTION = "NoRestriction";
 
     /** The caller of the request being served, who replicates a change where no role does. */
     private static final ScopedValue<Caller> CALLER = ScopedValue.newInstance();

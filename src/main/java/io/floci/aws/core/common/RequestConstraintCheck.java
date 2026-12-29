@@ -198,19 +198,23 @@ public final class RequestConstraintCheck {
     private final SmithyValidationErrors.Violations memberForm;
     /** The form every list and map answers in, or {@code null} to follow each shape's {@code sensitive} flag. */
     private final SmithyValidationErrors.Violations collectionForm;
+    /** The form a shape without the {@code sensitive} flag answers in. */
+    private final SmithyValidationErrors.Violations quotedForm;
     private final Set<String> wordable = ConcurrentHashMap.newKeySet();
     /** {@link #canWord}'s answer for each operation, which the model never changes. */
     private final Map<String, Boolean> canWord = new ConcurrentHashMap<>();
 
     private RequestConstraintCheck(JsonNode model, Messages messages, ViolationOrder order,
                                    StructureText structureText, SmithyValidationErrors.Violations memberForm,
-                                   SmithyValidationErrors.Violations collectionForm) {
+                                   SmithyValidationErrors.Violations collectionForm,
+                                   SmithyValidationErrors.Violations quotedForm) {
         this.model = model;
         this.messages = messages;
         this.order = order;
         this.structureText = structureText;
         this.memberForm = memberForm;
         this.collectionForm = collectionForm;
+        this.quotedForm = quotedForm;
         this.patterns = VendoredShapes.patterns(model.path("shapes"));
     }
 
@@ -239,7 +243,7 @@ public final class RequestConstraintCheck {
                                               SmithyValidationErrors.Violations memberForm) {
         return VendoredResources.read(name, description,
                 input -> new RequestConstraintCheck(MAPPER.readTree(input), messages, order, structureText,
-                        memberForm, null));
+                        memberForm, null, SmithyValidationErrors.Violations.QUOTED));
     }
 
     public static RequestConstraintCheck of(JsonNode model, Messages messages) {
@@ -258,12 +262,21 @@ public final class RequestConstraintCheck {
     public static RequestConstraintCheck of(JsonNode model, Messages messages, ViolationOrder order,
                                             StructureText structureText,
                                             SmithyValidationErrors.Violations memberForm) {
-        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, null);
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, null,
+                SmithyValidationErrors.Violations.QUOTED);
     }
 
     /** This check with every list and map answering in {@code form} too, as a service that quotes neither does. */
     public RequestConstraintCheck withCollectionForm(SmithyValidationErrors.Violations form) {
-        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, form);
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, form, quotedForm);
+    }
+
+    /**
+     * This check with every shape the model does not mark {@code sensitive} answering in {@code form}, as a service
+     * that quotes a long value in part does.
+     */
+    public RequestConstraintCheck withQuotedForm(SmithyValidationErrors.Violations form) {
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, collectionForm, form);
     }
 
     /**
@@ -966,9 +979,9 @@ public final class RequestConstraintCheck {
     }
 
     /** The form {@code shape}'s own {@code sensitive} flag picks. */
-    private static SmithyValidationErrors.Violations shapeFormOf(JsonNode shape) {
+    private SmithyValidationErrors.Violations shapeFormOf(JsonNode shape) {
         return JsonNodes.asBoolean(shape.path("sensitive"), false)
                 ? SmithyValidationErrors.Violations.WITHOUT_VALUES
-                : SmithyValidationErrors.Violations.QUOTED;
+                : quotedForm;
     }
 }
