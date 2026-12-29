@@ -68,8 +68,9 @@ class Ec2ModifyVolumeChecksServiceTest {
 
     /**
      * A change that suits the target is accepted: the same size (measured), and changes within each range. A gp3 or
-     * gp3a target asking under 3000 IOPS or 125 MiB/s gets them, as CreateVolume and a launch give them. A type in
-     * any case is taken, as CreateVolume takes it, and stored in lower case, so type filters find the volume.
+     * gp3a target asking under 3000 IOPS or 125 MiB/s gets them, as CreateVolume and a launch give them, and a gp2
+     * target its baseline for its size. A type in any case is taken, as CreateVolume takes it, and stored in lower
+     * case, so type filters find the volume.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
