@@ -23,9 +23,11 @@ import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsSecurityGroups;
 import io.floci.aws.services.rds.RdsService;
@@ -58,6 +60,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -243,18 +246,35 @@ public class DocDbService implements Resettable, AccountPurgeable {
                                         String masterUsername, String masterPassword,
                                         boolean iamEnabled, DocDbClusterSettings settings,
                                         Map<String, String> tags) {
-        return whileNoReset(() -> provisionDbCluster(id, engineVersion, masterUsername, masterPassword, iamEnabled,
-                settings, tags));
+        return createDbCluster(id, engineVersion, masterUsername, masterPassword, iamEnabled, settings, tags, null);
     }
 
-    private DocDbCluster provisionDbCluster(String id, String engineVersion, String masterUsername,
+    /**
+     * @param caller who uses the cluster's key, checked for the permissions on it; for null it is looked up alone
+     */
+    public DocDbCluster createDbCluster(String id, String engineVersion, String masterUsername, String masterPassword,
+                                        boolean iamEnabled, DocDbClusterSettings settings, Map<String, String> tags,
+                                        Caller caller) {
+        return newDbCluster("CreateDBCluster", id, engineVersion, masterUsername, masterPassword, iamEnabled, settings,
+                tags, caller);
+    }
+
+    private DocDbCluster newDbCluster(String operation, String id, String engineVersion, String masterUsername,
+                                      String masterPassword, boolean iamEnabled, DocDbClusterSettings settings,
+                                      Map<String, String> tags, Caller caller) {
+        return whileNoReset(() -> provisionDbCluster(operation, id, engineVersion, masterUsername, masterPassword,
+                iamEnabled, settings, tags, caller));
+    }
+
+    private DocDbCluster provisionDbCluster(String operation, String id, String engineVersion, String masterUsername,
                                             String masterPassword, boolean iamEnabled, DocDbClusterSettings settings,
-                                            Map<String, String> tags) {
+                                            Map<String, String> tags, Caller caller) {
         String region = regionResolver.getRegion();
         settings.validate();
         String effectiveEngineVersion = requireKnownEngineVersion(engineVersion);
         // every reference checked and every default chosen before a container is started
-        DocDbClusterSettings resolved = resolveClusterSettings(settings, null, effectiveEngineVersion, region);
+        DocDbClusterSettings resolved = resolveClusterSettings(settings, null, effectiveEngineVersion, region,
+                named -> storageKeyArn(operation, id, named, region, caller));
         synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             if (findCluster(region, id).isPresent()) {
                 throw new AwsException("DBClusterAlreadyExistsFault",
@@ -332,10 +352,13 @@ public class DocDbService implements Resettable, AccountPurgeable {
      * ({@code current} null) an omitted value takes the AWS default — the default subnet group,
      * the family's default parameter group, the VPC's default security group, one day of backups
      * and windows clear of each other; on modify it keeps the cluster's.
+     *
+     * @param keyArn the ARN of the KMS key a request names, null for none
      */
 
     private DocDbClusterSettings resolveClusterSettings(DocDbClusterSettings settings, DocDbCluster current,
-                                                        String engineVersion, String region) {
+                                                        String engineVersion, String region,
+                                                        UnaryOperator<String> keyArn) {
         boolean create = current == null;
         String subnetGroup = settings.dbSubnetGroupName();
         DbSubnetGroup namedSubnetGroup = null;
@@ -405,7 +428,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
         }
         List<String> zones = create
                 ? resolveAvailabilityZones(settings.availabilityZones(), namedSubnetGroup, region) : null;
-        String kmsKeyArn = resolveKmsKeyArn(settings.kmsKeyId(), region);
+        String kmsKeyArn = keyArn.apply(settings.kmsKeyId());
         String[] windows = BackupWindows.effectiveWindows(create, settings.preferredBackupWindow(),
                 settings.preferredMaintenanceWindow(),
                 create ? null : current.getPreferredBackupWindow(),
@@ -546,8 +569,21 @@ public class DocDbService implements Resettable, AccountPurgeable {
     }
 
     /**
+     * The ARN of the key of the new cluster {@code id}. "For certain management features, Amazon DocumentDB uses
+     * operational technology that is shared with Amazon Relational Database Service (Amazon RDS)"
+     * (https://docs.aws.amazon.com/documentdb/latest/developerguide/UsingWithRDS.IAM.AccessControl.IdentityBased.html):
+     * the request is RDS's {@code operation}, and needs of its {@code caller} what RDS does for a cluster of its own.
+     */
+    private String storageKeyArn(String operation, String id, String kmsKeyId, String region, Caller caller) {
+        return caller == null ? resolveKmsKeyArn(kmsKeyId, region)
+                : rdsService.newClusterKeyArn(operation, id, kmsKeyId, region, caller);
+    }
+
+    /**
      * A live account takes the key as an ARN, a key id, an alias ARN or an alias name and reports
-     * the key ARN on the cluster; a key it cannot use is one fault whatever the reason.
+     * the key ARN on the cluster; a key it cannot use is one fault whatever the reason. "Amazon
+     * DocumentDB supports only symmetric encryption KMS keys"
+     * (https://docs.aws.amazon.com/documentdb/latest/developerguide/encryption-at-rest.html).
      */
     private String resolveKmsKeyArn(String kmsKeyId, String region) {
         if (kmsKeyId == null || kmsKeyId.isBlank()) {
@@ -562,7 +598,8 @@ public class DocDbService implements Resettable, AccountPurgeable {
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())) {
+        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())
+                || key.getKeySpec() != KmsKeySpec.SYMMETRIC_DEFAULT) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();
@@ -732,7 +769,8 @@ public class DocDbService implements Resettable, AccountPurgeable {
             // every check before any change: the store hands out its own object
             String effectiveEngineVersion = engineVersion != null && !engineVersion.isBlank()
                     ? requireKnownEngineVersion(engineVersion) : cluster.getEngineVersion();
-            DocDbClusterSettings resolved = resolveClusterSettings(settings, cluster, effectiveEngineVersion, region);
+            DocDbClusterSettings resolved = resolveClusterSettings(settings, cluster, effectiveEngineVersion, region,
+                    named -> resolveKmsKeyArn(named, region));
             cluster.setEngineVersion(effectiveEngineVersion);
             if (iamEnabled != null) {
                 cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
@@ -1542,11 +1580,22 @@ public class DocDbService implements Resettable, AccountPurgeable {
      */
     public DocDbCluster restoreDbClusterFromSnapshot(String clusterId, String snapshotIdOrArn, String engineVersion,
                                                      DocDbClusterSettings settings, Map<String, String> tags) {
-        return whileNoReset(() -> restoreFromSnapshot(clusterId, snapshotIdOrArn, engineVersion, settings, tags));
+        return restoreDbClusterFromSnapshot(clusterId, snapshotIdOrArn, engineVersion, settings, tags, null);
+    }
+
+    /**
+     * @param caller who uses the new cluster's key, the one the request names or its snapshot's, checked for the
+     *               permissions on it; for null it is looked up alone
+     */
+    public DocDbCluster restoreDbClusterFromSnapshot(String clusterId, String snapshotIdOrArn, String engineVersion,
+                                                     DocDbClusterSettings settings, Map<String, String> tags,
+                                                     Caller caller) {
+        return whileNoReset(() -> restoreFromSnapshot(clusterId, snapshotIdOrArn, engineVersion, settings, tags,
+                caller));
     }
 
     private DocDbCluster restoreFromSnapshot(String clusterId, String snapshotIdOrArn, String engineVersion,
-                                             DocDbClusterSettings settings, Map<String, String> tags) {
+                                             DocDbClusterSettings settings, Map<String, String> tags, Caller caller) {
         String region = regionResolver.getRegion();
         String snapshotId = getDbClusterSnapshot(snapshotIdOrArn).getDbClusterSnapshotIdentifier();
         DocDbClusterSnapshot snapshot;
@@ -1569,8 +1618,9 @@ public class DocDbService implements Resettable, AccountPurgeable {
                 : UUID.randomUUID().toString();
         String version = engineVersion != null && !engineVersion.isBlank()
                 ? engineVersion : snapshot.getEngineVersion();
-        DocDbCluster cluster = createDbCluster(clusterId, version, snapshot.getMasterUsername(), password, false,
-                restoredFrom(settings, snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), true), tags);
+        DocDbCluster cluster = newDbCluster("RestoreDBClusterFromSnapshot", clusterId, version,
+                snapshot.getMasterUsername(), password, false,
+                restoredFrom(settings, snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), true), tags, caller);
         loadInto(cluster, snapshot.isMetadataOnly() ? "" : data);
         return cluster;
     }
@@ -1581,17 +1631,28 @@ public class DocDbService implements Resettable, AccountPurgeable {
      */
     public DocDbCluster restoreDbClusterToPointInTime(String clusterId, String sourceClusterId,
                                                       DocDbClusterSettings settings, Map<String, String> tags) {
-        return whileNoReset(() -> restoreToPointInTime(clusterId, sourceClusterId, settings, tags));
+        return restoreDbClusterToPointInTime(clusterId, sourceClusterId, settings, tags, null);
     }
 
-    private DocDbCluster restoreToPointInTime(String clusterId, String sourceClusterId,
-                                              DocDbClusterSettings settings, Map<String, String> tags) {
+    /**
+     * @param caller who uses the new cluster's key, the one the request names or its source's, checked for the
+     *               permissions on it; for null it is looked up alone
+     */
+    public DocDbCluster restoreDbClusterToPointInTime(String clusterId, String sourceClusterId,
+                                                      DocDbClusterSettings settings, Map<String, String> tags,
+                                                      Caller caller) {
+        return whileNoReset(() -> restoreToPointInTime(clusterId, sourceClusterId, settings, tags, caller));
+    }
+
+    private DocDbCluster restoreToPointInTime(String clusterId, String sourceClusterId, DocDbClusterSettings settings,
+                                              Map<String, String> tags, Caller caller) {
         DocDbCluster source = getDbCluster(sourceClusterId);
         ClusterArchive archive = archiveOf(source);
         String password = archive.masterPassword() != null ? archive.masterPassword()
                 : UUID.randomUUID().toString();
-        DocDbCluster cluster = createDbCluster(clusterId, source.getEngineVersion(), source.getMasterUsername(),
-                password, false, restoredFrom(settings, source.isStorageEncrypted(), source.getKmsKeyId(), false), tags);
+        DocDbCluster cluster = newDbCluster("RestoreDBClusterToPointInTime", clusterId, source.getEngineVersion(),
+                source.getMasterUsername(), password, false,
+                restoredFrom(settings, source.isStorageEncrypted(), source.getKmsKeyId(), false), tags, caller);
         loadInto(cluster, archive.data());
         return cluster;
     }

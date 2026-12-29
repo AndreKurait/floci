@@ -1695,7 +1695,8 @@ public class RdsQueryHandler {
             // authorization decision on the new cluster, finds them.
             Map<String, String> tags = parseTags(params);
             String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
-            String kmsKeyId = service.newClusterKeyArn(id, params.getFirst("KmsKeyId"), region, caller);
+            String kmsKeyId = service.newClusterKeyArn("CreateDBCluster", id, params.getFirst("KmsKeyId"), region,
+                    caller);
             String replicationSource = params.getFirst("ReplicationSourceIdentifier");
             boolean replica = replicationSource != null && !replicationSource.isBlank();
             if (express) {

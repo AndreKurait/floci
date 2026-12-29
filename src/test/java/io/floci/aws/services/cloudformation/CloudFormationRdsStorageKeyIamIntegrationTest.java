@@ -22,8 +22,8 @@ import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The key of a stack's DB cluster, new or restored, or of its DB instance is used as who the stack acts as: its
- * service role, or the caller of the operation without one.
+ * The key of a stack's DB cluster of RDS or DocumentDB, new or restored, or of its DB instance is used as who the stack
+ * acts as: its service role, or the caller of the operation without one.
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
@@ -54,6 +54,29 @@ class CloudFormationRdsStorageKeyIamIntegrationTest extends CloudFormationEnforc
                     "\"SourceDBClusterIdentifier\": \"source\", \"UseLatestRestorableTime\": true"));
             rds.deleteDBCluster(request -> request.dbClusterIdentifier("source").skipFinalSnapshot(true));
         }
+    }
+
+    // Catches: a stack that makes a DocumentDB cluster, or restores one, under a key its caller may not use.
+    @Test
+    void aStacksDocumentDbClusterNeedsItToo() {
+        String key = key();
+        assertNeedsTheKey(key, documents(OWNER + ", \"StorageEncrypted\": true, \"KmsKeyId\": \"" + key + "\""));
+        try (RdsClient rds = rds()) {
+            rds.createDBCluster(request -> request.dbClusterIdentifier("source").engine("docdb")
+                    .masterUsername("dbadmin").masterUserPassword("password123").storageEncrypted(true).kmsKeyId(key));
+            rds.createDBClusterSnapshot(request -> request.dbClusterIdentifier("source")
+                    .dbClusterSnapshotIdentifier("source"));
+            assertNeedsTheKey(key, documents("\"SnapshotIdentifier\": \"source\""));
+            assertNeedsTheKey(key, documents("\"SourceDBClusterIdentifier\": \"source\", "
+                    + "\"UseLatestRestorableTime\": true"));
+            rds.deleteDBCluster(request -> request.dbClusterIdentifier("source").skipFinalSnapshot(true));
+        }
+    }
+
+    private static String documents(String properties) {
+        return """
+                {"Resources": {"Database": {"Type": "AWS::DocDB::DBCluster", "DeletionPolicy": "Delete", "Properties": {
+                  %s}}}}""".formatted(properties);
     }
 
     // Catches: a stack that makes a DB instance of another one, under the key of that one or, for a read replica, under
