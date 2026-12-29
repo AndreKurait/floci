@@ -52,12 +52,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -161,6 +163,98 @@ class EventBridgeServiceTest {
         Replay ended = service.describeReplay("shared", REGION);
         assertEquals(ReplayState.CANCELLED, ended.getState());
         assertNotNull(ended.getReplayEndTime());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aReplayedEventGoesToTheRulesTheReplayNamesAndIsNotArchivedAgain() {
+        String bus = service.createEventBus("orders", null, null, REGION).getArn();
+        Archive archive = service.createArchive("kept", bus, null, null, 0, REGION);
+        for (String name : List.of("r1", "r2")) {
+            service.putRule(name, "orders", "{\"source\":[\"app\"]}", null, RuleState.ENABLED, null, null, Map.of(),
+                    REGION);
+            service.putTargets(name, "orders", List.of(new Target("t-" + name,
+                    "arn:aws:sqs:us-east-1:000000000000:" + name, null, null)), REGION);
+        }
+        Map<String, Object> entry = new HashMap<>(Map.of("Source", "app", "DetailType", "placed", "Detail", "{}",
+                "EventBusName", "orders", "Resources", new ObjectMapper().createArrayNode().add("order-1")));
+        assertEquals(0, service.putEvents(List.of(entry), REGION).failedCount());
+        assertEquals(1, service.describeArchive("kept", REGION).getEventCount());
+        clearInvocations(dispatcherMock);
+        String r1 = "arn:aws:events:us-east-1:000000000000:rule/orders/r1";
+
+        Replay replay = service.startReplay("again", null, archive.getArchiveArn(), Instant.EPOCH,
+                Instant.now().plusSeconds(60), bus, List.of(r1), REGION);
+
+        assertEquals(List.of(r1), service.describeReplay("again", REGION).getFilterArns());
+        ArgumentCaptor<List<ArchivedEvent>> events = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<Consumer<List<Map<String, Object>>>> sender = ArgumentCaptor.forClass(Consumer.class);
+        verify(replayDispatcherMock).dispatch(eq(replay), events.capture(), sender.capture(), any(), any());
+        assertEquals(List.of("order-1"), events.getValue().getFirst().getResources());
+        entry.put(EventBridgeService.ONLY_RULES, List.of(r1));
+        entry.put(EventBridgeService.OTHER_FIELDS,
+                new ObjectMapper().createObjectNode().put(EventBridgeService.REPLAY_NAME, "again"));
+        sender.getValue().accept(List.of(entry));
+
+        ArgumentCaptor<Rule> matched = ArgumentCaptor.forClass(Rule.class);
+        verify(dispatcherMock).ruleMatched(matched.capture());
+        assertEquals("r1", matched.getValue().getName());
+        assertEquals(1, service.describeArchive("kept", REGION).getEventCount());
+    }
+
+    @Test
+    void aReplayIsRefusedForARuleItCannotGoTo() {
+        String bus = service.createEventBus("orders", null, null, REGION).getArn();
+        String archive = service.createArchive("kept", bus, null, null, 0, REGION).getArchiveArn();
+        for (String busName : new String[] {"orders", null}) {
+            service.putRule("r1", busName, "{\"source\":[\"app\"]}", null, RuleState.ENABLED, null, null, Map.of(),
+                    REGION);
+        }
+        String rules = "arn:aws:events:us-east-1:000000000000:rule/";
+        String reason = "Parameter Destination.FilterArns is not valid. Reason: ";
+
+        assertReplayRefused(archive, bus, "arn:aws:sqs:us-east-1:000000000000:r1", "ValidationException",
+                reason + "Must contain rules ARNs.");
+        assertReplayRefused(archive, bus, rules + "r1", "ValidationException",
+                reason + "Rule must be on the destination event bus.");
+        assertReplayRefused(archive, bus, "arn:aws:events:us-east-1:111122223333:rule/orders/r1", "ValidationException",
+                reason + "Rule must be on the destination event bus.");
+        assertReplayRefused(archive, bus, rules + "orders/Events-Archive-kept", "ValidationException",
+                reason + "Must not be service rule.");
+        assertReplayRefused(archive, bus, rules + "orders/absent", "ResourceNotFoundException",
+                "Rule absent does not exist on EventBus orders.");
+        assertThrows(AwsException.class, () -> service.describeReplay("again", REGION));
+        verifyNoInteractions(replayDispatcherMock);
+    }
+
+    private void assertReplayRefused(String archive, String bus, String rule, String code, String message) {
+        AwsException refused = assertThrows(AwsException.class, () -> service.startReplay("again", null, archive,
+                Instant.EPOCH, Instant.EPOCH.plusSeconds(60), bus, List.of(rule), REGION));
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
+    @Test
+    void aReplayAsksForItsBusBeforeItsArchiveAndForItsTimesAfterIt() {
+        String bus = service.createEventBus("orders", null, null, REGION).getArn();
+        String archive = service.createArchive("kept", bus, null, null, 0, REGION).getArchiveArn();
+        String absentArchive = "arn:aws:events:us-east-1:000000000000:archive/absent";
+        Instant start = Instant.EPOCH.plusSeconds(60);
+
+        AwsException noBus = assertThrows(AwsException.class, () -> service.startReplay("again", null, absentArchive,
+                start, start, "arn:aws:events:us-east-1:000000000000:event-bus/absent", REGION));
+        AwsException noArchive = assertThrows(AwsException.class, () -> service.startReplay("again", null,
+                absentArchive, start, start, bus, REGION));
+        assertEquals("Event bus absent does not exist.", noBus.getMessage());
+        assertEquals("Parameter EventSourceArn is not valid. Reason: Archive absent does not exist.",
+                noArchive.getMessage());
+        for (Instant end : List.of(start, Instant.EPOCH)) {
+            AwsException times = assertThrows(AwsException.class, () -> service.startReplay("again", null, archive,
+                    start, end, bus, REGION));
+            assertEquals("ValidationException", times.getErrorCode());
+            assertEquals("Parameter EventEndTime is not valid. Reason: EventStartTime must be before EventEndTime.",
+                    times.getMessage());
+        }
     }
 
     private Replay storeRunningReplay() {

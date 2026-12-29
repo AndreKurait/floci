@@ -870,9 +870,11 @@ public class EventBridgeHandler {
         Instant eventStartTime = parseTimestamp(request.path("EventStartTime"));
         Instant eventEndTime = parseTimestamp(request.path("EventEndTime"));
         String destinationArn = JsonNodes.asText(request.path("Destination").path("Arn"), null);
+        List<String> filterArns = new ArrayList<>();
+        request.path("Destination").path("FilterArns").forEach(arn -> filterArns.add(JsonNodes.asText(arn)));
         Replay replay = eventBridgeService.startReplay(
                 replayName, description, eventSourceArn,
-                eventStartTime, eventEndTime, destinationArn, region);
+                eventStartTime, eventEndTime, destinationArn, filterArns, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ReplayArn", replay.getReplayArn());
         response.put("State", replay.getState().name());
@@ -1149,6 +1151,9 @@ public class EventBridgeHandler {
             if (replay.getDestinationArn() != null) {
                 ObjectNode dest = node.putObject("Destination");
                 dest.put("Arn", replay.getDestinationArn());
+                if (replay.getFilterArns() != null) {
+                    replay.getFilterArns().forEach(dest.putArray("FilterArns")::add);
+                }
             }
         }
         return node;
