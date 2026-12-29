@@ -691,14 +691,15 @@ class S3PresignedPostIntegrationTest {
                 .extract().body().asString();
 
         // Assert the exact XML structure, matching what AWS S3 and LocalStack return.
-        // The RequestId is random, so we match it with a regex.
+        // The RequestId is random, so we match it with a regex; the HostId is the same ID.
         assertThat(responseBody, matchesRegex(
                 "\\Q<?xml version=\"1.0\" encoding=\"UTF-8\"?>\\E"
                         + "\\Q<Error>\\E"
                         + "\\Q<Code>AccessDenied</Code>\\E"
                         + "\\Q<Message>Invalid according to Policy: Policy Condition failed: \\E"
                         + "\\Q[&quot;eq&quot;, &quot;$Content-Type&quot;, &quot;image/png&quot;]</Message>\\E"
-                        + "<RequestId>[0-9ABCDEFGHJKMNPQRSTVWXYZ]{16}</RequestId>"
+                        + "<RequestId>([0-9ABCDEFGHJKMNPQRSTVWXYZ]{16})</RequestId>"
+                        + "<HostId>\\1</HostId>"
                         + "\\Q</Error>\\E"));
     }
 

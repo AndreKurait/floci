@@ -5288,19 +5288,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** An error in S3 Control's own envelope, as {@link #s3ControlXmlAccessDenied} answers a denial. */
     private static Response s3ControlXmlError(String code, String message, int status) {
-        String requestId = AwsRequestIds.current();
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("ErrorResponse", AwsNamespaces.S3_CONTROL)
-                .start("Error")
-                .elem("Code", code)
-                .elem("Message", message)
-                .elem("RequestId", requestId)
-                .end("Error")
-                .elem("RequestId", requestId)
-                .end("ErrorResponse")
-                .build();
-        return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml).build();
+        return ProtocolErrorResponses.s3ControlError(status, code, message, xml -> { });
     }
 
     /**

@@ -53,9 +53,8 @@ class S3ControlUrlEncodedArnIntegrationTest {
         assertThat(body, containsString("<Code>InvalidRequest</Code>"));
         assertTrue(body.contains("</Error><RequestId>"),
                 "expected top-level RequestId sibling after the Error block");
-        assertEquals(2, requestIds.size(), "expected inner and top-level RequestId elements");
-        assertEquals(requestIds.get(0), requestIds.get(1),
-                "expected inner and top-level RequestId values to match");
+        assertEquals(1, requestIds.size(), "expected the RequestId behind the Error block alone");
+        assertEquals(requestIds, XmlParser.extractAll(body, "HostId"));
         assertEquals(requestIds.get(0), response.getHeader("x-amz-request-id"));
         assertEquals(requestIds.get(0), response.getHeader("x-amzn-RequestId"));
         assertEquals(requestIds.get(0), response.getHeader("x-amz-id-2"));
