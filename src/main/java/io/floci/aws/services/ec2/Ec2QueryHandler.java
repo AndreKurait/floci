@@ -7180,6 +7180,12 @@ public class Ec2QueryHandler {
                 .end("attachment");
     }
 
+    private boolean launchedWithPublicAddress(String region, NetworkInterfaceAttachment attachment) {
+        return attachment != null && attachment.getDeviceIndex() == 0 && attachment.getNetworkCardIndex() == 0
+                && service.getInstance(region, attachment.getInstanceId()).map(Instance::isAssociatePublicIp)
+                        .orElse(false);
+    }
+
     private Response handleDescribeNetworkInterfaceAttribute(MultivaluedMap<String, String> p, String region) {
         String networkInterfaceId = requireNetworkInterfaceId(p);
         String attribute = p.getFirst("Attribute");
@@ -7204,8 +7210,9 @@ public class Ec2QueryHandler {
                 }
                 xml.end("groupSet");
             }
-            case "associatePublicIpAddress" -> throw new AwsException("UnsupportedOperation",
-                    "The attribute associatePublicIpAddress is not supported.", 400);
+            // A launch decides it for the primary interface it creates. Nothing here enables it on another one.
+            case "associatePublicIpAddress" -> xml.elem("associatePublicIpAddress",
+                    String.valueOf(launchedWithPublicAddress(region, ni.getAttachment())));
             default -> throw new AwsException("InvalidParameterValue",
                     "Value (" + attribute + ") for parameter attribute is invalid. Unknown network interface attribute.",
                     400);

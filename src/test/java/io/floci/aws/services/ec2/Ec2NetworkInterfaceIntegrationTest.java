@@ -271,16 +271,73 @@ class Ec2NetworkInterfaceIntegrationTest {
             .body(attribute + "attachment.size()", equalTo(0));
         interfaceAttribute("groupSet").statusCode(200)
             .body(attribute + "groupSet.item.groupId", not(emptyOrNullString()));
-        interfaceAttribute("description").statusCode(200);
+        interfaceAttribute("description").statusCode(200)
+            .body(attribute + "description.value", equalTo("attach-eni example ENI"));
+        interfaceAttribute("associatePublicIpAddress").statusCode(200)
+            .body(attribute + "associatePublicIpAddress", equalTo("false"));
         interfaceAttribute("status").statusCode(400)
             .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"));
         interfaceAttribute("").statusCode(400).body("Response.Errors.Error.Code", equalTo("MissingParameter"));
     }
 
+    /** Catches: an interface another instance has, reported as if the asking instance had it already. */
+    @Test
+    @Order(8)
+    void anotherInstanceCannotTakeTheInterface() {
+        for (boolean publicAddress : List.of(true, false)) {
+            ValidatableResponse launched = given()
+                .formParam("Action", "RunInstances")
+                .formParam("ImageId", "ami-amazonlinux2023")
+                .formParam("InstanceType", "t2.micro")
+                .formParam("MinCount", "1")
+                .formParam("MaxCount", "1")
+                .formParam("NetworkInterface.1.DeviceIndex", "0")
+                .formParam("NetworkInterface.1.SubnetId", subnetId)
+                .formParam("NetworkInterface.1.AssociatePublicIpAddress", String.valueOf(publicAddress))
+                .header("Authorization", AUTH_HEADER)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+            String item = "RunInstancesResponse.instancesSet.item.";
+            String other = launched.extract().path(item + "instanceId");
+            String primary = launched.extract().path(item + "networkInterfaceSet.item.networkInterfaceId");
+
+            interfaceAttribute(primary, "associatePublicIpAddress").statusCode(200)
+                .body("DescribeNetworkInterfaceAttributeResponse.associatePublicIpAddress",
+                        equalTo(String.valueOf(publicAddress)));
+            for (String deviceIndex : List.of("0", "1")) {
+                given()
+                    .formParam("Action", "AttachNetworkInterface")
+                    .formParam("NetworkInterfaceId", eniId)
+                    .formParam("InstanceId", other)
+                    .formParam("DeviceIndex", deviceIndex)
+                    .header("Authorization", AUTH_HEADER)
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(400)
+                    .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterface.InUse"));
+            }
+            given()
+                .formParam("Action", "TerminateInstances")
+                .formParam("InstanceId.1", other)
+                .header("Authorization", AUTH_HEADER)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+        }
+    }
+
     private static ValidatableResponse interfaceAttribute(String attribute) {
+        return interfaceAttribute(eniId, attribute);
+    }
+
+    private static ValidatableResponse interfaceAttribute(String networkInterfaceId, String attribute) {
         return given()
             .formParam("Action", "DescribeNetworkInterfaceAttribute")
-            .formParam("NetworkInterfaceId", eniId)
+            .formParam("NetworkInterfaceId", networkInterfaceId)
             .formParam("Attribute", attribute)
             .header("Authorization", AUTH_HEADER)
         .when()
