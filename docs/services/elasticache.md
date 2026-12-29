@@ -496,20 +496,26 @@ stays. Encryption in transit cannot be turned off, so an update that asks for it
 update fails, the group gets back what it had, except that encryption in transit that was turned on stays on, in the
 mode `preferred`.
 
+Another `AuthToken` is a `ROTATE`, the default of `ModifyReplicationGroup`, as the resource type has no property for the
+strategy: the group [takes the new token](#changing-the-auth-token) beside the one before it, until the next change or a
+`SET`. AWS documents the default but not whether the stack takes the former token away afterwards. A group that cannot
+take the token fails the update, and one whose update fails later takes the tokens it took before, not the new one. A
+template that drops the token leaves it to the group, with a warning in the log.
+
 An update of an
 [`AWS::ElastiCache::CacheCluster`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-cachecluster.html)
 calls `ModifyCacheCluster` for `VpcSecurityGroupIds`. A cluster whose template drops them has no groups of its own
 afterwards, and one gets its groups back when a later step of the update fails.
 
-As on AWS, these replace the group: an `AuthToken` where it had none, other `NumNodeGroups` or
-`NodeGroupConfiguration` unless the `UpdatePolicy` says `UseOnlineResharding`, and another `ReplicasPerNodeGroup`
-beside a `NodeGroupConfiguration`. Another `NumCacheNodes` replaces an `AWS::ElastiCache::CacheCluster` that names no
-Availability Zone. A replaced cache starts empty and needs another name, so the update of one with a name of its own
-fails.
+As on AWS, these replace the group: an `AuthToken` where the template before had none or a blank one, even if the group
+kept a token that an earlier template dropped, other `NumNodeGroups` or `NodeGroupConfiguration` unless the
+`UpdatePolicy` says `UseOnlineResharding`, and another `ReplicasPerNodeGroup` beside a `NodeGroupConfiguration`. Another
+`NumCacheNodes` replaces an `AWS::ElastiCache::CacheCluster` that names no Availability Zone. A replaced cache starts
+empty and needs another name, so the update of one with a name of its own fails.
 
 Everything else that AWS changes in place is ignored with a warning in the log that names it: of a replication group
-its description, node type, engine version, parameter group, failover, Multi-AZ and another `AuthToken`, and of a cache
-cluster everything but its security groups and tags.
+its description, node type, engine version, parameter group, failover and Multi-AZ, and of a cache cluster everything
+but its security groups and tags.
 
 ## OpenTelemetry metrics
 

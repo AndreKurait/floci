@@ -3445,6 +3445,19 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         }
     }
 
+    /**
+     * Gives the group back the tokens it had before an update that is undone: {@code newest} and the one {@code before}
+     * it, null where it had none. A token of that update is no longer taken.
+     */
+    public void restoreAuthTokens(String groupId, String newest, String before) {
+        synchronized (lockFor("rg:" + groupId)) {
+            ReplicationGroup group = getReplicationGroup(groupId);
+            group.setAuthToken(newest);
+            group.setPreviousAuthToken(before);
+            groups.put(groupId, group);
+        }
+    }
+
     /** Required transit encryption drops every unencrypted connection, the node endpoints' included. */
     private void dropUnencryptedConnections(ReplicationGroup group) {
         proxyManager.dropUnencryptedConnections(group.getReplicationGroupId());
