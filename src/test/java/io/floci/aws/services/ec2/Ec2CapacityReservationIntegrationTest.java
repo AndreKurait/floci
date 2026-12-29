@@ -166,6 +166,40 @@ class Ec2CapacityReservationIntegrationTest {
 
     @Test
     @Order(6)
+    void usageAnswersTheCountsAndTheOwnersShare() {
+        String usage = "GetCapacityReservationUsageResponse.";
+        given()
+            .formParam("Action", "GetCapacityReservationUsage")
+            .formParam("CapacityReservationId", capacityReservationId)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(usage + "capacityReservationId", equalTo(capacityReservationId))
+            .body(usage + "instanceType", equalTo("t3.micro"))
+            .body(usage + "state", equalTo("active"))
+            .body(usage + "totalInstanceCount", equalTo("5"))
+            .body(usage + "availableInstanceCount", equalTo("5"))
+            .body(usage + "instanceUsageSet.item.accountId", equalTo(ACCOUNT))
+            .body(usage + "instanceUsageSet.item.usedInstanceCount", equalTo("0"));
+
+        usageRefused("InvalidCapacityReservationId.NotFound", "CapacityReservationId", "cr-00000000000000000");
+        usageRefused("MissingParameter", "MaxResults", "5");
+        usageRefused("InvalidParameterValue", "CapacityReservationId", capacityReservationId, "MaxResults", "1001");
+        usageRefused("InvalidParameterValue", "CapacityReservationId", capacityReservationId, "NextToken", "other");
+    }
+
+    private static void usageRefused(String code, String... parameters) {
+        var request = given().formParam("Action", "GetCapacityReservationUsage").header("Authorization", AUTH_HEADER);
+        for (int i = 0; i < parameters.length; i += 2) {
+            request.formParam(parameters[i], parameters[i + 1]);
+        }
+        request.when().post("/").then().statusCode(400).body("Response.Errors.Error.Code", equalTo(code));
+    }
+
+    @Test
+    @Order(6)
     void createWithoutInstanceCountIsRejected() {
         given()
             .formParam("Action", "CreateCapacityReservation")

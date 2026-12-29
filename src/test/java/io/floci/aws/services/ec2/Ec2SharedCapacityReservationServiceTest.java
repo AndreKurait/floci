@@ -76,6 +76,43 @@ class Ec2SharedCapacityReservationServiceTest {
         }
     }
 
+    @Test
+    void usageNamesTheOwnerFirstAndEachAccountThatRunsAnInstance() throws Exception {
+        try (Fixture f = new Fixture("memory", directory)) {
+            String id = f.create().getCapacityReservationId();
+            f.service.modifyCapacityReservation(REGION, id, 4, null, null, null);
+            assertEquals(List.of(Map.entry(OWNER, 0)), usage(f, id, null, null).accounts().items());
+            f.shared.set(true);
+            // An account whose id sorts before the owner's.
+            when(f.service.ramServices.get().canUseResource(anyString(), eq(OWNER), eq("000000000001"), eq(REGION)))
+                    .thenReturn(true);
+            f.account.set("000000000001");
+            f.launch(id);
+            f.account.set(RECIPIENT);
+            f.launch(id);
+            Instance stopped = f.launch(id);
+            assertEquals(List.of(Map.entry(OWNER, 0), Map.entry("000000000001", 1), Map.entry(RECIPIENT, 2)),
+                    usage(f, id, null, null).accounts().items());
+            assertEquals(1, usage(f, id, null, null).reservation().getAvailableInstanceCount());
+
+            var first = usage(f, id, 1, null).accounts();
+            assertEquals(List.of(Map.entry(OWNER, 0)), first.items());
+            var rest = usage(f, id, 2, first.nextToken()).accounts();
+            assertEquals(List.of(Map.entry("000000000001", 1), Map.entry(RECIPIENT, 2)), rest.items());
+            assertNull(rest.nextToken());
+
+            f.service.stopInstances(REGION, List.of(stopped.getInstanceId()));
+            assertEquals(Map.entry(RECIPIENT, 1), usage(f, id, null, null).accounts().items().getLast());
+            f.shared.set(false);
+            assertEquals("InvalidCapacityReservationId.NotFound", assertThrows(AwsException.class,
+                    () -> usage(f, id, null, null)).getErrorCode());
+        }
+    }
+
+    private static Ec2Service.CapacityReservationUsage usage(Fixture f, String id, Integer maxResults, String token) {
+        return f.service.capacityReservationUsage(REGION, id, maxResults, token);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"persistent", "hybrid", "wal"})
     void recipientMembershipSurvivesRecoveryAndReleasesAfterRevocation(String mode) throws Exception {

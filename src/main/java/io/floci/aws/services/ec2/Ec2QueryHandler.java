@@ -632,6 +632,7 @@ public class Ec2QueryHandler {
                 // Capacity Reservations
                 case "CreateCapacityReservation" -> handleCreateCapacityReservation(params, region);
                 case "DescribeCapacityReservations" -> handleDescribeCapacityReservations(params, region);
+                case "GetCapacityReservationUsage" -> handleGetCapacityReservationUsage(params, region);
                 case "ModifyCapacityReservation" -> handleModifyCapacityReservation(params, region);
                 case "CancelCapacityReservation" -> handleCancelCapacityReservation(params, region);
             case "MoveCapacityReservationInstances" -> handleMoveCapacityReservationInstances(params, region);
@@ -6172,6 +6173,32 @@ public class Ec2QueryHandler {
         }
         xml.end("capacityReservationSet").end("DescribeCapacityReservationsResponse");
         return xmlResponse(xml.build());
+    }
+
+    private Response handleGetCapacityReservationUsage(MultivaluedMap<String, String> p, String region) {
+        String id = requiredParam(p, "CapacityReservationId");
+        Integer maxResults = optionalMaxResults(p);
+        checkDryRun(p);
+        Ec2Service.CapacityReservationUsage usage = service.capacityReservationUsage(region, id, maxResults,
+                p.getFirst("NextToken"));
+        CapacityReservation reservation = usage.reservation();
+        XmlBuilder xml = new XmlBuilder()
+                .start("GetCapacityReservationUsageResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("nextToken", usage.accounts().nextToken())
+                .elem("capacityReservationId", reservation.getCapacityReservationId())
+                .elem("instanceType", reservation.getInstanceType())
+                .elem("totalInstanceCount", reservation.getTotalInstanceCount())
+                .elem("availableInstanceCount", reservation.getAvailableInstanceCount())
+                .elem("state", reservation.getState())
+                .start("instanceUsageSet");
+        for (Map.Entry<String, Integer> account : usage.accounts().items()) {
+            xml.start("item")
+                    .elem("accountId", account.getKey())
+                    .elem("usedInstanceCount", account.getValue())
+                    .end("item");
+        }
+        return xmlResponse(xml.end("instanceUsageSet").end("GetCapacityReservationUsageResponse").build());
     }
 
     private Response handleModifyCapacityReservation(MultivaluedMap<String, String> p, String region) {

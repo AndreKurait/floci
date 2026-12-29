@@ -23558,6 +23558,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /** A reservation and how many of its instances each account runs: the owner first, then the others by id. */
+    public record CapacityReservationUsage(CapacityReservation reservation,
+                                           PaginatedResult<Map.Entry<String, Integer>> accounts) {
+    }
+
+    /**
+     * "If the Capacity Reservation is shared, it shows usage information for the Capacity Reservation owner and each
+     * AWS account that is currently using the shared capacity. If the Capacity Reservation is not shared, it shows
+     * only the Capacity Reservation owner's usage."
+     * (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_GetCapacityReservationUsage.html)
+     */
+    public CapacityReservationUsage capacityReservationUsage(String region, String id, Integer maxResults,
+            String nextToken) {
+        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
+            throw new AwsException("InvalidParameterValue", "Value (" + maxResults
+                    + ") for parameter MaxResults is invalid. Expecting a value between 1 and 1000.", 400);
+        }
+        CapacityReservation reservation = describeCapacityReservations(region, List.of(id), List.of()).getFirst();
+        String owner = reservation.getOwnerId();
+        Map<String, Integer> used = new TreeMap<>(Comparator.comparing((String account) -> !account.equals(owner))
+                .thenComparing(Comparator.naturalOrder()));
+        used.put(owner, 0);
+        for (String instanceId : reservation.getInstanceIds()) {
+            used.merge(capacityMemberOwner(reservation, instanceId), 1, Integer::sum);
+        }
+        // The cursor sorts as the list does, so that the owner stays before an account with a lower id.
+        return new CapacityReservationUsage(reservation, Pagination.paginate(List.copyOf(used.entrySet()),
+                account -> (account.getKey().equals(owner) ? "0" : "1") + account.getKey(),
+                maxResults == null ? 1000 : maxResults, nextToken, "capacity-reservation-usage:" + id,
+                invalid -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400)));
+    }
+
     /**
      * Applies an in-place update. AWS forbids changing instance type, EBS optimization,
      * platform, instance store, Availability Zone or tenancy after creation, and the caller
