@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
@@ -385,12 +386,11 @@ public class ElastiCacheQueryHandler {
                             ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null,
                     boolParam(params, "AutoMinorVersionUpgrade"), params.getFirst("PreferredMaintenanceWindow"),
                     params.getFirst("NotificationTopicArn"), params.getFirst("IpDiscovery"), null);
-            // AuthToken with ROTATE or SET is not modelled yet; DELETE moves the cache to user groups
             ReplicationGroup group = service.modifyReplicationGroup(groupId,
                     userGroupIdsToAdd.isEmpty() ? null : userGroupIdsToAdd,
                     userGroupIdsToRemove.isEmpty() ? null : userGroupIdsToRemove,
                     Boolean.parseBoolean(params.getFirst("RemoveUserGroups")),
-                    "DELETE".equals(params.getFirst("AuthTokenUpdateStrategy")),
+                    AuthTokenUpdate.of(params.getFirst("AuthToken"), params.getFirst("AuthTokenUpdateStrategy")),
                     settings,
                     optionalSecurityGroupIds(params),
                     modifiedLogDelivery(params, groupId));
@@ -1477,7 +1477,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
     // a cache uses either AUTH or user groups (RBAC), so attaching a user group turns the token off
     private static boolean authTokenEnabled(ReplicationGroup g) {
-        return g.getAuthMode() == AuthMode.PASSWORD && g.getUserGroupIds().isEmpty();
+        return (g.getAuthMode() == AuthMode.PASSWORD || g.getAuthToken() != null) && g.getUserGroupIds().isEmpty();
     }
 
     private static String logDeliveryConfigurationsXml(List<LogDeliveryConfiguration> configurations) {
