@@ -97,6 +97,7 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -106,6 +107,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -1152,38 +1154,20 @@ public class Ec2ContainerManager {
                 // IMDS endpoint that this container should use
                 String flociHost = dockerHostResolver.resolve();
                 int imdsPort = config.services().ec2().imdsPort();
-                StartedContainer started = createAndStartContainer(instance, image, region, flociHost, imdsPort,
+                StartedContainer launched = createAndStartContainer(instance, image, region, flociHost, imdsPort,
                         leasedPrivateIp, groups, prefixLists, prepareMounts);
-                if (started == null) {
+                if (launched == null) {
                     return;
                 }
-                int sshHostPort = started.sshHostPort();
-                String containerId = started.containerId();
+                int sshHostPort = launched.sshHostPort();
+                String containerId = launched.containerId();
                 if (isLaunchCancelled(instance)) {
                     failLaunch(instance, leasedPrivateIp);
                     return;
                 }
 
-                // Poll until Docker confirms the container is running
-                boolean running = false;
-                for (int i = 0; i < 30 && !running; i++) {
-                    if (isLaunchCancelled(instance)) {
-                        failLaunch(instance, leasedPrivateIp);
-                        return;
-                    }
-                    running = lifecycleManager.isContainerRunning(containerId);
-                    if (!running) {
-                        pause.pause(500);
-                    }
-                }
-
-                if (!running) {
-                    LOG.warnv("EC2 instance {0} container {1} did not reach running state", instanceId, containerId);
-                    failLaunch(instance, leasedPrivateIp);
-                    return;
-                }
-
-                if (isLaunchCancelled(instance)) {
+                boolean booting = launched.toStart() == null;
+                if (booting && !awaitLaunchedContainer(instance, containerId)) {
                     failLaunch(instance, leasedPrivateIp);
                     return;
                 }
@@ -1195,7 +1179,7 @@ public class Ec2ContainerManager {
                 boolean publicAddressDue = instance.getPublicIpAddress() != null
                         || AutomaticPublicAddress.isDue(instance, false);
                 if (publicAddressDue
-                        && !Objects.equals(started.publishedPublicAddress(), reachablePublicAddress(instance))) {
+                        && !Objects.equals(launched.publishedPublicAddress(), reachablePublicAddress(instance))) {
                     exposeReachablePublicAddress(instance);
                 }
 
@@ -1210,11 +1194,16 @@ public class Ec2ContainerManager {
                 }
 
                 // Published before the state flips, so a poller that sees running never sees it without the address.
-                if (!markRunning(instance)) {
+                if (booting) {
+                    if (!markRunning(instance)) {
+                        failLaunch(instance, leasedPrivateIp);
+                        return;
+                    }
+                    persist(instance);
+                } else if (!runThenBoot(instance, containerId, launched.toStart())) {
                     failLaunch(instance, leasedPrivateIp);
                     return;
                 }
-                persist(instance);
                 if (postStart != null) {
                     postStart.run();
                 }
@@ -1229,7 +1218,7 @@ public class Ec2ContainerManager {
 
                 // A guest VM's own kernel, init and cloud-init provision it: nothing is run in its emulator's container,
                 // which is not the guest, so Floci's container bootstrap never answers for it.
-                started.trustStore().ifPresent(store -> refreshTrustStore(containerId, instanceId, store));
+                launched.trustStore().ifPresent(store -> refreshTrustStore(containerId, instanceId, store));
 
                 // Publish security-group TCP ingress ports on the host via socat sidecars.
                 if (appPorts != null && !appPorts.ports().isEmpty()) {
@@ -1295,6 +1284,72 @@ public class Ec2ContainerManager {
                 failLaunch(instance, leasedPrivateIp);
             } finally {
                 launchCompleted.run();
+            }
+        }
+    }
+
+    /**
+     * Whether the guest boots only once its instance is running, as on EC2, where an instance is running, and in service
+     * in its Auto Scaling group, while its operating system still starts. It holds for a guest that is its image's own
+     * program. One whose block devices are made in the running container has to have them first.
+     */
+    private boolean bootsOnceRunning(ResolvedAmiImage image, boolean enforceSecurityGroups, List<PreparedMount> mounts) {
+        return image.imageRuntime() && !runsPrivileged(image, enforceSecurityGroups, mounts);
+    }
+
+    private boolean runsPrivileged(ResolvedAmiImage image, boolean enforceSecurityGroups, List<PreparedMount> mounts) {
+        return config.services().ec2().privileged()
+                && config.services().ec2().allowPrivilegedInstances() && !enforceSecurityGroups
+                && mounts.isEmpty() && !image.systemdV1() && !image.guestVm();
+    }
+
+    /** Waits until Docker confirms that a launched container runs. False when it doesn't or the launch was cancelled. */
+    private boolean awaitLaunchedContainer(Instance instance, String containerId) throws InterruptedException {
+        for (int i = 0; i < 30; i++) {
+            if (isLaunchCancelled(instance)) {
+                return false;
+            }
+            if (lifecycleManager.isContainerRunning(containerId)) {
+                return !isLaunchCancelled(instance);
+            }
+            pause.pause(500);
+        }
+        LOG.warnv("EC2 instance {0} container {1} did not reach running state", instance.getInstanceId(), containerId);
+        return false;
+    }
+
+    /**
+     * Reports the instance running, then starts its guest. Both are one operation of its container, so a stop or a
+     * reboot that sees the instance running waits until the guest has started. False when the launch failed.
+     */
+    private boolean runThenBoot(Instance instance, String containerId, ContainerSpec spec) throws InterruptedException {
+        AtomicBoolean booted = new AtomicBoolean();
+        AtomicReference<Exception> failed = new AtomicReference<>();
+        // In this thread, as the launch has a worker already, and counted by the launch itself.
+        submitLifecycleOperation(containerId, () -> {
+            if (!markRunning(instance)) {
+                return;
+            }
+            persist(instance);
+            try {
+                lifecycleManager.startCreated(containerId, spec);
+                booted.set(awaitLaunchedContainer(instance, containerId));
+            } catch (InterruptedException | RuntimeException failure) {
+                failed.set(failure);
+            }
+            synchronized (instance) {
+                // Whoever terminates it meanwhile has moved the instance on, so what still runs here failed by itself.
+                if (!booted.get() && "running".equals(stateName(instance))) {
+                    instance.setStateReasonCode(LAUNCH_FAILED_CODE);
+                    instance.setStateReasonMessage(LAUNCH_FAILED_CODE + ": Internal error on launch");
+                }
+            }
+        }, Runnable::run, () -> { }).join();
+        switch (failed.get()) {
+            case InterruptedException interrupted -> throw interrupted;
+            case RuntimeException failure -> throw failure;
+            case null, default -> {
+                return booted.get();
             }
         }
     }
@@ -1494,14 +1549,18 @@ public class Ec2ContainerManager {
                     firewallManager.awaitPeers(eniId);
                 }
                 followUsage(instance, containerId);
-                lifecycleManager.startCreated(containerId, spec);
+                boolean bootsOnceRunning = bootsOnceRunning(image, namespace != null, mounts);
+                if (!bootsOnceRunning) {
+                    lifecycleManager.startCreated(containerId, spec);
+                }
                 if (image.systemdV1()) {
                     networkReady(instance, false);
                     nativeReleaseStarted = true;
                     releaseNativeGuest(instance, containerId);
                 }
                 return new StartedContainer(containerId, sshHostPort, publishedPublicAddress,
-                        vpcAddress, namespace, eniId, vpcNetwork.orElse(null), trustStore);
+                        vpcAddress, namespace, eniId, vpcNetwork.orElse(null), trustStore,
+                        bootsOnceRunning ? spec : null);
             } catch (Exception e) {
                 if (nativeReleaseStarted) {
                     synchronized (instance) {
@@ -1731,9 +1790,7 @@ public class Ec2ContainerManager {
                                              Supplier<String> withoutFlociResolver,
                                              boolean hasInstanceProfile, String instanceType, List<String> gpuDevices, GuestOptions options,
                                              List<PreparedMount> mounts, Map<String, String> guestVmIdentity) {
-        boolean privileged = config.services().ec2().privileged()
-                && config.services().ec2().allowPrivilegedInstances() && !enforceSecurityGroups
-                && mounts.isEmpty() && !image.systemdV1() && !image.guestVm();
+        boolean privileged = runsPrivileged(image, enforceSecurityGroups, mounts);
         CatalogInstanceType guestVmType = image.guestVm() ? requireGuestVmLaunch(instanceType, gpuDevices, options, mounts)
                 : null;
         if (image.systemd() && !image.systemdV1() && !config.services().ec2().allowPrivilegedInstances()) {
@@ -2808,7 +2865,8 @@ public class Ec2ContainerManager {
 
     private record StartedContainer(String containerId, int sshHostPort, String publishedPublicAddress,
                                     String vpcAddress, SecurityGroupFirewallManager.Namespace namespace,
-                                    String eniId, String vpcNetwork, Optional<TrustStore> trustStore) {
+                                    String eniId, String vpcNetwork, Optional<TrustStore> trustStore,
+                                    ContainerSpec toStart) {
     }
 
     private void removeNetworkHelper(Instance instance, String helperId) {
@@ -2986,7 +3044,7 @@ public class Ec2ContainerManager {
     }
 
     private CompletableFuture<Void> submitLifecycleOperation(String containerId, Runnable operation,
-                                                             ExecutorService workers, Runnable callbackCompleted) {
+                                                             Executor workers, Runnable callbackCompleted) {
         CompletableFuture<Void> previous;
         CompletableFuture<Void> completed = new CompletableFuture<>();
         completed.whenComplete((ignored, failure) -> callbackCompleted.run());
