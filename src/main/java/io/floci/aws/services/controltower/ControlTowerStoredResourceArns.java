@@ -10,14 +10,16 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks Control Tower of the resources a request names: the tags of a landing zone, which
- * {@link ControlTowerService} holds, or of an enabled control, which {@link ControlTowerControlService} holds. One bean
- * answers the {@code controltower} namespace, so the lookup is here and each service reads its own records.
+ * What IAM asks Control Tower of the resources a request names: the tags of a landing zone
+ * or an enabled baseline, which {@link ControlTowerService} holds, or of an enabled control, which
+ * {@link ControlTowerControlService} holds. One bean answers the {@code controltower} namespace, so the lookup is here
+ * and each service reads its own records.
  */
 @ApplicationScoped
 public class ControlTowerStoredResourceArns implements StoredResourceArns {
 
     private static final String LANDING_ZONE_RESOURCE = ControlTowerResourceType.LANDING_ZONE.prefix();
+    private static final String ENABLED_BASELINE_RESOURCE = ControlTowerResourceType.ENABLED_BASELINE.prefix();
     private static final String ENABLED_CONTROL_RESOURCE = ControlTowerResourceType.ENABLED_CONTROL.prefix();
 
     private final ControlTowerService landingZones;
@@ -34,17 +36,16 @@ public class ControlTowerStoredResourceArns implements StoredResourceArns {
         return "controltower";
     }
 
-    /** A request names a landing zone or an enabled control by its ARN or the id it ends in: nothing to find. */
+    /** A request names each of them by its ARN or the id it ends in: nothing to find. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
     }
 
     /**
-     * The tags of the landing zone or the enabled control whose ARN is {@code arn}, in the account the ARN names,
-     * whichever account the request is made in, so a Deny on the resource's tags holds for a request of another account
-     * too. An enabled baseline holds no tags in Floci, so its
-     * ARN reads none. Tags are only ever replaced by a new map, so the read is of one whole set.
+     * The tags of the landing zone, enabled baseline or enabled control whose ARN is {@code arn}, in the account the
+     * ARN names, whichever account the request is made in, so a Deny on the resource's tags holds for a request of
+     * another account too. Tags are only ever replaced by a new map, so the read is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -58,6 +59,9 @@ public class ControlTowerStoredResourceArns implements StoredResourceArns {
         }
         if (parsed.resource().startsWith(LANDING_ZONE_RESOURCE)) {
             return landingZones.storedLandingZoneTags(account, parsed.region(), arn);
+        }
+        if (parsed.resource().startsWith(ENABLED_BASELINE_RESOURCE)) {
+            return landingZones.storedEnabledBaselineTags(account, parsed.region(), arn);
         }
         if (parsed.resource().startsWith(ENABLED_CONTROL_RESOURCE)) {
             return controls.storedTags(account, parsed.region(), arn);

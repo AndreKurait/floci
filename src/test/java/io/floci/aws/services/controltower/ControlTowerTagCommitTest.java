@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Tags are an authorization input: a store that refuses a tag or untag write must leave readers the stored tags, on a
- * landing zone and on an enabled control.
+ * landing zone, an enabled control and an enabled baseline.
  */
 class ControlTowerTagCommitTest {
     private static final String ACCOUNT = "000000000101";
@@ -85,6 +85,32 @@ class ControlTowerTagCommitTest {
         refuse.set(false);
         service.untagResource(REGION, arn, List.of("team"));
         assertEquals(Map.of("env", "prod"), service.listTags(REGION, arn));
+    }
+
+    @Test
+    void aRefusedEnabledBaselineTagOrUntagLeavesTheStoredTags() throws Exception {
+        ControlTowerService service = new ControlTowerService(new InMemoryStorage<>(), refusingStore(),
+                new ControlTowerControlService(new InMemoryStorage<>()));
+        String arn = service.enableBaseline(ACCOUNT, REGION, json("""
+                {"baselineIdentifier":"arn:aws:controltower:us-east-1::baseline/17BSJV3IGJ2QSGA2",
+                 "baselineVersion":"5.0",
+                 "targetIdentifier":"arn:aws:organizations::000000000101:ou/o-test/ou-commit1",
+                 "tags":{"team":"data","env":"prod"}}
+                """)).arn();
+        assertEquals(TAGS, service.listEnabledBaselineTags(ACCOUNT, REGION, arn));
+        refuse.set(true);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.tagEnabledBaseline(ACCOUNT, REGION, arn, Map.of("env", "dev", "extra", "x")));
+        assertEquals(TAGS, service.listEnabledBaselineTags(ACCOUNT, REGION, arn));
+        assertEquals(TAGS, service.storedEnabledBaselineTags(ACCOUNT, REGION, arn));
+        assertThrows(IllegalStateException.class,
+                () -> service.untagEnabledBaseline(ACCOUNT, REGION, arn, List.of("team", "env")));
+        assertEquals(TAGS, service.listEnabledBaselineTags(ACCOUNT, REGION, arn));
+
+        refuse.set(false);
+        service.untagEnabledBaseline(ACCOUNT, REGION, arn, List.of("team"));
+        assertEquals(Map.of("env", "prod"), service.listEnabledBaselineTags(ACCOUNT, REGION, arn));
     }
 
     private JsonNode json(String value) throws Exception {

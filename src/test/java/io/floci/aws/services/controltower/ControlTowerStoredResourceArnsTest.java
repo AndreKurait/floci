@@ -31,12 +31,12 @@ class ControlTowerStoredResourceArnsTest {
             new ControlTowerStoredResourceArns(landingZones, controls);
 
     /**
-     * IAM's lookup reads the tags of the landing zone or the enabled control the ARN names, as the tag calls leave
-     * them, and nothing for another account's, another Region's or an unknown one, an enabled baseline or another
+     * IAM's lookup reads the tags of the landing zone, the enabled baseline or the enabled control the ARN names, as
+     * the tag calls leave them, and nothing for another account's, another Region's or an unknown one or another
      * service.
      */
     @Test
-    void storedTagsAreTheTagsOfTheLandingZoneOrTheEnabledControlTheArnNames() throws Exception {
+    void storedTagsAreTheTagsOfTheResourceTheArnNames() throws Exception {
         String landingZone = landingZone("web");
         landingZones.tagLandingZone(ACCOUNT, REGION, landingZone, Map.of("team", "data"));
         String control = controls.enable(ACCOUNT, REGION, json("""
@@ -45,10 +45,22 @@ class ControlTowerStoredResourceArnsTest {
                  "tags":{"team":"web","env":"dev"}}
                 """)).arn();
         controls.untagResource(REGION, control, List.of("env"));
+        String baseline = landingZones.enableBaseline(ACCOUNT, REGION, json("""
+                {"baselineIdentifier":"arn:aws:controltower:us-east-1::baseline/17BSJV3IGJ2QSGA2",
+                 "baselineVersion":"5.0",
+                 "targetIdentifier":"arn:aws:organizations::000000000101:ou/o-test/ou-stored1",
+                 "tags":{"team":"ops"}}
+                """)).arn();
+        assertEquals(Map.of("team", "ops"), stored.storedTags(baseline));
+        landingZones.tagEnabledBaseline(ACCOUNT, REGION, baseline, Map.of("env", "dev"));
+        landingZones.untagEnabledBaseline(ACCOUNT, REGION, baseline, List.of("team"));
 
         assertEquals("controltower", stored.namespace());
         assertEquals(Map.of("team", "data"), stored.storedTags(landingZone));
         assertEquals(Map.of("team", "web"), stored.storedTags(control));
+        assertEquals(Map.of("env", "dev"), stored.storedTags(baseline));
+        assertTrue(stored.storedTags(baseline.replace(ACCOUNT, "111122223333")).isEmpty());
+        assertTrue(stored.storedTags(baseline.replace(REGION, "us-west-2")).isEmpty());
         assertTrue(stored.storedTags(landingZone.replace(ACCOUNT, "111122223333")).isEmpty());
         assertTrue(stored.storedTags(control.replace(REGION, "us-west-2")).isEmpty());
         assertTrue(stored.storedTags(control + "0").isEmpty());

@@ -577,6 +577,30 @@ class ControlTowerControllerIntegrationTest {
         assertTrue(hasGuardrail(accountId, security.getId()));
     }
 
+    /** An enabled baseline has the tags it is enabled with, and the tag calls serve it as they do a landing zone. */
+    @Test
+    void enabledBaselineTagsCanBeListedAddedAndRemoved() {
+        String accountId = "000000000233";
+        String authorization = auth(accountId, EAST);
+        Organization organization = organizationsService.createOrganization(accountId, "ALL");
+        OrganizationalUnit unit = organizationsService.createOrganizationalUnit(
+                accountId, organization.getRoot().getId(), "Tagged", Map.of());
+        String arn = post(authorization, "/enable-baseline", """
+                {"baselineIdentifier":"arn:aws:controltower:us-east-1::baseline/17BSJV3IGJ2QSGA2",
+                 "baselineVersion":"5.0","targetIdentifier":"%s","tags":{"env":"test"}}
+                """.formatted(unit.getArn())).then().statusCode(200).extract().path("arn");
+
+        given().header("Authorization", authorization).get("/tags/" + arn)
+                .then().statusCode(200).body("tags", equalTo(Map.of("env", "test")));
+        post(authorization, "/tags/" + arn, "{\"tags\":{\"team\":\"platform\"}}").then().statusCode(204);
+        given().header("Authorization", authorization).queryParam("tagKeys", "env").delete("/tags/" + arn)
+                .then().statusCode(204);
+        given().header("Authorization", authorization).get("/tags/" + arn)
+                .then().statusCode(200).body("tags", equalTo(Map.of("team", "platform")));
+        post(authorization, "/get-enabled-baseline", "{\"enabledBaselineIdentifier\":\"" + arn + "\"}")
+                .then().statusCode(200).body("enabledBaselineDetails.tags", nullValue());
+    }
+
     private static String enable(String authorization, String baseline, String target) {
         return post(authorization, "/enable-baseline", "{\"baselineIdentifier\":\"" + baseline
                 + "\",\"baselineVersion\":\"5.0\",\"targetIdentifier\":\"" + target + "\"}")

@@ -11,16 +11,18 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@link TagHandler} implementation for Control Tower landing zones and enabled controls.
+ * {@link TagHandler} implementation for Control Tower landing zones, enabled baselines and enabled controls.
  *
- * <p>ARN formats: {@code arn:<partition>:controltower:<region>:<account>:landingzone/<id>} and
- * {@code arn:<partition>:controltower:<region>:<account>:enabledcontrol/<id>}. The wire shape
- * matches the {@code TagHandler} defaults. Validation is strict because the model requires
+ * <p>ARN formats: {@code arn:<partition>:controltower:<region>:<account>:landingzone/<id>}, {@code enabledbaseline/<id>}
+ * and {@code enabledcontrol/<id>}. The wire shape matches the {@code TagHandler} defaults. Validation is strict because the model requires
  * {@code tags} on TagResource and {@code tagKeys} on UntagResource. Resources are looked up in the
  * caller's account and Region, so an ARN naming another one is not found.
  */
 @ApplicationScoped
 public class ControlTowerTagHandler implements TagHandler {
+
+    private static final List<ControlTowerResourceType> TAGGED = List.of(ControlTowerResourceType.LANDING_ZONE,
+            ControlTowerResourceType.ENABLED_BASELINE, ControlTowerResourceType.ENABLED_CONTROL);
 
     private final ControlTowerService landingZones;
     private final ControlTowerControlService controls;
@@ -51,37 +53,39 @@ public class ControlTowerTagHandler implements TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        return isLandingZone(arn)
-                ? landingZones.listLandingZoneTags(requestContext.getAccountId(), region, arn)
-                : controls.listTags(region, arn);
+        return switch (type(arn)) {
+            case LANDING_ZONE -> landingZones.listLandingZoneTags(requestContext.getAccountId(), region, arn);
+            case ENABLED_BASELINE -> landingZones.listEnabledBaselineTags(requestContext.getAccountId(), region, arn);
+            default -> controls.listTags(region, arn);
+        };
     }
 
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        if (isLandingZone(arn)) {
-            landingZones.tagLandingZone(requestContext.getAccountId(), region, arn, tags);
-        } else {
-            controls.tagResource(region, arn, tags);
+        switch (type(arn)) {
+            case LANDING_ZONE -> landingZones.tagLandingZone(requestContext.getAccountId(), region, arn, tags);
+            case ENABLED_BASELINE -> landingZones.tagEnabledBaseline(requestContext.getAccountId(), region, arn, tags);
+            default -> controls.tagResource(region, arn, tags);
         }
     }
 
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        if (isLandingZone(arn)) {
-            landingZones.untagLandingZone(requestContext.getAccountId(), region, arn, tagKeys);
-        } else {
-            controls.untagResource(region, arn, tagKeys);
+        switch (type(arn)) {
+            case LANDING_ZONE -> landingZones.untagLandingZone(requestContext.getAccountId(), region, arn, tagKeys);
+            case ENABLED_BASELINE ->
+                    landingZones.untagEnabledBaseline(requestContext.getAccountId(), region, arn, tagKeys);
+            default -> controls.untagResource(region, arn, tagKeys);
         }
     }
 
-    private static boolean isLandingZone(String arn) {
+    /** The type of the resource {@code arn} names, one of the three that take tags. */
+    private static ControlTowerResourceType type(String arn) {
         String resource = AwsArnUtils.parse(arn).resource();
-        if (resource.startsWith(ControlTowerResourceType.LANDING_ZONE.prefix())) {
-            return true;
-        }
-        if (resource.startsWith(ControlTowerResourceType.ENABLED_CONTROL.prefix())) {
-            return false;
-        }
-        throw new AwsException("ResourceNotFoundException", "The requested resource does not exist: " + arn, 404);
+        return TAGGED.stream()
+                .filter(type -> resource.startsWith(type.prefix()))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "The requested resource does not exist: " + arn, 404));
     }
 }
