@@ -1,9 +1,11 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.inject.Inject;
@@ -38,7 +40,8 @@ import java.util.UUID;
 /**
  * HTTP proxy to Lambda functions via API Gateway v1 proxy event format.
  * Requests to /_api/{functionName}/{proxy+} are packaged as API Gateway proxy events
- * and synchronously invoked on the target Lambda function.
+ * and synchronously invoked on the target Lambda function. With IAM enforcement on the caller needs what a call
+ * of Invoke needs: a signature, and {@code lambda:InvokeFunction} on the function.
  */
 @Path("/_api/{functionName}")
 @Produces(MediaType.WILDCARD)
@@ -46,19 +49,23 @@ public class ApiGatewayController {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayController.class);
     private static final DateTimeFormatter LOG_STREAM_DATE_FMT = DateTimeFormatter.ofPattern("yyyy/MM/dd");
+    private static final String INVOKE = IamAuthorizedActions.actionFor("lambda", "Invoke");
 
     private final LambdaService lambdaService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final CloudWatchLogsService cloudWatchLogsService;
+    private final IamEnforcementFilter iamEnforcement;
 
     @Inject
     public ApiGatewayController(LambdaService lambdaService, RegionResolver regionResolver,
-                                ObjectMapper objectMapper, CloudWatchLogsService cloudWatchLogsService) {
+                                ObjectMapper objectMapper, CloudWatchLogsService cloudWatchLogsService,
+                                IamEnforcementFilter iamEnforcement) {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.cloudWatchLogsService = cloudWatchLogsService;
+        this.iamEnforcement = iamEnforcement;
     }
 
     @GET
@@ -108,6 +115,12 @@ public class ApiGatewayController {
     private Response proxyRequest(String httpMethod, String functionName, String proxy,
                                    HttpHeaders headers, UriInfo uriInfo, byte[] body) {
         String region = regionResolver.resolveRegion(headers);
+        if (iamEnforcement.enforces()) {
+            iamEnforcement.authorizeSignedCaller(IamEnforcementFilter.requestAuthorization(
+                            headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()),
+                    INVOKE, LambdaArnUtils.functionArn(functionName, regionResolver.partitionForRegion(region),
+                            region, regionResolver.getAccountId()), Map.of());
+        }
         String path = "/" + (proxy == null ? "" : proxy);
         String requestId = UUID.randomUUID().toString();
 
