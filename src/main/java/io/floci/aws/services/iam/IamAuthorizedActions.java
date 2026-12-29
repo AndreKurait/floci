@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -716,6 +717,25 @@ public final class IamAuthorizedActions {
                 default -> Optional.ofNullable(values.get(part.group())).filter(value -> !value.isBlank()).orElseThrow(
                         () -> new IllegalStateException("The request gives no " + part.group() + " of " + text));
             }));
+        }
+
+        /**
+         * This request, its encryption context also holding a pair under each of {@code keys} whose value the service
+         * gives ({@link #given}). A key the service sends itself, in whichever case, stays the service's. A request
+         * without a context of its own, or with one its caller provides, is left as it is.
+         */
+        Forwarded adding(Set<String> keys) {
+            if (keys.isEmpty() || context == null || context.provided()) {
+                return this;
+            }
+            Map<String, String> pairs = new HashMap<>(
+                    context.pairs().isEmpty() ? Map.of(context.key(), CONTEXT_ARN) : context.pairs());
+            Set<String> own = Set.copyOf(pairs.keySet());
+            keys.stream().filter(key -> own.stream().noneMatch(key::equalsIgnoreCase))
+                    .forEach(key -> pairs.put(key, CONTEXT_GIVEN));
+            return new Forwarded(action, type, viaService, endpoint, source, unless, when,
+                    new ForwardedContext(context.member(), null, null, null, false, Map.copyOf(pairs)), calledVia,
+                    members, lists, unknown);
         }
 
         /** This request, its context, where that is what the operation's caller provides alone, of {@code keys}. */
