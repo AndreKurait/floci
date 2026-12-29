@@ -228,6 +228,8 @@ class KmsKeyOfAccountTest {
         assertNotEquals(managed, others);
         assertThat(others, containsString(":" + CALLER + ":key/"));
         assertTrue(fresh.isAwsManagedKey(others));
+        assertEquals(List.of(true, false, false), List.of(fresh.isAwsManagedKeyOf(managed, "redshift", OWNER),
+                fresh.isAwsManagedKeyOf(managed, "rds", OWNER), fresh.isAwsManagedKeyOf(others, "redshift", OWNER)));
         assertTrue(AccountAwareStorageBackend.getInAccount(keys, CALLER,
                 REGION + "::" + others.substring(others.indexOf(":key/") + ":key/".length())).isPresent());
         JsonNode othersThrough = JacksonConfig.jsonMapper().readTree(fresh.findKeyPolicy(others).orElseThrow())
