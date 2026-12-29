@@ -132,9 +132,14 @@ class LogsArnTagAuthorizationIntegrationTest {
             default -> throw new IllegalArgumentException(dimension);
         };
         ValidatableResponse response = invoke(caller, action, foreign);
-        // Authorization and execution share the native local-group resolver, which rejects foreign identities
-        // before IAM policy lookup. Neither an identity allow nor the local root bypass can borrow this group.
-        response.statusCode(400).body(containsString("ResourceNotFoundException"));
+        // The call is checked on the ARN it names. Another account's group needs a resource-based policy that allows
+        // the caller, root included; in the caller's own account the handler finds no group under a foreign ARN.
+        if (dimension.equals("account")) {
+            response.statusCode(400).body(containsString("AccessDeniedException"))
+                    .body(containsString("because no resource-based policy allows the logs:" + action + " action"));
+        } else {
+            response.statusCode(400).body(containsString("ResourceNotFoundException"));
+        }
         if (action.equals("ListTagsForResource")) {
             Map<String, String> returned = response.extract().path("tags");
             assertTrue(returned == null || !"blue".equals(returned.get("team")),
@@ -145,20 +150,51 @@ class LogsArnTagAuthorizationIntegrationTest {
         assertTags(local, expectedTags(action));
     }
 
+    /** IAM enforcement lets the {@code test} key through, so this is the handler's own answer. */
+    @ParameterizedTest
+    @ValueSource(strings = {"TagResource", "UntagResource", "ListTagsForResource"})
+    void handlerFindsNoGroupUnderAnotherAccountsArn(String action) {
+        String name = group();
+        int port = endpoint.getPort();
+        cleanup.register(() -> call(port, "test", "DeleteLogGroup", Map.of("logGroupName", name)).statusCode(200));
+        call(port, "test", "CreateLogGroup", Map.of("logGroupName", name, "tags", Map.of("team", "green")))
+                .statusCode(200);
+        invoke("test", action, arn(name)).statusCode(400).body(containsString("ResourceNotFoundException"));
+        assertTags(name, Map.of("team", "blue"));
+        call(port, "test", "ListTagsLogGroup", Map.of("logGroupName", name))
+                .statusCode(200).body("tags", equalTo(Map.of("team", "green")));
+    }
+
     /**
-     * A plain name where AWS takes an ARN names nothing the generated table reads, so the call is checked on
-     * {@code *}; the handler still reads it as the literal name of a historical group.
+     * The handler reads a plain name as the literal name of a historical group, so the call is checked on that
+     * group: a right on its ARN allows the call on it and on no other group.
      */
     @ParameterizedTest
     @ValueSource(strings = {"TagResource", "UntagResource", "ListTagsForResource"})
     void incompleteArnPrefixRemainsALiteralLegacyName(String action) {
         String name = historicalGroupNamed("arn:archive-" + UUID.randomUUID(), Map.of("team", "blue"));
+        String other = historicalGroupNamed("arn:archive-" + UUID.randomUUID(), Map.of("team", "blue"));
         String scoped = user(statement("Allow", "logs:" + action, arn(name)));
-        invoke(scoped, action, name).statusCode(400).body(containsString("AccessDeniedException"));
-        assertTags(name, Map.of("team", "blue"));
-        String caller = user(statement("Allow", "logs:" + action, "*"));
-        assertSuccess(invoke(caller, action, name), action);
+        invoke(scoped, action, other).statusCode(400).body(containsString("AccessDeniedException"));
+        assertTags(other, Map.of("team", "blue"));
+        assertSuccess(invoke(scoped, action, name), action);
         assertTags(name, expectedTags(action));
+        String caller = user(statement("Allow", "logs:" + action, "*"));
+        assertSuccess(invoke(caller, action, other), action);
+        assertTags(other, expectedTags(action));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"TagResource", "UntagResource", "ListTagsForResource"})
+    void denyOnTheGroupArnHoldsForItsPlainName(String action) {
+        String denied = group();
+        String other = group();
+        String caller = user(statement("Allow", "logs:" + action, "*") + ","
+                + statement("Deny", "logs:" + action, arn(denied)));
+        invoke(caller, action, denied).statusCode(400).body(containsString("AccessDeniedException"));
+        assertTags(denied, Map.of("team", "blue"));
+        assertSuccess(invoke(caller, action, other), action);
+        assertTags(other, expectedTags(action));
     }
 
     @ParameterizedTest
