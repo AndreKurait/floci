@@ -2459,8 +2459,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                     List<Action> defaultActions, List<String> alpnPolicy,
                                     MutualAuthentication mutualAuthentication, Map<String, String> initialTags) {
         validatePort(port, "port");
+        ElbV2ActionRules.requireModel(defaultActions, "defaultActions");
         requireOneDefaultCertificate(certificates);
         requireGatewayListenerSettings(requireLoadBalancer(region, lbArn), protocol, port);
+        ElbV2ActionRules.require(defaultActions, protocol);
         requireForwardTargetGroups(region, defaultActions);
         MutualAuthentication clients = mutualAuthenticationOf(region, protocol, mutualAuthentication);
 
@@ -2678,8 +2680,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                     List<Action> defaultActions, List<String> alpnPolicy,
                                     MutualAuthentication mutualAuthentication, Listener prior) {
         validatePort(port, "port");
+        if (prior == null) {
+            ElbV2ActionRules.requireModel(defaultActions, "defaultActions");
+        }
         requireOneDefaultCertificate(certificates);
-        requireListener(region, listenerArn);
+        String presentProtocol = requireListener(region, listenerArn).getProtocol();
+        if (prior == null) {
+            ElbV2ActionRules.require(defaultActions, protocol != null ? protocol : presentProtocol);
+        }
         requireForwardTargetGroups(region, defaultActions);
         while (true) {
             Listener initial = requireListener(region, listenerArn);
@@ -2814,12 +2822,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public Rule createRule(String region, String listenerArn, List<RuleCondition> conditions, int priority,
                            List<Action> actions, List<RuleTransform> transforms, Map<String, String> initialTags) {
-        requireListener(region, listenerArn);
+        ElbV2ActionRules.requireModel(actions, "actions");
+        String protocol = requireListener(region, listenerArn).getProtocol();
         if (priority < 1 || priority > 50000) {
             throw new AwsException("ValidationError", "Priority must be between 1 and 50000.", 400);
         }
         requireConditions(conditions);
         ElbV2RuleTransforms.require(transforms);
+        ElbV2ActionRules.require(actions, protocol);
         requireForwardTargetGroups(region, actions);
 
         Map<String, Rule> regionRules = rules.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
@@ -2916,6 +2926,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** Changes a rule: null leaves its conditions, actions or transforms, and an empty list removes its transforms. */
     public Rule modifyRule(String region, String ruleArn, List<RuleCondition> conditions, List<Action> actions,
                            List<RuleTransform> transforms) {
+        ElbV2ActionRules.requireModel(actions, "actions");
         Rule rule = requireRule(region, ruleArn);
         requireConditions(conditions);
         ElbV2RuleTransforms.require(transforms);
@@ -2923,6 +2934,22 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             throw new AwsException("OperationNotPermitted",
                     "The default rule for a listener cannot have transforms.", 400);
         }
+        Listener listener = listeners.getOrDefault(region, Map.of()).get(rule.getListenerArn());
+        ElbV2ActionRules.require(actions, listener == null ? null : listener.getProtocol());
+        return changeRule(region, rule, conditions, actions, transforms);
+    }
+
+    /**
+     * Puts the rule back to the conditions, actions and transforms of {@code prior}, a copy of it from before
+     * {@link #modifyRule} changed it. They are what the rule had and are not checked as a request's are.
+     */
+    public void restoreRuleSettings(String region, String ruleArn, Rule prior) {
+        changeRule(region, requireRule(region, ruleArn), prior.getConditions(), prior.getActions(),
+                prior.getTransforms());
+    }
+
+    private Rule changeRule(String region, Rule rule, List<RuleCondition> conditions, List<Action> actions,
+                            List<RuleTransform> transforms) {
         requireForwardTargetGroups(region, actions);
         String listenerArn = rule.getListenerArn();
         Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);

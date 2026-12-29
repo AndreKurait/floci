@@ -959,15 +959,24 @@ class ElbV2CfnProvisionerTest {
         }).when(elb).setRulePriorities(eq(REGION), anyMap());
     }
 
+    /** Gives {@code current} the actions of a modification, and those a rollback puts back. */
+    private void keepActions(Rule current) {
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenAnswer(modify -> {
+            current.setActions(modify.getArgument(3));
+            return current;
+        });
+        doAnswer(restore -> {
+            current.setActions(restore.<Rule>getArgument(2).getActions());
+            return null;
+        }).when(elb).restoreRuleSettings(eq(REGION), eq(RULE_ARN), any());
+    }
+
     // Catches: a rule changed before its own tags were refused kept the change, in a stack that said it had rolled back.
     @Test
     void aRuleWhoseNewTagsAreRefusedGetsItsActionsBack() {
         Rule current = rule(LISTENER_ARN);
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenAnswer(modify -> {
-            current.setActions(modify.getArgument(3));
-            return current;
-        });
+        keepActions(current);
         when(elb.describeTags(List.of(RULE_ARN))).thenReturn(Map.of(RULE_ARN, Map.of()));
         AwsException refused = new AwsException("TooManyTags", "too many", 400);
         doThrow(refused).when(elb).addTags(List.of(RULE_ARN), Map.of("new", "2"));
@@ -978,7 +987,7 @@ class ElbV2CfnProvisionerTest {
         assertSame(refused, assertThrows(AwsException.class, () -> provisioner.provision(
                 resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN))));
 
-        verify(elb, times(2)).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any());
+        verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any());
         assertEquals(List.of(), current.getActions());
     }
 
@@ -988,10 +997,7 @@ class ElbV2CfnProvisionerTest {
         Rule current = rule(LISTENER_ARN);
         current.setPriority("10");
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenAnswer(modify -> {
-            current.setActions(modify.getArgument(3));
-            return current;
-        });
+        keepActions(current);
         keepPriority(current);
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
         props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
