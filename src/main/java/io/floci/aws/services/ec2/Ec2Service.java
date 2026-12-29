@@ -2159,6 +2159,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             addRouteTableListener(instanceRoutes);
         }
         stampUntimedTerminatedRecords();
+        giveStoredVolumesTheirBaseline();
         if (!config.services().ec2().enabled()) {
             return;
         }
@@ -2201,6 +2202,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 RequestScopes.runAs(entry.accountId(), instance.getRegion(),
                         () -> plugGuestVmVolumes(instance.getRegion(), instance));
             }
+        }
+    }
+
+    /**
+     * Gives each stored volume the baseline its type takes ({@link #withBaseline}), as a new one gets it: a gp2
+     * volume stored before it held its baseline IOPS, or a gp3 one before it held 3000 IOPS and 125 MiB/s, holds 0,
+     * which DescribeVolumes leaves out, and so does a gp3 volume's {@code ec2:VolumeIops}.
+     */
+    private void giveStoredVolumesTheirBaseline() {
+        int given = 0;
+        for (AccountAwareStorageBackend.AccountEntry<Volume> entry : entriesOfEveryAccount(volumes)) {
+            Volume volume = entry.value();
+            if (volume == null) {
+                continue;
+            }
+            int iops = volume.getIops();
+            Integer throughput = volume.getThroughput();
+            withBaseline(volume);
+            if (volume.getIops() != iops || !Objects.equals(volume.getThroughput(), throughput)) {
+                putForOwner(volumes, entry, volume);
+                given++;
+            }
+        }
+        if (given > 0) {
+            LOG.infov("Gave {0} stored EBS volume(s) the baseline performance of their type", given);
         }
     }
 
@@ -8196,7 +8222,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             int additionalVolumeIndex = 0;
                             Map<LaunchVolume, Volume> made = new LinkedHashMap<>();
                             for (LaunchVolume planned : launchVolumes) {
-                                Volume volume = withKeyArn(withGp3Baseline(newVolume(region, az,
+                                Volume volume = withKeyArn(withBaseline(newVolume(region, az,
                                         planned.volumeType(), planned.size(), planned.encrypted(),
                                         planned.keyId(ebsDefaults.encryptedByDefault()), planned.iops(),
                                         planned.throughput(), planned.snapshotId(), ebsDefaults.encryptedByDefault(),
@@ -30273,7 +30299,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
                 selections.pinnedEbsDefaults(callerAccountId(), region));
         boolean encryptedByDefault = pinned == null ? ebsEncryptionByDefault(region) : pinned.encryptedByDefault();
-        Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, checked.size(), checked.encrypted(),
+        Volume vol = withBaseline(newVolume(region, zone, volumeType, checked.size(), checked.encrypted(),
                 volumeKeyId(kmsKeyId, checked.snapshot(), encryptedByDefault), iops != null ? iops : 0, throughput,
                 snapshotId, encryptedByDefault, () -> pinned == null ? ebsDefaultKmsKeyId(region) : pinned.kmsKeyId()));
         // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
@@ -30644,20 +30670,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     static final int GP3_BASELINE_THROUGHPUT = 125;
 
     /**
-     * Gives {@code volume}, made to be stored, AWS's baseline of 3000 IOPS and 125 MiB/s when it is {@code gp3} or
-     * {@code gp3a} and names less or none, as ModifyVolume gives a volume changed to gp3. AWS raises rather than
-     * refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000, {@code Throughput} 124 or 0
-     * one with 125, {@code gp3a} included, from CreateVolume and from a launch's block device mapping alike), though
-     * the per-GiB limit still refuses more than the size takes. A {@code gp3} volume has its baseline already
-     * ({@link #newVolume}). The {@code gp3a} volumes an IAM check plans are left without it, so what a policy reads
-     * of them stays the request's.
+     * A {@code gp2} volume's baseline, which it holds as its IOPS, as botocore documents a volume's {@code Iops}: "For
+     * gp2 volumes, this represents the baseline performance of the volume". The EBS User Guide: "Baseline IOPS
+     * performance scales linearly between a minimum of 100 and a maximum of 16,000 at a rate of 3 IOPS per GiB of
+     * volume size"; the evaluation suite's recorded gp2 volumes of 1, 8 and 40 GiB describe with 100, 100 and 120.
      */
-    private static Volume withGp3Baseline(Volume volume) {
-        if (THROUGHPUT_VOLUME_TYPES.contains(volume.getVolumeType())) {
+    static final int GP2_IOPS_PER_GIB = 3;
+    static final int GP2_MIN_IOPS = 100;
+    static final int GP2_MAX_IOPS = 16000;
+
+    /**
+     * Gives {@code volume}, made to be stored, the performance AWS gives its type when the request names none: a
+     * {@code gp2} volume its baseline IOPS at its size ({@link #gp2BaselineIops}), and a {@code gp3} or {@code gp3a}
+     * one the baseline of 3000 IOPS and 125 MiB/s when it names less or none, as ModifyVolume gives a volume changed
+     * to gp3. AWS raises rather than refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000,
+     * {@code Throughput} 124 or 0 one with 125, {@code gp3a} included, from CreateVolume and from a launch's block
+     * device mapping alike), though the per-GiB limit still refuses more than the size takes. A {@code gp2}
+     * and a {@code gp3} volume just made have theirs already ({@link #newVolume}). The {@code gp3a} volumes an IAM
+     * check plans are left without it, so what a policy reads of them stays the request's.
+     */
+    private static Volume withBaseline(Volume volume) {
+        String type = volume.getVolumeType() != null ? volume.getVolumeType().toLowerCase(Locale.ROOT) : null;
+        if (type != null && THROUGHPUT_VOLUME_TYPES.contains(type)) {
             volume.setIops(atLeastGp3BaselineIops(volume.getIops()));
             volume.setThroughput(atLeastGp3BaselineThroughput(volume.getThroughput()));
+        } else if ("gp2".equals(type)) {
+            volume.setIops(gp2BaselineIops(volume.getSize()));
         }
         return volume;
+    }
+
+    /** The IOPS of a {@code gp2} volume of {@code sizeGib}: 3 per GiB, at least 100 and at most 16,000. */
+    static int gp2BaselineIops(int sizeGib) {
+        return Math.clamp((long) sizeGib * GP2_IOPS_PER_GIB, GP2_MIN_IOPS, GP2_MAX_IOPS);
     }
 
     /** {@code iops} for a {@code gp3} or {@code gp3a} volume, raised to the baseline when less or none. */
@@ -30685,7 +30730,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("InvalidParameterCombination",
                         "The parameter Iops is not supported for " + type + " volumes", 400);
             }
-            return "gp2".equals(type) ? Math.min(16000, Math.max(100, 3 * size)) : 0;
+            return "gp2".equals(type) ? gp2BaselineIops(size) : 0;
         }
         int effectiveIops = "gp3".equals(type) && iops == 0 ? GP3_BASELINE_IOPS : iops;
         int minimumIops = 100;
@@ -31116,7 +31161,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (THROUGHPUT_VOLUME_TYPES.contains(targetType)) {
                 if ("gp3".equals(targetType) && "gp2".equals(originalVolumeType)
                         && requestedIops == null && requestedThroughput == null) {
-                    targetIops = Math.min(16000, Math.max(100, 3 * originalSize));
+                    targetIops = gp2BaselineIops(originalSize);
                     targetThroughput = originalSize <= 170 ? 128 : 250;
                 }
                 // As CreateVolume and a launch raise them (measured), and as the evaluation suite's recorded
@@ -31127,6 +31172,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // An io1, io2 or io2a target always has IOPS here: asked, or kept, or refused above.
                 targetThroughput = null;
             } else {
+                // A gp2 volume holds its baseline, at the size it is changed to, as a new one does.
                 targetIops = validatedVolumeIops(targetType, targetSize, 0, null);
                 targetThroughput = null;
                 targetMultiAttach = false;
