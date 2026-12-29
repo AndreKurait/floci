@@ -220,13 +220,14 @@ class KmsGrantDelegationTest {
     }
 
     @Test
-    void constraintsAreSatisfiedByTheRequestsOwnPairsExactly() {
+    void constraintsAreSatisfiedByTheRequestsOwnPairs() {
         Map<String, Object> subset = Map.of("EncryptionContextSubset", Map.of("Department", "IT"));
         Map<String, Object> equals = Map.of("EncryptionContextEquals", Map.of("Department", "IT"));
         assertTrue(KmsService.satisfiesConstraints(null, null));
         assertTrue(KmsService.satisfiesConstraints(subset, Map.of("Department", "IT", "Purpose", "Test")));
         assertFalse(KmsService.satisfiesConstraints(subset, null));
-        assertFalse(KmsService.satisfiesConstraints(subset, Map.of("department", "IT")));
+        assertTrue(KmsService.satisfiesConstraints(subset, Map.of("department", "IT")));
+        assertFalse(KmsService.satisfiesConstraints(subset, Map.of("department", "it")));
         assertTrue(KmsService.satisfiesConstraints(equals, Map.of("Department", "IT")));
         assertFalse(KmsService.satisfiesConstraints(equals, Map.of("Department", "IT", "Purpose", "Test")));
         assertFalse(KmsService.satisfiesConstraints(equals, Map.of("Department", "it")));
