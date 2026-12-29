@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 @Provider
 @PreMatching
@@ -58,6 +59,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     private final Instance<S3AccessPointService> accessPointServiceInstance;
     private final RequestContext requestState;
     private final CurrentVertxRequest currentVertxRequest;
+    /** Whether a host is one of Floci's own names: such a host never names a bucket by its existing first label. */
+    private final Predicate<String> flociOwnHost;
 
     /**
      * Hostname suffixes for which a bare {@code s3.<suffix>} Host header is Floci's own
@@ -105,6 +108,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                         ? EmbeddedDnsServer.DEFAULT_SUFFIX
                         : extractHostnameFromUrl(config.baseUrl()));
         this.serviceHostSuffixes = buildServiceHostSuffixes(config.hostname(), LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()));
+        this.flociOwnHost = host -> RequestHost.isOwnName(host, config);
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = accessPointServiceInstance;
         this.requestState = requestState;
@@ -118,6 +122,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     S3VirtualHostFilter(Optional<String> hostname, Optional<List<String>> extraSuffixes) {
         this.baseHostname = hostname.orElse("localhost");
         this.serviceHostSuffixes = buildServiceHostSuffixes(hostname, extraSuffixes);
+        this.flociOwnHost = host -> false;
         this.s3ServiceInstance = null;
         this.accessPointServiceInstance = null;
         this.requestState = new RequestContext();
@@ -127,6 +132,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance) {
         this.baseHostname = "localhost";
         this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
+        this.flociOwnHost = host -> false;
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = null;
         this.requestState = new RequestContext();
@@ -138,6 +144,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                         RequestContext requestState) {
         this.baseHostname = "localhost";
         this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
+        this.flociOwnHost = host -> false;
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = accessPointServiceInstance;
         this.requestState = requestState;
@@ -211,7 +218,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
 
         String bucket = extractBucket(host, baseHostname, serviceHostSuffixes);
-        if (bucket == null && signedForS3 && s3ServiceInstance != null && s3ServiceInstance.isResolvable()) {
+        if (bucket == null && signedForS3 && !flociOwnHost.test(host) && s3ServiceInstance != null
+                && s3ServiceInstance.isResolvable()) {
             bucket = extractBucketFromExisting(host, s3ServiceInstance.get());
         }
         if (bucket == null) {
