@@ -1942,6 +1942,14 @@ name, as in the API model.
 `ConflictException` and leaves that stage as it is. An `AWS::ApiGatewayV2::Stage` of that name fails the
 stack with the same message.
 
+A route's `target` is `integrations/<integration_id>` of an integration its API has: `CreateRoute` and
+`UpdateRoute` refuse another form and an integration that isn't there with `400` `BadRequestException`,
+as AWS does. A route that was stored with such a target keeps it, also when an update names it again.
+What is still in use is not deleted: `DeleteIntegration` answers `409` `ConflictException` with the IDs
+of the routes that target the integration, `DeleteAuthorizer` `409` with the route that names the
+authorizer, and `DeleteDeployment` `400` `BadRequestException` while a stage serves the deployment. A
+stack's `AWS::ApiGatewayV2::Deployment` is deleted all the same: with a `StageName` it goes before its stage.
+
 An authorizer of an HTTP API is of type `JWT` or `REQUEST` and one of a WebSocket API of type
 `REQUEST`. `CreateAuthorizer` and `UpdateAuthorizer` refuse any other type with
 `BadRequestException`, one in another case such as `jwt` included, and store nothing.

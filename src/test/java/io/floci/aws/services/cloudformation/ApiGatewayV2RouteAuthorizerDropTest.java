@@ -62,6 +62,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
                 .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(CfnS3Documents.class), mapper))
                 .build();
         apiId = service.createApi(REGION, Map.of("name", "drop-api", "protocolType", "HTTP")).getApiId();
+        ApiGatewayV2ServiceFixture.putIntegrations(service, REGION, apiId, "int-1", "int-2", "outside");
     }
 
     // ── Route ────────────────────────────────────────────────────────────────

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import static io.floci.aws.services.apigatewayv2.ApiGatewayV2DeleteApiCascadeTest.createIntegration;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -293,16 +294,17 @@ class ApiGatewayV2WebSocketIntegrationTest {
     @Test
     @Order(15)
     void updateRouteMergePatch() {
+        String target = "integrations/" + createIntegration(wsApiId);
         given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"target":"integrations/int123","routeResponseSelectionExpression":"$default"}
-                        """)
+                        {"target":"%s","routeResponseSelectionExpression":"$default"}
+                        """.formatted(target))
                 .when().patch("/v2/apis/" + wsApiId + "/routes/" + wsRouteId)
                 .then()
                 .statusCode(200)
                 .body("routeId", equalTo(wsRouteId))
-                .body("target", equalTo("integrations/int123"))
+                .body("target", equalTo(target))
                 .body("routeResponseSelectionExpression", equalTo("$default"))
                 // Non-provided fields preserved
                 .body("routeKey", equalTo("$default"))

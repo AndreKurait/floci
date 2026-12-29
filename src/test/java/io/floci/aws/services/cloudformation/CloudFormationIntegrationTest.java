@@ -8805,7 +8805,7 @@ class CloudFormationIntegrationTest {
                     "AuthorizationType": "JWT",
                     "AuthorizerId": { "Ref": "Authorizer" },
                     %s
-                    "Target": "integrations/none"
+                    "OperationName": "scoped"
                   }
                 }
               },

@@ -102,7 +102,7 @@ class ApiGatewayV2DeleteApiCascadeTest {
                 .extract().path("apiId");
     }
 
-    private static String createIntegration(String apiId) {
+    static String createIntegration(String apiId) {
         return given()
                 .contentType(ContentType.JSON)
                 .body("""
