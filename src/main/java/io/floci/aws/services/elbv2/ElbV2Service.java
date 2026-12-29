@@ -111,6 +111,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public static final int CERTIFICATES_PER_LOAD_BALANCER = 25;
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
+    private static final List<String> TARGET_TYPES = List.of("lambda", "ip", "instance", "alb");
     private static final List<String> PREFIX_FOR_IPV6_SOURCE_NAT_VALUES = List.of("on", "off");
     private static final List<String> PRIVATE_LINK_RULES_VALUES = List.of("on", "off");
     private static final Pattern IPAM_POOL_ID = Pattern.compile("ipam-pool-[a-zA-Z0-9]+");
@@ -2079,6 +2080,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         validateHealthCheckPort(healthCheckPort);
         String groupProtocol = protocol != null ? protocol : "HTTP";
         String groupTargetType = targetType != null ? targetType : "instance";
+        if (!TARGET_TYPES.contains(groupTargetType)) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(groupTargetType, "targetType",
+                    TARGET_TYPES));
+        }
         validateHealthCheckProtocol(healthCheckProtocol, groupProtocol, groupTargetType);
         String checkProtocol = healthCheckProtocol != null ? healthCheckProtocol
                 : defaultHealthCheckProtocol(groupProtocol, groupTargetType);
@@ -3106,7 +3111,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         for (TargetDescription t : targets) {
             if ("lambda".equals(tg.getTargetType())) {
                 dataPlane.requireInvocable(t.getId(), tgArn);
-            } else {
+            } else if (!AwsArnUtils.isArn(t.getId())) {
                 requireNotMetadataAddress(t.getId());
             }
         }
@@ -3124,6 +3129,42 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             persistRegion(targetGroups, region);
             healthChecker.addTargets(tgArn, targets, tg);
         }
+    }
+
+    /**
+     * Refuses targets that a caller's request or a template may not register. Floci's own services register the
+     * addresses their containers have without it, and a rollback the targets there were.
+     */
+    public void requireAllowedTargets(String region, String tgArn, List<TargetDescription> targets) {
+        validateTargetPorts(targets);
+        TargetGroup group = requireTargetGroup(region, tgArn);
+        if (!"lambda".equals(group.getTargetType())) {
+            targets.stream().map(TargetDescription::getId).filter(ElbV2TargetIds::isAddress)
+                    .forEach(ElbV2Service::requireNotMetadataAddress);
+        }
+        String accountId = AwsArnUtils.parse(group.getTargetGroupArn()).accountId();
+        ElbV2TargetIds.require(group, targets, () -> targetBlocks(accountId, region, group),
+                id -> ec2Service.findInstanceById(accountId, id) != null,
+                id -> isApplicationLoadBalancer(region, id));
+    }
+
+    private boolean isApplicationLoadBalancer(String region, String arn) {
+        LoadBalancer found = arn == null ? null : getLoadBalancer(region, arn);
+        return found != null && "application".equals(found.getType());
+    }
+
+    /**
+     * The blocks an IP target of {@code group} may be in besides the private ones: for IPv4 those of the VPC's subnets,
+     * for IPv6 those of the VPC and of the VPCs peered with it.
+     * https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-register-targets.html
+     */
+    private List<String> targetBlocks(String accountId, String region, TargetGroup group) {
+        if (group.getVpcId() == null) {
+            return List.of();
+        }
+        return ElbV2TargetIds.isIpv6(group) ? ec2Service.ipv6BlocksWithPeers(accountId, region, group.getVpcId())
+                : ec2Service.describeSubnets(region, List.of(), Map.of("vpc-id", List.of(group.getVpcId()))).stream()
+                        .map(Subnet::getCidrBlock).toList();
     }
 
     private static void requireNotMetadataAddress(String targetId) {

@@ -805,6 +805,7 @@ public class ElbV2QueryHandler {
     private Response handleRegisterTargets(MultivaluedMap<String, String> p, String region) {
         String tgArn = p.getFirst("TargetGroupArn");
         List<TargetDescription> targets = parseTargets(p);
+        service.requireAllowedTargets(region, tgArn, targets);
         service.registerTargets(region, tgArn, targets);
         return voidResponse("RegisterTargetsResponse");
     }

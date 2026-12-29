@@ -2378,10 +2378,13 @@ class ElbV2CfnProvisionerTest {
         order.verify(elb).registerTargets(eq(REGION), eq(TG_ARN), anyList());
         order.verify(elb).deregisterTargets(eq(REGION), eq(TG_ARN), anyList());
         assertEquals(recordOf(target("10.0.0.2")), tgResource.getAttributes().get(DECLARED_TARGETS));
+        verify(elb).requireAllowedTargets(eq(REGION), eq(TG_ARN), anyList());
 
         assertTrue(provisioner.rollbackUpdate(tgResource));
 
         assertSecondTargetSwappedBack();
+        // What the group had goes back whatever it was, so a target registered before the check does too.
+        verify(elb).requireAllowedTargets(eq(REGION), eq(TG_ARN), anyList());
         assertEquals(recordOf(target("10.0.0.1")), tgResource.getAttributes().get(DECLARED_TARGETS));
         assertFalse(tgResource.getAttributes().containsKey(DECLARED_TARGETS_PRIOR));
         assertFalse(tgResource.getAttributes().containsKey(TARGETS_SNAPSHOT));

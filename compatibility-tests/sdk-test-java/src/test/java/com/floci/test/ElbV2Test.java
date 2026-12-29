@@ -323,7 +323,7 @@ class ElbV2Test {
                 .name(TG_NAME)
                 .protocol(ProtocolEnum.HTTP)
                 .port(80)
-                .targetType(TargetTypeEnum.INSTANCE)
+                .targetType(TargetTypeEnum.IP)
                 .build());
 
         assertThat(resp.targetGroups()).hasSize(1);
@@ -384,13 +384,13 @@ class ElbV2Test {
 
     @Test
     @Order(14)
-    @DisplayName("RegisterTargets - registers two instance IDs")
+    @DisplayName("RegisterTargets - registers two IP addresses")
     void registerTargets() {
         elb.registerTargets(RegisterTargetsRequest.builder()
                 .targetGroupArn(tgArn)
                 .targets(
-                        TargetDescription.builder().id("i-00000000001").port(8080).build(),
-                        TargetDescription.builder().id("i-00000000002").port(8080).build()
+                        TargetDescription.builder().id("10.0.0.11").port(8080).build(),
+                        TargetDescription.builder().id("10.0.0.12").port(8080).build()
                 )
                 .build());
     }
@@ -418,7 +418,7 @@ class ElbV2Test {
                 DescribeTargetHealthRequest.builder()
                         .targetGroupArn(tgArn)
                         .targets(TargetDescription.builder()
-                                .id("i-1234567890abcdef0")
+                                .id("10.0.0.13")
                                 .port(8080)
                                 .build())
                         .build());

@@ -26265,6 +26265,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .isPresent();
     }
 
+    /**
+     * The IPv6 blocks associated with the VPC {@code vpcId}, which {@code accountId} owns, and with each VPC that an
+     * active peering connection joins it to.
+     */
+    public List<String> ipv6BlocksWithPeers(String accountId, String region, String vpcId) {
+        VpcRouters.Side vpc = new VpcRouters.Side(accountId, region, vpcId);
+        Stream<VpcRouters.Side> peers = allVpcPeeringConnections().stream().filter(Ec2Service::isActive)
+                .flatMap(pcx -> peeringSides(pcx).stream())
+                .filter(sides -> vpc.equals(sides.requester()) || vpc.equals(sides.accepter()))
+                .map(sides -> vpc.equals(sides.requester()) ? sides.accepter() : sides.requester());
+        return Stream.concat(Stream.of(vpc), peers)
+                .flatMap(side -> AccountAwareStorageBackend.readInAccount(vpcs, side.accountId(),
+                        key(side.region(), side.vpcId())).stream())
+                .flatMap(found -> found.getIpv6CidrBlockAssociationSet().stream())
+                .filter(association -> "associated".equals(association.getIpv6CidrBlockState()))
+                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock).toList();
+    }
+
     /** The route tables of {@code vpc} on file, their routes' states as {@link #describeRouteTables} gives them. */
     List<RouteTable> routeTablesOf(VpcRouters.Side vpc) {
         Map<String, String> targetStates = new HashMap<>();

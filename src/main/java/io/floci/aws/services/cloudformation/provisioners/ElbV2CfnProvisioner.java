@@ -960,6 +960,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         if (!register.isEmpty()) {
+            elbV2Service.requireAllowedTargets(ctx.region(), arn, register);
             elbV2Service.registerTargets(ctx.region(), arn, register);
         }
         if (kept) {
