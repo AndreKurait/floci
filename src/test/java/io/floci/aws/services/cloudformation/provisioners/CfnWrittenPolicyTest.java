@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Which resources of a stack may claim what a policy resource is about to take off. */
 class CfnWrittenPolicyTest {
@@ -51,12 +53,31 @@ class CfnWrittenPolicyTest {
                 attributes.get(CfnWrittenPolicy.CLAIMS_ATTR));
     }
 
+    // Catches: a stack's delete that ends well although a target keeps the policy, as a resource that stays with it has
+    // another one for it, and one that fails although what is left on the targets goes with the other resources.
+    @Test
+    void aPolicyGoesWithThePeersOnlyWhereEachSharedTargetIsThatOfOneThatGoes() {
+        StackResource resource = claiming("Policy", "UPDATE_COMPLETE", "queue:a", "queue:b", "queue:own");
+        StackResource first = claiming("First", "UPDATE_COMPLETE", "queue:a");
+        StackResource second = claiming("Second", "UPDATE_COMPLETE", "queue:b", "queue:c");
+
+        assertTrue(CfnWrittenPolicy.goesWithPeers(resource, List.of(first, second), peer -> true));
+        assertTrue(CfnWrittenPolicy.goesWithPeers(resource, List.of(first), peer -> true));
+        assertFalse(CfnWrittenPolicy.goesWithPeers(resource, List.of(first, second), peer -> peer == first));
+        assertFalse(CfnWrittenPolicy.goesWithPeers(resource,
+                List.of(claiming("Elsewhere", "UPDATE_COMPLETE", "queue:c")), peer -> true));
+    }
+
     private static StackResource claiming(String logicalId, String status) {
+        return claiming(logicalId, status, "queue:q");
+    }
+
+    private static StackResource claiming(String logicalId, String status, String... keys) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setStatus(status);
         resource.setAttributes(new HashMap<>());
-        CfnWrittenPolicy.claim(resource.getAttributes(), List.of("queue:q"), "{}");
+        CfnWrittenPolicy.claim(resource.getAttributes(), List.of(keys), "{}");
         return resource;
     }
 }

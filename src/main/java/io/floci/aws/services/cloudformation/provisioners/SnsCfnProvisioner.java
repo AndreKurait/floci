@@ -162,6 +162,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         forgetUndo(resource);
         resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
         resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
+        resource.getAttributes().remove(CfnRollback.STABLE_POLICIES_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -966,9 +967,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      * only has to stay put across updates, as with {@code AWS::SQS::QueuePolicy}. {@code Ref} and
      * {@code Fn::GetAtt Id} both return that id. A topic that leaves the list, or the policy's topics
      * when it is deleted, get back the policy a new topic has, unless another policy resource of the
-     * stack wrote the policy the topic holds: a stack update that moves a topic to a new policy
-     * resource writes it before the old resource is deleted, and the delete must not take the new
-     * policy off ({@link CfnWrittenPolicy}).
+     * stack has one for the topic: a stack update that moves a topic to a new policy resource writes
+     * it before the old resource is deleted, and the delete must not take the new policy off
+     * ({@link CfnWrittenPolicy}).
      */
     private void provisionTopicPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
@@ -989,7 +990,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
         boolean create = !ctx.isUpdate();
         if (ctx.isUpdate()) {
-            snapshotTopicPolicies(r, priorTopics, topics, ctx.region());
+            Map<String, String> found = snapshotTopicPolicies(r, priorTopics, topics, ctx.region());
+            if (!CfnStablePolicies.goesBack(ctx)) {
+                found.forEach((topic, held) -> CfnStablePolicies.keep(r, topicKey(topic), topic, held, peers));
+            }
         }
         if (create) {
             // A policy has no backing entity, so give it an id before the first write. If a later write fails, the
@@ -1000,7 +1004,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         Set<String> attempted = new HashSet<>();
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoTopicPolicyWrites(r, attempted),
-                () -> writeTopicPolicies(r, create, topics, priorTopics, peers, policy, ctx.region(), attempted));
+                () -> writeTopicPolicies(r, ctx, topics, priorTopics, peers, policy, attempted));
         r.getAttributes().put(POLICY_TOPICS_ATTR, String.join("\n", topics));
         CfnWrittenPolicy.claim(r.getAttributes(), topics.stream().map(SnsCfnProvisioner::topicKey).toList(), policy);
         String id = create ? r.getPhysicalId() : ctx.priorPhysicalId();
@@ -1059,11 +1063,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Gives a topic the default policy back, unless another resource of the stack ({@code peers}, the attributes of
-     * the others) wrote the policy the topic holds.
+     * the others) has one for the topic. False where the topic holds the one of {@code resource}, which was applied
+     * last then.
      */
-    private void resetTopicPolicyUnlessClaimed(String topicArn, Collection<Map<String, String>> peers,
-                                               String region) {
-        CfnWrittenPolicy.clearUnlessClaimed("topic policy", topicArn, topicKey(topicArn), peers,
+    private boolean resetTopicPolicyUnlessLastApplied(String topicArn, StackResource resource,
+                                                      Collection<Map<String, String>> peers, String region) {
+        return CfnWrittenPolicy.clearUnlessLastApplied("topic policy", topicArn, topicKey(topicArn),
+                resource.getAttributes(), peers,
                 () -> snsService.getTopicAttributes(topicArn, region).get("Policy"),
                 () -> snsService.setTopicAttributes(topicArn, "Policy", "", region), "NotFound");
     }
@@ -1080,35 +1086,46 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Writes the policy to every listed topic, then gives the topics that left the list the default
-     * back, unless another resource of the stack wrote what they hold. Each topic joins {@code attempted}
+     * back, unless another resource of the stack has a policy for them. Each topic joins {@code attempted}
      * before its write, so a failure knows how far it got. On create it also records each completed write in
      * {@code __FlociTopicPolicyTopics}, so the rollback resets every topic the resource already wrote, and keeps
-     * the policy of another resource of the stack that it wrote over ({@link #undoTakeover}).
+     * what a topic had that another resource of the stack has a policy for ({@link #undoTakeover}).
      */
-    private void writeTopicPolicies(StackResource r, boolean create, List<String> topics, List<String> priorTopics,
-                                    Collection<Map<String, String>> peers, String policy, String region,
+    private void writeTopicPolicies(StackResource r, ProvisionContext ctx, List<String> topics,
+                                    List<String> priorTopics, Collection<Map<String, String>> peers, String policy,
                                     Set<String> attempted) {
+        boolean create = !ctx.isUpdate();
+        String region = ctx.region();
         List<String> applied = new ArrayList<>();
         ObjectNode takenOver = MAPPER.createObjectNode();
-        for (String topicArn : topics) {
+        Map<String, String> writes =
+                CfnStablePolicies.toWrite(r, topics, SnsCfnProvisioner::topicKey, policy, peers, ctx);
+        writes.forEach((topicArn, given) -> {
             attempted.add(topicArn);
-            String peerPolicy = create ? policyAnotherResourceWrote(topicArn, peers, region) : null;
-            snsService.setTopicAttributes(topicArn, "Policy", policy, region);
+            String key = topicKey(topicArn);
+            ObjectNode found = null;
+            if (create && CfnWrittenPolicy.isClaimed(peers, key)) {
+                String held = currentTopicPolicy(topicArn, region);
+                found = CfnStablePolicies.found(r, key, held, peers).put("wrote", CfnWrittenPolicy.digest(given));
+                CfnStablePolicies.keep(r, key, topicArn, held, peers);
+            }
+            snsService.setTopicAttributes(topicArn, "Policy", given == null ? "" : given, region);
+            CfnStablePolicies.wrote(r, key, given);
             if (create) {
                 applied.add(topicArn);
                 r.getAttributes().put(POLICY_TOPICS_ATTR, String.join("\n", applied));
             }
-            if (peerPolicy != null) {
-                takenOver.putObject(topicArn)
-                        .put("previous", peerPolicy)
-                        .put("wrote", CfnWrittenPolicy.digest(policy));
+            if (found != null) {
+                takenOver.set(topicArn, found);
                 r.getAttributes().put(POLICY_TAKEOVER_ATTR, takenOver.toString());
             }
-        }
+        });
         for (String topicArn : priorTopics) {
             if (!topics.contains(topicArn)) {
                 attempted.add(topicArn);
-                resetTopicPolicyUnlessClaimed(topicArn, peers, region);
+                CfnStablePolicies.toLeave(r, topicKey(topicArn), peers, ctx).ifPresentOrElse(
+                        kept -> writeTopicPolicy(topicArn, Objects.requireNonNullElse(kept.policy(), ""), region),
+                        () -> resetTopicPolicyUnlessLastApplied(topicArn, r, peers, region));
             }
         }
     }
@@ -1116,19 +1133,25 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Records, before an update writes anything, the policy each topic it may touch holds and the
      * saved topic list. A topic that no longer exists has nothing to restore and is left out.
+     *
+     * @return the policies by topic
      */
-    private void snapshotTopicPolicies(StackResource r, List<String> priorTopics, List<String> topics,
-                                       String region) {
+    private Map<String, String> snapshotTopicPolicies(StackResource r, List<String> priorTopics, List<String> topics,
+                                                      String region) {
+        Map<String, String> found = new LinkedHashMap<>();
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("topics", r.getAttributes().get(POLICY_TOPICS_ATTR));
         snapshot.put("claims", r.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+        snapshot.put("stable", r.getAttributes().get(CfnRollback.STABLE_POLICIES_ATTR));
         ObjectNode policies = snapshot.putObject("policies");
         Set<String> touched = new LinkedHashSet<>(priorTopics);
         touched.addAll(topics);
         for (String topicArn : touched) {
             try {
-                policies.put(topicArn, snsService.getTopicAttributes(topicArn, region).get("Policy"));
+                String policy = snsService.getTopicAttributes(topicArn, region).get("Policy");
+                policies.put(topicArn, policy);
+                found.put(topicArn, policy);
             } catch (AwsException e) {
                 if (!"NotFound".equals(e.getErrorCode())) {
                     throw e;
@@ -1137,6 +1160,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         r.getAttributes().put(POLICY_SNAPSHOT_ATTR, snapshot.toString());
+        return found;
     }
 
     /**
@@ -1210,6 +1234,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             resource.getAttributes().remove(CfnWrittenPolicy.CLAIMS_ATTR);
         }
+        CfnStablePolicies.restore(resource, snapshot);
         if (firstFailure == null) {
             resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
             return null;
@@ -1218,19 +1243,20 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         owed.put("region", region);
         owed.set("topics", snapshot.path("topics"));
         owed.set("claims", snapshot.path("claims"));
+        owed.set("stable", snapshot.path("stable"));
         owed.set("policies", pending);
         resource.getAttributes().put(POLICY_SNAPSHOT_ATTR, owed.toString());
         return firstFailure;
     }
 
     /**
-     * Puts back the policy each topic held that another resource of the stack had written, when this resource's
-     * create overwrote it and is now rolled back, so the delete that follows does not reset the other resource's
-     * policy. A topic that holds something other than what the create wrote is left to that delete. A restore that
-     * fails stays recorded for the retry, after the others were tried. False: the resource is deleted for the rest.
+     * Puts back what each topic held that another resource of the stack has a policy for, when this resource's create
+     * overwrote it and is now rolled back. The delete that follows leaves such a topic the policy it has. A topic that
+     * holds something other than what the create wrote is left to that delete. A restore that fails stays recorded for
+     * the retry, after the others were tried. False: the resource is deleted for the rest.
      */
     @Override
-    public boolean undoTakeover(StackResource resource, String region) {
+    public boolean undoTakeover(StackResource resource, String region, Collection<StackResource> peers) {
         JsonNode takenOver = CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR);
         if (takenOver == null) {
             return false;
@@ -1241,7 +1267,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         for (Map.Entry<String, JsonNode> entry : takenOver.properties()) {
             String topicArn = entry.getKey();
             try {
-                if (restorePolicyOfAnotherResource(topicArn, entry.getValue(), region)) {
+                if (CfnStablePolicies.isStillToPutBack(entry.getValue(), topicKey(topicArn), peers)
+                        && restoreOverwrittenPolicy(topicArn, entry.getValue(), region)) {
                     restored.add(topicArn);
                 }
             } catch (RuntimeException restoreFailure) {
@@ -1265,28 +1292,38 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean undoTakeover(StackResource resource, String region) {
+        return undoTakeover(resource, region, List.of());
+    }
+
+    @Override
     public String takeoverRecord() {
         return POLICY_TAKEOVER_ATTR;
     }
 
+    /** False: the resource is deleted, for the topics that it alone has a policy for. */
+    @Override
+    public boolean putBackStableState(StackResource resource, String region, Collection<StackResource> peers) {
+        Set<String> done = CfnStablePolicies.putBack(resource, peers,
+                kept -> currentTopicPolicy(kept.target(), region),
+                kept -> writeTopicPolicy(kept.target(), kept.policy() == null ? "" : kept.policy(), region)).stream()
+                .map(CfnStablePolicies.Kept::target).collect(Collectors.toSet());
+        writeTopicsExcept(resource, done);
+        if (CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR) instanceof ObjectNode takenOver) {
+            takenOver.remove(done);
+            resource.getAttributes().put(POLICY_TAKEOVER_ATTR, takenOver.toString());
+        }
+        return false;
+    }
+
     /** Puts {@code taken} back on the topic while it still holds the policy the create wrote, true when it did. */
-    private boolean restorePolicyOfAnotherResource(String topicArn, JsonNode taken, String region) {
+    private boolean restoreOverwrittenPolicy(String topicArn, JsonNode taken, String region) {
         String held = currentTopicPolicy(topicArn, region);
         if (held == null || !CfnWrittenPolicy.digest(held).equals(CfnRollback.snapshotText(taken, "wrote"))) {
             return false;
         }
-        writeTopicPolicy(topicArn, CfnRollback.snapshotText(taken, "previous"), region);
+        writeTopicPolicy(topicArn, Objects.requireNonNullElse(CfnRollback.snapshotText(taken, "previous"), ""), region);
         return true;
-    }
-
-    /** The policy the topic holds when another resource of the stack ({@code peers}) wrote it, otherwise null. */
-    private String policyAnotherResourceWrote(String topicArn, Collection<Map<String, String>> peers, String region) {
-        Set<String> claimed = CfnWrittenPolicy.claimed(peers, topicKey(topicArn));
-        if (claimed.isEmpty()) {
-            return null;
-        }
-        String held = currentTopicPolicy(topicArn, region);
-        return held != null && CfnWrittenPolicy.holdsClaimed(claimed, held) ? held : null;
     }
 
     /** The topic's policy, null when it has none or the topic is gone. */
@@ -1323,7 +1360,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             List<String> topicArns = topics.lines().toList();
             topicArns.forEach(topicArn -> requireTopicPolicyWhileItExists(topicArn, "", region));
             List<Map<String, String>> peerAttributes = CfnWrittenPolicy.attributesOf(peers);
-            topicArns.forEach(topicArn -> resetTopicPolicyUnlessClaimed(topicArn, peerAttributes, region));
+            boolean reset = true;
+            for (String topicArn : topicArns) {
+                reset &= resetTopicPolicyUnlessLastApplied(topicArn, resource, peerAttributes, region);
+            }
+            if (!reset) {
+                throw CfnExceptions.lastAppliedPolicy();
+            }
             return;
         }
         deleteUnlessNamedByPeer(resource.getResourceType(), resource.getPhysicalId(), region, peers);

@@ -146,9 +146,11 @@ A message moved from a FIFO queue to its dead-letter queue gets its `MessageId` 
 
 `AWS::SQS::QueuePolicy` installs its resolved `PolicyDocument` on every URL in `Queues`.
 Updates keep the resource's `Ref` and `Fn::GetAtt Id`, apply the new document, and remove the policy
-from targets dropped from the list. A failed write or later stack-update failure restores the
-previous policies and target list. Deleting the policy resource detaches its policies without
-deleting the queues; an already-deleted queue is tolerated, while other cleanup errors fail deletion.
+from targets dropped from the list, unless [another resource of the stack has one for
+them](cloudformation.md#several-policies-for-one-queue-topic-or-principal). A failed write or later
+stack-update failure restores the previous policies and target list. Deleting the policy resource
+detaches its policies, with the same exception, without deleting the queues; an already-deleted queue
+is tolerated, while other cleanup errors fail deletion.
 
 ## Message Retention
 
