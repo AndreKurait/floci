@@ -139,6 +139,33 @@ class SecurityGroupDecisionsTest {
         assertFalse(accepts(guarded, "ingress", "172.18.0.11", new Packet("tcp", 22)));
     }
 
+    /** Dropped by the ranges anyway, it would look settled, and the clients already there would never refuse it. */
+    @Test
+    void aPeerWhoseIpv6AddressIsInDnsChangesWhatItsClientsDecide() {
+        SecurityGroup outbound = group();
+        outbound.setIpPermissionsEgress(List.of(cidr("-1", null, null, "0.0.0.0/0")));
+        for (SecurityGroup clients : List.of(outbound, group())) {
+            SecurityGroupNftCompiler.Endpoint target = plain(0, "vpc-1", clients);
+            String alone = decisions(target, List.of());
+
+            assertEquals(alone, decisions(target, List.of(node(outbound, false))));
+            assertTrue(decisions(target, List.of(node(outbound, true)))
+                    .contains(" egress ip6 daddr fd00::11 meta l4proto tcp reject with tcp reset\n"));
+        }
+    }
+
+    private static String decisions(SecurityGroupNftCompiler.Endpoint target,
+                                    List<SecurityGroupNftCompiler.Endpoint> peers) {
+        return SecurityGroupNftCompiler.decisions(target, peers, Map.of(), List.of(), true, peer -> true, List.of(),
+                List.of(), Set.of(), List.of());
+    }
+
+    private static SecurityGroupNftCompiler.Endpoint node(SecurityGroup group, boolean ipv6InDns) {
+        return new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc-2", "eni-1", "10.0.0.11", List.of(),
+                "172.18.0.11", "fd00::11", Set.of("sg-b"), List.of(group), List.of(), false, Set.of("10.0.0.11"),
+                List.of(), Map.of(), ipv6InDns);
+    }
+
     /** Whether the first rule of {@code chain} for {@code address} and {@code packet} accepts; the chain's end drops. */
     static boolean accepts(String script, String chain, String address, Packet packet) {
         String prefix = "add rule inet floci_sg " + chain + " ";

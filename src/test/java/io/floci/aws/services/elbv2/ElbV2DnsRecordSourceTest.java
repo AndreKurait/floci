@@ -75,6 +75,11 @@ class ElbV2DnsRecordSourceTest {
         when(networks.externalIpv6Addresses(target, null)).thenReturn(List.of("fd90::10"));
         List<DnsRecord> expected = List.of(new DnsRecord.Address(28, "fd90::10"));
         assertEquals(expected, resolver.resolve("owned.elb.example", 28, null).orElseThrow().records());
+        ClientVpc caller = new ClientVpc("111111111111", "us-west-2", "vpc-caller");
+        when(networks.externalIpv6Addresses(target, caller)).thenReturn(List.of("fd90::10"));
+        assertEquals(expected, resolver.resolve("owned.elb.example", 28, caller).orElseThrow().records());
+        assertEquals(expected, resolver.resolveAliasTargetInVpc("owned.elb.example", "OWNED", 28, caller)
+                .orElseThrow().records());
         assertEquals(expected, resolver.resolveAliasTarget("owned.elb.example", "OWNED", 28).orElseThrow().records());
         assertEquals(DnsAnswer.refused(), resolver.resolveAliasTarget("owned.elb.example", "OTHER", 28).orElseThrow());
         assertEquals(DnsAnswer.noData(), resolver.resolveAliasTarget("owned.elb.example", "OWNED", 1).orElseThrow());

@@ -2743,13 +2743,13 @@ public class SecurityGroupFirewallManager
     /** The parts of an endpoint's identity that its peers' compiled policies depend on. */
     private record PeerView(String helperId, String accountId, String region, String vpcId,
                             String transportAddress, List<String> transportAddresses,
-                            List<String> logicalIpv6Addresses, SecurityGroupPolicy.Peer peer,
+                            List<String> logicalIpv6Addresses, boolean ipv6InDns, SecurityGroupPolicy.Peer peer,
                             List<AttachedView> attached) {
         static PeerView of(ProtectedEndpoint endpoint, List<AttachedPolicy> attached) {
             SecurityGroupNftCompiler.Endpoint identity = endpoint.endpoint();
             return new PeerView(endpoint.helperId(), identity.accountId(), identity.region(), identity.vpcId(),
-                    identity.transportAddress(), identity.transports(), identity.logicalIpv6Addresses(), identity.peer(),
-                    attached.stream().map(AttachedView::of).toList());
+                    identity.transportAddress(), identity.transports(), identity.logicalIpv6Addresses(),
+                    identity.ipv6InDns(), identity.peer(), attached.stream().map(AttachedView::of).toList());
         }
     }
 
