@@ -35154,8 +35154,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Thread.ofVirtual().name("interface-detachment-" + attachmentId).start(() -> {
             try {
                 RequestScopes.runAs(account, region, () -> detachNetworkInterface(region, attachmentId, force));
-            } catch (AwsException gone) {
-                LOG.debugv("Attachment {0} ended before it was detached: {1}", attachmentId, gone.getMessage());
+            } catch (AwsException refused) {
+                if ("InvalidAttachmentID.NotFound".equals(refused.getErrorCode())) {
+                    LOG.debugv("Attachment {0} ended before it was detached", attachmentId);
+                } else {
+                    LOG.warnv("Attachment {0} stays, its detachment was refused: {1}", attachmentId,
+                            refused.getMessage());
+                }
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "Could not take the device of attachment {0} from its EC2 instance", attachmentId);
             } finally {
                 endingAttachments.remove(attachmentId);
             }

@@ -92,6 +92,7 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
@@ -108,7 +109,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -146,6 +149,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -188,6 +192,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -5556,6 +5561,54 @@ class Ec2ServiceTest {
             assertEquals(List.of(), instancesWithAttachmentStatus(service, region, "detaching"));
             assertEquals("InvalidAttachmentID.NotFound", assertThrows(AwsException.class,
                     () -> service.beginNetworkInterfaceDetachment(region, attachment, false)).getErrorCode());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static Stream<Arguments> failedDetachments() {
+        return Stream.of(
+                arguments(new IllegalStateException("Docker is unreachable"),
+                        "Could not take the device of attachment %s from its EC2 instance"),
+                arguments(new AwsException("IncorrectState", "The interface is being removed", 400),
+                        "Attachment %s stays, its detachment was refused: The interface is being removed"));
+    }
+
+    /** Nobody waits for a detachment that was answered, so the log alone tells of a device that stays. */
+    @ParameterizedTest
+    @MethodSource("failedDetachments")
+    void aDeviceThatStaysAfterAnAnsweredDetachmentIsLogged(RuntimeException failure, String message) throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        String extra = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(), List.of())
+                .getNetworkInterfaceId();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(30, TimeUnit.SECONDS));
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        CompletableFuture<Thread> detaching = new CompletableFuture<>();
+        doAnswer(call -> {
+            detaching.complete(Thread.currentThread());
+            throw failure;
+        }).when(manager).unplugNetworkInterface(any(), any());
+        try {
+            String attachment = service.beginNetworkInterfaceAttachment(region, extra, instance.getInstanceId(), 1, 0)
+                    .getAttachmentId();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+
+            List<String> logged = LogCapture.formattedContaining(Ec2Service.class, attachment, () -> {
+                service.beginNetworkInterfaceDetachment(region, attachment, false);
+                release.countDown();
+                return detaching.get(10, TimeUnit.SECONDS).join(Duration.ofSeconds(10));
+            });
+
+            assertEquals(List.of(message.formatted(attachment)), logged);
         } finally {
             release.countDown();
         }

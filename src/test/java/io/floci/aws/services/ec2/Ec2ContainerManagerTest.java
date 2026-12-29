@@ -64,6 +64,7 @@ import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.autoscaling.AutoScalingGroupFixtures;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
+import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -10307,35 +10308,9 @@ class Ec2ContainerManagerTest {
     @ParameterizedTest
     @CsvSource({"111111111111", "222222222222"})
     void restoringProtectedEndpointUsesTheInstanceOwnerOutsideItsRequestScope(String owner) {
-        DockerClient docker = guestDocker(null, "10.88.1.10");
         SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
-        when(firewall.enabled()).thenReturn(true);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.port()).thenReturn(4566);
-        RegionResolver resolver = mock(RegionResolver.class);
-        when(resolver.getAccountId()).thenReturn("999999999999");
-        Ec2ContainerManager manager = new Ec2ContainerManager(
-                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
-                mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
-                mock(DockerHostResolver.class), docker, mock(PortAllocator.class), config,
-                mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), resolver,
-                mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                mock(ContainerReachableEndpoint.class), firewall);
-        Instance instance = serviceNetworkInstance();
-        instance.setOwnerId(owner);
-        instance.setContainerBridgeIp("10.88.1.10");
-        instance.setVpcId("vpc-owner");
-        instance.setSecurityGroups(List.of());
-        InstanceNetworkInterface eni = new InstanceNetworkInterface();
-        eni.setNetworkInterfaceId("eni-owner");
-        eni.setPrivateIpAddress("10.88.1.10");
-        instance.setNetworkInterfaces(List.of(eni));
-        ContainerConfig helperConfig = new ContainerConfig().withLabels(Map.of(
-                Ec2ContainerManager.LABEL_OWNER, "4566",
-                Ec2ContainerManager.LABEL_SERVICE, "ec2",
-                Ec2ContainerManager.LABEL_RESOURCE_ID, instance.getInstanceId(),
-                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"));
-        when(docker.inspectContainerCmd("helper-1").exec().getConfig()).thenReturn(helperConfig);
+        Instance instance = protectedInstance(owner);
+        Ec2ContainerManager manager = managerOfProtected(instance, firewall);
         try {
             manager.restoreSecurityGroups(instance, "us-west-2", List.of(), Map.of());
             ArgumentCaptor<SecurityGroupNftCompiler.Endpoint> endpoint =
@@ -10349,6 +10324,78 @@ class Ec2ContainerManagerTest {
         } finally {
             manager.stop();
         }
+    }
+
+    /** They can change between the read of the caller, a start or a restart of Floci, and the policy. */
+    @Test
+    void aRestoredInstancesPolicyIsOfTheGroupsItHoldsBehindTheLock() {
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        Instance instance = protectedInstance("111111111111");
+        SecurityGroup before = new SecurityGroup();
+        before.setGroupId("sg-before");
+        SecurityGroup now = new SecurityGroup();
+        now.setGroupId("sg-now");
+        instance.setSecurityGroups(List.of(new GroupIdentifier("sg-before", "before")));
+        Map<String, List<String>> prefixLists = Map.of("pl-now", List.of("192.0.2.0/24"));
+        List<String> events = new ArrayList<>();
+        Ec2ContainerManager manager = managerOfProtected(instance, firewall);
+        manager.setHeldGroups((held, eni, enforce) -> {
+            events.add("held " + eni.getNetworkInterfaceId());
+            instance.setSecurityGroups(List.of(new GroupIdentifier("sg-now", "now")));
+            eni.setIpv6Addresses(List.of("2001:db8::9"));
+            enforce.accept(List.of(now), prefixLists);
+            events.add("released");
+        });
+        ArgumentCaptor<SecurityGroupNftCompiler.Endpoint> endpoint =
+                ArgumentCaptor.forClass(SecurityGroupNftCompiler.Endpoint.class);
+        doAnswer(call -> events.add("enforced")).when(firewall)
+                .register(endpoint.capture(), eq("helper-1"), eq(prefixLists));
+        try {
+            manager.restoreSecurityGroups(instance, "us-west-2", List.of(before), Map.of());
+        } finally {
+            manager.stop();
+        }
+
+        assertEquals(List.of("held eni-owner", "enforced", "released"), events);
+        assertEquals(Set.of("sg-now"), endpoint.getValue().groupIds());
+        assertEquals(List.of(now), endpoint.getValue().groups());
+        assertEquals(List.of("2001:db8::9"), endpoint.getValue().logicalIpv6Addresses());
+    }
+
+    /** An instance of {@code owner} whose container has the namespace of a firewall helper at 10.88.1.10. */
+    private static Instance protectedInstance(String owner) {
+        Instance instance = serviceNetworkInstance();
+        instance.setOwnerId(owner);
+        instance.setContainerBridgeIp("10.88.1.10");
+        instance.setVpcId("vpc-owner");
+        instance.setSecurityGroups(List.of());
+        InstanceNetworkInterface eni = new InstanceNetworkInterface();
+        eni.setNetworkInterfaceId("eni-owner");
+        eni.setPrivateIpAddress("10.88.1.10");
+        instance.setNetworkInterfaces(List.of(eni));
+        return instance;
+    }
+
+    private static Ec2ContainerManager managerOfProtected(Instance instance, SecurityGroupFirewallManager firewall) {
+        DockerClient docker = guestDocker(null, "10.88.1.10");
+        when(firewall.enabled()).thenReturn(true);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.port()).thenReturn(4566);
+        RegionResolver resolver = mock(RegionResolver.class);
+        when(resolver.getAccountId()).thenReturn("999999999999");
+        ContainerConfig helperConfig = new ContainerConfig().withLabels(Map.of(
+                Ec2ContainerManager.LABEL_OWNER, "4566",
+                Ec2ContainerManager.LABEL_SERVICE, "ec2",
+                Ec2ContainerManager.LABEL_RESOURCE_ID, instance.getInstanceId(),
+                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"));
+        when(docker.inspectContainerCmd("helper-1").exec().getConfig()).thenReturn(helperConfig);
+        return new Ec2ContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
+                mock(DockerHostResolver.class), docker, mock(PortAllocator.class), config,
+                mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), resolver,
+                mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
+                mock(ContainerReachableEndpoint.class), firewall);
     }
 
     private ContainerSpec launchSpecForImage(ResolvedAmiImage image) throws Exception {
