@@ -244,14 +244,29 @@ one, an ECS tag key over 128 or value over 256 characters, or a malformed target
 or `Tags` that is not a list is refused with a `SerializationException`, whose wording was not measured on AWS.
 Role ARNs must identify an IAM role with a non-empty name; dead-letter ARNs must
 identify an SQS queue with a region. Both require a published AWS partition and a
-12-digit account ID. Queue names are limited to 80 characters, including a FIFO
-suffix when present. These checks do not verify resource existence or permissions.
+12-digit account ID. Queue names are limited to 80 characters. These checks do not
+verify resource existence or permissions.
 
 A target takes one of `Input`, `InputPath` and `InputTransformer`; `PutTargets` refuses a target with more, and an
 `Input` that is not JSON: text needs its quotes, `"order placed"`.
 `InputPath` gives the JSON at its path, so a string keeps its quotes: `"alice"`.
 `PutTargets` also refuses an `Arn` of more than 1,600 characters, an `Input` of more than 8,192, an `InputPath` of more
 than 256 and a `MessageGroupId` of more than 100.
+It refuses, with nothing of the request stored:
+
+- two targets under one `Id`, and an `Arn` that is no ARN
+- an ECS target that is not a cluster, and one of another account (`AccessDeniedException`)
+- `EcsParameters`, `HttpParameters` and `KinesisParameters` on a target other than an ECS cluster, an API Gateway API or
+  API destination, and a Kinesis stream
+- an ECS cluster without `EcsParameters`, with a `TaskCount` over 10, or with a `TaskDefinitionArn` that is not the ARN
+  of a task definition in the cluster's Region
+- the launch type `FARGATE` without a `NetworkConfiguration`, `EC2` with a `PlatformVersion` or a public IP address, and
+  fewer than 1 or more than 16 subnets
+- an Amazon SNS FIFO topic as the target, and an Amazon SQS FIFO queue as its dead-letter queue
+- a Batch `ArrayProperties.Size` outside 2 to 10,000 or `RetryStrategy.Attempts` outside 1 to 10
+- a Redshift target with both `Sql` and `Sqls`, or both `DbUser` and `SecretManagerArn`
+
+A target of another kind than these that EventBridge would refuse is stored and fails when the rule fires.
 
 ## Input Transformers
 
