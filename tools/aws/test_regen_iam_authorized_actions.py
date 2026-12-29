@@ -914,7 +914,8 @@ S3_PAGE = {
                                             "required": ["s3:CreateStorageLensGroup", "s3:TagResource"]},
 }
 # The query parameters botocore gives each operation's request (`s3_query_parameters`).
-S3_QUERY = {"GetObject": ["partNumber", "versionId"], "CopyObject": [], "DeleteObjects": [],
+S3_QUERY = {"GetObject": ["partNumber", "versionId"], "HeadObject": ["partNumber", "versionId"], "CopyObject": [],
+            "DeleteObjects": [],
             **{operation: ["versionId"] for operation in (
                 "GetObjectAnnotation", "PutObjectAnnotation", "DeleteObjectAnnotation", "ListObjectAnnotations")}}
 
@@ -941,6 +942,8 @@ def test_an_either_row_is_a_choice_by_the_parameter_its_sentences_name_unless_th
     # CopyObject's own action is s3:PutObject; its Either is about the source it copies.
     assert "CopyObject" not in versioned["s3"]
     assert versioned["s3"]["GetObjectAnnotation"]["with"] == "s3:GetObjectVersionAnnotation"
+    # The page has no row for HeadObject, whose own reference page asks for the same two permissions.
+    assert versioned["s3"]["HeadObject"] == versioned["s3"]["GetObject"]
 
 
 def test_a_version_choice_is_read_only_where_botocore_gives_its_parameter_in_the_query():

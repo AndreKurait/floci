@@ -11862,7 +11862,7 @@
         "GetObjectRetention": {"method": "GET", "requestUri": "/{Bucket}/{Key+}?retention"},
         "GetObjectTagging": {"method": "GET", "requestUri": "/{Bucket}/{Key+}?tagging"},
         "GetObjectTorrent": {"method": "GET", "requestUri": "/{Bucket}/{Key+}?torrent"},
-        "GetPart": {"method": "GET", "requestUri": "/{Bucket}/{Key+}?part"},
+        "GetPart": {"method": "GET", "requestUri": "/{Bucket}/{Key+}?part", "requires": {"query": ["partNumber", "uploadId"]}},
         "GetPublicAccessBlock": {"method": "GET", "requestUri": "/{Bucket}?publicAccessBlock"},
         "HeadBucket": {"method": "HEAD", "requestUri": "/{Bucket}"},
         "HeadObject": {"method": "HEAD", "requestUri": "/{Bucket}/{Key+}"},

@@ -1369,6 +1369,13 @@ public class S3Controller {
                 }
             }
 
+            for (String name : List.of("part", "torrent")) {
+                if (params.has(name)) {
+                    // GetPart and GetObjectTorrent are not served: neither is the list of the parts, nor the object.
+                    throw unservedQueryParameter(name);
+                }
+            }
+
             if (uploadId != null) {
                 s3Service.authorizeObjectRead(bucket, key, versionId, S3ObjectActions.forOperation("ListParts"),
                         authorization);
@@ -5533,10 +5540,14 @@ public class S3Controller {
                         "A header you provided implies functionality that is not implemented", 501,
                         Map.of("Header", RENAME_SOURCE_HEADER));
             }
-            throw new AwsException("NotImplemented",
-                    "A query parameter you provided implies functionality that is not implemented", 501,
-                    Map.of("QueryParameter", name));
+            throw unservedQueryParameter(name);
         }
+    }
+
+    private static AwsException unservedQueryParameter(String name) {
+        return new AwsException("NotImplemented",
+                "A query parameter you provided implies functionality that is not implemented", 501,
+                Map.of("QueryParameter", name));
     }
 
     private void validateRawUri() {

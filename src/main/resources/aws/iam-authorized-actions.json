@@ -4869,6 +4869,11 @@
         "without": "s3:GetObjectTagging",
         "with": "s3:GetObjectVersionTagging"
       },
+      "HeadObject": {
+        "parameter": "versionId",
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      },
       "ListObjectAnnotations": {
         "parameter": "versionId",
         "without": "s3:ListObjectAnnotations",

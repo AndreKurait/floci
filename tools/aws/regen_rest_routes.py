@@ -1508,7 +1508,9 @@ def required_members(model: dict, operation: str) -> dict[str, list[str]]:
 def with_conditions(routes: dict[str, dict], models: dict[str, dict]) -> None:
     """Each operation of a route that names several within its scope given what botocore models its request as
     carrying: the query parameters and headers of the members its input requires (`requires`), and whether botocore
-    marks it `deprecated`. One operation in several models of a scope, on one route, is one operation."""
+    marks it `deprecated`. One operation in several models of a scope, on one route, is one operation. An operation
+    alone on its route is given what it requires where that tells the operations of the same path without its query
+    apart: S3's GetPart (`?part`) requires the `uploadId` that makes a request without `part` ListParts."""
     named: dict[tuple, list[tuple[str, str, dict]]] = {}
     for name, model in routes.items():
         for version, operations in versions_of(model):
@@ -1527,6 +1529,13 @@ def with_conditions(routes: dict[str, dict], models: dict[str, dict]) -> None:
                 route["requires"] = requires
             if models[name]["operations"][operation].get("deprecated"):
                 route["deprecated"] = True
+    for key, operations in named.items():
+        telling = {parameter for _, _, route in named.get(key[:-1] + ((),), []) for parameter in
+                   route.get("requires", {}).get("query", [])}
+        for name, operation, route in operations:
+            requires = required_members(models[name], operation) if name in models else {}
+            if key[-1] and telling.intersection(requires.get("query", [])):
+                route["requires"] = requires
 
 
 def signed_elsewhere(models: dict[str, dict], rulesets: dict[str, dict], partitions: dict | None) -> dict[str, dict]:
