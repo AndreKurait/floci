@@ -13,11 +13,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -80,6 +82,26 @@ class VpcRouteChangeDockerIntegrationTest {
         execute(workload, routesTo(COMES));
         assertEquals("", connects(COMES, 1));
         assertTrue(connects(STAYS, 1).contains("lost"), "a route that is gone must be closed");
+    }
+
+    /** Catches: "argument list too long" from two hundred callers on, and no instance started any more. */
+    @Test
+    void aNamespaceTakesMoreRoutesThanOneArgumentHolds() {
+        List<String> destinations = new ArrayList<>(IntStream.range(0, 1500)
+                .mapToObj(i -> "198.18." + i / 250 + "." + (i % 250 + 1)).toList());
+        destinations.add(STAYS);
+        String script = routesTo(destinations.toArray(String[]::new));
+        assertTrue(script.length() > 128 * 1024, "the script fits in one argument");
+
+        execute(workload, script);
+
+        assertEquals("1501", execute(workload, "ip -4 route show table main proto 186 | wc -l").strip());
+        assertEquals("", connects(STAYS, 1));
+
+        execute(workload, routesTo(destinations.subList(0, 1500).toArray(String[]::new)));
+
+        assertEquals("1500", execute(workload, "ip -4 route show table main proto 186 | wc -l").strip());
+        assertTrue(connects(STAYS, 1).contains("lost"), "a destination that leaves a long list must be closed");
     }
 
     /** The neighbor's address needs no route of its own, so the new rules alone withdraw it. */
@@ -178,7 +200,7 @@ class VpcRouteChangeDockerIntegrationTest {
     }
 
     private String execute(String container, String script) {
-        ContainerExec.Result result = ContainerExec.run(docker, container, new String[]{"sh", "-c", script}, 30)
+        ContainerExec.Result result = ContainerExec.run(docker, container, VpcRoutingCommands.shell(script), 30)
                 .throwIfTimedOut(container);
         assertEquals(0L, result.exitCode(), result.summary());
         return result.stdout();
