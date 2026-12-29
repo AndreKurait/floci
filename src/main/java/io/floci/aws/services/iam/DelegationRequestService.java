@@ -234,6 +234,13 @@ public class DelegationRequestService
             throw constraintViolation(command.ownerAccountId(), "ownerAccountId",
                     "Member must satisfy regular expression pattern: " + ACCOUNT_PATTERN.pattern());
         }
+        // AWS's evaluation suite records this one for a request whose every member fits the model.
+        String template = command.permissions().getPolicyTemplateArn();
+        if (template != null && AwsArnUtils.isArn(template)
+                && ACCOUNT_PATTERN.matcher(AwsArnUtils.parse(template).accountId()).matches()) {
+            throw new AwsException("ValidationError",
+                    "Invalid ARN: account numbers are not acceptable for template ARNs!", 400);
+        }
         // Last, because every check above enforces a declared constraint and this one enforces a
         // documented one: notificationChannelType is looser than an ARN, while the member's own
         // documentation says "At this time, only SNS topic ARNs are accepted for notification".
@@ -485,6 +492,9 @@ public class DelegationRequestService
      */
     public List<DelegationRequest> list(String callerAccountId, String ownerId) {
         checkText(ownerId, "ownerId", 20, 2048, OWNER_ID_PATTERN);
+        if (ownerId != null && !callerAccountId.equals(AwsArnUtils.accountOrDefault(ownerId, null))) {
+            throw new AwsException("InvalidInput", "Owner ID does not match the caller", 400);
+        }
         Instant now = clock.instant();
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {

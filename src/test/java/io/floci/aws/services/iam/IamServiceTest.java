@@ -2777,6 +2777,25 @@ class IamServiceTest {
         assertEquals(managed, iamService.restorePolicyVersion(policyArn, managed, true).getDocument());
     }
 
+    /** A boundary AWS keeps for service-linked roles caps who had it before, so a rollback puts it back. */
+    @Test
+    void aRestoredBoundaryCanBeAPolicyAwsReserves() {
+        String reserved = "arn:aws:iam::aws:policy/aws-service-role/APIGatewayServiceRolePolicy";
+        iamService.createUser("U", "/");
+        iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        AwsException ofUser = assertThrows(AwsException.class,
+                () -> iamService.putUserPermissionsBoundary("U", reserved));
+        assertEquals("Cannot attach AWS reserved policy to an IAM user.", ofUser.getMessage());
+        AwsException ofRole = assertThrows(AwsException.class,
+                () -> iamService.putRolePermissionsBoundary("R", reserved));
+        assertEquals("Cannot attach AWS reserved policy to an IAM role.", ofRole.getMessage());
+
+        iamService.restoreUserPermissionsBoundary("U", reserved, null);
+        assertEquals(reserved, iamService.getUser("U").getPermissionsBoundaryArn());
+        iamService.restoreRolePermissionsBoundary("R", reserved, null);
+        assertEquals(reserved, iamService.getRole("R").getPermissionsBoundaryArn());
+    }
+
     private static String sizedDocument(String members, int filling) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\"," + members
                 + ",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"" + "1".repeat(filling) + "\"}}}]}";

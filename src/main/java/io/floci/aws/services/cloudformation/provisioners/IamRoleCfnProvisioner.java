@@ -613,7 +613,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         boolean hadBoundary = CfnRollback.snapshotText(snapshot.path("otherConfiguration"), "boundary") != null;
         String liveBoundary = role.getPermissionsBoundaryArn();
         BooleanSupplier restoreBoundary = () -> undo.restoreBoundary(liveBoundary, snapshot.path("policyIds"),
-                boundary -> applyPermissionsBoundary(roleName, boundary, roleId));
+                boundary -> restorePermissionsBoundary(roleName, boundary, roleId));
         String liveTrust = role.getAssumeRolePolicyDocument();
         // The tags the role had come back before the policies: a policy never returns under the tags of the update.
         boolean capBack = (!hadBoundary || restoreBoundary.getAsBoolean())
@@ -703,6 +703,14 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             iam.deleteRolePermissionsBoundary(roleName, roleId);
         } else {
             iam.putRolePermissionsBoundary(roleName, boundaryArn, roleId);
+        }
+    }
+
+    private void restorePermissionsBoundary(String roleName, String boundaryArn, String roleId) {
+        if (boundaryArn == null) {
+            iam.deleteRolePermissionsBoundary(roleName, roleId);
+        } else {
+            iam.restoreRolePermissionsBoundary(roleName, boundaryArn, roleId);
         }
     }
 

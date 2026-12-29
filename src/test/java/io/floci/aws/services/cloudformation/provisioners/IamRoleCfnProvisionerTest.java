@@ -817,7 +817,7 @@ class IamRoleCfnProvisionerTest {
         owner.provision(r, limitedRole(removed, before, "old"), ctx());
         owner.provision(r, limitedRole(added, after, "new"), ctx());
         doThrow(new AwsException("ServiceFailure", "boundary refused", 500)).doCallRealMethod()
-                .when(realIam).putRolePermissionsBoundary(eq("app-role"), eq(before), any());
+                .when(realIam).restoreRolePermissionsBoundary(eq("app-role"), eq(before), any());
 
         AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
 
@@ -973,7 +973,7 @@ class IamRoleCfnProvisionerTest {
         InOrder order = inOrder(realIam);
         order.verify(realIam).deleteRolePolicy("app-role", "b");
         if (hadBoundary) {
-            order.verify(realIam).putRolePermissionsBoundary(eq("app-role"), eq(before), anyString());
+            order.verify(realIam).restoreRolePermissionsBoundary(eq("app-role"), eq(before), anyString());
         } else {
             order.verify(realIam).deleteRolePermissionsBoundary(eq("app-role"), anyString());
         }
@@ -2015,7 +2015,7 @@ class IamRoleCfnProvisionerTest {
 
         InOrder order = inOrder(realIam);
         order.verify(realIam).putRolePermissionsBoundary("app-role", after, roleId);
-        order.verify(realIam).putRolePermissionsBoundary("app-role", before, roleId);
+        order.verify(realIam).restoreRolePermissionsBoundary("app-role", before, roleId);
         assertEquals(before, realIam.getRole("app-role").getPermissionsBoundaryArn());
         verify(realIam, never()).deleteRole(anyString(), any());
     }
@@ -2492,7 +2492,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
     private static void failBoundaryWrite(IamService realIam, String boundary) {
         doThrow(new AwsException("ServiceFailure", "boundary write failed", 500)).doCallRealMethod()
-                .when(realIam).putRolePermissionsBoundary(eq("app-role"), eq(boundary), anyString());
+                .when(realIam).restoreRolePermissionsBoundary(eq("app-role"), eq(boundary), anyString());
     }
 
     private static void failDetach(IamService realIam, String policy) {
@@ -2546,7 +2546,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
     /** The boundary the role held, then its trust policy, then the policies the update took away, and nothing left. */
     private void assertTheRoleHadItsConfigurationPutBackInOrder(IamService realIam, IamRoleCfnProvisioner owner,
                                                                InOrder order, HeldBoundary held) {
-        order.verify(realIam).putRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
+        order.verify(realIam).restoreRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
         order.verify(realIam).restoreAssumeRolePolicy(eq("app-role"), eq(held.trustBefore()), anyString());
         order.verify(realIam).restoreRolePolicy(eq("app-role"), eq("old"), anyString());
         order.verify(realIam).attachRolePolicy("app-role", held.dropped());
@@ -2665,7 +2665,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
         InOrder order = inOrder(realIam);
         order.verify(realIam).putRolePermissionsBoundary(eq("app-role"), eq(held.boundaryAfter()), anyString());
-        order.verify(realIam).putRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
+        order.verify(realIam).restoreRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
         order.verify(realIam).restoreAssumeRolePolicy(eq("app-role"), eq(held.trustBefore()), anyString());
         order.verify(realIam).restoreRolePolicy(eq("app-role"), eq("old"), anyString());
         assertEquals(Set.of("old"), realIam.getRole("app-role").getInlinePolicies().keySet());
@@ -2718,7 +2718,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
     private void assertTheOldConfigurationStaysOff(IamService realIam, HeldBoundary held) {
         verify(realIam, never()).restoreAssumeRolePolicy(anyString(), anyString(), anyString());
-        verify(realIam, never()).putRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
+        verify(realIam, never()).restoreRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
         verify(realIam, never()).restoreRolePolicy(anyString(), anyString(), anyString());
         verify(realIam, never()).attachRolePolicy("app-role", held.dropped());
         IamRole role = realIam.getRole("app-role");

@@ -80,6 +80,24 @@ class IamInstanceProfileRefusalIntegrationTest {
                         "Cannot exceed quota for InstanceSessionsPerInstanceProfile: 1"));
     }
 
+    /** The role the profile holds is refused like any other, and stays the one it holds. */
+    @Test
+    void addingTheRoleAProfileAlreadyHoldsIsRefused() {
+        String profileName = createProfile();
+        String roleName = createRole();
+        addRole(profileName, roleName);
+        iam("AddRoleToInstanceProfile").formParam("InstanceProfileName", profileName)
+                .formParam("RoleName", roleName)
+                .when().post("/").then().statusCode(409)
+                .body(CODE, equalTo("LimitExceeded"))
+                .body(MESSAGE, equalTo(
+                        "Cannot exceed quota for InstanceSessionsPerInstanceProfile: 1"));
+        iam("GetInstanceProfile").formParam("InstanceProfileName", profileName)
+                .when().post("/").then().statusCode(200)
+                .body("GetInstanceProfileResponse.GetInstanceProfileResult.InstanceProfile.Roles.member.RoleName",
+                        equalTo(roleName));
+    }
+
     /** Removing a role the profile never held is refused rather than answered 200. */
     @Test
     void removingARoleTheProfileNeverHeldIsRefused() {

@@ -10,13 +10,16 @@ permissions boundaries use that same identity, so alternate spellings do not cre
 duplicate attachments or prevent removal. Unknown policies still return `NoSuchEntity`.
 
 An AWS managed policy whose page in the AWS managed policy reference says "You cannot attach this
-policy to your users, groups, or roles." belongs to the service-linked role its service creates.
-The catalog records it (`attachable: false` in `iam/managed-policies.yaml`, generated from those
-pages), and `AttachUserPolicy`, `AttachGroupPolicy` and `AttachRolePolicy` refuse it with
-`PolicyNotAttachable` (HTTP 400). The role answer is the one AWS gives, `Cannot attach a Service
-Role Policy to a Customer Role`; the user and group answers carry the description AWS documents for
-the error. A service-linked role itself refuses every attach with `UnmodifiableEntity` first, and a
-customer managed policy attaches whatever its path.
+policy to your users, groups, or roles." belongs to the service-linked role its service creates. The
+catalog records it (`attachable: false` in `iam/managed-policies.yaml`, generated from those pages),
+and `AttachUserPolicy`, `AttachGroupPolicy` and `AttachRolePolicy` refuse it, like every other AWS
+managed policy on the `/aws-service-role/` path, with `PolicyNotAttachable` (HTTP 400) `Cannot
+attach AWS reserved policy to an IAM role.` It can be no permissions boundary either:
+`PutRolePermissionsBoundary`, `PutUserPermissionsBoundary` and a create of a user or role that names
+it answer the same. A stack's rollback still puts back such a boundary where the user or role had it
+before. AWS's evaluation suite records the sentence for a role and, on the boundary, for a user; a
+group's is Floci's by the same form. A service-linked role itself refuses every attach with
+`UnmodifiableEntity` first, and a customer managed policy attaches whatever its path.
 
 ## REST management authentication
 
@@ -882,10 +885,12 @@ An instance profile holds one role, and both halves of that are recorded against
 2026-10-29.
 
 Adding a second role is `LimitExceeded` 409 with `Cannot exceed quota for
-InstanceSessionsPerInstanceProfile: 1`. The quota name is what tells an operator or a quota-aware
-client which of the operation's limits fired, and it is that one: AWS publishes no
-roles-per-instance-profile quota by any name, and this package used to answer prose instead of the
-`Cannot exceed quota for <name>: <n>` form it already writes for nine other quotas.
+InstanceSessionsPerInstanceProfile: 1`, and so is adding the role the profile already holds, which
+AWS's evaluation suite records: a caller that retries has to read the profile first. The quota name
+is what tells an operator or a quota-aware client which of the operation's limits fired, and it is
+that one: AWS publishes no roles-per-instance-profile quota by any name, and this package used to
+answer prose instead of the `Cannot exceed quota for <name>: <n>` form it already writes for nine
+other quotas.
 
 Removing a role the profile does not hold is `NoSuchEntity` 404 with `Role <roleName> in Instance
 Profile <instanceProfileName> cannot be found.`, where this package removed nothing and answered
@@ -2506,7 +2511,9 @@ the last slot.
 
 `DuplicateCertificate` is account-wide rather than per user: AWS describes it as "the same
 certificate is associated with an IAM user in the account", so a second user cannot upload material
-the first already holds. The comparison is made on the encoded certificate rather than the PEM
+the first already holds and is answered `Duplicate certificate uploaded.` The user who has the
+certificate can upload it again and gets the one that is stored, with its ID and its status, also when
+both places are taken. The comparison is made on the encoded certificate rather than the PEM
 text, so the same certificate re-wrapped or re-indented still counts as the same one.
 
 `UpdateSigningCertificate` accepts `Expired` as well as `Active` and `Inactive`. The parameter's
@@ -2704,7 +2711,8 @@ A delegation request is the one IAM record two accounts share, so visibility fol
 account only from that account. Floci decides this at account granularity, there being no
 per-identity permission on a request to consult. `ListDelegationRequests` leaves out a request that
 has no owner even when it names the listing account, as AWS documents, so a partner does not list
-its own filings.
+its own filings. Its `OwnerId` can name any principal of the calling account, there or not; one of
+another account, or an ARN without an account, is `InvalidInput` `Owner ID does not match the caller`.
 
 `RequestorWorkflowId` is unique per partner: reusing one is `EntityAlreadyExists`, which is the
 failure the reference describes for it, and the uniqueness check shares a lock with the write that
@@ -2767,7 +2775,13 @@ IAM publishes as `iam.amazonaws.com` rather than as the caller, so the topic's o
 and nothing the partner or the customer holds plays any part. Under enforcement the topic has to
 allow `SNS:Publish` to that principal, which is the statement the guide has partners add, and the
 request's own ARN and the account that filed it are passed as `aws:SourceArn` and
-`aws:SourceAccount`. `NotificationChannel` is held to more than its declared shape. That shape, 2 to 400 characters of
+`aws:SourceAccount`.
+
+A `PolicyTemplateArn` with an account number in it is refused with `ValidationError` `Invalid ARN:
+account numbers are not acceptable for template ARNs!`, before the topic is looked at. AWS's evaluation
+suite records it, as it does the two answers of `OwnerId`.
+
+`NotificationChannel` is held to more than its declared shape. That shape, 2 to 400 characters of
 `[a-zA-Z0-9:_.-]`, is looser than an ARN, while the member's own documentation says "At this time,
 only SNS topic ARNs are accepted for notification", so a value inside the shape that names no
 topic is refused on the create with `InvalidInput`, the modeled error for a value that cannot be

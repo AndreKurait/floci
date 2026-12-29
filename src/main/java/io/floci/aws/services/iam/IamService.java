@@ -144,10 +144,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("role");
     private static final Logger LOG = Logger.getLogger(IamService.class);
 
-    private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE =
-            "Cannot attach a Service Role Policy to a Customer Role";
-    private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE = "The request failed because AWS service role "
-            + "policies can only be attached to the service-linked role for that service.";
     private static final String CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private static final String TEMPORARY_ACCESS_KEY_PREFIX = "ASIA";
     private static final String FEDERATED_USER_PREFIX = StsResourceType.FEDERATED_USER.prefix();
@@ -1173,8 +1169,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public IamUser createUser(String userName, String path, String permissionsBoundaryArn) {
         if (permissionsBoundaryArn != null) {
-            permissionsBoundaryArn =
-                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
+            permissionsBoundaryArn = requireNotReserved(
+                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY), IamResourceType.USER).getArn();
         }
         synchronized (resourceNameLock) {
             if (containsNameIgnoreCase(users, IamUser::getUserName, userName)) {
@@ -1689,7 +1685,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         requireTrustPolicyWithinQuota(assumeRolePolicyDocument);
         validateRoleDescription(description);
         if (permissionsBoundaryArn != null) {
-            permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn); // validate before creation
+            // validate before creation
+            permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE, true);
         }
         synchronized (resourceNameLock) {
             if (containsNameIgnoreCase(roles, IamRole::getRoleName, roleName)) {
@@ -2744,15 +2741,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Refuses an AWS managed policy the catalog records as not attachable, one AWS keeps for the
-     * service-linked role of its service. AWS words the role case itself; the user and group
-     * cases carry the description AWS documents for {@code PolicyNotAttachable}.
+     * The policy, unless it is an AWS managed policy kept for the service-linked role of its service: one on the
+     * {@code /aws-service-role/} path, or one the catalog records as not attachable. AWS refuses such a policy as an
+     * attached policy and as a permissions boundary in one sentence, naming the kind of {@code identity}.
      */
-    private static void requireAttachableByCaller(IamPolicy policy, String message) {
-        if (AwsManagedPolicies.isManagedPolicyArn(policy.getArn())
+    private static IamPolicy requireNotReserved(IamPolicy policy, IamResourceType identity) {
+        if (AwsManagedPolicies.isServiceLinkedPolicyArn(policy.getArn())
+                || AwsManagedPolicies.isManagedPolicyArn(policy.getArn())
                 && !AwsManagedPolicies.isAttachable(policy.getPolicyName())) {
-            throw new AwsException("PolicyNotAttachable", message, 400);
+            throw new AwsException("PolicyNotAttachable",
+                    "Cannot attach AWS reserved policy to an IAM " + identity.resource("", "") + ".", 400);
         }
+        return policy;
     }
 
     private IamPolicy requirePolicy(String policyArn) {
@@ -2763,14 +2763,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return resolvePolicy(policyArn).orElseThrow(() -> notFound.of(policyArn));
     }
 
-    private IamPolicy requireManuallyAttachablePolicy(String policyArn, String message) {
-        IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-        requireAttachableByCaller(policy, message);
-        if (AwsManagedPolicies.isServiceLinkedPolicyArn(policy.getArn())) {
-            throw new AwsException("PolicyNotAttachable",
-                    "Service-linked role policies cannot be attached manually.", 400);
-        }
-        return policy;
+    private IamPolicy requireManuallyAttachablePolicy(String policyArn, IamResourceType identity) {
+        return requireNotReserved(requirePolicy(policyArn, PolicyNotFound.ATTACHABLE), identity);
     }
 
     /**
@@ -2819,10 +2813,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@link #boundaryDocument} reads it, so every write that sets a boundary accepts the same
      * ARNs rather than the create accepting one the put refuses.
      */
-    private String requireBoundaryPolicy(String permissionsBoundaryArn) {
-        return registeredPartnerBoundary(permissionsBoundaryArn)
-                ? permissionsBoundaryArn
-                : requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
+    private String requireBoundaryPolicy(String permissionsBoundaryArn, IamResourceType identity,
+                                         boolean heldToBeingAttachable) {
+        if (registeredPartnerBoundary(permissionsBoundaryArn)) {
+            return permissionsBoundaryArn;
+        }
+        IamPolicy policy = requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY);
+        return (heldToBeingAttachable ? requireNotReserved(policy, identity) : policy).getArn();
     }
 
     private int managedPolicyAttachmentCount(String policyArn) {
@@ -3393,7 +3390,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void attachUserPolicy(String userName, String policyArn) {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
-            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
+            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, IamResourceType.USER);
             if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
                 List<String> next = new ArrayList<>(user.getAttachedPolicyArns());
                 next.add(policy.getArn());
@@ -3439,7 +3436,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void attachGroupPolicy(String groupName, String policyArn) {
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
-            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
+            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, IamResourceType.GROUP);
             if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
                 List<String> next = new ArrayList<>(group.getAttachedPolicyArns());
                 next.add(policy.getArn());
@@ -3480,7 +3477,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
             requireNotServiceLinked(role, roleName, "AttachRolePolicy");
-            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE);
+            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, IamResourceType.ROLE);
             if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
                 List<String> next = new ArrayList<>(role.getAttachedPolicyArns());
                 next.add(policy.getArn());
@@ -3597,10 +3594,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // default: a replacement that cannot find one of them is the same answer an attach
             // would have given, which is what the boundary and the counts below already choose.
             List<String> desired = policyArns.stream()
-                    .map(arn -> requireManuallyAttachablePolicy(arn, SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE))
+                    .map(arn -> requireManuallyAttachablePolicy(arn, IamResourceType.ROLE))
                     .map(IamPolicy::getArn).distinct().toList();
             if (boundaryArn != null) {
-                boundaryArn = requirePolicy(boundaryArn, PolicyNotFound.BOUNDARY).getArn();
+                boundaryArn = requireNotReserved(requirePolicy(boundaryArn, PolicyNotFound.BOUNDARY),
+                        IamResourceType.ROLE).getArn();
             }
             Map<String, String> checkedInline = new LinkedHashMap<>();
             for (Map.Entry<String, String> entry : inlinePolicies.entrySet()) {
@@ -4374,18 +4372,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             requireNotServiceLinked(getRole(roleName), roleName, "AddRoleToInstanceProfile");
             List<String> roleNames = profile.getRoleNames();
             synchronized (roleNames) {
-                if (!roleNames.contains(roleName)) {
-                    if (!roleNames.isEmpty()) {
-                        // The quota name is what says which of the operation's limits fired, and
-                        // it is this one rather than a roles-per-profile quota, which AWS
-                        // publishes nowhere.
-                        throw new AwsException("LimitExceeded",
-                                "Cannot exceed quota for InstanceSessionsPerInstanceProfile: 1", 409);
-                    }
-                    roleNames.add(roleName);
-                    instanceProfiles.put(instanceProfileName, profile);
-                    indexPairing(instanceProfileName, roleName);
+                if (!roleNames.isEmpty()) {
+                    // The role the profile already holds counts too: AWS refuses adding it again. The quota name is
+                    // what says which of the operation's limits fired, and it is this one rather than a
+                    // roles-per-profile quota, which AWS publishes nowhere.
+                    throw new AwsException("LimitExceeded",
+                            "Cannot exceed quota for InstanceSessionsPerInstanceProfile: 1", 409);
                 }
+                roleNames.add(roleName);
+                instanceProfiles.put(instanceProfileName, profile);
+                indexPairing(instanceProfileName, roleName);
             }
         }
     }
@@ -5517,18 +5513,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // the same lock, so the two cannot interleave into a certificate owned by a user that
             // no longer exists.
             getUser(userName);
+            // A certificate the user already has is answered as it is stored, and one of another user is refused.
+            Optional<SigningCertificate> same = storedSigningCertificateMatching(parsed);
+            if (same.isPresent()) {
+                if (userName.equals(same.get().getUserName())) {
+                    return same.get();
+                }
+                throw new AwsException("DuplicateCertificate", "Duplicate certificate uploaded.", 409);
+            }
             // Counted inside the lock with the write, so two concurrent uploads cannot both see
             // room for one more.
             if (userSigningCertificates(userName).size() >= MAX_SIGNING_CERTIFICATES_PER_USER) {
                 throw new AwsException("LimitExceeded",
                         "Cannot exceed quota for SigningCertificatesPerUser: "
                                 + MAX_SIGNING_CERTIFICATES_PER_USER, 409);
-            }
-            // The model's DuplicateCertificate is account-wide, not per user: "the same
-            // certificate is associated with an IAM user in the account".
-            if (storedSigningCertificateMatching(parsed)) {
-                throw new AwsException("DuplicateCertificate",
-                        "The same certificate is associated with an IAM user in the account.", 409);
             }
             SigningCertificate stored = new SigningCertificate();
             stored.setUserName(userName);
@@ -5583,11 +5581,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Whether an equivalent certificate is already stored in this account, compared on the encoded
+     * The equivalent certificate already stored in this account, compared on the encoded
      * form rather than the PEM text so that the same certificate re-wrapped or re-indented still
      * counts as the same one.
      */
-    private boolean storedSigningCertificateMatching(X509Certificate candidate) {
+    private Optional<SigningCertificate> storedSigningCertificateMatching(X509Certificate candidate) {
         byte[] encoded;
         try {
             encoded = candidate.getEncoded();
@@ -5595,9 +5593,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // A certificate that just parsed should always re-encode. Treating it as unique is the
             // safe direction: it refuses nothing the model accepts.
             LOG.debugv("Could not re-encode an uploaded signing certificate: {0}", e.getMessage());
-            return false;
+            return Optional.empty();
         }
-        return signingCertificates.scan(key -> true).stream().anyMatch(stored -> {
+        return signingCertificates.scan(key -> true).stream().filter(stored -> {
             try {
                 return Arrays.equals(encoded,
                         Pem.parseCertificate(stored.getCertificateBody()).getEncoded());
@@ -5606,7 +5604,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         stored.getCertificateId(), e.getMessage());
                 return false;
             }
-        });
+        }).findFirst();
     }
 
     // SSH public keys
@@ -10048,7 +10046,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@link #updateUser(String, String, String, String)}. A null ID skips the check.
      */
     public void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId) {
-        String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn);
+        putUserPermissionsBoundary(userName, permissionsBoundaryArn, expectedUserId, true);
+    }
+
+    /**
+     * Puts back the boundary the user had before a failed CloudFormation update, a policy AWS keeps for service-linked
+     * roles among them: refused on the way back, it would leave the user without the cap it had.
+     */
+    public void restoreUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId) {
+        putUserPermissionsBoundary(userName, permissionsBoundaryArn, expectedUserId, false);
+    }
+
+    private void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId,
+                                            boolean heldToBeingAttachable) {
+        String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.USER,
+                heldToBeingAttachable);
         synchronized (resourceNameLock) {
             IamUser user = boundaryUser(userName);
             requireSameUser(user, userName, expectedUserId);
@@ -10093,12 +10105,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@link #updateAssumeRolePolicy(String, String, String)}. A null ID skips the check.
      */
     public void putRolePermissionsBoundary(String roleName, String permissionsBoundaryArn, String expectedRoleId) {
+        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, expectedRoleId, true);
+    }
+
+    /** Puts back the boundary a role had, like {@link #restoreUserPermissionsBoundary(String, String, String)}. */
+    public void restoreRolePermissionsBoundary(String roleName, String permissionsBoundaryArn, String expectedRoleId) {
+        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, expectedRoleId, false);
+    }
+
+    private void putRolePermissionsBoundary(String roleName, String permissionsBoundaryArn, String expectedRoleId,
+                                            boolean heldToBeingAttachable) {
         validateRoleName(roleName);
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             requireSameRole(role, roleName, expectedRoleId);
             requireNotServiceLinked(role, roleName, "PutRolePermissionsBoundary");
-            String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn);
+            String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE,
+                    heldToBeingAttachable);
             commitField(roles, roleName, role, IamRole::getPermissionsBoundaryArn,
                     IamRole::setPermissionsBoundaryArn, canonicalArn);
         }

@@ -250,7 +250,7 @@ class IamUserLegacyUndoTest {
     void nothingReturnsWithoutTheBoundaryTheUserHad() {
         StackResource resource = updatedUser(UPDATED);
         doThrow(new AwsException("ServiceFailure", "boundary failed", 500)).doCallRealMethod()
-                .when(iam).putUserPermissionsBoundary(eq("app-user"), eq(oldPolicy), any());
+                .when(iam).restoreUserPermissionsBoundary(eq("app-user"), eq(oldPolicy), any());
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
 
