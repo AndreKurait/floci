@@ -99,8 +99,8 @@ returns everything it holds.
 `GetTableBucketEncryption` returns the encryption configuration stored by
 `CreateTableBucket`, including a configured KMS key ARN. Buckets created
 without an explicit configuration, including those loaded from older
-snapshots, report `AES256`. The KMS key a configuration names is checked
-([KMS keys](#kms-keys)); Floci does not encrypt table data with it.
+snapshots, report `AES256`. The KMS key a configuration names is checked, and
+encrypts the files of the tables that take it ([KMS keys](#kms-keys)).
 `PutTableBucketEncryption` replaces the bucket's configuration, and
 `DeleteTableBucketEncryption` removes it so the bucket reports `AES256` again.
 `CreateTableBucket`, `PutTableBucketEncryption` and `CreateTable` accept
@@ -170,17 +170,23 @@ principal, so it needs the guide's statement first.
 The files in the warehouse of a table with a key are encrypted with it, and those of any other table with `AES256`. The
 S3 API reference says that a file's encryption
 [can't be changed](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html), so
-`x-amz-server-side-encryption` and the key ID beside it change nothing on a write there; the answer names what the file
-is encrypted with. Floci still takes a write with a customer-provided key (SSE-C) there, whose file is encrypted with
-that key and not the table's. As for any bucket, S3 asks AWS KMS for the caller: a write to a table with a key needs
+`x-amz-server-side-encryption`, `aws:kms:dsse` too, and the key ID, the encryption context and the S3 Bucket Key choice
+beside it change nothing on a write there; the answer names what the file is encrypted with. Nor does the warehouse
+bucket's own encryption: `PutBucketEncryption` and `DeleteBucketEncryption` are answered on it, and `GetBucketEncryption`
+reads back what was set, but the table's files keep the table's encryption. The API reference does not list a
+customer-provided key (SSE-C) for a table's files. S3 refuses one in every Region but `me-south-1` and `me-central-1`,
+as it does for a new bucket, whatever the warehouse bucket's own encryption blocks; in those two the file is encrypted
+with it, and writing or reading the file needs the permission on the table's key all the same.
+
+As for any bucket, S3 asks AWS KMS for the caller: a write to a table with a key needs
 `kms:GenerateDataKey` on the key and a read `kms:Decrypt`, the two permissions the guide asks for to access such a table.
 The Iceberg REST endpoint reads and writes the metadata file as its caller too. The requests carry the encryption context
 `aws:s3:arn` `<table-arn>/<object key>`, so a policy can name the table or its table bucket. Whether or not IAM is
 enforced, a file can't be read or written while its key is disabled or pending deletion.
 
 `CreateTable` does not ask for the caller's own permissions on the key: the first metadata file is written as the
-maintenance principal. That the key is a customer managed one is not checked. A table created by a version of Floci that
-did not encrypt its files keeps writing them with S3's own encryption.
+maintenance principal. That the key is a customer managed one is not checked. A table with a key that was created by a
+version of Floci that did not encrypt its files has new files encrypted with the key; the files it has stay as they are.
 
 Storage classes support `STANDARD` (the default) and `INTELLIGENT_TIERING`.
 `PutTableBucketStorageClass` changes the default for new tables. Each table

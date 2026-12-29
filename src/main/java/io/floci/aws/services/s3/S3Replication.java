@@ -272,15 +272,16 @@ class S3Replication implements StartupHook, ShutdownHook {
 
     /**
      * The encryption a replica gets, with no algorithm where the source object's customer-provided key encrypts it. An
-     * unencrypted object is encrypted as the destination bucket does by default, any other as it is in the source.
+     * unencrypted object is encrypted as the destination bucket does by default, as is a file of an S3 Tables table,
+     * any other as it is in the source.
      */
-    private static S3ObjectEncryption encryptionOf(S3Object version, S3OwnedBucket destination, Rule rule) {
+    private S3ObjectEncryption encryptionOf(S3Object version, S3OwnedBucket destination, Rule rule) {
         String algorithm = version.getServerSideEncryption();
         if (version.getSseCustomerAlgorithm() != null) {
             return new S3ObjectEncryption(null, null);
         }
-        if (algorithm == null) {
-            return S3ObjectEncryption.fromConfiguration(destination.bucket().getEncryptionConfiguration());
+        if (algorithm == null || s3.holdsAnotherServicesData(destination.name())) {
+            return S3ObjectEncryption.fromConfiguration(s3.encryptionConfigurationOf(destination.bucket()));
         }
         if (!S3ReplicationConfiguration.isKmsEncrypted(version)) {
             return new S3ObjectEncryption(algorithm, null);
@@ -313,7 +314,7 @@ class S3Replication implements StartupHook, ShutdownHook {
         replica.setSseKmsKeyId(null);
         replica.setKmsEnvelope(null);
         replica.setSseKmsEncryptionContext(null);
-        replica.setBucketKeyEnabled(S3Service.usesBucketKey(destination.bucket(), encryption,
+        replica.setBucketKeyEnabled(s3.usesBucketKey(destination.bucket(), encryption,
                 version.isBucketKeyEnabled() ? Boolean.TRUE : null));
         if (!S3ReplicationConfiguration.isKmsEncrypted(replica)) {
             inDestination(destination, () -> {
