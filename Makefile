@@ -1618,6 +1618,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_neptune_kms_permissions.py \
 	tools/aws/sources/efs-kms-permissions.json tools/aws/fetch_efs_kms_permissions.py \
 	tools/aws/test_fetch_efs_kms_permissions.py \
+	tools/aws/sources/backup-kms-permissions.json tools/aws/fetch_backup_kms_permissions.py \
+	tools/aws/test_fetch_backup_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \
 	tools/aws/test_fetch_emr_serverless_kms_permissions.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \

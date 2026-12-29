@@ -1892,6 +1892,28 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> context.request(function));
     }
 
+    /** AWS Backup's: a policy of AWS's names the key of the grant's context, and no page what it holds. */
+    @Test
+    void aPairWhoseValueNoPageGivesIsSentWithItsKeyAloneAndLeavesTheConditionsOnItUnknown() throws IOException {
+        String table = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"backup": {"CreateBackupVault": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "backup",
+                   "context": {"member": "EncryptionContext", "pairs": {"aws:backup:backup-vault": "undocumented"}},
+                   "undocumented": ["%s"]}]}}}
+                """;
+        IamAuthorizedActions.Forwarded use = IamAuthorizedActions.parse(json(
+                table.formatted("kms:EncryptionContext:*"))).forwarded().get("backup:CreateBackupVault").getFirst();
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("EncryptionContext").put("aws:backup:backup-vault", "");
+        assertEquals(expected, use.request("arn:aws:backup:us-west-2:111122223333:backup-vault:v", Map.of()));
+        assertEquals(Set.of("kms:EncryptionContext:*"), use.unknown());
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.parse(json(table.formatted("kms:EncryptionContextKeys"))));
+    }
+
     /** A service's principal is given only where AWS documents that {@code aws:CalledVia} names it. */
     @Test
     void aForwardedRequestNamesTheServiceItIsCalledVia() throws IOException {

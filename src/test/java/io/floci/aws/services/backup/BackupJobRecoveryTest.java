@@ -492,7 +492,7 @@ class BackupJobRecoveryTest {
             ObjectMapper mapper = JacksonConfig.jsonMapper();
             SnsService sns = mock(SnsService.class);
             BackupService first = new BackupService(firstStorage, config, resolver, mapper, sns,
-                    allowing(BackupTopicAccess.class), time.clock(), time.newScheduler());
+                    allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class), time.clock(), time.newScheduler());
             String jobId;
             String capturedId;
             long capturedDate;
@@ -514,7 +514,7 @@ class BackupJobRecoveryTest {
             assertEquals(capturedId, disk.path("FlociVaultId").asString());
             StorageFactory reloadedStorage = new StorageFactory(config, access);
             BackupService restarted = new BackupService(reloadedStorage, config, resolver, mapper, sns,
-                    allowing(BackupTopicAccess.class), time.clock(), time.newScheduler());
+                    allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class), time.clock(), time.newScheduler());
             try {
                 assertEquals(capturedId, restarted.describeBackupJob(jobId).getVaultId());
                 assertEquals(capturedId, restarted.describeBackupVault(VAULT, REGION).getVaultId());
@@ -699,7 +699,7 @@ class BackupJobRecoveryTest {
 
         private BackupService newService() {
             return new BackupService(storage, config, resolver, mapper, sns, allowing(BackupTopicAccess.class),
-                    time.clock(), time.newScheduler());
+                    mock(BackupVaultKeys.class), time.clock(), time.newScheduler());
         }
 
         private BackupVault vault() {
