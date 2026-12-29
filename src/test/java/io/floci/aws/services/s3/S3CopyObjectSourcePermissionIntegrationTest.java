@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -461,11 +462,12 @@ class S3CopyObjectSourcePermissionIntegrationTest {
                 ]}""".formatted(destBucket));
 
         String path = "/" + destBucket + "/exfiltrated.txt";
+        Map<String, String> copySource = Map.of("x-amz-copy-source", "/" + sourceBucket + "/private-secret.txt");
         given()
                 .urlEncodingEnabled(false)
-                .header("x-amz-copy-source", "/" + sourceBucket + "/private-secret.txt")
+                .headers(copySource)
         .when()
-                .put(path + "?" + presignedPut(caller, path))
+                .put(path + "?" + presignedPut(caller, path, copySource))
         .then()
                 .statusCode(403)
                 .body(containsString("is not authorized to perform: s3:GetObject"));
@@ -490,11 +492,12 @@ class S3CopyObjectSourcePermissionIntegrationTest {
                 ]}""".formatted(sourceBucket, destBucket));
 
         String path = "/" + destBucket + "/copied.txt";
+        Map<String, String> copySource = Map.of("x-amz-copy-source", "/" + sourceBucket + "/allowed.txt");
         given()
                 .urlEncodingEnabled(false)
-                .header("x-amz-copy-source", "/" + sourceBucket + "/allowed.txt")
+                .headers(copySource)
         .when()
-                .put(path + "?" + presignedPut(caller, path))
+                .put(path + "?" + presignedPut(caller, path, copySource))
         .then()
                 .statusCode(200);
     }
@@ -520,23 +523,25 @@ class S3CopyObjectSourcePermissionIntegrationTest {
 
         String path = "/" + destBucket + "/exfiltrated.txt";
         String part = "?partNumber=1&uploadId=" + URLEncoder.encode(uploadId, StandardCharsets.UTF_8);
+        Map<String, String> copySource = Map.of("x-amz-copy-source", "/" + sourceBucket + "/private-secret.txt");
         given()
                 .urlEncodingEnabled(false)
-                .header("x-amz-copy-source", "/" + sourceBucket + "/private-secret.txt")
+                .headers(copySource)
         .when()
-                .put(path + "?" + presignedPut(caller, path + part))
+                .put(path + "?" + presignedPut(caller, path + part, copySource))
         .then()
                 .statusCode(403)
                 .body(containsString("is not authorized to perform: s3:GetObject"));
     }
 
     /**
-     * The query of a URL {@code caller} presigns for a PUT to {@code pathAndQuery}, which carries the
-     * caller's credential instead of an Authorization header.
+     * The query of a URL {@code caller} presigns for a PUT to {@code pathAndQuery} with {@code headers}, which
+     * carries the caller's credential instead of an Authorization header.
      */
-    private static String presignedPut(UserCredentials caller, String pathAndQuery) throws Exception {
+    private static String presignedPut(UserCredentials caller, String pathAndQuery, Map<String, String> headers)
+            throws Exception {
         return caller.signer().presignedQuery(
-                "PUT", URI.create("http://localhost:" + RestAssured.port + pathAndQuery), 300);
+                "PUT", URI.create("http://localhost:" + RestAssured.port + pathAndQuery), headers, 300);
     }
 
     private static void createBucketAsRoot(String bucket) {
