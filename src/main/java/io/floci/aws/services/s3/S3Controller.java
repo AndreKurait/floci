@@ -3629,20 +3629,13 @@ public class S3Controller {
     // --- Object Lock Configuration ---
 
     private Response handlePutObjectLockConfiguration(String bucket, byte[] body) {
-        String xml = wholeDocument(body, "ObjectLockConfiguration");
-        String mode = XmlParser.extractFirst(xml, "Mode", null);
-        String daysStr = XmlParser.extractFirst(xml, "Days", null);
-        String yearsStr = XmlParser.extractFirst(xml, "Years", null);
-        String unit = null;
-        int value = 0;
-        if (daysStr != null) {
-            unit = "Days";
-            value = Integer.parseInt(daysStr);
-        } else if (yearsStr != null) {
-            unit = "Years";
-            value = Integer.parseInt(yearsStr);
+        ObjectLockRetention retention =
+                S3ObjectLockSettings.defaultRetention(wholeDocument(body, "ObjectLockConfiguration"));
+        if (retention == null) {
+            s3Service.putObjectLockConfiguration(bucket, null, null, 0);
+        } else {
+            s3Service.putObjectLockConfiguration(bucket, retention.mode(), retention.unit(), retention.value());
         }
-        s3Service.putObjectLockConfiguration(bucket, mode, unit, value);
         return Response.ok().build();
     }
 
@@ -3704,12 +3697,8 @@ public class S3Controller {
     // --- Legal Hold ---
 
     private Response handlePutObjectLegalHold(String bucket, String key, String versionId, byte[] body) {
-        String xml = wholeDocument(body, "LegalHold");
-        String status = XmlParser.extractFirst(xml, "Status", null);
-        if (status == null) {
-            throw malformedXml();
-        }
-        s3Service.putObjectLegalHold(bucket, key, versionId, status);
+        s3Service.putObjectLegalHold(bucket, key, versionId,
+                S3ObjectLockSettings.legalHold(wholeDocument(body, "LegalHold")));
         return Response.ok().build();
     }
 
@@ -5411,9 +5400,9 @@ public class S3Controller {
     /**
      * Reads the Object Lock headers of a PutObject, CopyObject or CreateMultipartUpload, refusing
      * them as S3 was recorded refusing them, with InvalidArgument naming the header: a mode and a
-     * retain-until date come together or not at all, checked first, and the mode is GOVERNANCE or
-     * COMPLIANCE. A date that is not an ISO 8601 timestamp is refused the same way; S3 was not
-     * recorded on that one, so its message is floci's.
+     * retain-until date come together or not at all, checked first, the mode is GOVERNANCE or
+     * COMPLIANCE, and a legal hold is ON or OFF. A date that is not an ISO 8601 timestamp is refused
+     * the same way; its message is floci's.
      */
     private static ObjectLockHeaders objectLockHeaders(HttpHeaders httpHeaders) {
         String mode = httpHeaders.getHeaderString("x-amz-object-lock-mode");
@@ -5428,6 +5417,8 @@ public class S3Controller {
             throw new AwsException("InvalidArgument", "Unknown wormMode directive.", 400,
                     Map.of("ArgumentName", "x-amz-object-lock-mode", "ArgumentValue", mode));
         }
+        String legalHold = httpHeaders.getHeaderString("x-amz-object-lock-legal-hold");
+        S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
         Instant retainUntilDate = null;
         if (retainUntil != null) {
             try {
@@ -5438,8 +5429,7 @@ public class S3Controller {
                         Map.of("ArgumentName", "x-amz-object-lock-retain-until-date", "ArgumentValue", retainUntil));
             }
         }
-        return new ObjectLockHeaders(mode, retainUntilDate,
-                httpHeaders.getHeaderString("x-amz-object-lock-legal-hold"));
+        return new ObjectLockHeaders(mode, retainUntilDate, legalHold);
     }
 
     /**
@@ -6570,7 +6560,7 @@ public class S3Controller {
         return xml;
     }
 
-    private static AwsException malformedXml() {
+    static AwsException malformedXml() {
         return new AwsException("MalformedXML",
                 "The XML you provided was not well-formed or did not validate against our published schema", 400);
     }
