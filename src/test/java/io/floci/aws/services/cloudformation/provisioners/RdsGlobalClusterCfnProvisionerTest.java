@@ -95,6 +95,26 @@ class RdsGlobalClusterCfnProvisionerTest {
         verify(rds).replaceTags(global.getGlobalClusterArn(), Map.of("env", "dev"), List.of("new"));
     }
 
+    /** AWS's handler sends the template's value with every update and rollback, and none when the template has none. */
+    @Test
+    void aRollbackLeavesTheDeletionProtectionThatTheTemplateDoesNotName() {
+        String before = BEFORE.replaceAll(",\\s*\"DeletionProtection\":false", "");
+        StackResource updated = provision(before.replace("15.4", "16.3"), before);
+        global.setDeletionProtection(true);
+        assertEquals(mapper.readTree(updated.getAttributes().get(RdsCfnLifecycle.SNAPSHOT_ATTR)),
+                provisioner.undoRecordsNow(updated).get(RdsCfnLifecycle.SNAPSHOT_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        verify(rds).modifyGlobalCluster(ID, null, null, "16.3", true);
+        verify(rds).modifyGlobalCluster(ID, null, null, null, null);
+
+        StackResource dropped = provision(before, BEFORE);
+        assertTrue(provisioner.rollbackUpdate(dropped));
+
+        verify(rds).modifyGlobalCluster(ID, null, true, null, null);
+    }
+
     /** Only the right to the tags is asked for then, so deletion protection given in the meantime stays. */
     @Test
     void aRollbackOfTheTagsAloneLeavesDeletionProtection() {

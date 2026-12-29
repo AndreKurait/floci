@@ -79,11 +79,18 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
      */
     void updateInPlace(StackResource r, ProvisionContext ctx, String name, String arn, Map<String, String> current,
                        Map<String, String> tags, Runnable change) {
+        updateInPlace(r, ctx, name, arn, current, tags, Set.of(), change);
+    }
+
+    /** {@code unsent} names the recorded settings that {@code change} leaves, so that its undo leaves them too. */
+    void updateInPlace(StackResource r, ProvisionContext ctx, String name, String arn, Map<String, String> current,
+                       Map<String, String> tags, Set<String> unsent, Runnable change) {
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", ctx.region());
         snapshot.put("name", name);
         recordSettings(name, ctx.region(), snapshot);
+        snapshot.remove(unsent);
         boolean tagsAlone = ctx.changesTagsAlone(r);
         if (tagsAlone) {
             snapshot.put(TAGGED_ALONE, arn);
@@ -103,8 +110,9 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
     @Override
     public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
         return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> {
+            List<String> recorded = List.copyOf(before.propertyNames());
             recordSettings(CfnRollback.snapshotText(before, "name"), CfnRollback.snapshotText(before, "region"), before);
-            return before;
+            return before.retain(recorded);
         });
     }
 
