@@ -1160,6 +1160,8 @@ signatures must still return 403. Verify those cases through the proxy after con
 - Continuous deployment: a policy never diverts a primary distribution's requests to its staging
   distribution (see [Stored configurations](#stored-configurations))
 - Delivering real-time logs, and encrypting fields with field-level encryption
+- Checking viewer requests against a distribution's `WebACLId` or `Restrictions`, and writing its access logs
+  (`Logging`): these settings are stored and returned, from a request as from a stack
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
 - Anycast IP lists
