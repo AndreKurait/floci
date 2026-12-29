@@ -3666,6 +3666,20 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 });
     }
 
+    /**
+     * Refuses, with {@code refusal}, the tokens of a user whose password an administrator has reset, before they are
+     * checked for revocation. AWS doesn't revoke them: they are good again once there is a password.
+     */
+    void requireNoPasswordReset(String poolId, String username, Supplier<AwsException> refusal) {
+        if (userStore.get(userKey(poolId, username)).filter(CognitoService::isPasswordReset).isPresent()) {
+            throw refusal.get();
+        }
+    }
+
+    static boolean isPasswordReset(CognitoUser user) {
+        return "RESET_REQUIRED".equals(user.getUserStatus());
+    }
+
     /** The key of the cutoff a user's deletion leaves: refresh tokens issued before it do not belong to a user since made. */
     private static String deletedCutoffJti(String username) {
         return "deleted:" + username;
@@ -6581,6 +6595,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             issuedAt = Long.parseLong(parts[3]);
         } catch (NumberFormatException ignored) {}
         requireNotDisabled(poolId, username);
+        // GetTokensFromRefreshToken declares no PasswordResetRequiredException.
+        requireNoPasswordReset(poolId, username,
+                () -> new AwsException("InvalidParameterException", CognitoErrors.PASSWORD_RESET_REQUIRED, 400));
         // Check if refresh token has been revoked
         validateTokenNotRevoked(refreshTokenUuid, poolId, "refresh");
         validateUserNotGloballySignedOut(username, poolId, "refresh", issuedAt);
@@ -8081,6 +8098,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
             requireNotDisabled(verifiedPoolId, username);
             requireSameUserAsToken(verifiedPoolId, username, subject);
+            requireNoPasswordReset(verifiedPoolId, username, CognitoErrors::passwordResetRequired);
             String originJti = textClaim(claims, "origin_jti");
             validateTokenNotRevoked(jti, poolId, "access");
             if (originJti != null) {
