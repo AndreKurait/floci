@@ -14136,17 +14136,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return vpc;
     }
 
-    /** The caller's default VPC in {@code region}: the one it holds, else a new one ({@link #putDefaultVpc}). */
+    /**
+     * Makes the caller's default VPC in {@code region} again ({@link #putDefaultVpc}), which is refused while there is
+     * one, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_create_default_vpc_contract.py">
+     * AWS does</a>.
+     */
     public Vpc createDefaultVpc(String region) {
         ensureDefaultResources(region);
         DefaultVpcIds ids = DefaultVpcIds.random();
         Vpc vpc;
         // One step, so that two calls in flight together make one VPC, and none of its parts is deleted meanwhile.
         synchronized (attachmentTopologyLock(region)) {
-            Optional<Vpc> held = vpcs.scan(k -> k.startsWith(region + "::")).stream()
-                    .filter(Vpc::isDefault).findFirst();
-            if (held.isPresent()) {
-                return held.get();
+            if (vpcs.scan(k -> k.startsWith(region + "::")).stream().anyMatch(Vpc::isDefault)) {
+                throw new AwsException("DefaultVpcAlreadyExists",
+                        "A Default VPC already exists for this account in this region.", 400);
             }
             vpc = putDefaultVpc(region, callerAccountId(), ids);
         }

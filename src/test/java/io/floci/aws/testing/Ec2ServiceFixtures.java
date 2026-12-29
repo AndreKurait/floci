@@ -120,9 +120,14 @@ public final class Ec2ServiceFixtures {
         return service.createDefaultVpc(region).getVpcId();
     }
 
+    /** The id of the calling account's default VPC in {@code region}. */
+    public static String defaultVpc(Ec2Service service, String region) {
+        return service.describeVpcs(region, List.of(), Map.of("is-default", List.of("true"))).getFirst().getVpcId();
+    }
+
     /** Deletes the calling account's default VPC in {@code region}, its default subnets first. */
     public static void deleteDefaultVpc(Ec2Service service, String region) {
-        String before = service.createDefaultVpc(region).getVpcId();
+        String before = defaultVpc(service, region);
         service.describeSubnets(region, List.of(), Map.of("vpc-id", List.of(before)))
                 .forEach(subnet -> service.deleteSubnet(region, subnet.getSubnetId()));
         service.describeInternetGateways(region, List.of(), Map.of("attachment.vpc-id", List.of(before)))

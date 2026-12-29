@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InternetGateway;
@@ -14,11 +15,13 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** CreateDefaultVpc after the Region's default VPC was deleted. */
@@ -31,7 +34,7 @@ class Ec2CreateDefaultVpcTest {
     // Catches: a default VPC made again without the default subnets, gateway and route AWS makes with it.
     @Test
     void aDefaultVpcMadeAgainHoldsWhatTheFirstOneHeld() {
-        String before = service.createDefaultVpc(REGION).getVpcId();
+        String before = Ec2ServiceFixtures.defaultVpc(service, REGION);
         List<String> first = network(before);
         assertEquals(3, subnets(before).size());
 
@@ -39,7 +42,20 @@ class Ec2CreateDefaultVpcTest {
 
         assertNotEquals(before, again);
         assertEquals(first, network(again));
-        assertEquals(again, service.createDefaultVpc(REGION).getVpcId());
+        assertAlreadyExists(assertThrows(AwsException.class, () -> service.createDefaultVpc(REGION)));
+        assertEquals(again, Ec2ServiceFixtures.defaultVpc(service, REGION));
+        assertEquals(first, network(again));
+    }
+
+    /**
+     * What
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_create_default_vpc_contract.py">
+     * AWS answered</a>.
+     */
+    private static void assertAlreadyExists(Throwable error) {
+        AwsException refused = assertInstanceOf(AwsException.class, error);
+        assertEquals("DefaultVpcAlreadyExists", refused.getErrorCode());
+        assertEquals("A Default VPC already exists for this account in this region.", refused.getMessage());
     }
 
     @Test
@@ -79,9 +95,9 @@ class Ec2CreateDefaultVpcTest {
             StartGate.Results<String> results = StartGate.runConcurrently(8,
                     index -> service.createDefaultVpc(REGION).getVpcId());
 
-            assertEquals(List.of(), results.errors(), "round " + round);
-            assertEquals(1, Set.copyOf(results.values()).size(), "round " + round);
-            assertEquals(Set.copyOf(results.values()),
+            assertEquals(7, results.errors().size(), "round " + round);
+            results.errors().forEach(Ec2CreateDefaultVpcTest::assertAlreadyExists);
+            assertEquals(results.values().stream().filter(Objects::nonNull).collect(Collectors.toSet()),
                     service.describeVpcs(REGION, List.of(), Map.of("is-default", List.of("true"))).stream()
                             .map(Vpc::getVpcId).collect(Collectors.toSet()), "round " + round);
             assertEquals(3, service.describeSubnets(REGION, List.of(), Map.of()).size(), "round " + round);
