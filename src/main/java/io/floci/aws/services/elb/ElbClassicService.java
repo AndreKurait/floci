@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -753,7 +754,10 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
         return frontends == null ? Set.of() : frontends.drainingInstances(loadBalancer);
     }
 
-    /** The health of each requested instance, or of every registered instance when none is named. */
+    /**
+     * Returns health for the named instances, or for current registrations when no IDs are supplied.
+     * Both forms omit terminated instances.
+     */
     public Map<String, ElbClassicHealthChecker.InstanceHealth> describeInstanceHealth(
             String region, String name, List<String> instanceIds) {
         ClassicLoadBalancer lb = requireLoadBalancer(region, name);
@@ -767,6 +771,14 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
                 : instanceIds;
         Map<String, ElbClassicHealthChecker.InstanceHealth> result = new LinkedHashMap<>();
         for (String id : wanted) {
+            // CDI's Instance has the simple name here.
+            Optional<io.floci.aws.services.ec2.model.Instance> instance =
+                    ec2Service.findInstanceForAccount(lb.getAccountId(), region, id);
+            // "The state of terminated instances is not returned" (API Reference).
+            if (instance.map(io.floci.aws.services.ec2.model.Instance::getState)
+                    .filter(state -> "terminated".equals(state.getName())).isPresent()) {
+                continue;
+            }
             if (draining.contains(id)) {
                 result.put(id, new ElbClassicHealthChecker.InstanceHealth("InService", "N/A",
                         "Instance deregistration currently in progress"));
@@ -774,13 +786,10 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
             }
             if (registered.contains(id)) {
                 result.put(id, healthChecker.getHealth(lb, id));
+            } else if (instance.isPresent()) {
+                result.put(id, ElbClassicHealthChecker.InstanceHealth.notRegistered());
             } else {
-                if (ec2Service.getInstance(region, id).isEmpty()) {
-                    throw new AwsException("InvalidInstance",
-                            "Could not find EC2 instance " + id + ".", 400);
-                }
-                result.put(id, new ElbClassicHealthChecker.InstanceHealth("OutOfService", "Instance",
-                        "Instance is not currently registered with the LoadBalancer."));
+                throw new AwsException("InvalidInstance", "Could not find EC2 instance " + id + ".", 400);
             }
         }
         return result;

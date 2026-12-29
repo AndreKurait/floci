@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
@@ -555,7 +556,23 @@ class ElbClassicServiceTest {
     }
 
     @Test
-    void describeInstanceHealthRejectsAnInstanceThatDoesNotExist() {
+    void healthOmitsTerminatedInstancesEvenWhenNamed() {
+        ClassicLoadBalancer lb = create("my-elb");
+        lb.setAccountId(DEFAULT_ACCOUNT);
+        // CDI's Instance is also used by the storage fixture in this class.
+        io.floci.aws.services.ec2.model.Instance terminated = new io.floci.aws.services.ec2.model.Instance();
+        terminated.setState(InstanceState.terminated());
+        when(ec2Service.findInstanceForAccount(DEFAULT_ACCOUNT, REGION, "i-terminated"))
+                .thenReturn(Optional.of(terminated));
+        service.registerInstances(REGION, "my-elb", List.of("i-terminated"));
+
+        assertTrue(service.describeInstanceHealth(REGION, "my-elb", List.of()).isEmpty());
+        service.deregisterInstances(REGION, "my-elb", List.of("i-terminated"));
+        assertTrue(service.describeInstanceHealth(REGION, "my-elb", List.of("i-terminated")).isEmpty());
+    }
+
+    @Test
+    void describeInstanceHealthRejectsAnUnknownInstance() {
         create("my-elb");
         AwsException e = assertThrows(AwsException.class,
                 () -> service.describeInstanceHealth(REGION, "my-elb", List.of("i-unknown")));
@@ -565,7 +582,7 @@ class ElbClassicServiceTest {
     @Test
     void existingUnregisteredInstanceHasOutOfServiceHealthWithoutRegistration() {
         create("my-elb");
-        when(ec2Service.getInstance(REGION, "i-existing")).thenReturn(Optional.of(
+        when(ec2Service.findInstanceForAccount(any(), eq(REGION), eq("i-existing"))).thenReturn(Optional.of(
                 mock(io.floci.aws.services.ec2.model.Instance.class))); // Name clash with CDI Instance.
 
         ElbClassicHealthChecker.InstanceHealth health = service.describeInstanceHealth(
@@ -581,7 +598,7 @@ class ElbClassicServiceTest {
     @Test
     void aKnownDeregisteredInstanceIsReportedOutOfService() {
         create("my-elb");
-        when(ec2Service.getInstance(REGION, "i-known")).thenReturn(
+        when(ec2Service.findInstanceForAccount(any(), eq(REGION), eq("i-known"))).thenReturn(
                 Optional.of(new io.floci.aws.services.ec2.model.Instance()));
         assertEquals(new ElbClassicHealthChecker.InstanceHealth("OutOfService", "Instance",
                         "Instance is not currently registered with the LoadBalancer."),
