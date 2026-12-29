@@ -2222,6 +2222,55 @@ class IamPassRoleEnforcementIntegrationTest {
                 .body(not(containsString("iam:PassRole")));
     }
 
+    /**
+     * An automation started without a version runs the runbook's default version, which an update leaves as it was, and
+     * one started at $LATEST the newest, so each passes the role of the version it runs.
+     */
+    @Test
+    void startingAnOwnRunbookNeedsPassRoleOnTheRoleOfTheVersionItRuns() {
+        String first = role("runbook-first");
+        String second = role("runbook-second");
+        User user = user("passrole-runbook-version");
+        String name = "passrole-" + suffix();
+        ssmAdmin("CreateDocument", automationRunbook(name, sleepingRunbook(first)));
+        cleanup.register(() -> ssmAdmin("DeleteDocument", "{\"Name\":\"" + name + "\"}"));
+        ssmAdmin("UpdateDocument", JacksonConfig.jsonMapper().createObjectNode().put("Name", name)
+                .put("Content", sleepingRunbook(second)).put("DocumentVersion", "$LATEST")
+                .put("DocumentFormat", "YAML").toString());
+        String start = "{\"DocumentName\":\"" + name + "\"}";
+        String startDefault = "{\"DocumentName\":\"" + name + "\",\"DocumentVersion\":\"$DEFAULT\"}";
+        String startLatest = "{\"DocumentName\":\"" + name + "\",\"DocumentVersion\":\"$LATEST\"}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        user.policy(actions + "," + passRole(second, SSM));
+        startDeniedPassing(user, start, first);
+        startDeniedPassing(user, startDefault, first);
+        startPassesRoles(user, startLatest);
+        user.policy(actions + "," + passRole(first, SSM));
+        startPassesRoles(user, start);
+        startPassesRoles(user, startDefault);
+        startDeniedPassing(user, startLatest, second);
+
+        ssmAdmin("UpdateDocumentDefaultVersion", "{\"Name\":\"" + name + "\",\"DocumentVersion\":\"2\"}");
+
+        startDeniedPassing(user, start, second);
+    }
+
+    private static void startDeniedPassing(User user, String start, String role) {
+        deniedJson(ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(containsString("iam:PassRole on resource: " + role)));
+    }
+
+    private static void startPassesRoles(User user, String start) {
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
+    private static String sleepingRunbook(String role) {
+        return "schemaVersion: '0.3'\nassumeRole: " + role + "\nmainSteps:\n- name: wait\n  action: aws:sleep\n"
+                + "  inputs:\n    Duration: PT1S\n";
+    }
+
     /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
     private void createRunbook(User user, String content) {
         String name = "passrole-" + suffix();
