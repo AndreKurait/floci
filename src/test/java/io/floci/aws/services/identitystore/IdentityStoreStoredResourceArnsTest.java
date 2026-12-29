@@ -46,6 +46,7 @@ class IdentityStoreStoredResourceArnsTest {
         service = new IdentityStoreService(AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION),
                 AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION),
                 AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION),
+                AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION),
                 AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION), mapper);
         ssoAdmin = Mockito.mock(SsoAdminService.class);
         stored = new IdentityStoreStoredResourceArns(service, ssoAdmin, new RegionResolver(REGION, GLOBAL_PARTITION));

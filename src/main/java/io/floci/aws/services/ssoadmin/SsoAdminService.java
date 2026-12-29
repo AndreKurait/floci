@@ -1959,8 +1959,12 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         return identityStoreService.findUser(instance.identityStoreId(), userId).map(user -> user.userName());
     }
 
+    /** What the user can sign in to: nothing for one that is disabled or was deleted, whose assignments stay. */
     public List<Assignment> portalAssignmentsForUser(String userId) {
         validatePrincipalId(userId);
+        if (identityStoreService.lostAccess(userId)) {
+            return List.of();
+        }
         Map<String, Set<String>> groupsByIdentityStore = new HashMap<>();
         Set<String> invalidIdentityStores = new HashSet<>();
         return assignments.scan(key -> true).stream()
