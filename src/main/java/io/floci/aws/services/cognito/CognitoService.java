@@ -9512,14 +9512,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * another user already signs in with that value.
      */
     void markAttributeVerified(String poolId, String username, String attributeName, String destination) {
-        synchronized (userLock(poolId, username)) {
-            CognitoUser user = adminGetUser(poolId, username);
-            if (destination != null && destination.equals(user.getAttributes().get(attributeName))
-                    && !"true".equals(user.getAttributes().get(attributeName + "_verified"))
-                    && !isAliasTaken(describeUserPool(poolId), user, attributeName, destination)) {
-                user.getAttributes().put(attributeName + "_verified", "true");
-                user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
-                userStore.put(userKey(poolId, user.getUsername()), user);
+        // Two users who prove the same address at once must not both find it free.
+        synchronized (aliasLocks.lockFor(poolId)) {
+            synchronized (userLock(poolId, username)) {
+                CognitoUser user = adminGetUser(poolId, username);
+                if (destination != null && destination.equals(user.getAttributes().get(attributeName))
+                        && !"true".equals(user.getAttributes().get(attributeName + "_verified"))
+                        && !isAliasTaken(describeUserPool(poolId), user, attributeName, destination)) {
+                    user.getAttributes().put(attributeName + "_verified", "true");
+                    user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+                    userStore.put(userKey(poolId, user.getUsername()), user);
+                }
             }
         }
     }

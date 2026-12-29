@@ -26,7 +26,15 @@ import java.time.Clock;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
@@ -52,7 +60,26 @@ class CognitoAliasOwnerTest {
 
     private final InMemoryStorage<String, UserPool> pools = new InMemoryStorage<>();
     private final InMemoryStorage<String, UserPoolClient> clients = new InMemoryStorage<>();
-    private final InMemoryStorage<String, CognitoUser> users = new InMemoryStorage<>();
+    private final AtomicReference<CountDownLatch> bothLook = new AtomicReference<>();
+    private final InMemoryStorage<String, CognitoUser> users = new InMemoryStorage<>() {
+        @Override
+        public List<CognitoUser> scan(Predicate<String> keyFilter) {
+            List<CognitoUser> found = super.scan(keyFilter);
+            CountDownLatch looking = bothLook.get();
+            if (looking != null) {
+                // As they were at the look: the store hands out the users themselves.
+                found = found.stream()
+                        .map(user -> JacksonConfig.jsonMapper().convertValue(user, CognitoUser.class)).toList();
+                looking.countDown();
+                try {
+                    looking.await(500, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return found;
+        }
+    };
     private LambdaService lambda;
     private CognitoMessageDispatcher messages;
     private CognitoService service;
@@ -140,6 +167,25 @@ class CognitoAliasOwnerTest {
 
         assertEquals("carol", service.adminGetUser(poolId, SHARED).getUsername());
         assertEquals("false", attribute("bob", "email_verified"));
+    }
+
+    @Test
+    void ofTwoUsersWhoProveTheSameAddressAtOnceOneGetsTheAlias() throws Exception {
+        for (String username : List.of("bob", "carol")) {
+            service.adminCreateUser(poolId, username, Map.of("email", SHARED), "TempPass1!");
+        }
+        bothLook.set(new CountDownLatch(2));
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            for (Future<?> done : List.of(
+                    executor.submit(() -> service.markAttributeVerified(poolId, "bob", "email", SHARED)),
+                    executor.submit(() -> service.markAttributeVerified(poolId, "carol", "email", SHARED)))) {
+                done.get();
+            }
+        }
+        bothLook.set(null);
+
+        assertEquals(1, Stream.of("bob", "carol")
+                .filter(username -> "true".equals(attribute(username, "email_verified"))).count());
     }
 
     /** The code is checked first, so the refusal tells only its holder that somebody has the address. */
