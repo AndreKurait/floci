@@ -2140,7 +2140,11 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             TargetGroup existing = regionTgs.values().stream()
                     .filter(group -> group.getTargetGroupName().equals(name)).findFirst().orElse(null);
             if (existing != null) {
-                if (returnMatching && createSettings(existing).equals(createSettings(tg))) {
+                // An earlier version gave an HTTPS group an HTTP check by default. The same request still finds it.
+                boolean sameCheck = checkProtocol.equals(existing.getHealthCheckProtocol())
+                        || healthCheckProtocol == null && "HTTPS".equals(groupProtocol)
+                                && "HTTP".equals(existing.getHealthCheckProtocol());
+                if (returnMatching && sameCheck && createSettings(existing).equals(createSettings(tg))) {
                     return existing;
                 }
                 throw new AwsException("DuplicateTargetGroupName",
@@ -2157,12 +2161,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return tg;
     }
 
+    /** The settings a repeated CreateTargetGroup has to name again, but for the health check's protocol. */
     private static List<Object> createSettings(TargetGroup tg) {
         return Arrays.asList(tg.getProtocol(), tg.getProtocolVersion(), tg.getPort(), tg.getVpcId(), tg.getTargetType(),
                 tg.getIpAddressType(), tg.getTargetControlPort(), tg.getHealthCheckEnabled(),
-                tg.getHealthCheckProtocol(), tg.getHealthCheckPort(), tg.getHealthCheckPath(),
-                tg.getHealthCheckIntervalSeconds(), tg.getHealthCheckTimeoutSeconds(), tg.getHealthyThresholdCount(),
-                tg.getUnhealthyThresholdCount(), tg.getMatcher(), tg.getGrpcMatcher());
+                tg.getHealthCheckPort(), tg.getHealthCheckPath(), tg.getHealthCheckIntervalSeconds(),
+                tg.getHealthCheckTimeoutSeconds(), tg.getHealthyThresholdCount(), tg.getUnhealthyThresholdCount(),
+                tg.getMatcher(), tg.getGrpcMatcher());
     }
 
     public List<TargetGroup> describeTargetGroups(String region, String lbArn, List<String> tgArns,
@@ -2319,13 +2324,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     /**
-     * The health check protocol a target group gets when the request names none: "For Application Load Balancers,
-     * the default is HTTP. For Network Load Balancers and Gateway Load Balancers, the default is TCP." An HTTP or
-     * HTTPS target group is an Application Load Balancer's, and one whose target is an Application Load Balancer
-     * supports only HTTP and HTTPS checks.
+     * The health check protocol a target group gets when the request names none: its own for HTTP and HTTPS, HTTP
+     * where the target is an Application Load Balancer, which has no TCP checks, and TCP for the others.
+     * API_CreateTargetGroup gives HTTP as the default for Application Load Balancers, but AWS answers HTTPS for an
+     * HTTPS group: its targets speak TLS, and a check in cleartext would never pass.
      */
     static String defaultHealthCheckProtocol(String protocol, String targetType) {
-        return isHttpProtocol(protocol) || "alb".equals(targetType) ? "HTTP" : "TCP";
+        if (isHttpProtocol(protocol)) {
+            return protocol;
+        }
+        return "alb".equals(targetType) ? "HTTP" : "TCP";
     }
 
     /**

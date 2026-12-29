@@ -131,6 +131,14 @@ class ElbV2BackendTlsIntegrationTest {
         assertEquals("POST /packages/prepare?version=3%2E0 native-client-signature", received.get());
     }
 
+    // Catches: targets that speak TLS alone and never become healthy, as their check is made in cleartext.
+    @Test
+    void httpsTargetIsCheckedOverTlsUnlessTheRequestNamesAnotherProtocol() throws Exception {
+        HttpServer application = backend(true);
+        createTarget("HTTPS", application.actualPort(), null, application.actualPort(), "200");
+        awaitHealth("healthy", null);
+    }
+
     @Test
     void httpTargetCanUseAnIndependentHttpsHealthEndpoint() throws Exception {
         HttpServer application = backend(false);

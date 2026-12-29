@@ -77,6 +77,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -2505,20 +2506,19 @@ class ElbV2ServiceTest {
     }
 
     /**
-     * "For Application Load Balancers, the default is HTTP. For Network Load Balancers and Gateway Load Balancers,
-     * the default is TCP", and a target type of alb supports only HTTP and HTTPS checks. A TCP check has no path or
-     * matcher.
+     * HTTP and HTTPS groups are checked with their own protocol, a target type of alb with HTTP, as it supports only
+     * HTTP and HTTPS checks, and the others with TCP. A TCP check has no path or matcher.
      */
     @ParameterizedTest
-    @CsvSource({"HTTP, instance, HTTP", "HTTPS, ip, HTTP", "TCP, instance, TCP", "TLS, ip, TCP", "UDP, instance, TCP",
+    @CsvSource({"HTTP, instance, HTTP", "HTTPS, ip, HTTPS", "TCP, instance, TCP", "TLS, ip, TCP", "UDP, instance, TCP",
             "TCP_UDP, ip, TCP", "GENEVE, ip, TCP", "TCP, alb, HTTP"})
     void theHealthCheckProtocolDefaultsByTheTargetGroupProtocol(String protocol, String targetType, String expected) {
         TargetGroup group = healthCheckedGroup("defaults-" + protocol.toLowerCase().replace('_', '-') + "-" + targetType,
                 protocol, targetType, null, null, null);
 
         assertEquals(expected, group.getHealthCheckProtocol());
-        assertEquals("HTTP".equals(expected) ? "/" : null, group.getHealthCheckPath());
-        assertEquals("HTTP".equals(expected) ? "200" : null, group.getMatcher());
+        assertEquals("TCP".equals(expected) ? null : "/", group.getHealthCheckPath());
+        assertEquals("TCP".equals(expected) ? null : "200", group.getMatcher());
     }
 
     /**
@@ -2694,6 +2694,25 @@ class ElbV2ServiceTest {
         assertEquals(before, storedGroup(arn).getHealthCheckIntervalSeconds());
     }
 
+    // Catches: a start script that repeats its request on data of an earlier version and is told of other settings.
+    @Test
+    void aRepeatedRequestFindsTheHttpsGroupThatAnEarlierVersionChecksOverHttp() {
+        TargetGroup group = requestedGroup("HTTPS", null);
+        group.setHealthCheckProtocol("HTTP");
+
+        assertSame(group, requestedGroup("HTTPS", null));
+        assertEquals("HTTP", group.getHealthCheckProtocol());
+        String message = "A target group with the same name 'requested' exists, but with different settings";
+        assertRefused("DuplicateTargetGroupName", message, () -> requestedGroup("HTTPS", "HTTPS"));
+        group.setHealthCheckProtocol("HTTPS");
+        assertRefused("DuplicateTargetGroupName", message, () -> requestedGroup("HTTPS", "HTTP"));
+    }
+
+    private TargetGroup requestedGroup(String protocol, String healthCheckProtocol) {
+        return service.createTargetGroupRequest(REGION, "requested", protocol, null, 443, "vpc-a", "ip",
+                healthCheckProtocol, null, null, null, null, null, null, null, null, null, null, Map.of(), null);
+    }
+
     private TargetGroup healthCheckedGroup(String name, String protocol, String targetType,
                                            String healthCheckProtocol, String healthCheckPath, String matcher) {
         return service.createTargetGroup(REGION, name, protocol, null, 80, "vpc-a", targetType, healthCheckProtocol,
@@ -2705,7 +2724,7 @@ class ElbV2ServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"HTTP,ip,HTTP", "HTTPS,ip,HTTP", "TCP,ip,TCP", "TLS,ip,TCP", "UDP,ip,TCP",
+    @CsvSource({"HTTP,ip,HTTP", "HTTPS,ip,HTTPS", "TCP,ip,TCP", "TLS,ip,TCP", "UDP,ip,TCP",
             "TCP_UDP,ip,TCP", "GENEVE,ip,TCP", "TCP,alb,HTTP"})
     void healthCheckProtocolDefaultsFollowTheTargetProtocol(String protocol, String targetType, String expected) {
         TargetGroup group = service.createTargetGroup(REGION, "default-check", protocol, null,
