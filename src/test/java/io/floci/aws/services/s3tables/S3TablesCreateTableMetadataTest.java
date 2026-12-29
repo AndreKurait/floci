@@ -46,7 +46,7 @@ class S3TablesCreateTableMetadataTest {
                 .thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
         writer = mock(IcebergTableMetadataWriter.class);
         service = new S3TablesService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), s3,
-                writer);
+                writer, mock(S3TablesKeys.class));
         bucket = service.createTableBucket("lake", null, null, Map.of(), REGION).getArn();
         service.createNamespace(bucket, List.of("sales"), REGION);
     }

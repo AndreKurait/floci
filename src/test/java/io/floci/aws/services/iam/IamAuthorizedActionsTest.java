@@ -397,6 +397,20 @@ class IamAuthorizedActionsTest {
                         .map(IamAuthorizedActions.Forwarded::action).toList());
     }
 
+    /** The Amazon S3 user guide: the maintenance principal "needs" these two "permissions on the key" of a table. */
+    @Test
+    void theMaintenancePrincipalOfS3TablesNeedsTheKeyActionsOfTheS3Guide() {
+        List<IamAuthorizedActions.Forwarded> uses =
+                IamAuthorizedActions.principalKey("maintenance.s3tables", "CreateTable");
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.principalKey("maintenance.s3tables", "CreateNamespace"));
+        assertEquals(List.of("kms:DescribeKey"), keyActions("s3tables:CreateTableBucket"));
+        assertEquals(List.of("kms:DescribeKey"), keyActions("s3tables:PutTableBucketEncryption"));
+        assertEquals(List.of(), keyActions("s3tables:CreateTable"));
+    }
+
     private static List<String> keyActions(String operation) {
         return IamAuthorizedActions.forwarded(operation).stream()
                 .map(IamAuthorizedActions.Forwarded::action).toList();

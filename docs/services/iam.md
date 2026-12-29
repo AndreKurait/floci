@@ -3978,6 +3978,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   [KMS keys](elasticache.md#kms-keys).
   AWS DMS's come from its user guide, for each operation with a `KmsKeyId`. It doesn't say which request makes which use
   of the key, nor what the grant holds: see [KMS keys](dms.md#kms-keys).
+  S3 Tables' for the key of a table bucket comes from the create and update handlers of `AWS::S3Tables::TableBucket`,
+  for each operation with an `encryptionConfiguration` they call: see [KMS keys](s3tables.md#kms-keys).
   What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
   by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
   [Customer managed keys](pipes.md#kms-keys).
@@ -3987,6 +3989,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   What naming the key a Cognito user pool is encrypted at rest with needs is under `atRestKeys` instead, from the
   example key policy of the Cognito developer guide, since the same operations can name a custom sender trigger's key
   too: see [Encryption at rest](cognito.md#encryption-at-rest).
+  What the service principal that maintains S3 Tables' tables needs on the key of a new one is under `principalKeys`,
+  by the principal and the operation, from the S3 user guide, with the encryption context its example key policy gives:
+  the key's policy alone gives it, and no caller. See [KMS keys](s3tables.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

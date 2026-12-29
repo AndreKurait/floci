@@ -575,6 +575,9 @@ VERIFIEDPERMISSIONS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/verifiedper
 # on the one it is encrypted at rest with: the developer guide's pages, as
 # tools/aws/fetch_cognito_kms_permissions.py copies them.
 COGNITO_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cognito-kms-permissions.json"
+# What the service principal that maintains S3 Tables' tables needs on the AWS KMS key of a new one: the Amazon S3 user
+# guide's page, as tools/aws/fetch_s3tables_kms_permissions.py copies it.
+S3TABLES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-kms-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
@@ -2480,6 +2483,13 @@ def load_cognito_kms_permissions(source: Path = COGNITO_KMS_PERMISSIONS) -> dict
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_s3tables_kms_permissions(source: Path = S3TABLES_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon S3 user guide's sentences on what the service principal that maintains S3 Tables' tables needs
+    on the AWS KMS key of a new table, with what the requests carry (`fetch_s3tables_kms_permissions`). The file is
+    required: without it a table would be made under a key whose policy keeps S3 Tables out."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_verifiedpermissions_kms_permissions(source: Path = VERIFIEDPERMISSIONS_KMS_PERMISSIONS) -> dict:
     """The vendored Amazon Verified Permissions user guide's sentences on the AWS KMS permissions a policy store with a
     customer managed key needs, for Verified Permissions, for whoever creates it and for whoever uses the resources
@@ -3287,6 +3297,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
                                      {"elasticache": load_elasticache_kms_permissions()}),
             **verifiedpermissions_forwarded(documents, load_verifiedpermissions_kms_permissions()),
             **cognito_forwarded(documents, load_cognito_kms_permissions()),
+            **s3tables_forwarded(documents),
             **route53_forwarded(documents)}
 
 
@@ -9733,6 +9744,90 @@ def cognito_at_rest_keys(documents: list[dict], source: dict, model: dict | None
     return {COGNITO: {name: [dict(use) for use in uses] for name in names}}
 
 
+S3TABLES = "s3tables"
+S3TABLES_BUCKET = "AWS::S3Tables::TableBucket"
+# Botocore's name of the structure that names the key of a table bucket or a table.
+S3TABLES_KEY_MEMBER = "encryptionConfiguration"
+# What the guide's example key policy says the encryption context of the maintenance principal's requests holds: the ARN
+# of something in a table, which is below the table's own ARN and its table bucket's.
+S3TABLES_CONTEXT = "<table-or-table-bucket-arn>/*"
+
+
+def s3tables_forwarded(documents: list[dict], model: dict | None = None, kms_model: dict | None = None,
+                       handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an S3 Tables operation that gives a table bucket a customer managed key makes as the caller, on
+    that key. AWS's create and update handlers of AWS::S3Tables::TableBucket (`handlers`, the vendored CloudFormation
+    handler permissions), which call S3 Tables as whom the stack acts as, need kms:DescribeKey, and AWS's evaluation
+    suite recorded PutTableBucketEncryption's refusal of a caller without it (behavioral/s3tables). The operations are
+    those the handlers call whose request holds an `encryptionConfiguration` in botocore's `model`: CreateTableBucket and
+    PutTableBucketEncryption.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and botocore's endpoint. `undocumented` names the other condition keys the reference gives it. None carries
+    `calledVia`.
+
+    Handlers that need other actions of AWS KMS than each other, or none, no such operation, or an action the reference
+    doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(S3TABLES)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(S3TABLES)
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    calls = {handler: handlers[S3TABLES_BUCKET]["handlers"][handler] for handler in ("create", "update")}
+    needed = {handler: [action for action in actions if action.startswith("kms:")] for handler, actions in calls.items()}
+    if not needed["create"] or needed["create"] != needed["update"]:
+        raise ValueError(f"the handlers of {S3TABLES_BUCKET} need {needed} of AWS KMS, not the same for the key of a new "
+                         f"table bucket and for another one")
+    called = {action.removeprefix(f"{S3TABLES}:") for actions in calls.values() for action in actions}
+    listed = {operation.get("Name") for operation in reference.get("Operations") or []}
+    names = sorted(name for name in called.intersection(listed)
+                   if S3TABLES_KEY_MEMBER in _members_at_any_depth(model, name))
+    if not names:
+        raise ValueError(f"no operation the handlers of {S3TABLES_BUCKET} call names a {S3TABLES_KEY_MEMBER} any more")
+    return {S3TABLES: {name: [_context_use(by_name, kms_model, action, model["metadata"]["endpointPrefix"], {},
+                                           "a table bucket") for action in needed["create"]] for name in names}}
+
+
+def s3tables_principal_keys(documents: list[dict], source: dict, model: dict | None = None,
+                            kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests S3 Tables checks a service principal of its own for when an operation makes something under a
+    customer managed key, by the principal without its DNS suffix and the operation, from the Amazon S3 user guide
+    (`source`, `load_s3tables_kms_permissions`). "Whenever you make a request to create an SSE-KMS encrypted table, S3
+    Tables checks to make sure the maintenance.s3tables.amazonaws.com principal has access to your KMS key", and that is
+    the two actions the guide says it "needs". The key's policy alone gives them.
+
+    Each carries the one resource type the Service Reference gives the action and the pair of the encryption context the
+    guide's example key policy holds the principal's requests to. Its value is the ARN of something in the table, which
+    S3 Tables gives with the request: the guide has it below the table's ARN and below its table bucket's.
+    `undocumented` names the other condition keys the reference gives an action. `viaService` is there as in every
+    request of the table, for a caller's, and no service principal's request has it.
+
+    A principal of another form, a context of anything else, no such operation, or an action the reference doesn't give a
+    key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(S3TABLES)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(S3TABLES)
+    kms_model = kms_model or _botocore_model("kms")
+    needs, context, called = source["maintenance"], source["context"], source["create"]["operation"]
+    principal = needs["principal"].removesuffix(".amazonaws.com")
+    if not principal.endswith(f".{S3TABLES}") or context["holds"] != S3TABLES_CONTEXT:
+        raise ValueError(f"the S3 guide has {needs['principal']} use the key of a table with an encryption context "
+                         f"holding {context['holds']}, not a principal of {S3TABLES} with {S3TABLES_CONTEXT}")
+    names = [operation.get("Name") for operation in reference.get("Operations") or []
+             if operation.get("Name", "").lower() == called.lower()]
+    if len(names) != 1 or S3TABLES_KEY_MEMBER not in _members_at_any_depth(model, names[0]):
+        raise ValueError(f"the S3 guide has {called} check a table's key, and the operations of {S3TABLES} of that name "
+                         f"are {names}, not one whose request holds a {S3TABLES_KEY_MEMBER}")
+    uses = [_context_use(by_name, kms_model, action, model["metadata"]["endpointPrefix"],
+                         {"pairs": {context["key"]: "arn"}}, "a table") for action in needs["actions"]]
+    return {principal: {names[0]: uses}}
+
+
 def _kms_actions(by_name: dict[str, dict], pattern: str) -> list[str]:
     """The actions the Service Reference gives AWS KMS that a policy's `pattern` allows, read without regard to case."""
     found = sorted(action for action in (f"kms:{entry.get('Name')}" for entry in by_name["kms"].get("Actions") or [])
@@ -12751,6 +12846,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
         "roleKeys": resource_role_keys(documents),
         "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
+        "principalKeys": s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -13151,7 +13247,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                 f"header")
     for section, namespace, operations in [(section, *each)
                                            for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys",
-                                                           "atRestKeys")
+                                                           "atRestKeys", "principalKeys")
                                            for each in (document.get(section) or {}).items()]:
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
@@ -14496,6 +14592,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_agentcore_kms_permissions
                 import fetch_verifiedpermissions_kms_permissions
                 import fetch_cognito_kms_permissions
+                import fetch_s3tables_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
@@ -14564,6 +14661,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_agentcore_kms_permissions.fetch_all, "Bedrock AgentCore developer guide"),
                     (COGNITO_KMS_PERMISSIONS, load_cognito_kms_permissions(), fetch_cognito_kms_permissions,
                      fetch_cognito_kms_permissions.fetch_all, "Amazon Cognito developer guide"),
+                    (S3TABLES_KMS_PERMISSIONS, load_s3tables_kms_permissions(), fetch_s3tables_kms_permissions,
+                     fetch_s3tables_kms_permissions.fetch_all, "Amazon S3 user guide on S3 Tables' keys"),
                     (VERIFIEDPERMISSIONS_KMS_PERMISSIONS, load_verifiedpermissions_kms_permissions(),
                      fetch_verifiedpermissions_kms_permissions, fetch_verifiedpermissions_kms_permissions.fetch_all,
                      "Amazon Verified Permissions user guide"),
@@ -15026,6 +15125,7 @@ def main(argv: list[str] | None = None) -> int:
                     "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
                     "roleKeys": resource_role_keys(documents),
                     "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
+                    "principalKeys": s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),

@@ -10582,6 +10582,118 @@ def test_a_guide_on_a_user_pools_key_the_generator_cannot_read_fails_rather_than
         cognito_at_rest_keys(**changed)
 
 
+# The Amazon S3 user guide on the service principal that maintains the tables of S3 Tables, as
+# tools/aws/fetch_s3tables_kms_permissions.py copies it.
+def tables_key_source(principal="maintenance.s3tables.amazonaws.com", holds="<table-or-table-bucket-arn>/*",
+                      operation="createTable", actions=("kms:GenerateDataKey", "kms:Decrypt")):
+    return {"maintenance": {"principal": principal, "actions": [*actions]}, "create": {"operation": operation},
+            "context": {"key": "aws:s3:arn", "holds": holds}}
+
+
+TABLES_KEY_OPERATIONS = ("CreateTableBucket", "PutTableBucketEncryption", "CreateTable")
+TABLES_KEY_REFERENCE = [
+    {"Name": "s3tables", "Operations": [{"Name": name} for name in (*TABLES_KEY_OPERATIONS, "GetTableBucket",
+                                                                   "GetTableBucketEncryption")]},
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": [
+            "kms:RequestAlias", "kms:ViaService", *([] if name == "DescribeKey" else [
+                "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"])]}
+        for name in ("DescribeKey", "GenerateDataKey", "Decrypt")]}]
+TABLES_KEY_KMS_MODEL = {
+    "operations": {name: {"input": {"shape": name}} for name in ("DescribeKey", "GenerateDataKey", "Decrypt")},
+    "shapes": {"DescribeKey": {"type": "structure", "members": {"KeyId": {"shape": "KeyId"}}},
+               **{name: {"type": "structure", "members": {"EncryptionContext": {"shape": "Context"}}}
+                  for name in ("GenerateDataKey", "Decrypt")}, "Context": {"type": "map"}, "KeyId": {"type": "string"}}}
+
+
+def tables_key_model(member="encryptionConfiguration"):
+    return {"metadata": {"endpointPrefix": "s3tables"},
+            "operations": {**{name: {"input": {"shape": "Encrypted"}} for name in TABLES_KEY_OPERATIONS},
+                           "GetTableBucket": {"input": {"shape": "Named"}},
+                           # An answer that holds the member names no key.
+                           "GetTableBucketEncryption": {"input": {"shape": "Named"}, "output": {"shape": "Encrypted"}}},
+            "shapes": {"Named": {"type": "structure", "members": {"tableBucketARN": {"shape": "Arn"}}},
+                       "Encrypted": {"type": "structure", "members": {member: {"shape": "Arn"}}},
+                       "Arn": {"type": "string"}}}
+
+
+def tables_key_handlers(create=("kms:DescribeKey",), update=("kms:DescribeKey",)):
+    return {"AWS::S3Tables::TableBucket": {"handlers": {
+        "create": ["s3tables:CreateTableBucket", "s3tables:GetTableBucketEncryption", *create],
+        "update": ["s3tables:PutTableBucketEncryption", "s3tables:GetTableBucket", *update]}}}
+
+
+def s3tables_forwarded(documents=TABLES_KEY_REFERENCE, model=None, handlers=None):
+    return r.s3tables_forwarded(documents, model or tables_key_model(), TABLES_KEY_KMS_MODEL,
+                                handlers or tables_key_handlers())
+
+
+def s3tables_principal_keys(documents=TABLES_KEY_REFERENCE, source=None, model=None):
+    return r.s3tables_principal_keys(documents, source or tables_key_source(), model or tables_key_model(),
+                                     TABLES_KEY_KMS_MODEL)
+
+
+def test_whoever_names_the_key_of_a_table_bucket_describes_it_as_the_handlers_do():
+    use = {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3tables",
+           "undocumented": ["kms:RequestAlias"]}
+    # Not CreateTable, which the handlers of a table bucket don't call, nor an operation that only answers with the key.
+    assert s3tables_forwarded() == {"s3tables": {"CreateTableBucket": [use], "PutTableBucketEncryption": [use]}}
+    assert s3tables_forwarded(TABLES_KEY_REFERENCE[1:]) == {}
+    assert s3tables_forwarded(TABLES_KEY_REFERENCE[:1]) == {}
+
+
+def test_a_new_table_has_the_maintenance_principal_checked_on_its_key():
+    uses = [{"action": action, "type": "key", "viaService": "kms:ViaService", "endpoint": "s3tables",
+             "context": {"member": "EncryptionContext", "pairs": {"aws:s3:arn": "arn"}},
+             "undocumented": ["kms:RequestAlias"]} for action in ("kms:GenerateDataKey", "kms:Decrypt")]
+    found = s3tables_principal_keys()
+    assert found == {"maintenance.s3tables": {"CreateTable": uses}}
+    assert [each for each in r._section_problems({"principalKeys": found}, {})
+            if each.startswith("principalKeys")] == []
+    assert s3tables_principal_keys(TABLES_KEY_REFERENCE[1:]) == {}
+    assert s3tables_principal_keys(TABLES_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_sources_of_s3_tables_give_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())
+    assert {name: [each["action"] for each in uses] for name, uses in vendored["forwarded"]["s3tables"].items()} == {
+        "CreateTableBucket": ["kms:DescribeKey"], "PutTableBucketEncryption": ["kms:DescribeKey"]}
+    assert {principal: {name: [each["action"] for each in uses] for name, uses in operations.items()}
+            for principal, operations in vendored["principalKeys"].items()} == {
+        "maintenance.s3tables": {"CreateTable": r.load_s3tables_kms_permissions()["maintenance"]["actions"]}}
+
+
+def test_the_vendored_s3_tables_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_s3tables_kms_permissions(tmp_path / "s3tables-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"handlers": tables_key_handlers(update=())}, "not the same for the key of a new"),
+    ({"handlers": tables_key_handlers(create=(), update=())}, "not the same for the key of a new"),
+    ({"handlers": tables_key_handlers(update=("kms:DescribeKey", "kms:Decrypt"))}, "not the same for the key of a new"),
+    ({"model": tables_key_model("encryption")}, "names a encryptionConfiguration any more"),
+    ({"documents": [{"Name": "s3tables", "Operations": []}, TABLES_KEY_REFERENCE[1]]},
+     "names a encryptionConfiguration any more"),
+    ({"handlers": tables_key_handlers(("kms:ListKeys",), ("kms:ListKeys",))}, "key alone"),
+])
+def test_handlers_of_a_table_bucket_the_generator_cannot_read_fail_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        s3tables_forwarded(**changed)
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": tables_key_source(principal="metadata.s3.amazonaws.com")}, "not a principal of s3tables"),
+    ({"source": tables_key_source(holds="<table-bucket-name>")}, "not a principal of s3tables with"),
+    ({"source": tables_key_source(operation="makeTable")}, r"of that name are \[\]"),
+    ({"model": tables_key_model("encryption")}, "not one whose request holds a encryptionConfiguration"),
+    ({"source": tables_key_source(actions=["kms:ListKeys"])}, "key alone"),
+])
+def test_a_guide_on_a_tables_key_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        s3tables_principal_keys(**changed)
+
+
 # The Verified Permissions user guide on the key of a policy store, as
 # tools/aws/fetch_verifiedpermissions_kms_permissions.py copies it.
 STORE_PAIR = "aws:verifiedpermissions:policy-store-arn"

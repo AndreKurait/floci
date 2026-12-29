@@ -142,7 +142,7 @@ class S3TablesMetricsPersistenceTest {
     private static S3TablesService service(StorageBackend<String, TableBucket> backend) {
         InMemoryStorageFactory factory = new InMemoryStorageFactory(ACCOUNT).withStore("s3tables.json", backend);
         return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class),
-                mock(IcebergTableMetadataWriter.class));
+                mock(IcebergTableMetadataWriter.class), mock(S3TablesKeys.class));
     }
 
     private static StorageBackend<String, TableBucket> open(String mode, Path snapshot) {
@@ -224,7 +224,8 @@ class S3TablesMetricsPersistenceTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<TableBucket>create(anyString(), anyString(), any()))
                 .thenReturn(new AccountAwareStorageBackend<>(backend, null, ACCOUNT));
-        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class), mock(IcebergTableMetadataWriter.class));
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT),
+                mock(S3Service.class), mock(IcebergTableMetadataWriter.class), mock(S3TablesKeys.class));
     }
 
     private static StorageBackend<String, TableBucket> directBackendOpen(String mode, Path snapshot) {

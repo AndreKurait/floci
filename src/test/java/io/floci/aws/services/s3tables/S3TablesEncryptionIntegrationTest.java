@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.BadRequestException;
 import software.amazon.awssdk.services.s3tables.model.EncryptionConfiguration;
@@ -32,9 +33,8 @@ class S3TablesEncryptionIntegrationTest {
             assertReadback(client, null, EncryptionConfiguration.builder().sseAlgorithm("AES256").build());
             EncryptionConfiguration aes = EncryptionConfiguration.builder().sseAlgorithm("AES256").build();
             assertReadback(client, aes, aes);
-            EncryptionConfiguration kms = EncryptionConfiguration.builder().sseAlgorithm("aws:kms")
-                    .kmsKeyArn("arn:" + partition + ":kms:" + region + ":111111111111:key/"
-                            + UUID.randomUUID()).build();
+            EncryptionConfiguration kms = underAKey(region, "111111111111");
+            assertTrue(kms.kmsKeyArn().startsWith("arn:" + partition + ":kms:" + region + ":"), kms.kmsKeyArn());
             assertReadback(client, kms, kms);
         }
     }
@@ -48,8 +48,7 @@ class S3TablesEncryptionIntegrationTest {
             String firstArn = first.createTableBucket(request -> request.name(name)).arn();
             try {
                 String secondArn = second.createTableBucket(request -> request.name(name)
-                        .encryptionConfiguration(config -> config.sseAlgorithm("aws:kms")
-                                .kmsKeyArn("arn:aws:kms:us-east-1:222222222222:key/" + UUID.randomUUID()))).arn();
+                        .encryptionConfiguration(underAKey("us-east-1", "222222222222"))).arn();
                 try {
                     assertEquals("AES256", read(first, firstArn).sseAlgorithmAsString());
                     assertEquals("aws:kms", read(second, secondArn).sseAlgorithmAsString());
@@ -83,10 +82,8 @@ class S3TablesEncryptionIntegrationTest {
     void sdkReadsATablesOwnEncryptionOrItsBucketDefault() {
         try (S3TablesClient client = client("us-east-1", "111111111111")) {
             EncryptionConfiguration aes = EncryptionConfiguration.builder().sseAlgorithm("AES256").build();
-            EncryptionConfiguration bucketKms = EncryptionConfiguration.builder().sseAlgorithm("aws:kms")
-                    .kmsKeyArn("arn:aws:kms:us-east-1:111111111111:key/" + UUID.randomUUID()).build();
-            EncryptionConfiguration tableKms = EncryptionConfiguration.builder().sseAlgorithm("aws:kms")
-                    .kmsKeyArn("arn:aws:kms:us-east-1:111111111111:key/" + UUID.randomUUID()).build();
+            EncryptionConfiguration bucketKms = underAKey("us-east-1", "111111111111");
+            EncryptionConfiguration tableKms = underAKey("us-east-1", "111111111111");
             String defaultBucket = client.createTableBucket(request -> request.name(name())).arn();
             String kmsBucket = client.createTableBucket(request -> request.name(name())
                     .encryptionConfiguration(bucketKms)).arn();
@@ -122,8 +119,7 @@ class S3TablesEncryptionIntegrationTest {
     void putReplacesBucketEncryptionAndDeleteRestoresTheDefault() {
         try (S3TablesClient client = client("us-east-1", "111111111111")) {
             EncryptionConfiguration aes = EncryptionConfiguration.builder().sseAlgorithm("AES256").build();
-            EncryptionConfiguration kms = EncryptionConfiguration.builder().sseAlgorithm("aws:kms")
-                    .kmsKeyArn("arn:aws:kms:us-east-1:111111111111:key/" + UUID.randomUUID()).build();
+            EncryptionConfiguration kms = underAKey("us-east-1", "111111111111");
             String arn = client.createTableBucket(request -> request.name(name())).arn();
             try {
                 client.putTableBucketEncryption(request -> request.tableBucketARN(arn).encryptionConfiguration(kms));
@@ -145,8 +141,7 @@ class S3TablesEncryptionIntegrationTest {
     void bucketEncryptionChangesApplyToNewTablesOnly() {
         try (S3TablesClient client = client("us-east-1", "111111111111")) {
             EncryptionConfiguration aes = EncryptionConfiguration.builder().sseAlgorithm("AES256").build();
-            EncryptionConfiguration kms = EncryptionConfiguration.builder().sseAlgorithm("aws:kms")
-                    .kmsKeyArn("arn:aws:kms:us-east-1:111111111111:key/" + UUID.randomUUID()).build();
+            EncryptionConfiguration kms = underAKey("us-east-1", "111111111111");
             String arn = client.createTableBucket(request -> request.name(name())).arn();
             try {
                 String before = createTable(client, arn, null);
@@ -188,6 +183,14 @@ class S3TablesEncryptionIntegrationTest {
             } finally {
                 client.deleteTableBucket(request -> request.tableBucketARN(arn));
             }
+        }
+    }
+
+    /** The encryption with a new key of the account. */
+    private EncryptionConfiguration underAKey(String region, String account) {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.of(region), endpoint)) {
+            return EncryptionConfiguration.builder().sseAlgorithm("aws:kms")
+                    .kmsKeyArn(kms.createKey().keyMetadata().arn()).build();
         }
     }
 

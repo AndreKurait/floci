@@ -97,12 +97,13 @@ returns everything it holds.
 `GetTableBucketEncryption` returns the encryption configuration stored by
 `CreateTableBucket`, including a configured KMS key ARN. Buckets created
 without an explicit configuration, including those loaded from older
-snapshots, report `AES256`. This is configuration readback; Floci does not
-encrypt table data or perform KMS cryptographic operations.
+snapshots, report `AES256`. The KMS key a configuration names is checked
+([KMS keys](#kms-keys)); Floci does not encrypt table data with it.
 `PutTableBucketEncryption` replaces the bucket's configuration, and
 `DeleteTableBucketEncryption` removes it so the bucket reports `AES256` again.
-`PutTableBucketEncryption` accepts `AES256` or `aws:kms`, and `aws:kms` needs a
-`kmsKeyArn`; anything else returns `BadRequestException`.
+`CreateTableBucket`, `PutTableBucketEncryption` and `CreateTable` accept
+`AES256` or `aws:kms`, and `aws:kms` needs a `kmsKeyArn` that is the ARN of a
+key, not of an alias; anything else returns `BadRequestException`.
 Either change applies to tables created afterwards: a table that already exists
 keeps the encryption it was created with.
 
@@ -110,6 +111,31 @@ keeps the encryption it was created with.
 `CreateTable`. A table created without one reports its table bucket's
 configuration, as AWS applies the bucket's default encryption to new tables.
 A missing table or namespace returns `NotFoundException`.
+
+### KMS keys {#kms-keys}
+
+The key of a table bucket has to be there, in the table bucket's Region, whether or not IAM is enforced:
+`CreateTableBucket` and `PutTableBucketEncryption` answer one that is not with `ForbiddenException` (403), "User: ... is
+not authorized to perform: kms:DescribeKey on this resource because the resource does not exist in this Region, no
+resource-based policies allow access, or a resource-based policy explicitly denies access". With IAM enforcement on, a
+caller who may not make that request gets the same answer. AWS's create and update handlers of
+`AWS::S3Tables::TableBucket` need the permission too, and a stack asks for it as the identity it acts as. The request
+carries `kms:ViaService` `s3tables.<region>.amazonaws.com`. A key in any state answers it, so a table bucket takes a
+disabled one.
+
+`CreateTable` checks the key of the new table, its own or its table bucket's. The S3 user guide says under
+[Permission requirements for S3 Tables SSE-KMS encryption](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-kms-permissions.html)
+that S3 Tables checks whether its maintenance service principal, `maintenance.s3tables.amazonaws.com`, has access to
+the key, and that `CreateTable` fails otherwise. So the key has to be an enabled symmetric encryption key of the Region,
+whether or not IAM is enforced, and with IAM enforcement on its policy has to allow the principal `kms:GenerateDataKey`
+and `kms:Decrypt`. The refusal is a `ForbiddenException` in Floci's words, the guide giving none. The principal's
+requests carry the encryption context `aws:s3:arn`, whose value is below the ARN of the table, as in the guide's example
+key policy: `<table-or-table-bucket-arn>/*` allows them. The guide gives neither `aws:SourceArn` nor `aws:SourceAccount`
+for them, so a statement that needs one allows nothing here. The default policy of a new key does not name the
+principal, so it needs the guide's statement first.
+
+The caller's own permissions on the key of a table are not checked, neither for `CreateTable` nor for the objects in the
+table's warehouse, and neither is that the key is a customer managed one.
 
 Storage classes support `STANDARD` (the default) and `INTELLIGENT_TIERING`.
 `PutTableBucketStorageClass` changes the default for new tables. Each table

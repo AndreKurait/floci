@@ -13533,6 +13533,30 @@
         }
       ]
     },
+    "s3tables": {
+      "CreateTableBucket": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3tables",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "PutTableBucketEncryption": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3tables",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {
@@ -14071,6 +14095,48 @@
           },
           "undocumented": [
             "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    }
+  },
+  "principalKeys": {
+    "maintenance.s3tables": {
+      "CreateTable": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3tables",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3tables",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
             "kms:RequestAlias"
           ]
         }

@@ -86,7 +86,7 @@ class S3TablesServiceTest {
                 Mockito.any(), Mockito.any())).thenReturn(new S3Service.ListVersionsResult(List.of(), List.of(), false, null, null));
         icebergMetadata = Mockito.mock(IcebergTableMetadataWriter.class);
         service = new S3TablesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
-                icebergMetadata);
+                icebergMetadata, Mockito.mock(S3TablesKeys.class));
     }
 
     /**
@@ -140,7 +140,7 @@ class S3TablesServiceTest {
             }
         };
         S3TablesService legacy = new S3TablesService(legacyFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
-                icebergMetadata);
+                icebergMetadata, Mockito.mock(S3TablesKeys.class));
         String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
         raw.put(REGION + "::" + BUCKET, new TableBucket(BUCKET, arn, "2026-01-01T00:00:00Z", ACCOUNT_ID, null, null,
                 Map.of("team", "data")));
@@ -559,7 +559,8 @@ class S3TablesServiceTest {
                 () -> service.putTableBucketEncryption(arn, null, REGION));
         assertBadRequest("sseAlgorithm must be AES256 or aws:kms.",
                 () -> service.putTableBucketEncryption(arn, Map.of("sseAlgorithm", "bogus"), REGION));
-        assertBadRequest("kmsKeyArn is required when sseAlgorithm is aws:kms.",
+        assertBadRequest("The specified KMS key ARN is invalid. Only key ARN format "
+                        + "'arn:<partition>:kms:<region>:<account-id>:key/<key-id>' is supported.",
                 () -> service.putTableBucketEncryption(arn, Map.of("sseAlgorithm", "aws:kms"), REGION));
         assertEquals(Map.of("sseAlgorithm", "AES256"), service.getTableBucketEncryption(arn, REGION));
     }
@@ -761,7 +762,8 @@ class S3TablesServiceTest {
                 return (AccountAwareStorageBackend<V>) persisted(backend);
             }
         };
-        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service, icebergMetadata);
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
+                icebergMetadata, Mockito.mock(S3TablesKeys.class));
     }
 
     private TableBucket createBucket() {
