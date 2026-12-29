@@ -188,8 +188,8 @@ class WebSocketIntegrationCallerTest {
         when(iam.resolveCallerContext(eq(KEY), any()))
                 .thenReturn(new CallerContext(List.of(ALLOW), null, attached ? ALLOW : null));
         String deny = """
-                {"Statement":{"Effect":"Deny","NotPrincipal":{"AWS":["arn:aws:iam::%s:root","%s"]},
-                "Action":"lambda:InvokeFunction","Resource":"%s"}}""".formatted(OWNER, ROLE, FUNCTION);
+                {"Statement":{"Effect":"Deny","NotPrincipal":{"AWS":["arn:aws:iam::%s:root","%s","%s"]},
+                "Action":"lambda:InvokeFunction","Resource":"%s"}}""".formatted(OWNER, ROLE, session, FUNCTION);
         when(provider.getResourcePolicies("lambda", FUNCTION)).thenReturn(List.of(
                 new ResourcePolicyProvider.ResourcePolicy(deny, OWNER)));
         assertEquals(attached ? 500 : 200, invoke());

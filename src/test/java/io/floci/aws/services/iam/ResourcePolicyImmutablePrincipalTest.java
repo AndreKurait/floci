@@ -68,8 +68,8 @@ class ResourcePolicyImmutablePrincipalTest {
                 decide("Deny", "NotPrincipal", "AROAORIGINAL", original));
         String accountAndIdentity = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Deny",
-                "NotPrincipal":{"AWS":["111111111111","AROAORIGINAL"]},
-                "Action":"sts:AssumeRole","Resource":"%s"}]}""".formatted(TARGET);
+                "NotPrincipal":{"AWS":["111111111111","AROAORIGINAL","%s"]},
+                "Action":"sts:AssumeRole","Resource":"%s"}]}""".formatted(SESSION, TARGET);
         assertEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicyFor(
                 List.of(accountAndIdentity), original, "sts:AssumeRole", TARGET, Map.of()));
         assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, evaluator.evaluateResourcePolicyFor(

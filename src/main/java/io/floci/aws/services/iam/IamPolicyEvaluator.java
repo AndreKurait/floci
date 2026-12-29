@@ -1935,11 +1935,11 @@ public class IamPolicyEvaluator {
     /**
      * Whether a Deny's {@code NotPrincipal} spares the caller. The IAM User Guide ("AWS JSON policy
      * elements: NotPrincipal") says it "will always deny any IAM principal that has a permissions
-     * boundary policy attached, regardless of the values specified", and that AWS may check the
-     * caller's account before the caller, so a list naming a user or role without its account "might
-     * deny access to the entire account". Floci takes that reading: an IAM caller is spared only when
-     * the list names its account and the caller itself, user, role or role session, or only its
-     * account when the caller is the account root. Anyone else is spared when the list names it.
+     * boundary policy attached, regardless of the values specified", and that AWS may check "the
+     * account first, then the role, and then the assumed-role user", so a list that leaves one out
+     * "might deny access to the entire account". Floci takes that reading: an IAM caller is spared only
+     * when the list names its account and the caller itself, a role session only when it names its role
+     * besides, and the account root by its account alone. Anyone else is spared when the list names it.
      */
     private boolean sparedFromDeny(Map<String, List<String>> notPrincipals, RequestPrincipal principal,
                                    String resource, boolean narrowed) {
@@ -1949,7 +1949,9 @@ public class IamPolicyEvaluator {
         if (principal.permissionsBoundary()) {
             return false;
         }
+        boolean ofRole = roleOf(principal) != null;
         boolean accountNamed = false;
+        boolean roleNamed = !ofRole;
         boolean callerNamed = false;
         for (Map.Entry<String, List<String>> entry : notPrincipals.entrySet()) {
             List<String> patterns = entry.getValue() == null ? List.of() : entry.getValue();
@@ -1960,10 +1962,22 @@ public class IamPolicyEvaluator {
                     return true;
                 }
                 accountNamed |= match == PrincipalMatch.ACCOUNT;
-                callerNamed |= match == PrincipalMatch.CALLER;
+                if (match == PrincipalMatch.CALLER) {
+                    boolean role = ofRole && !globMatches(pattern, principal.arn());
+                    roleNamed |= role;
+                    callerNamed |= !role;
+                }
             }
         }
-        return accountNamed && (callerNamed || ROOT_PRINCIPAL_ARN.matcher(principal.arn()).matches());
+        return accountNamed
+                && (callerNamed && roleNamed || ROOT_PRINCIPAL_ARN.matcher(principal.arn()).matches());
+    }
+
+    /** The ARN of the role whose session an IAM caller is, or null for another caller. */
+    private static String roleOf(RequestPrincipal principal) {
+        return principal.roleArn() != null
+                ? principal.roleArn()
+                : AwsArnShapes.assumedRoleToRoleArn(principal.arn()).orElse(null);
     }
 
     /**
@@ -2047,9 +2061,7 @@ public class IamPolicyEvaluator {
     private PrincipalMatch matchAwsPrincipal(List<String> patterns, RequestPrincipal principal) {
         String principalArn = principal.arn();
         String accountId = extractAccountId(principalArn);
-        String roleArn = principal.roleArn() != null
-                ? principal.roleArn()
-                : AwsArnShapes.assumedRoleToRoleArn(principalArn).orElse(null);
+        String roleArn = roleOf(principal);
         PrincipalMatch strongest = PrincipalMatch.NONE;
         for (String pattern : patterns) {
             if (TrustPolicyPrincipalIds.isIdentityId(pattern)) {

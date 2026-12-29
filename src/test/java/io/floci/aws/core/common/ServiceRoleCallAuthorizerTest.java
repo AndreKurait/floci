@@ -761,14 +761,14 @@ class ServiceRoleCallAuthorizerTest {
         role.setPermissionsBoundaryArn(attached ? "arn:aws:iam::" + ACCOUNT + ":policy/limit" : null);
         when(iam.resolvePrincipalContext(ROLE))
                 .thenReturn(new CallerContext(List.of(ALLOW), null, attached ? ALLOW : null));
-        denyExceptAccountAndRole();
+        denyExceptEveryone();
         assertEquals(attached ? Decision.DENY : Decision.ALLOW, decide(FUNCTION));
     }
 
     @Test
     void boundaryAttachmentStillAppliesWhenBoundaryDocumentIsUnavailable() {
         role.setPermissionsBoundaryArn("arn:aws:iam::" + ACCOUNT + ":policy/limit");
-        denyExceptAccountAndRole();
+        denyExceptEveryone();
         assertEquals(Decision.DENY, decide(FUNCTION));
     }
 
@@ -1022,11 +1022,11 @@ class ServiceRoleCallAuthorizerTest {
         }
     }
 
-    private void denyExceptAccountAndRole() {
+    /** A Deny that spares every caller without a permissions boundary: no list can name a service's own session. */
+    private void denyExceptEveryone() {
         String policy = """
                 {"Statement":{"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s",
-                "NotPrincipal":{"AWS":["arn:aws:iam::%s:root","%s"]}}}"""
-                .formatted(FUNCTION, ACCOUNT, ROLE);
+                "NotPrincipal":{"AWS":"*"}}}""".formatted(FUNCTION);
         when(provider.getResourcePolicies("lambda", FUNCTION))
                 .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(policy, ACCOUNT)));
     }
