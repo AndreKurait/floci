@@ -113,7 +113,8 @@ class Ec2RamSharedOwnerViewIntegrationTest extends RamSharedSubnetFixture {
 
         assertAwsError("InvalidNetworkInterfaceID.NotFound", 400, () -> ownerEc2.describeNetworkInterfaces(
                 request -> request.networkInterfaceIds(own.networkInterfaceId())));
-        assertEquals(Set.of(), groupIds(ownerEc2.describeSecurityGroups(request -> request.groupIds(group))));
+        assertAwsError("InvalidGroup.NotFound", 400, () -> ownerEc2.describeSecurityGroups(
+                request -> request.groupIds(group)));
         assertFalse(ids(ownerEc2.describeNetworkInterfaces()).contains(own.networkInterfaceId()));
         assertFalse(groupIds(ownerEc2.describeSecurityGroups()).contains(group));
     }
@@ -130,7 +131,8 @@ class Ec2RamSharedOwnerViewIntegrationTest extends RamSharedSubnetFixture {
 
         assertAwsError("InvalidNetworkInterfaceID.NotFound", 400, () -> memberEc2.describeNetworkInterfaces(
                 request -> request.networkInterfaceIds(owners.networkInterfaceId())));
-        assertEquals(Set.of(), groupIds(memberEc2.describeSecurityGroups(request -> request.groupIds(ownersGroup))));
+        assertAwsError("InvalidGroup.NotFound", 400, () -> memberEc2.describeSecurityGroups(
+                request -> request.groupIds(ownersGroup)));
     }
 
     @Test
