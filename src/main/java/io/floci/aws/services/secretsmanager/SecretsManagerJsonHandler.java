@@ -454,7 +454,9 @@ public class SecretsManagerJsonHandler {
         putDate(node, "CreatedDate", secret.getCreatedDate());
         putDate(node, "LastChangedDate", secret.getLastChangedDate());
         putDate(node, "LastAccessedDate", secret.getLastAccessedDate());
-        putDate(node, "DeletedDate", secret.getDeletedDate());
+        // When the deletion was asked for; DeleteSecret's DeletionDate is the end of the recovery window.
+        putDate(node, "DeletedDate", secret.getDeletionRequestedDate() != null
+                ? secret.getDeletionRequestedDate() : secret.getDeletedDate());
         putGiven(node, "OwningService", secret.getOwningService());
         putGiven(node, "Type", secret.getType());
         SecretsManagerService.primaryRegion(secret, region)
@@ -670,7 +672,15 @@ public class SecretsManagerJsonHandler {
         Integer recoveryWindowInDays = request.hasNonNull("RecoveryWindowInDays")
                 ? JsonNodes.asInt(request.path("RecoveryWindowInDays"), 0) : null;
 
-        Secret secret = service.deleteSecret(secretId, recoveryWindowInDays, forceDelete, region);
+        Secret secret;
+        try {
+            secret = service.deleteSecret(secretId, recoveryWindowInDays, forceDelete, region);
+        } catch (AwsException missing) {
+            if (!forceDelete || !"ResourceNotFoundException".equals(missing.getErrorCode())) {
+                throw missing;
+            }
+            secret = service.deletedWithoutTrace(secretId, region).orElseThrow(() -> missing);
+        }
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());

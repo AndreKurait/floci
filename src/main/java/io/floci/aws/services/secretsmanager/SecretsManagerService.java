@@ -87,6 +87,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     /** KMS's error code for a key it holds nothing under. */
     private static final String KEY_NOT_FOUND = "NotFoundException";
     private static final Pattern SECRET_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9/_+=.@-]+");
+    private static final Pattern ENDS_IN_RANDOM_SUFFIX = Pattern.compile(".+-[a-zA-Z0-9]{" + RANDOM_SUFFIX_LENGTH + "}");
     private static final Pattern WORD_BOUNDARY = Pattern.compile(
             "[^\\p{Alnum}]+|(?<=\\p{Lower})(?=\\p{Upper})|(?<=\\p{Alpha})(?=\\p{Digit})");
 
@@ -370,8 +371,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             // RestoreSecret, so reusing the name has to be refused rather than allowed to
             // overwrite it. Without this the create would replace the stored secret at the same
             // key AND clear its deletedDate, so the original value became unrecoverable and
-            // RestoreSecret then reported "was not deleted" - silent data loss.
-            throwIfPendingDeletion(existing);
+            // RestoreSecret had nothing left to restore - silent data loss.
+            if (existing.getDeletedDate() != null) {
+                throw new AwsException("InvalidRequestException", "You can't create this secret because a secret with "
+                        + "this name is already scheduled for deletion.", 400);
+            }
 
             // ClientRequestToken makes CreateSecret idempotent: AWS ignores a repeat that names
             // the same version and carries the same value, so a client retrying after a dropped
@@ -1452,17 +1456,17 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     public Secret deleteSecret(String secretId, Integer recoveryWindowInDays, boolean forceDelete, String region) {
         // Parameters are checked before the secret is resolved, the way AWS orders it: an invalid
-        // window is reported as such even when the secret does not exist.
-        if (forceDelete && recoveryWindowInDays != null) {
-            throw new AwsException("InvalidParameterException",
-                    "You can't use ForceDeleteWithoutRecovery in conjunction with RecoveryWindowInDays.", 400);
-        }
+        // window is reported as such even when the secret does not exist, or beside a forced delete.
         // AWS accepts 7-30 only. Zero used to fall through to the force-delete branch below, which
         // silently turned "delete with no recovery window" into an unrecoverable delete; a negative
         // value produced a DeletionDate already in the past.
         if (recoveryWindowInDays != null && (recoveryWindowInDays < 7 || recoveryWindowInDays > 30)) {
             throw new AwsException("InvalidParameterException",
-                    "The RecoveryWindowInDays value must be between 7 and 30 days, inclusive.", 400);
+                    "The RecoveryWindowInDays value must be between 7 and 30 days (inclusive).", 400);
+        }
+        if (forceDelete && recoveryWindowInDays != null) {
+            throw new AwsException("InvalidParameterException",
+                    "You can't use ForceDeleteWithoutRecovery in conjunction with RecoveryWindowInDays.", 400);
         }
 
         Secret resolved = resolveSecret(secretId, region);
@@ -1492,20 +1496,41 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 return secret;
             }
 
-            // Guard placed AFTER the force-delete branch on purpose: force-deleting a secret that is
-            // already inside its recovery window is a legitimate "skip the window, remove it now"
-            // escape hatch, so only the scheduling path is refused. Re-scheduling an already-scheduled
-            // secret silently moved its DeletionDate, which would quietly extend a window a caller
-            // believed was already counting down.
-            throwIfPendingDeletion(secret);
-
+            // A secret already scheduled gets a new window from now on, as on AWS.
             int windowDays = (recoveryWindowInDays != null) ? recoveryWindowInDays : defaultRecoveryWindowDays;
-            Instant deletedDate = clock.instant().plusSeconds((long) windowDays * 86400);
+            Instant now = clock.instant();
+            Instant deletedDate = now.plusSeconds((long) windowDays * 86400);
             secret.setDeletedDate(deletedDate);
+            secret.setDeletionRequestedDate(now);
             store.put(storageKey, secret);
             LOG.infov("Scheduled deletion of secret: {0} at {1}", secret.getName(), deletedDate);
             return secret;
         }
+    }
+
+    /**
+     * A secret as DeleteSecret answers for one that {@code secretId} names and that doesn't exist, when it is told to
+     * delete without recovery: its name with a new ARN, and nothing stored. Empty where {@code secretId} is no name a
+     * secret can have, or an ARN of another account or Region.
+     */
+    Optional<Secret> deletedWithoutTrace(String secretId, String region) {
+        String name = secretId;
+        if (AwsArnUtils.looksLikeArn(secretId)) {
+            AwsArnUtils.Arn arn = parseOrNull(secretId);
+            String named = secretNameOrNull(arn);
+            if (named == null || !region.equals(arn.region()) || !currentAccountId().equals(arn.accountId())) {
+                return Optional.empty();
+            }
+            name = ENDS_IN_RANDOM_SUFFIX.matcher(named).matches() ? nameBeforeSuffix(named) : named;
+        }
+        if (!SECRET_NAME_PATTERN.matcher(name).matches()) {
+            return Optional.empty();
+        }
+        Secret secret = new Secret();
+        secret.setName(name);
+        secret.setArn(buildSecretArn(region, name));
+        secret.setDeletedDate(clock.instant());
+        return Optional.of(secret);
     }
 
     // ─── Multi-region replication ──────────────────────────────────────────────
@@ -2057,19 +2082,20 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
+    /** Takes a scheduled deletion back; a secret with none stays as it is, which AWS answers the same. */
     public Secret restoreSecret(String secretId, String region) {
-        Secret secret = resolveSecret(secretId, region);
-        String storageKey = regionKey(region, secret.getName());
-
-        if (secret.getDeletedDate() == null) {
-            throw new AwsException("InvalidRequestException",
-                    "You can't perform this operation on the secret because it was not deleted.", 400);
+        Secret resolved = resolveSecret(secretId, region);
+        synchronized (lockFor(resolved.getArn())) {
+            Secret secret = resolveSecret(resolved.getArn(), region);
+            throwIfReplica(secret);
+            if (secret.getDeletedDate() != null) {
+                secret.setDeletedDate(null);
+                secret.setDeletionRequestedDate(null);
+                store.put(regionKey(region, secret.getName()), secret);
+                LOG.infov("Restored secret: {0}", secret.getName());
+            }
+            return secret;
         }
-
-        secret.setDeletedDate(null);
-        store.put(storageKey, secret);
-        LOG.infov("Restored secret: {0}", secret.getName());
-        return secret;
     }
 
     /**

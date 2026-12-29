@@ -27,6 +27,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -384,16 +385,18 @@ class SecretsManagerServiceTest {
      * The data-loss case from #2549: CreateSecret against a name inside its recovery window used
      * to fall through the "already exists" guard (which only fired when {@code deletedDate} was
      * null), overwrite the recoverable secret at the same storage key, and clear its
-     * {@code deletedDate} as a side effect. The original value became unrecoverable and
-     * RestoreSecret then reported "was not deleted", so nothing surfaced the loss.
+     * {@code deletedDate} as a side effect. The original value became unrecoverable.
      */
     @Test
     void createSecretOnPendingDeletionNameIsRefusedAndLeavesOriginalRecoverable() {
         service.createSecret("my-secret", "ORIGINAL-VALUE", null, null, null, null, REGION);
         service.deleteSecret("my-secret", 7, false, REGION);
 
-        assertEquals("InvalidRequestException", assertThrows(AwsException.class, () ->
-                service.createSecret("my-secret", "NEW-VALUE", null, null, null, null, REGION)).getErrorCode());
+        AwsException taken = assertThrows(AwsException.class, () ->
+                service.createSecret("my-secret", "NEW-VALUE", null, null, null, null, REGION));
+        assertEquals("InvalidRequestException", taken.getErrorCode());
+        assertEquals("You can't create this secret because a secret with this name is already scheduled for deletion.",
+                taken.getMessage());
 
         // The recovery window still means what it says: restore works and returns the original.
         service.restoreSecret("my-secret", REGION);
@@ -402,7 +405,7 @@ class SecretsManagerServiceTest {
     }
 
     @Test
-    void tagUntagAndRescheduleOnPendingDeletionSecretRaiseInvalidRequest() {
+    void tagAndUntagOnPendingDeletionSecretRaiseInvalidRequest() {
         service.createSecret("my-secret", "value", null, null, null, null, REGION);
         service.deleteSecret("my-secret", 7, false, REGION);
 
@@ -410,9 +413,22 @@ class SecretsManagerServiceTest {
                 service.tagResource("my-secret", List.of(new Secret.Tag("k", "v")), REGION)).getErrorCode());
         assertEquals("InvalidRequestException", assertThrows(AwsException.class, () ->
                 service.untagResource("my-secret", List.of("k"), REGION)).getErrorCode());
-        // A second non-force DeleteSecret used to silently move DeletionDate forward.
-        assertEquals("InvalidRequestException", assertThrows(AwsException.class, () ->
-                service.deleteSecret("my-secret", 7, false, REGION)).getErrorCode());
+    }
+
+    /** Each DeleteSecret starts its own window, and a restore of a secret that isn't deleted changes nothing. */
+    @Test
+    void aSecondDeleteStartsTheWindowAnewAndARepeatedRestoreSucceeds() {
+        Secret created = service.createSecret("my-secret", "value", null, null, null, null, REGION);
+        Instant first = service.deleteSecret("my-secret", 30, false, REGION).getDeletedDate();
+        Instant second = service.deleteSecret("my-secret", 7, false, REGION).getDeletedDate();
+        assertTrue(second.isBefore(first.minus(22, ChronoUnit.DAYS)), first + " then " + second);
+        assertEquals("value", service.restoreSecret("my-secret", REGION).getVersions()
+                .get(created.getCurrentVersionId()).getSecretString());
+
+        Secret restoredAgain = service.restoreSecret("my-secret", REGION);
+        assertEquals(created.getArn(), restoredAgain.getArn());
+        assertNull(restoredAgain.getDeletedDate());
+        assertEquals("value", service.getSecretValue("my-secret", null, null, REGION).getSecretString());
     }
 
     /**
@@ -1705,6 +1721,15 @@ class SecretsManagerServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.putSecretValue("multi", "sneaky", null, null, REPLICA_REGION, null));
         assertEquals("InvalidRequestException", ex.getErrorCode());
+    }
+
+    @Test
+    void restoringAReplicaIsRejected() {
+        service.createSecret("multi", "v", null, null, null, null, REGION);
+        replicate("multi", REPLICA_REGION);
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class,
+                () -> service.restoreSecret("multi", REPLICA_REGION)).getErrorCode());
+        assertNull(service.restoreSecret("multi", REGION).getDeletedDate());
     }
 
     @Test
