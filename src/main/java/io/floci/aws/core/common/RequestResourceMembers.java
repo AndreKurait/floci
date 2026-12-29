@@ -735,7 +735,9 @@ final class RequestResourceMembers {
      * and one read {@code requestFirst} holds the value the request itself gives where it gives one
      * ({@code rds:DatabaseClass}, the class a ModifyDBInstance asks for). A key {@code asked} of an action's request
      * holds the value of the parameter it gives for the action where the request sends one
-     * ({@code ec2:MetadataHttpTokens}, the {@code HttpTokens} a ModifyInstanceMetadataOptions asks for).
+     * ({@code ec2:MetadataHttpTokens}, the {@code HttpTokens} a ModifyInstanceMetadataOptions asks for); one with no
+     * {@code member}, null, holds nothing else ({@code ec2:NewInstanceProfile}, the {@code IamInstanceProfile} an
+     * AssociateIamInstanceProfile gives).
      */
     record ResourceKey(String member, String alias, String arn, Map<String, String> fill,
                        boolean identityPoliciesOnly, Set<String> partitions, String unset, boolean requestFirst,
@@ -2452,7 +2454,7 @@ final class RequestResourceMembers {
                     JsonNode unset = key.getValue().path("unset");
                     JsonNode requestFirst = key.getValue().path("requestFirst");
                     JsonNode asked = key.getValue().path("asked");
-                    if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
+                    if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty() && asked.isMissingNode()
                             || !alias.isMissingNode() && (!alias.isTextual() || alias.asText().isEmpty()
                                     || !arn.isMissingNode())
                             || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
@@ -2467,7 +2469,8 @@ final class RequestResourceMembers {
                     }
                     Map<String, String> fill = keyFill(key.getValue().path("fill"),
                             arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
-                    keys.put(key.getKey(), new ResourceKey(member, alias.isMissingNode() ? null : alias.asText(),
+                    keys.put(key.getKey(), new ResourceKey(member.isEmpty() ? null : member,
+                            alias.isMissingNode() ? null : alias.asText(),
                             arn.isMissingNode() ? null : JsonNodes.asText(arn), fill, identityOnly.asBoolean(false),
                             names(partitions), unset.isMissingNode() ? null : unset.asText(),
                             requestFirst.asBoolean(false), asked.propertyStream().collect(Collectors

@@ -18295,6 +18295,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // ─── Key Pairs ─────────────────────────────────────────────────────────────
 
+    static final String DEFAULT_KEY_TYPE = "rsa";
+
     public KeyPair createKeyPair(String region, String keyName) {
         return createKeyPair(region, keyName, null, null);
     }
@@ -18308,7 +18310,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public KeyPair createKeyPair(String region, String keyName, String keyType, String keyFormat) {
         ensureDefaultResources(region);
         requireKeyName(keyName);
-        String type = keyType != null ? keyType : "rsa";
+        String type = keyType != null ? keyType : DEFAULT_KEY_TYPE;
         String format = keyFormat != null ? keyFormat : "pem";
         requireKeyTypeAndFormat(type, format);
         rejectDuplicateKeyName(region, keyName);
@@ -21472,6 +21474,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public String resolveIamInstanceProfileArn(String name, String arn) {
         InstanceProfile profile = resolveIamInstanceProfile(name, arn);
         return profile == null ? null : profile.getArn();
+    }
+
+    /**
+     * The ARN of the instance profile a request names by {@code name} or {@code arn}, as IAM reads it; null where it
+     * names none, or none the caller's account has, which its handler refuses.
+     */
+    public String iamReadProfileArn(String name, String arn) {
+        try {
+            return resolveIamInstanceProfileArn(name, arn);
+        } catch (AwsException refused) {
+            // The handler refuses the request with the same error, giving no instance a profile.
+            return null;
+        }
     }
 
     private InstanceProfile resolveIamInstanceProfile(String name, String arn) {
@@ -31179,12 +31194,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * the id a request names it by, one a launch takes the catalog's default image for included, and the caller's
      * record of each other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
      * EC2 answers for included, read as {@link #iamReadInstance(Instance, String, String)} reads it, and a volume as
-     * {@link #iamReadVolume} does, and a placement group by its name, which its ARN ends in. All of them come from one
-     * pass over the stores, so a request naming many costs no more lookups than one naming a single resource. Empty
-     * for a type it does not answer for. An id it holds nothing under is absent, and the request fails on it. Reads
-     * only: it creates no default resources, moves no record kept before records were the account's, and an interface
-     * still recorded on an instance that has ended is answered released, as Describe answers it, without the release
-     * being written.
+     * {@link #iamReadVolume} does, an Elastic IP address as {@link #iamReadAddress} does, and a placement group and a
+     * key pair by its name, which its ARN ends in. All of them come from one pass over the stores, so a request naming
+     * many costs no more lookups than one naming a single resource. Empty for a type it does not answer for. An id it
+     * holds nothing under is absent, and the request fails on it. Reads only: it creates no default resources, moves no
+     * record kept before records were the account's, and an interface still recorded on an instance that has ended is
+     * answered released, as Describe answers it, without the release being written.
      */
     public Map<String, Object> heldResources(String region, String type, Collection<String> ids) {
         if (ids.isEmpty()) {
@@ -31200,7 +31215,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 AccountAwareStorageBackend.readInAccount(store, account, key(region, id))
                         .<Object>map(found -> found instanceof Instance inst
                                 ? iamReadInstance(heldInstance(account, region, inst), legacySpot)
-                                : found instanceof Volume volume ? iamReadVolume(volume) : found)
+                                : found instanceof Volume volume ? iamReadVolume(volume)
+                                : found instanceof Address address ? iamReadAddress(address) : found)
                         .or(() -> instance ? clusterInstance(account, region, id)
                                 .map(node -> iamReadInstance(node, legacySpot)) : Optional.empty())
                         .ifPresent(found -> held.put(id, found));
@@ -31225,6 +31241,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .ifPresent(group -> held.put(name, group))));
             return held;
         }
+        if (Ec2ResourceType.KEY_PAIR.stem().equals(type)) {
+            Map<String, Object> held = new HashMap<>();
+            String account = callerAccountId();
+            ids.forEach(name -> keyPairId(account, region, name)
+                    .flatMap(id -> AccountAwareStorageBackend.readInAccount(keyPairs, account, key(region, id)))
+                    .ifPresent(pair -> held.put(name, iamReadKeyPair(pair.getKeyName(), keyTypeOf(pair)))));
+            return held;
+        }
         if (!Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {
             return Map.of();
         }
@@ -31240,6 +31264,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * An Elastic IP address as IAM reads it: by the address it was allocated with, which it has on AWS whatever it is
+     * associated with, where Describe answers the one it is reached at here.
+     */
+    private static ObjectNode iamReadAddress(Address address) {
+        return JsonNodeFactory.instance.objectNode().put("AllocationId", address.getAllocationId())
+                .put("Domain", address.getDomain())
+                .put("PublicIp", address.getAllocatedPublicIp() != null ? address.getAllocatedPublicIp()
+                        : address.getPublicIp());
+    }
+
+    /** A key pair of {@code name} and {@code type}, null for one whose type cannot be told, as IAM reads it. */
+    static ObjectNode iamReadKeyPair(String name, String type) {
+        return JsonNodeFactory.instance.objectNode().put("KeyName", name).put("KeyType", type);
+    }
+
+    /**
      * Whether the caller holds the resource of {@code type} under {@code id} in the Region, tagged or not: one
      * {@link #heldResources} answers for, or one of the types no condition key but its tags reads. Reads only, too.
      */
@@ -31247,7 +31287,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return switch (type) {
             case "transit-gateway-attachment" -> holdsVpcAttachment(region, id) || findPeeringAttachment(id)
                     .filter(owned -> isPartyTo(owned.attachment(), callerAccountId(), region)).isPresent();
-            case "key-pair" -> keyPairId(callerAccountId(), region, id).isPresent();
             case "vpc-endpoint" -> vpcEndpoints.get(key(region, id)).isPresent();
             case "vpc-endpoint-service" -> privateLinkServices != null && privateLinkServices.isResolvable()
                     && privateLinkServices.get().owns(region, id);
@@ -31266,6 +31305,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return switch (type) {
             case "capacity-reservation" -> capacityReservations;
             case "dhcp-options" -> dhcpOptions;
+            case "elastic-ip" -> addresses;
             case "instance" -> instances;
             case "internet-gateway" -> internetGateways;
             case "launch-template" -> launchTemplates;

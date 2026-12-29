@@ -2,6 +2,8 @@
 """Tests for fetch_ec2_conditions.py, on a page in the Service Authorization Reference's markup."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 import fetch_ec2_conditions as f
@@ -24,7 +26,7 @@ SERVICE_ALIASES = row("ec2:VpceServiceOwner",
 OF_THE = row("ec2:Subnet", "Filters access by the ARN of the subnet", "ARN")
 OTHER = row("ec2:InstanceType", "Filters access by the type of the instance")
 # The rows of the keys read from a member none of their names gives, as every page has them.
-MEMBER_ROWS = "".join(row(reading["key"], reading["row"]) for reading in f.MEMBERS)
+MEMBER_ROWS = "".join(row(reading["key"], reading["row"]) for reading in (*f.MEMBERS, *f.REQUESTED))
 
 
 def action(name: str, description: str, rowspan: int = 1) -> str:
@@ -201,3 +203,15 @@ def test_the_keys_a_parameter_of_a_call_is_checked_by_are_read_with_its_actions(
 def test_a_page_saying_it_in_other_words_or_of_a_key_not_read_is_refused(said, says):
     with pytest.raises(ValueError, match="its wording changed"):
         f.build(pages(options=OPTIONS.replace(said, says)))
+
+
+@pytest.mark.parametrize(("part", "value", "says"), [
+    ("row", "Filters access by a profile", "not 'Filters access by a profile'"),
+    ("actions", ["RunInstances"], "of RunInstances's IamInstanceProfile"),
+    ("member", "Profile", "of AssociateIamInstanceProfile's Profile")])
+def test_a_key_of_what_a_request_gives_is_refused_where_its_sources_say_otherwise(part, value, says):
+    reading = f.REQUESTED[0]
+    rows = {reading["key"]: reading["row"]}
+    assert f.requested_rows(rows, f.ec2_model()) == [reading]
+    with pytest.raises(ValueError, match=re.escape(says)):
+        f.requested_rows(rows, f.ec2_model(), ({**reading, part: value},))

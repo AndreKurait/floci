@@ -5727,10 +5727,15 @@ floci populates:
   (`asked` in `resourceKeys`). Readings where AWS says less: a launch giving no hop limit has the default one, 1, so the
   guide's policy on the hop limit, which it says also refuses such a launch, lets it through; the Spot Instances of an
   Auto Scaling group's mixed instances policy are checked as its launch template's market; and `CreateFleet` has no
-  `ec2:InstanceMarketType` or metadata key, as the Service Reference lists none on its instances. Not read yet, so
-  absent: an instance's `ec2:PlacementGroup`, `ec2:ProductCode`, `ec2:ManagedResourceOperator` and
-  `ec2:NewInstanceProfile`, a key pair's, an Elastic IP address's and a VPN connection's keys, `ec2:SecurityGroupID`
-  and, but for `CreatePlacementGroup` and `DeletePlacementGroup`, `ec2:PlacementGroupName`.
+  `ec2:InstanceMarketType` or metadata key, as the Service Reference lists none on its instances.
+  Read in the same way: a key pair's `ec2:KeyPairName` and `ec2:KeyPairType`, a new one's type the `KeyType` its
+  `CreateKeyPair` gives, else `rsa`; a security group's `ec2:SecurityGroupID`, absent for the group a
+  `CreateSecurityGroup` makes, which has no ID yet; an Elastic IP address's `ec2:AllocationId`, `ec2:Domain` and
+  `ec2:PublicIpAddress`, the address it was allocated with also while it is associated; and a placement group's
+  `ec2:PlacementGroupName`. `ec2:NewInstanceProfile`, "the ARN of the instance profile being attached", is the profile
+  an `AssociateIamInstanceProfile` or a `ReplaceIamInstanceProfileAssociation` names, by its ARN or by its name
+  (`requested` in the vendored file). Not read yet, so absent: an instance's `ec2:PlacementGroup`, `ec2:ProductCode` and
+  `ec2:ManagedResourceOperator`, and a VPN connection's keys.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
   an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service

@@ -1302,8 +1302,9 @@ ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 # Reference row and botocore's sentence on the member the source holds for each (tools/aws/fetch_ec2_conditions.py:
 # `ec2:MetadataHttpTokens`, an instance's `MetadataOptions.HttpTokens`; `ec2:InstanceMarketType`, its
 # `InstanceLifecycle`, else `on-demand`), with the EC2 user guide's sentence on the keys a parameter of a call is
-# checked by, of an instance a ModifyInstanceMetadataOptions changes too (`asked`). A key the Service Reference does not list on the type fails the run, and so
-# does one whose name gives a member.
+# checked by, of an instance a ModifyInstanceMetadataOptions changes too (`asked`), and the keys holding what a request
+# gives the resource (`requested`: `ec2:NewInstanceProfile`, AssociateIamInstanceProfile's `IamInstanceProfile`). A key
+# the Service Reference does not list on the type fails the run, and so does one whose name gives a member.
 # ---------------------------------------------------------------------------------------------------------------------
 NAMED_MEMBER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
@@ -2034,7 +2035,9 @@ def named_member_keys(document: dict, resource: dict, inferred: dict[str, dict],
     the source says a parameter of an action's call is checked by (`asked`) has as `"asked"`, by action, the wire name
     of the request's own member named as the last step of the resource's: `HttpTokens` for
     `ec2:ModifyInstanceMetadataOptions`, on the instance's `MetadataOptions.HttpTokens`. An action whose request has no
-    such member makes the resource, which holds what it asks for (RunInstances)."""
+    such member makes the resource, which holds what it asks for (RunInstances). A key the source says holds what a
+    request gives (`requested`: `ec2:NewInstanceProfile`, AssociateIamInstanceProfile's `IamInstanceProfile`) has
+    `"asked"` alone, for the actions the reference lists it for whose requests have that member."""
     namespace, kind = document["Name"], resource["Name"]
     if namespace not in NAMED_MEMBER_SOURCES:
         return {}
@@ -2058,6 +2061,18 @@ def named_member_keys(document: dict, resource: dict, inferred: dict[str, dict],
                 asked[f"{namespace}:{action}"] = _ec2_wire_name(last, member)
         if asked:
             found[row["key"]]["asked"] = asked
+    for row in source["requested"]:
+        if row["type"] != kind:
+            continue
+        giving = sorted(action["Name"] for action in document.get("Actions", []) if any(
+            named["Name"] == kind and row["key"] in (named.get("ConditionKeys") or ())
+            for named in action.get("Resources") or ())
+            and row["member"] in shapes[operations[action["Name"]].get("input", {}).get("shape")].get("members", {}))
+        if row["key"] in inferred or row["key"] in found or giving != sorted(row["actions"]):
+            raise ValueError(f"{NAMED_MEMBER_SOURCES[namespace].name} says {', '.join(row['actions'])} give {row['key']} "
+                             f"on {namespace}'s {kind}, which the reference lists for {', '.join(giving) or 'none'}")
+        found[row["key"]] = {"asked": {f"{namespace}:{action}": _ec2_wire_name(row["member"], shapes[
+            operations[action]["input"]["shape"]]["members"][row["member"]]) for action in giving}}
     return found
 
 
@@ -2487,7 +2502,8 @@ def unlisted_resource_keys(documents: list[dict], keys: dict[str, dict[str, dict
     """For each operation of `UNLISTED_KEY_NAMESPACES`, by each type it acts on that has resource keys (`keys`), the
     keys its action's own `Resources[type].ConditionKeys` in the Service Reference leaves out, sorted; an operation and
     type leaving none out are absent. A type the action lists no row for is absent too: the reference says nothing of
-    its keys there, and the reader keeps them. AWS lists ec2:KmsKeyId ("the ID of an AWS KMS key provided in the
+    its keys there, and the reader keeps them. A key with no member is given for the actions asking for it alone. AWS
+    lists ec2:KmsKeyId ("the ID of an AWS KMS key provided in the
     request") on CreateVolume's volume alone, so AttachVolume's volume leaves it out."""
     result: dict[str, dict[str, list[str]]] = {}
     for document in documents:
@@ -2507,7 +2523,7 @@ def unlisted_resource_keys(documents: list[dict], keys: dict[str, dict[str, dict
             for kind in entry.get("types", []):
                 held = keys.get(namespace, {}).get(kind, {})
                 if kind in listed and held:
-                    left_out = sorted(key for key in held if key not in listed[kind])
+                    left_out = sorted(key for key, spec in held.items() if "member" in spec and key not in listed[kind])
                     if left_out:
                         found[kind] = left_out
             if found:
@@ -15405,7 +15421,7 @@ def validate(document: dict) -> list[str]:
                     or not isinstance(spec.get("unset", "0"), str) or not spec.get("unset", "0")
                     or spec.get("requestFirst", True) is not True
                     or not _valid_partitions(spec.get("partitions", ["aws"]))
-                    or not isinstance(spec.get("member"), str)
+                    or not isinstance(spec.get("member"), str) and set(spec) != {"asked"}
                     or "alias" in spec and (not isinstance(spec["alias"], str) or "arn" in spec)
                     or spec.get("identityPoliciesOnly", True) is not True
                     or ("arn" in spec and spec["arn"] not in formats.get(namespace, {}))

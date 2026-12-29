@@ -489,10 +489,17 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * on none, in the subnet, VPC and zone it is placed in; and each volume its image and block device mappings give
      * it, in that zone ({@link Ec2Service#launchVolumes}); the volume a CreateVolume makes; and the instances a
      * CreateFleet request launches ({@link #fleetInstances}) and the volumes its overrides define
-     * ({@link #fleetVolumes}). None for another operation, or another type.
+     * ({@link #fleetVolumes}); and the key pair a CreateKeyPair makes, of the type it gives, else {@code rsa}, as its
+     * handler makes it ({@link Ec2Service#createKeyPair}). None for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        if ("ec2:CreateKeyPair".equals(operation) && Ec2ResourceType.KEY_PAIR.stem().equals(type)) {
+            // One without a name is refused; a stack's request, known by some of its members alone, gives none here.
+            return !isSet(request.get("KeyName")) ? List.of()
+                    : List.of(Ec2Service.iamReadKeyPair(request.get("KeyName"),
+                            request.getOrDefault("KeyType", Ec2Service.DEFAULT_KEY_TYPE)));
+        }
         if ("ec2:CreateVolume".equals(operation) && Ec2ResourceType.VOLUME.stem().equals(type)) {
             return createdVolume(request, region);
         }

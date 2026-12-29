@@ -3352,6 +3352,50 @@ class IamConditionContextResolverTest {
                 .get("ec2:MetadataHttpTokens"));
     }
 
+    /**
+     * The profile a request gives an instance is {@code ec2:NewInstanceProfile} for the actions giving one alone, and
+     * absent where its handler would find none.
+     */
+    @Test
+    void theProfileARequestGivesAnInstanceIsItsNewOne() {
+        String profile = "arn:aws:iam::123456789012:instance-profile/web";
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-1"))))
+                .thenReturn(Map.of("i-1", instance("required")));
+        when(ec2Service.iamReadProfileArn("web", null)).thenReturn(profile);
+        when(ec2Service.iamReadProfileArn(null, profile)).thenReturn(profile);
+        String key = "ec2:NewInstanceProfile";
+
+        for (String action : List.of("ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation")) {
+            assertEquals(List.of(profile), instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Name", "web"))
+                    .get(key), action);
+            assertEquals(List.of(profile), instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Arn", profile))
+                    .get(key), action);
+            assertFalse(instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Name", "gone")).containsKey(key));
+        }
+        assertFalse(instanceKeys("ec2:AttachVolume", "i-1", Map.of("IamInstanceProfile.Name", "web"))
+                .containsKey(key));
+    }
+
+    /** A key pair EC2 holds has the keys of its record, and one a create names those of what the create makes. */
+    @Test
+    void aKeyPairHasItsOwnKeysOrThoseOfTheRequestMakingIt() {
+        when(ec2Service.heldResources(anyString(), eq("key-pair"), eq(List.of("held")))).thenReturn(Map.of("held",
+                JsonNodeFactory.instance.objectNode().put("KeyName", "held").put("KeyType", "ed25519")));
+
+        Map<String, List<String>> held = keyPairKeys("ec2:RunInstances", "held");
+        assertEquals(List.of("held"), held.get("ec2:KeyPairName"));
+        assertEquals(List.of("ed25519"), held.get("ec2:KeyPairType"));
+        // The Service Reference lists the type alone on the key pair of a create, and neither on that of an import.
+        assertEquals(List.of("ec2:KeyPairType"), List.copyOf(keyPairKeys("ec2:CreateKeyPair", "held").keySet()));
+        assertEquals(Map.of(), keyPairKeys("ec2:ImportKeyPair", "held"));
+        assertEquals(Map.of(), keyPairKeys("ec2:RunInstances", "gone"));
+    }
+
+    private Map<String, List<String>> keyPairKeys(String action, String name) {
+        return resolver.withEc2ResourceContext("ec2", action, "arn:aws:ec2:us-east-1:123456789012:key-pair/" + name,
+                "us-east-1", "123456789012", Map.of(), Map.of());
+    }
+
     private Map<String, List<String>> instanceKeys(String action, String id, Map<String, String> form) {
         return resolver.withEc2ResourceContext("ec2", action, "arn:aws:ec2:us-east-1:123456789012:instance/" + id,
                 "us-east-1", "123456789012", form, Map.of());
