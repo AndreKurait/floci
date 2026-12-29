@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.FlociOwnership;
@@ -633,6 +634,7 @@ public abstract class VpcRouters {
         labels.put(ContainerStorageHelper.RESOURCE_ID_LABEL, resourceId);
         HostConfig hostConfig = HostConfig.newHostConfig()
                 .withCapAdd(Capability.NET_ADMIN)
+                .withInit(true)
                 // A decapsulated packet's source is checked against the tunnel it came out of by the table only
                 // the tunnels look up, which reverse path filtering doesn't read.
                 .withSysctls(Map.of("net.ipv4.ip_forward", "1",
@@ -645,7 +647,8 @@ public abstract class VpcRouters {
                 .withLabels(labels)
                 // Forwarding is on from the start, so nothing is forwarded until the script's policy replaces this one.
                 .withCmd("sh", "-c", "nft 'add table inet " + forwardTable + "; add chain inet " + forwardTable
-                        + " forward { type filter hook forward priority 0; policy drop; }' && exec sleep 2147483647")
+                        + " forward { type filter hook forward priority 0; policy drop; }' && "
+                        + ContainerBuilder.IDLE_COMMAND)
                 .exec().getId();
         dockerClient.startContainerCmd(containerId).exec();
         LOG.infov("Started the router of {0} {1} on {2}: {3}", noun, resourceId,

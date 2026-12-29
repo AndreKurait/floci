@@ -50,6 +50,9 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class ContainerBuilder {
 
+    /** Keeps a container up, for {@code sh -c}. A signal the shell ignores is ignored by what it becomes, too. */
+    public static final String IDLE_COMMAND = "trap '' TERM && exec sleep 2147483647";
+
     private static final String HOST_DOCKER_INTERNAL = "host.docker.internal";
 
     /** The registry host an image names before its first {@code /}, a name or a bracketed IPv6 address, and a port. */
@@ -451,6 +454,15 @@ public class ContainerBuilder {
         public Builder withInit() {
             this.init = true;
             return this;
+        }
+
+        /**
+         * Keeps the container for the commands Floci runs in it. Docker's init process waits for what such a command
+         * leaves behind, as {@code sleep} on its own does not. A stop request is left to its deadline, since a workload
+         * that shares the container's network needs it to end by.
+         */
+        public Builder withIdleProcess() {
+            return withEntrypoint(List.of("sh", "-c")).withCmd(List.of(IDLE_COMMAND)).withInit();
         }
 
         /** Selects the signal Docker sends before enforcing its stop deadline. */

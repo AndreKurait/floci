@@ -2,6 +2,8 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.CreateContainerCmd;
+import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
@@ -12,6 +14,7 @@ import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -390,6 +393,23 @@ class TransitGatewayRoutersTest {
         assertEquals(Optional.empty(), routers.address("tgw-1", A.accountId(), A.region(), A.vpcId()));
         verify(docker, never()).createContainerCmd(anyString());
         verify(networks, never()).attachContainerHoldingAddress(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aRouterWaitsForWhatItsScriptsLeaveBehind() {
+        network(A, "10.1.0.0/16");
+        network(B, "10.2.0.0/16");
+        CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
+        CreateContainerResponse created = new CreateContainerResponse();
+        created.setId("router-container");
+        doReturn(created).when(create).exec();
+        doReturn(create).when(docker).createContainerCmd(any());
+
+        routers.ensure("tgw-1", topology(A, B));
+
+        ArgumentCaptor<HostConfig> host = ArgumentCaptor.forClass(HostConfig.class);
+        verify(create).withHostConfig(host.capture());
+        assertEquals(true, host.getValue().getInit());
     }
 
     @Test

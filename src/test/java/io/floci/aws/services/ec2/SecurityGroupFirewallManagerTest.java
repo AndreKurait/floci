@@ -1283,6 +1283,7 @@ class SecurityGroupFirewallManagerTest {
         assertEquals(List.of("db.internal:10.0.0.5"), helper.extraHosts(),
                 "workloads get only the entries their service passes, not host.docker.internal");
         assertEquals(List.of("169.254.170.1"), helper.linkLocalIps());
+        assertTrue(helper.init(), "a process that a script leaves behind is waited for");
         Map<String, String> sysctls = new HashMap<>(Map.of("net.ipv6.conf.all.disable_ipv6", "0",
                 "net.ipv6.conf.default.disable_ipv6", "0"));
         if (!shared) {

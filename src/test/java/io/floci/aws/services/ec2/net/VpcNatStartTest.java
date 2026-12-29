@@ -773,6 +773,7 @@ class VpcNatStartTest {
         Matcher name = GATEWAY.matcher(spec.name());
         assertTrue(name.find(), spec.name());
         assertEquals("public", spec.networkMode());
+        assertTrue(spec.init(), "a process that a script leaves behind is waited for");
         String gateway = name.group();
         started.add(gateway);
         mostStarting.accumulateAndGet(starting.incrementAndGet(), Math::max);

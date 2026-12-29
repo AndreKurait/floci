@@ -8,7 +8,6 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -71,8 +70,7 @@ final class Ec2MetadataNamespace {
         builder.withDnsName(hostName)
                 .withEmbeddedDns()
                 .withHostDockerInternalOnLinux()
-                .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of("exec sleep 2147483647"))
+                .withIdleProcess()
                 .withCapAdd("NET_ADMIN");
         if (sshHostPort > 0) {
             builder.withPortBinding(22, sshHostPort, sshHostBindAddress());
