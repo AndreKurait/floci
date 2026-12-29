@@ -24,6 +24,8 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection.Peer;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
 import io.floci.aws.services.opensearch.model.EbsOptions;
@@ -92,6 +94,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     private final EndpointStrategy endpointStrategy;
     /** The ids that the configuration chose for domains' hosts, by account, Region and name. */
     private final Map<String, String> hostIds;
+    private final OpenSearchConnectionStore connections;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     // The account and storage key of each domain a createDomain is creating, from its existence
     // check to its save, so a concurrent create of the same name is refused and starts no container.
@@ -124,14 +127,17 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
                              RegionResolver regionResolver, OpenSearchDomainManager domainManager,
-                             OpenSearchSettingAccess settingAccess, OpenSearchDomainKeys keys) {
+                             OpenSearchSettingAccess settingAccess, OpenSearchDomainKeys keys,
+                             OpenSearchConnectionStore connections) {
         this(storageFactory.create("opensearch", "opensearch-domains.json", new TypeReference<Map<String, Domain>>() {}),
-                config, regionResolver, domainManager, settingAccess, keys);
+                config, regionResolver, domainManager, settingAccess, keys, connections);
     }
 
     OpenSearchService(AccountAwareStorageBackend<Domain> domainStore, EmulatorConfig config,
                       RegionResolver regionResolver, OpenSearchDomainManager domainManager,
-                      OpenSearchSettingAccess settingAccess, OpenSearchDomainKeys keys) {
+                      OpenSearchSettingAccess settingAccess, OpenSearchDomainKeys keys,
+                      OpenSearchConnectionStore connections) {
+        this.connections = connections;
         this.domainStore = domainStore;
         this.config = config;
         this.regionResolver = regionResolver;
@@ -843,11 +849,13 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         validateOptions(options);
         settingsWith(domain, options, false);
         requireUsableKey("UpdateDomainConfig", caller, domain.getEncryptionAtRestOptions(), options, domain.getArn());
+        boolean secured = !turnsOffWhatConnectionsNeed(options);
         if (dryRun) {
+            requireConnectionsHold(domain, engineVersion, secured);
             return domain;
         }
 
-        return underStoredDomainLock(domain, stored -> {
+        return whileConnectionsHold(domain, engineVersion, secured, stored -> {
             if (engineVersion != null && !engineVersion.isBlank()) {
                 stored.setEngineVersion(engineVersion);
             }
@@ -870,12 +878,16 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     /**
      * Gives the domain back the settings it had, for a CloudFormation rollback. A null is one that it did not have, as
      * an access policy, and the domain then has none again. No request can ask for that, as UpdateDomainConfig keeps
-     * what it is not given.
+     * what it is not given. Refused, like an update, where a cross-cluster connection made since needs what it takes
+     * back.
      */
     public Domain restoreDomainConfig(String domainName, String engineVersion, ClusterConfig clusterConfig,
                                       EbsOptions ebsOptions, String accessPolicies, DomainOptions options,
                                       String region) {
-        return underStoredDomainLock(describeDomain(domainName, region), stored -> {
+        boolean secured = options.nodeToNodeEncryptionOptions() != null
+                && options.nodeToNodeEncryptionOptions().isEnabled()
+                && options.advancedSecurityOptions() != null && options.advancedSecurityOptions().isEnabled();
+        return whileConnectionsHold(describeDomain(domainName, region), engineVersion, secured, stored -> {
             stored.setEngineVersion(engineVersion);
             stored.setClusterConfig(clusterConfig);
             stored.setEbsOptions(ebsOptions);
@@ -972,7 +984,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         boolean deletedBefore;
         synchronized (storedDomainLock(accountId, key)) {
             deletedBefore = domain.isDeleted();
-            domain.setDeleted(true);
+            if (!connections.unlessConnected(new Peer(accountId, domainName, region),
+                    () -> domain.setDeleted(true))) {
+                throw new AwsException("ValidationException", "Domain " + domainName
+                        + " has cross-cluster connections. Delete them before the domain.", 400);
+            }
             restoring = restoringDomains.contains(accountId + "/" + key);
             if (restoring) {
                 // The startup restore is starting its container, and finishes the delete once that start is through.
@@ -1159,7 +1175,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     }
 
     public Domain upgradeDomain(String domainName, String targetVersion, String region) {
-        return underStoredDomainLock(requireUpgradable(domainName, targetVersion, region), stored -> {
+        Domain domain = requireUpgradable(domainName, targetVersion, region);
+        return whileConnectionsHold(domain, targetVersion, true, stored -> {
             stored.setEngineVersion(targetVersion);
             putDomain(stored);
             return stored;
@@ -1174,7 +1191,65 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                     "TargetVersion is required for UpgradeDomain.", 400);
         }
         OpenSearchVersions.validateUpgrade(domain.getEngineVersion(), targetVersion);
+        requireConnectionsHold(domain, targetVersion, true);
         return domain;
+    }
+
+    /**
+     * Runs {@code change} on the stored domain under its lock ({@link #underStoredDomainLock}) and the connections'
+     * monitor, once {@link #requireConnectionsHold} lets it. A connection is created under the same monitor, so it sees
+     * the domain before the change or after it. The domain's lock is always the outer of the two.
+     */
+    private Domain whileConnectionsHold(Domain domain, String version, boolean secured,
+                                        Function<Domain, Domain> change) {
+        return underStoredDomainLock(domain, stored -> {
+            synchronized (connections) {
+                requireConnectionsHold(stored, version, secured);
+                return change.apply(stored);
+            }
+        });
+    }
+
+    private static boolean turnsOffWhatConnectionsNeed(DomainOptions options) {
+        return options != null && (options.nodeToNodeEncryptionOptions() != null
+                && !options.nodeToNodeEncryptionOptions().isEnabled()
+                || options.advancedSecurityOptions() != null && !options.advancedSecurityOptions().isEnabled());
+    }
+
+    /**
+     * Refuses a change after which the domain's cross-cluster connections would no longer be allowed: AWS upgrades a
+     * domain only when it stays compatible with the domains it is connected to, and does not turn node-to-node
+     * encryption off again.
+     *
+     * @param requestedVersion the version the change gives the domain, null or blank for the one it has
+     * @param secured          false when node-to-node encryption or fine-grained access control is off afterwards
+     */
+    private void requireConnectionsHold(Domain domain, String requestedVersion, boolean secured) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
+        Peer self = new Peer(arn.accountId(), domain.getDomainName(), arn.region());
+        List<CrossClusterConnection> live = connections.live(self);
+        if (live.isEmpty()) {
+            return;
+        }
+        if (!secured) {
+            throw new AwsException("ValidationException", "Domain " + domain.getDomainName() + " has cross-cluster"
+                    + " connections, which need node-to-node encryption and fine-grained access control.", 400);
+        }
+        String version = requestedVersion == null || requestedVersion.isBlank() ? domain.getEngineVersion()
+                : requestedVersion;
+        for (CrossClusterConnection connection : live) {
+            boolean outbound = self.equals(connection.local());
+            Peer other = outbound ? connection.remote() : connection.local();
+            String otherVersion = findDomainForAccount(other.ownerId(), regionResolver.buildArn("es", other.region(),
+                    other.ownerId(), OpenSearchResourceType.DOMAIN.prefix() + other.domainName()))
+                    .map(Domain::getEngineVersion).orElse(version);
+            Optional<String> problem = OpenSearchVersions.connectionProblem(outbound ? version : otherVersion,
+                    outbound ? otherVersion : version, !self.region().equals(other.region()));
+            if (problem.isPresent()) {
+                throw new AwsException("ValidationException", "Connection " + connection.id()
+                        + " would be incompatible after the upgrade. " + problem.get(), 400);
+            }
+        }
     }
 
     /**

@@ -77,6 +77,7 @@ import regen_cloudfront_keyvaluestore_shapes
 import regen_cloudmap_shapes
 import regen_cloudwatch_shapes
 import regen_config_shapes
+import regen_elasticsearch_shapes
 import regen_glue_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
@@ -620,6 +621,7 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_codebuild_constraint_shapes.prepare}),
     (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
     (regen_opensearch_shapes, "opensearch/2021-01-01", "opensearch-request-shapes.json", {}),
+    (regen_elasticsearch_shapes, "es/2015-01-01", "elasticsearch-request-shapes.json", {}),
     (regen_route53_shapes, "route53/2013-04-01", "route53-request-shapes.json",
      {"extend": regen_route53_shapes.add_xml_names}),
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
@@ -818,6 +820,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_autoscaling_shapes,
     regen_tagging_shapes,
     regen_opensearch_shapes,
+    regen_elasticsearch_shapes,
     regen_route53_shapes,
     regen_control_catalog_shapes,
     regen_cloudcontrol_shapes,

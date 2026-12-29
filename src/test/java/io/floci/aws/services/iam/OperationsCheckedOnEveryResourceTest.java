@@ -51,6 +51,13 @@ class OperationsCheckedOnEveryResourceTest {
      */
     private static final String AMPLIFY_BACKEND = "its types all take the app's id, the required ones are not vendored";
 
+    /**
+     * An outbound connection names two domains, the local one and the remote one. The Service Reference requires the
+     * type {@code domain} for it and does not say which of the two, nor does the OpenSearch Service Developer Guide,
+     * so no rule chooses one.
+     */
+    private static final String OUTBOUND_CONNECTION = "names two domains, AWS does not say which of them it checks";
+
     private static final Map<String, String> REVIEWED = Map.ofEntries(
             entry("amplify:GetArtifactUrl", "names a test artifact by its id alone, and no job of Floci's has one"),
             entry("amplifybackend:CreateBackendAPI", AMPLIFY_BACKEND),
@@ -86,6 +93,8 @@ class OperationsCheckedOnEveryResourceTest {
             entry("dax:ListTags", DAX_MANAGEMENT),
             entry("dax:TagResource", DAX_MANAGEMENT),
             entry("dax:UntagResource", DAX_MANAGEMENT),
+            entry("es:CreateOutboundConnection", OUTBOUND_CONNECTION),
+            entry("es:CreateOutboundCrossClusterSearchConnection", OUTBOUND_CONNECTION),
             entry("iotsitewise:DescribeAction", "not served: the route is FIS's, signed for fis"),
             entry("network-firewall:ListFirewallPolicies", "a list, its service's required types are not vendored yet"),
             entry("network-firewall:ListFirewalls", "a list, its service's required types are not vendored yet"),
