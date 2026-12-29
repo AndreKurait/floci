@@ -2,12 +2,14 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -51,6 +53,10 @@ class CloudFormationEventsArchiveIntegrationTest {
     private static final String PATTERN = "{\"source\":[\"app.orders\"]}";
     private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
     private static final String OTHER_KEY = "alias/archives";
+
+    @Inject
+    EventBridgeService eventBridgeService;
+
     private final List<String> stacks = new ArrayList<>();
     private final List<String> buses = new ArrayList<>();
 
@@ -263,6 +269,20 @@ class CloudFormationEventsArchiveIntegrationTest {
         assertEquals("orders archive", archive.getString("Description"));
         assertEquals(7, archive.getInt("RetentionDays"));
         assertArchiveGone(broken);
+    }
+
+    @Test
+    void failedUpdateRestoresAnEventPatternAnUpdateWouldRefuse() throws Exception {
+        String name = "orders-" + suffix();
+        String stack = createStack(defaultBusTemplate(name, "orders archive", 7, null), "CREATE_COMPLETE");
+        eventBridgeService.restoreArchive(name, "orders archive", "{}", "", 7, "us-east-1");
+
+        updateStack(stack, defaultBusTemplate(name, "changed archive", 30, "broken-" + suffix()));
+        awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+
+        JsonPath archive = describeArchive(name).then().statusCode(200).extract().jsonPath();
+        assertEquals("orders archive", archive.getString("Description"));
+        assertEquals("{}", archive.getString("EventPattern"));
     }
 
     @Test

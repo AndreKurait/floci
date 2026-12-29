@@ -41,7 +41,7 @@ class EventBridgeTargetRoleIntegrationTest {
         rule = "eb-target-role-" + UUID.randomUUID().toString().substring(0, 8);
         given().contentType(CONTENT_TYPE)
                 .header("X-Amz-Target", "AWSEvents.PutRule")
-                .body("{\"Name\":\"" + rule + "\",\"EventPattern\":\"{}\"}")
+                .body("{\"Name\":\"" + rule + "\",\"EventPattern\":\"{\\\"source\\\":[\\\"my.app\\\"]}\"}")
                 .when().post("/").then().statusCode(200);
 
         given().contentType(CONTENT_TYPE)

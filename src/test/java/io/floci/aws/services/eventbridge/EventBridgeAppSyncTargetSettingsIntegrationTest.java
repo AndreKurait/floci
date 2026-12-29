@@ -72,7 +72,8 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         when(sidecar.plan(any(), any(), any(), any())).thenReturn(new PlanResult("MUTATION", List.of()));
         client = client(ACCOUNT);
         rule = "appsync-settings-" + UUID.randomUUID();
-        client.putRule(request -> request.name(rule).eventPattern("{}").state(RuleState.DISABLED));
+        client.putRule(request -> request.name(rule).eventPattern("{\"source\":[\"my.app\"]}")
+                .state(RuleState.DISABLED));
     }
 
     @AfterEach
@@ -182,7 +183,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         Target original = listedTarget();
         StackResource resource = ruleResource();
         ObjectNode props = JacksonConfig.jsonMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
-        props.putObject("EventPattern");
+        props.putObject("EventPattern").putArray("source").add("app.orders");
         props.putArray("Targets");
         RequestScopes.runAs(ACCOUNT, "us-east-1", () -> provisioner.provision(resource, props, updateContext()));
         assertTrue(client.listTargetsByRule(request -> request.rule(rule)).targets().isEmpty());
@@ -203,7 +204,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         Target original = listedTarget();
         StackResource resource = ruleResource();
         ObjectNode props = JacksonConfig.jsonMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
-        props.putObject("EventPattern");
+        props.putObject("EventPattern").putArray("source").add("app.orders");
         props.putArray("Targets").addObject().put("Id", "appsync").put("Arn", ENDPOINT).put("RoleArn", ROLE)
                 .putObject("AppSyncParameters").put("GraphQLOperation", "mutation { replacement }");
         when(sidecar.plan(any(), any(), any(), any())).thenThrow(
@@ -244,7 +245,8 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
     void identicalRuleNamesInAnotherAccountCannotReplaceTheOperation() {
         putTarget(OPERATION);
         try (EventBridgeClient other = client("725018800002")) {
-            other.putRule(request -> request.name(rule).eventPattern("{}").state(RuleState.DISABLED));
+            other.putRule(request -> request.name(rule).eventPattern("{\"source\":[\"my.app\"]}")
+                    .state(RuleState.DISABLED));
             try {
                 other.putTargets(request -> request.rule(rule).targets(Target.builder().id("appsync")
                         .arn(ENDPOINT).appSyncParameters(p -> p.graphQLOperation("mutation { other }")).build()));

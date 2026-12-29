@@ -43,7 +43,8 @@ class ReservedTagKeysOwnCheckIntegrationTest {
 
     @Test
     void aClassicRuleIsRefusedAReservedKeyAtCreate() {
-        events("AWSEvents.PutRule", "{\"Name\":\"" + unique("rk-rule") + "\",\"EventPattern\":\"{}\","
+        events("AWSEvents.PutRule", "{\"Name\":\"" + unique("rk-rule")
+                + "\",\"EventPattern\":\"{\\\"source\\\":[\\\"my.app\\\"]}\","
                 + "\"Tags\":[{\"Key\":\"AWS:x\",\"Value\":\"v\"}]}")
                 .then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))

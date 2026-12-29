@@ -203,9 +203,8 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * A replacement is undone through the cleanup record and an in-place update from the snapshot
-     * taken before it. UpdateArchive leaves an omitted field alone, so a field the snapshot holds
-     * no value for is sent empty to clear what the update set. With neither on the resource the
-     * provision failed before it changed anything, so there is nothing to undo.
+     * taken before it, in which a field the archive had no value for is empty. With neither on the
+     * resource the provision failed before it changed anything, so there is nothing to undo.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -225,11 +224,10 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the archive update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        eventBridgeService.updateArchive(JsonNodes.asText(snapshot.path("name")),
+        eventBridgeService.restoreArchive(JsonNodes.asText(snapshot.path("name")),
                 textOrEmpty(snapshot.path("description")),
                 textOrEmpty(snapshot.path("eventPattern")),
                 textOrEmpty(snapshot.path("kmsKeyIdentifier")),
-                KeyUse.UNASKED,
                 JsonNodes.asInt(snapshot.path("retentionDays"), 0),
                 JsonNodes.asText(snapshot.path("region")));
         resource.getAttributes().remove(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR);

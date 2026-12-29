@@ -139,7 +139,25 @@ A rule that another service manages, such as the rule of an EventBridge V2 AWS s
 So do `TagResource` and `UntagResource`. `DeleteRule` and `RemoveTargets` fail with it unless the request sets
 `Force` to `true`. A rule with targets still cannot be deleted. `ListTagsForResource` answers no tags.
 
-## Numeric event patterns
+## Event patterns
+
+`PutRule`, `CreateArchive`, `UpdateArchive` and `TestEventPattern` refuse a pattern EventBridge refuses with
+`InvalidEventPatternException`, and name the reason and its place in the pattern as EventBridge does. The grammar is
+that of AWS's open source [event-ruler](https://github.com/aws/event-ruler). Among what is refused: a value outside a
+list, an empty list or object, an unknown comparison, one with an operand of the wrong type, two comparisons in one
+object, consecutive `*` in a `wildcard`, a number a double does not hold exactly, an `$or` with fewer than two branches or with
+[more than 1,000 rule combinations](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-pattern-operators.html#eb-filtering-complex-example-or),
+and a rule's pattern of more than 2,048 characters. `PutRule` alone takes an `$or` that joins no branches, such as
+`{"$or":["a"]}`, as a field of that name. A rule or an archive stored by an earlier version keeps its pattern.
+
+`TestEventPattern` answers `ValidationException` for an event without `id`, `detail-type`, `source`, `account`, `time`
+or `region`, or with a `time` that is not a timestamp.
+
+A `cidr` filter matches a string that is an IPv4 or IPv6 address of its block and nothing else, so no address with a
+port or a prefix length. Its mask is at most `/31` or `/127`; `/0` takes the addresses of both families. See
+[IP address matching](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-pattern-operators.html#eb-filtering-ip-matching).
+
+### Numeric comparisons
 
 `TestEventPattern` and `PutEvents` rule routing support `numeric` comparisons on
 JSON number fields using `=`, `>`, `>=`, `<`, and `<=`. Both bounds of a range
@@ -288,7 +306,7 @@ source name is accepted without one being created or activated first. Once creat
 like a custom bus: rules, targets, tags and `PutEvents` address it by name or ARN. A rule name
 can't contain a slash on any bus: `PutRule` rejects a name outside `[\.\-_A-Za-z0-9]+` or longer
 than 64 characters with `ValidationException`, as AWS does. It rejects a `ScheduleExpression` longer than
-256 characters, an `EventPattern` longer than 4,096, a `Description` longer than 512 and a `RoleArn` that is
+256 characters, a `Description` longer than 512 and a `RoleArn` that is
 empty or longer than 1,600 in the same way, and an existing rule stays as it was.
 
 Two calls differ from a custom bus. `PutPermission` and `RemovePermission` reject a partner bus

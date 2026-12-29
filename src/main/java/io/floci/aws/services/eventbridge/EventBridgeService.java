@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
@@ -68,6 +69,8 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -100,6 +103,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final int MAX_LIST_LIMIT = 100;
     private static final String ARCHIVE_KEY_PREFIX = "archive:";
     private static final String ARCHIVED_EVENTS_KEY_PREFIX = "archivedEvents:";
+    private static final List<String> REQUIRED_TEST_EVENT_FIELDS =
+            List.of("id", "detail-type", "source", "account", "time", "region");
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
     /** AWS refuses a caller's entry whose source starts with {@code aws.}, so no such entry meets a managed rule. */
     private static final String SERVICE_EVENT = "ServiceEvent";
@@ -115,7 +120,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final Map<String, String> ENVELOPE_FIELDS = Map.of("version", "Version", "id", "Id", "time", "Time");
     /** The fields {@link #matchesPattern} reads from an entry's own keys; it reads any other from {@link #OTHER_FIELDS}. */
     private static final Set<String> ENTRY_FIELDS = Stream.concat(ENVELOPE_FIELDS.keySet().stream(),
-            Stream.of("$or", "source", "detail-type", "account", "region", "resources", "detail"))
+            Stream.of("source", "detail-type", "account", "region", "resources", "detail"))
             .collect(Collectors.toUnmodifiableSet());
     /** Entry key of an object with the event's top-level fields that have no entry key of their own. */
     static final String OTHER_FIELDS = "OtherFields";
@@ -707,7 +712,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     "Parameter(s) EventPattern or ScheduleExpression must be specified.", 400);
         }
         if (eventPattern != null && !eventPattern.isBlank()) {
-            validateEventPattern(eventPattern);
+            EventPatternValidation.requireOfRule(name, eventPattern);
         }
         if (scheduleExpression != null && !scheduleExpression.isBlank()) {
             try {
@@ -2033,17 +2038,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             throw new AwsException("InvalidEventPatternException", "Event is required.", 400);
         }
         validateEventPattern(eventPattern);
-        JsonNode event;
-        try {
-            event = objectMapper.readTree(eventJson);
-        } catch (Exception e) {
-            throw new AwsException("InvalidEventPatternException",
-                    "Event is not valid JSON: " + e.getMessage(), 400);
-        }
-        if (event == null || !event.isObject()) {
-            throw new AwsException("InvalidEventPatternException",
-                    "Event must be a JSON object.", 400);
-        }
+        JsonNode event = readTestEvent(eventJson);
         Map<String, Object> entry = new HashMap<>();
         if (event.hasNonNull("source")) {
             entry.put("Source", JsonNodes.asText(event.get("source")));
@@ -2073,41 +2068,33 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return matchesPattern(entry, eventPattern);
     }
 
-    public void validateEventPattern(String eventPattern) {
-        JsonNode pattern;
+    /**
+     * The event of TestEventPattern. Amazon EventBridge API Reference, TestEventPattern, Event: "the following fields
+     * are mandatory: id, account, source, time, region, resources, detail-type". AWS takes one without resources.
+     */
+    private JsonNode readTestEvent(String eventJson) {
+        String invalid = "Parameter Event is not valid.";
+        JsonNode event;
         try {
-            pattern = objectMapper.readTree(eventPattern);
+            event = objectMapper.readTree(eventJson);
         } catch (JacksonException e) {
-            throw new AwsException("InvalidEventPatternException",
-                    "Event pattern is not valid JSON: " + e.getMessage(), 400);
+            LOG.debugv("The event of TestEventPattern is not JSON: {0}", e.getMessage());
+            throw new AwsException("ValidationException", invalid, 400);
         }
-        if (pattern == null || !pattern.isObject()) {
-            throw new AwsException("InvalidEventPatternException", "Event pattern must be a JSON object.", 400);
+        if (!event.isObject() || !REQUIRED_TEST_EVENT_FIELDS.stream().allMatch(event::hasNonNull)) {
+            throw new AwsException("ValidationException", invalid, 400);
         }
-        validateNumericPatterns(pattern);
+        try {
+            OffsetDateTime.parse(JsonNodes.asText(event.get("time")));
+        } catch (DateTimeParseException e) {
+            LOG.debugv("The time of TestEventPattern''s event is none: {0}", e.getMessage());
+            throw new AwsException("ValidationException", invalid + " Reason: Invalid time.", 400);
+        }
+        return event;
     }
 
-    private void validateNumericPatterns(JsonNode pattern) {
-        Iterator<Map.Entry<String, JsonNode>> fields = pattern.properties().iterator();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> field = fields.next();
-            JsonNode expected = field.getValue();
-            if ("$or".equals(field.getKey()) && expected.isArray()) {
-                for (JsonNode branch : expected) {
-                    validateNumericPatterns(branch);
-                }
-            } else if (expected.isObject()) {
-                validateNumericPatterns(expected);
-            } else if (expected.isArray()) {
-                for (JsonNode filter : expected) {
-                    if (filter.isObject() && filter.has("numeric") && !isValidNumericFilter(filter.get("numeric"))) {
-                        throw new AwsException("InvalidEventPatternException",
-                                "numeric must contain one comparison or a lower bound followed by an upper bound"
-                                        + " with a strictly greater endpoint.", 400);
-                    }
-                }
-            }
-        }
+    public void validateEventPattern(String eventPattern) {
+        EventPatternValidation.require(eventPattern);
     }
 
     boolean matchesPattern(Map<String, Object> event, String eventPattern) {
@@ -2116,8 +2103,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         try {
             JsonNode pattern = objectMapper.readTree(eventPattern);
-            JsonNode orClauses = pattern.get("$or");
-            if (orClauses != null && orClauses.isArray()) {
+            JsonNode orClauses = pattern.get(EventPatternValidation.OR);
+            if (EventPatternValidation.isOrRelationship(orClauses)) {
                 boolean anyMatches = false;
                 for (JsonNode subPattern : orClauses) {
                     if (matchesPattern(event, objectMapper.writeValueAsString(subPattern))) {
@@ -2212,11 +2199,15 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
     }
 
-    /** The top-level fields of an event or a pattern that are not {@link #ENTRY_FIELDS}. */
+    /**
+     * The top-level fields of an event or a pattern that are not {@link #ENTRY_FIELDS}, without the {@code $or} that
+     * joins a pattern's branches.
+     */
     static ObjectNode otherFields(JsonNode node) {
         ObjectNode others = JsonNodeFactory.instance.objectNode();
         for (Map.Entry<String, JsonNode> field : node.properties()) {
-            if (!ENTRY_FIELDS.contains(field.getKey())) {
+            if (!ENTRY_FIELDS.contains(field.getKey()) && !(EventPatternValidation.OR.equals(field.getKey())
+                    && EventPatternValidation.isOrRelationship(field.getValue()))) {
                 others.set(field.getKey(), field.getValue());
             }
         }
@@ -2242,8 +2233,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (pattern.isEmpty()) {
             return actual != null && actual.isObject();
         }
-        JsonNode orClauses = pattern.get("$or");
-        if (orClauses != null && orClauses.isArray()) {
+        JsonNode orClauses = pattern.get(EventPatternValidation.OR);
+        boolean orRelationship = EventPatternValidation.isOrRelationship(orClauses);
+        if (orRelationship) {
             boolean anyMatches = false;
             for (JsonNode subPattern : orClauses) {
                 if (matchesDetailNode(actual, subPattern)) {
@@ -2258,7 +2250,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         Iterator<Map.Entry<String, JsonNode>> fields = pattern.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
-            if ("$or".equals(field.getKey())) {
+            if (orRelationship && EventPatternValidation.OR.equals(field.getKey())) {
                 continue;
             }
             JsonNode expected = field.getValue();
@@ -2344,6 +2336,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             if (element.has("equals-ignore-case")) {
                 return value != null && value.equalsIgnoreCase(JsonNodes.documentText(element.get("equals-ignore-case")));
+            }
+            if (element.has("exactly")) {
+                return value != null && value.equals(JsonNodes.documentText(element.get("exactly")));
+            }
+            // As above, IP address matching: only a value that is written as an address and nothing else can match,
+            // and a mask of no bits takes the addresses of both families.
+            if (element.has("cidr")) {
+                String block = JsonNodes.documentText(element.get("cidr"));
+                return value != null && EventPatternValidation.isIpAddress(value)
+                        && (CidrCanonicalizer.contains(block, value) || block.endsWith("/0"));
             }
             if (element.has("numeric")) {
                 JsonNode comparisons = element.get("numeric");
@@ -2779,7 +2781,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     /**
      * The request constraints CreateArchive and UpdateArchive enforce before any other check, all
-     * violations reported together in AWS's order. A null argument is absent and not checked.
+     * violations reported together in AWS's order, then the event pattern. A null argument is absent and not checked.
      */
     private void requireArchiveFields(String description, String eventPattern, String kmsKeyIdentifier,
                                       Integer retentionDays) {
@@ -2793,6 +2795,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         addKeyIdentifierViolations(violations, kmsKeyIdentifier);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
+        }
+        if (eventPattern != null && !eventPattern.isBlank()) {
+            EventPatternValidation.require(eventPattern);
         }
     }
 
@@ -2885,6 +2890,24 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             archiveStore.put(key, archive);
             return archive;
+        }
+    }
+
+    /**
+     * Puts an archive back to the configuration it had before an update, an empty description, event pattern or key
+     * identifier as none. Nothing is checked: the archive may hold an event pattern from before Floci refused it.
+     */
+    public void restoreArchive(String archiveName, String description, String eventPattern, String kmsKeyIdentifier,
+                               int retentionDays, String region) {
+        String key = archiveKey(region, archiveName);
+        synchronized (archiveLock(null, key)) {
+            Archive archive = archiveStore.get(key)
+                    .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
+            archive.setDescription(description.isEmpty() ? null : description);
+            archive.setEventPattern(eventPattern.isEmpty() ? null : eventPattern);
+            archive.setKmsKeyIdentifier(kmsKeyIdentifier.isEmpty() ? null : kmsKeyIdentifier);
+            archive.setRetentionDays(retentionDays);
+            archiveStore.put(key, archive);
         }
     }
 

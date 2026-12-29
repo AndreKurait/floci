@@ -253,7 +253,7 @@ class EventsCfnProvisionerTest {
     @Test
     void anEventPatternWrittenAsAStringReachesPutRuleAsWritten() {
         // The defect: serializing the resolved node again turned a string pattern into a quoted
-        // JSON string, which PutRule refuses with "Event pattern must be a JSON object."
+        // JSON string, which PutRule refuses.
         stubPutRule();
         String pattern = "{ \"source\": [ \"aws.autoscaling\" ], \"detail-type\": [ \"EC2 Instance Launch Successful\" ]}";
 
