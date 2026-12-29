@@ -122,8 +122,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final Set<String> SMS_ATTRIBUTE_NAMES = Set.of("MonthlySpendLimit",
             "DeliveryStatusIAMRole", "DeliveryStatusSuccessSamplingRate", "DefaultSenderID",
             "DefaultSMSType", "UsageReportS3Bucket");
+    private static final String CONFIRMATION_WAS_AUTHENTICATED = "ConfirmationWasAuthenticated";
     private static final Set<String> READ_ONLY_SUBSCRIPTION_ATTRIBUTES = Set.of("PendingConfirmation",
-            "ConfirmationToken", "ConfirmationWasAuthenticated", "SubscriptionArn", "TopicArn", "Protocol",
+            "ConfirmationToken", CONFIRMATION_WAS_AUTHENTICATED, "SubscriptionArn", "TopicArn", "Protocol",
             "Endpoint", "Owner", SnsMessageArchive.REPLAY_STATUS);
     private static final Set<String> ARN_ENDPOINT_PROTOCOLS = Set.of("sqs", "lambda", "firehose");
     private static final Pattern SMS_SENDER_ID = Pattern.compile("(?=.*[A-Za-z])[A-Za-z0-9]{1,11}");
@@ -178,7 +179,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final List<String> PENDING_CONFIRMATION_PROTOCOLS =
             List.of("http", "https", "email", "email-json", "sms");
     private static final Set<String> SUBSCRIPTION_STATE_ATTRIBUTES = Set.of("PendingConfirmation",
-            "ConfirmationToken", "ConfirmationWasAuthenticated", SnsMessageArchive.REPLAY_STATUS);
+            "ConfirmationToken", CONFIRMATION_WAS_AUTHENTICATED, SnsMessageArchive.REPLAY_STATUS);
     /** Mobile-push platforms Floci mocks. iOS and Android only — anything else is rejected. */
     private static final Set<String> SUPPORTED_PUSH_PLATFORMS = Set.of(
             "APNS", "APNS_SANDBOX", "GCM", "FCM");
@@ -1623,6 +1624,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public String confirmSubscription(String topicArn, String token, String region) {
+        return confirmSubscription(topicArn, token, false, region);
+    }
+
+    /**
+     * @param authenticateOnUnsubscribe whether only a signed {@code Unsubscribe} removes the subscription from then on,
+     *                                  as the request's {@code AuthenticateOnUnsubscribe} says
+     */
+    public String confirmSubscription(String topicArn, String token, boolean authenticateOnUnsubscribe,
+                                      String region) {
         if (!AwsArnUtils.isArnFor(topicArn, "sns") || token == null || token.isBlank()) {
             throw new AwsException("InvalidParameter", "TopicArn and Token are required.", 400);
         }
@@ -1630,14 +1640,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         // emulator's default account and the recipient's identity must not select another store.
         String topicRegion = AwsArnUtils.parse(topicArn).region();
         return asTopicOwner(topicArn, () -> archive.inOrder(topicArn, () -> {
-            String subscriptionArn = confirmOnTopic(topicArn, token, topicRegion);
+            String subscriptionArn = confirmOnTopic(topicArn, token, authenticateOnUnsubscribe, topicRegion);
             subscriptionStore.get(subKey(topicRegion, subscriptionArn))
                     .ifPresent(confirmed -> replayArchive(confirmed, topicRegion));
             return subscriptionArn;
         }));
     }
 
-    private String confirmOnTopic(String topicArn, String token, String region) {
+    private String confirmOnTopic(String topicArn, String token, boolean authenticateOnUnsubscribe, String region) {
         synchronized (this) {
             if (findTopic(topicArn, region).isEmpty()) {
                 throw new AwsException("NotFound", "Topic does not exist.", 404);
@@ -1656,6 +1666,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     Map<String, String> previous = sub.getAttributes();
                     sub.setAttributes(changed(previous, next -> {
                         next.put("PendingConfirmation", "false");
+                        next.put(CONFIRMATION_WAS_AUTHENTICATED, String.valueOf(authenticateOnUnsubscribe));
                         next.remove("ConfirmationToken");
                     }));
                     TagCommits.commit(() -> {
@@ -1675,6 +1686,22 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public void unsubscribe(String subscriptionArn, String region) {
         asSubscriptionHolder(subscriptionArn, region, () -> {
+            removeSubscription(subscriptionArn, region);
+            return null;
+        });
+    }
+
+    /**
+     * Unsubscribes for a request without a signature, as the {@code UnsubscribeURL} of a delivered message sends it. A
+     * subscription confirmed with {@code AuthenticateOnUnsubscribe} refuses it and stays.
+     */
+    public void unsubscribeUnsigned(String subscriptionArn, String region) {
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            if (subscriptionStore.get(subKey(region, subscriptionArn)).filter(subscription -> "true".equals(
+                    subscription.getAttributes().get(CONFIRMATION_WAS_AUTHENTICATED))).isPresent()) {
+                throw new AwsException("AuthorizationError",
+                        "This subscription may only be deleted by an authorized user.", 403);
+            }
             removeSubscription(subscriptionArn, region);
             return null;
         });
@@ -2334,7 +2361,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         attrs.put("Owner", sub.getOwner() != null ? sub.getOwner() : "");
         attrs.put("RawMessageDelivery", attrs.getOrDefault("RawMessageDelivery", "false"));
         attrs.putIfAbsent("PendingConfirmation", "false");
-        attrs.putIfAbsent("ConfirmationWasAuthenticated", "false");
+        attrs.putIfAbsent(CONFIRMATION_WAS_AUTHENTICATED, "false");
         // AWS reports FilterPolicyScope, stored or default, only alongside a filter policy.
         String filterPolicy = attrs.get("FilterPolicy");
         if (filterPolicy == null || filterPolicy.isEmpty()) {
