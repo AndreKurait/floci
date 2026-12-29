@@ -75,6 +75,7 @@ class Ec2FleetHandler {
     Response describe(MultivaluedMap<String, String> p, String region) {
         Integer maxResults = Ec2QueryProtocol.intParam(p, "MaxResults");
         Ec2QueryHandler.checkDryRun(p);
+        Ec2DescribePage.refuseIdsWithMaxResults("DescribeFleets", p, maxResults);
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), FLEET_FILTERS);
         List<Ec2Fleet> matching = fleets.describe(region, getList(p, "FleetId")).stream()

@@ -1496,7 +1496,8 @@ is refused before `DryRun` is answered, one outside the range after it.
 The [EC2 API Reference](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/Query-Requests.html) says that a list of
 IDs with `MaxResults` fails for every describe action. AWS answers some of them all the same, DescribeLaunchTemplates,
 DescribeFlowLogs, DescribeHosts and DescribeAddressesAttribute among them, so the actions listed as answered are those
-not known to refuse it.
+not known to refuse it. Of the other actions that answer in pages, DescribeInstances, DescribeNetworkInterfaces and
+DescribeFleets refuse it too, and DescribeVolumes answers it.
 
 ### Instances
 

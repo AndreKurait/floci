@@ -32307,7 +32307,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Validate pagination parameters
         if (maxResults > 0 && !networkInterfaceIds.isEmpty()) {
             throw new AwsException("InvalidParameterCombination",
-                    "The parameter NetworkInterfaceId cannot be used with the parameter MaxResults.", 400);
+                    "The parameter NetworkInterfaceIds cannot be used with the parameter MaxResults", 400);
         }
         if (maxResults > 0 && (maxResults < 5 || maxResults > 1000)) {
             throw new AwsException("InvalidMaxResults",

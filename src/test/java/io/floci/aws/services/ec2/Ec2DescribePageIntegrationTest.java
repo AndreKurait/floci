@@ -221,8 +221,12 @@ class Ec2DescribePageIntegrationTest {
     /** The refusal comes before the ID is looked up: none of these exists. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
+            "DescribeFleets|FleetId.1=fleet-01234567-89ab-cdef-0123-456789abcdef|"
+                    + "Parameter: FleetId and Parameter: MaxResults can not be specified together.",
             "DescribeInstanceStatus|InstanceId.1=i-12345678|"
                     + "The parameter instanceIdsSet cannot be used with the parameter maxResults",
+            "DescribeNetworkInterfaces|NetworkInterfaceId.1=eni-0123456789abcdef0|"
+                    + "The parameter NetworkInterfaceIds cannot be used with the parameter MaxResults",
             "DescribeRouteTables|RouteTableId.1=rtb-0123456789abcdef0|"
                     + "The parameter RouteTableIds cannot be used with the parameter MaxResults",
             "DescribeSecurityGroups|GroupId.1=sg-0123456789abcdef0|"

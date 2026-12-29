@@ -100,6 +100,8 @@ final class Ec2DescribePage {
      * are answered here.
      */
     private static final Map<String, IdList> IDS_WITHOUT_MAX_RESULTS = Map.ofEntries(
+            Map.entry("DescribeFleets", new IdList("FleetId",
+                    "Parameter: FleetId and Parameter: MaxResults can not be specified together.")),
             Map.entry("DescribeInstanceStatus", new IdList("InstanceId",
                     "The parameter instanceIdsSet cannot be used with the parameter maxResults")),
             Map.entry("DescribeRouteTables", new IdList("RouteTableId",
@@ -132,7 +134,7 @@ final class Ec2DescribePage {
                 token == null || token.isEmpty() ? null : token);
     }
 
-    private static void refuseIdsWithMaxResults(String action, MultivaluedMap<String, String> p, Integer maxResults) {
+    static void refuseIdsWithMaxResults(String action, MultivaluedMap<String, String> p, Integer maxResults) {
         IdList ids = IDS_WITHOUT_MAX_RESULTS.get(action);
         if (maxResults != null && ids != null && !getList(p, ids.parameter()).isEmpty()) {
             throw new AwsException("InvalidParameterCombination", ids.refusal(), 400);
