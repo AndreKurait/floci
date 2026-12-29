@@ -8,6 +8,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static org.hamcrest.Matchers.equalTo;
@@ -98,6 +100,31 @@ class CognitoErrorMessagesIntegrationTest {
         assertError(cognitoAction("ResendConfirmationCode", """
                 {"ClientId":"%s","Username":"nobody"}
                 """.formatted(clientId)), "UserNotFoundException", pair);
+    }
+
+    @Test
+    void aPoolThatSendsNoCodeLeavesTheConfirmationToAnAdministrator() {
+        String user = """
+                {"UserPoolId":"%s","Username":"carol"}
+                """.formatted(poolId);
+        cognitoAction("SignUp", """
+                {"ClientId":"%s","Username":"carol","Password":"%s"}
+                """.formatted(clientId, PASSWORD)).then().statusCode(200);
+
+        assertError(cognitoAction("ConfirmSignUp", """
+                {"ClientId":"%s","Username":"carol","ConfirmationCode":"000000"}
+                """.formatted(clientId)), "ExpiredCodeException",
+                "Invalid code provided, please request a code again.");
+        for (String username : List.of("carol", "alice")) {
+            assertError(cognitoAction("ResendConfirmationCode", """
+                    {"ClientId":"%s","Username":"%s"}
+                    """.formatted(clientId, username)), "NotAuthorizedException",
+                    "Cannot resend codes. Auto verification not turned on.");
+        }
+        cognitoAction("AdminGetUser", user).then().statusCode(200).body("UserStatus", equalTo("UNCONFIRMED"));
+
+        cognitoAction("AdminConfirmSignUp", user).then().statusCode(200);
+        cognitoAction("AdminGetUser", user).then().statusCode(200).body("UserStatus", equalTo("CONFIRMED"));
     }
 
     @Test

@@ -3018,7 +3018,7 @@ class CognitoServiceTest {
     }
 
     @Test
-    void signUpWithoutDeliveryTargetFailsBeforePersistingUser() {
+    void signUpWithoutDeliveryTargetSendsNoCode() {
         VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
         CognitoMessageDispatcher messageDispatcher = inlineMock(CognitoMessageDispatcher.class);
         CognitoService serviceWithVerification = new CognitoService(
@@ -3044,13 +3044,12 @@ class CognitoServiceTest {
         pool.setAutoVerifiedAttributes(List.of("email"));
         UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "test-client", false);
 
-        AwsException ex = assertThrows(AwsException.class, () ->
-                serviceWithVerification.signUp(client.getClientId(), "carol", "Pass1234!", Map.of(), Map.of(), Map.of()));
-        assertEquals("InvalidParameterException", ex.getErrorCode());
+        CognitoUser user = serviceWithVerification.signUp(
+                client.getClientId(), "carol", "Pass1234!", Map.of(), Map.of(), Map.of());
 
-        AwsException lookupEx = assertThrows(AwsException.class, () ->
-                serviceWithVerification.adminGetUser(pool.getId(), "carol"));
-        assertEquals("UserNotFoundException", lookupEx.getErrorCode());
+        assertEquals(Map.of(), serviceWithVerification.signUpCodeDeliveryDetails(user));
+        assertEquals("UNCONFIRMED", serviceWithVerification.adminGetUser(pool.getId(), "carol").getUserStatus());
+        verifyNoInteractions(verificationCodeService, messageDispatcher);
     }
 
     @Test
@@ -3107,6 +3106,31 @@ class CognitoServiceTest {
                 service.signUp("missing-client", "carol", "Pass1234!", Map.of("email", "carol@example.com"), Map.of(), Map.of()));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
+    }
+
+    /** Where no code was sent none is right: an administrator or the pre sign-up function confirms the user. */
+    @ParameterizedTest
+    @CsvSource({", carol@example.com", "phone_number, carol@example.com", "email,"})
+    void confirmSignUpTakesNoCodeWhereNoneWasSent(String autoVerified, String email) {
+        AtomicReference<String> sentCode = new AtomicReference<>();
+        CognitoService svc = serviceWithSlowCodeStore(Clock.systemUTC(), sentCode);
+        UserPool pool = svc.createUserPool(autoVerified == null ? Map.of("PoolName", "TestPool")
+                : Map.of("PoolName", "TestPool", "AutoVerifiedAttributes", List.of(autoVerified)), "us-east-1");
+        UserPoolClient client = svc.createUserPoolClient(
+                pool.getId(), "test-client", false, false, List.of(), List.of());
+        svc.signUp(client.getClientId(), "carol", "Pass1234!", email == null ? Map.of() : Map.of("email", email),
+                Map.of(), Map.of());
+        assertNull(sentCode.get());
+
+        for (String code : List.of("123456", "000000")) {
+            AwsRefusals.assertRefused("ExpiredCodeException", 400,
+                    "Invalid code provided, please request a code again.",
+                    () -> svc.confirmSignUp(client.getClientId(), "carol", code));
+        }
+        assertEquals("UNCONFIRMED", svc.adminGetUser(pool.getId(), "carol").getUserStatus());
+
+        svc.adminConfirmSignUp(pool.getId(), "carol");
+        assertEquals("CONFIRMED", svc.adminGetUser(pool.getId(), "carol").getUserStatus());
     }
 
     @Test
