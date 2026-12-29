@@ -2,18 +2,22 @@ package io.floci.aws.services.cloudformation.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.HandlerPrincipal;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 /**
  * A stack is shared state: it lives in the service's {@code stacks} map and is handed to every
@@ -35,6 +39,8 @@ public class Stack {
     /** AWS account that owns this stack; absent only on legacy records. */
     private String accountId;
     private String region;
+    /** CloudFormation's execution role, retained for subsequent operations. */
+    private volatile String roleArn;
     /**
      * ExecuteChangeSet hands deployment to a background executor and returns without waiting for
      * it, so a caller (DescribeStacks) observes this field from a different thread than the one
@@ -53,11 +59,17 @@ public class Stack {
      */
     private volatile String clientRequestToken;
     private Instant creationTime = Instant.now();
+    /** When the stack's last update began; null on a stack CreateStack made and nothing updated since. */
     private Instant lastUpdatedTime;
+    /** The change set ExecuteChangeSet ran last on the stack; null where it ran none. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String changeSetId;
     /** Set once the stack reaches DELETE_COMPLETE; null for every stack that is still there. */
     private Instant deletionTime;
     private String templateBody;
     private String originalTemplateBody;
+    /** Read from the template once, and again when it is another one. */
+    private volatile StackDescriptions descriptions;
     private List<String> capabilities = new ArrayList<>();
     private Map<String, String> parameters = orderedMap();
     // Parameters after AWS::SSM::Parameter::Value<String> and list-form resolution, as last
@@ -70,35 +82,67 @@ public class Stack {
     // update compares what the string resolves to now against it, so a stored value that moved is a
     // change, as on AWS; the digest keeps a secret the reference resolves to out of the stored stack.
     private Map<String, String> dynamicReferenceDigests = orderedMap();
-    // The stack's own random key for those digests.
+    /**
+     * What each {@code {{resolve:ssm:...}}} reference of the stack's template resolved to when its last operation
+     * committed, keyed by the reference, for an update that finds the parameter gone. Never the value of a
+     * {@code ssm-secure} or {@code secretsmanager} reference. Empty on a stack stored before they were kept.
+     */
+    private Map<String, String> ssmReferenceValues = orderedMap();
+    // The stack's own random key for the digests of its dynamic references.
     private String dynamicReferenceKey;
     private Map<String, String> outputs = orderedMap();
     private Map<String, String> exports = orderedMap();
     // Maps output key to its export name (when Export.Name is defined on an output)
     private Map<String, String> outputExportNames = orderedMap();
+    /**
+     * The names of the exports the stack's deployed template imports, as of its last committed operation. No
+     * stack can change or remove an export named here while this stack imports it. Empty on a stack stored
+     * before they were kept.
+     */
+    private volatile Set<String> importedExports = Set.of();
     private Map<String, StackResource> resources = orderedMap();
+    /**
+     * What an update made, its rollback could not delete and no logical ID of the stack names any more. The next
+     * update or the delete of the stack deletes it. One whose logical ID is free is still among the resources.
+     */
+    private List<StackResource> undeletedResources = new CopyOnWriteArrayList<>();
     private List<StackEvent> events = new CopyOnWriteArrayList<>();
+    /** The stack's operations in the order they ran; one stored before they were kept has none of the earlier. */
+    private List<StackOperation> operations = new CopyOnWriteArrayList<>();
     private Map<String, ChangeSet> changeSets = orderedMap();
     private Map<String, String> tags = orderedMap();
     private boolean enableTerminationProtection = false;
-    private String stackPolicyBody;
-    private String onFailure;
+    private boolean disableRollback = false;
+    /** The mode of the last operation where it was not STANDARD. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String deploymentMode;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile StackSettings settings;
+    /** What the update in progress asks for; the stack has it from the update's end on. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile StackSettings upcomingSettings;
+    /** CreateStack asked with {@code OnFailure} for the stack to be deleted should its creation fail. */
+    private boolean deleteOnCreateFailure = false;
+    private volatile String stackPolicyBody;
     private volatile String delegatedRoleBoundaryArn;
-    private volatile String callerPrincipalArn;
-    private volatile String roleArn;
-    private transient volatile HandlerPrincipal handlerPrincipal;
     /**
-     * Set when an update rollback fails, or when an update pauses in UPDATE_FAILED, and kept until a
-     * rollback or a later update completes or the stack is deleted: the state from before the failed
-     * update, and the logical ids whose rollback has not succeeded yet. A ContinueUpdateRollback or
-     * RollbackStack reads them in UPDATE_ROLLBACK_IN_PROGRESS, so that transition must keep them.
-     * Absent on a stack stored before they were kept.
+     * Set when an update rollback fails, and kept until a rollback completes or the stack is
+     * deleted: the state from before the failed update, and the logical ids whose rollback has not
+     * succeeded yet. A ContinueUpdateRollback retry reads them in UPDATE_ROLLBACK_IN_PROGRESS, so
+     * that transition must keep them. Absent on a stack stored before they were kept.
      */
     private StackUpdateSnapshot updateRollbackSnapshot;
     private List<String> updateRollbackResourceIds;
-    /** The resources an update paused in UPDATE_FAILED did not get to update, which the next update does. */
-    private List<String> pendingUpdateResourceIds;
-    private boolean rollbackDisabled;
+    /**
+     * Set when an update fails and is not undone, and kept until one succeeds: the template each resource is deployed
+     * from, which is not that of the failed update for the resources it did not reach.
+     */
+    private String deployedTemplateBody;
+    /**
+     * What a RollbackStack goes back to: the state from before the first of the updates that failed and were not
+     * undone, kept as long as {@code deployedTemplateBody}. Absent where the stack's create failed, which has none.
+     */
+    private StackUpdateSnapshot lastStableState;
     /**
      * The {@code RetainResources} of the last DeleteStack that started a delete. A DeleteStack
      * repeated while that delete runs must name the same list, in the same order.
@@ -113,8 +157,31 @@ public class Stack {
     public void setAccountId(String accountId) { this.accountId = accountId; }
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
+    public String getRoleArn() { return roleArn; }
+    public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public boolean isDisableRollback() { return disableRollback; }
+    public void setDisableRollback(boolean disableRollback) { this.disableRollback = disableRollback; }
+    public String getDeploymentMode() { return deploymentMode; }
+    public void setDeploymentMode(String deploymentMode) { this.deploymentMode = deploymentMode; }
+    public StackSettings getSettings() { return settings == null ? StackSettings.NONE : settings; }
+    public void setSettings(StackSettings settings) { this.settings = settings; }
+    public StackSettings getUpcomingSettings() { return upcomingSettings; }
+    public void setUpcomingSettings(StackSettings upcomingSettings) { this.upcomingSettings = upcomingSettings; }
+    /** What the operation in progress deploys with: the stack's, under what an update asks for. */
+    public StackSettings settingsOfTheOperation() {
+        return upcomingSettings == null ? getSettings() : upcomingSettings.over(getSettings());
+    }
+    /** Gives the stack what the update that ends here asked for. */
+    public void adoptUpcomingSettings() {
+        if (upcomingSettings != null) {
+            settings = settingsOfTheOperation();
+            upcomingSettings = null;
+        }
+    }
+    public boolean isDeleteOnCreateFailure() { return deleteOnCreateFailure; }
+    public void setDeleteOnCreateFailure(boolean deleteOnCreateFailure) { this.deleteOnCreateFailure = deleteOnCreateFailure; }
     public String getStatusReason() { return statusReason; }
     public void setStatusReason(String statusReason) { this.statusReason = statusReason; }
     public String getParentId() { return parentId; }
@@ -125,6 +192,12 @@ public class Stack {
     public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
     public Instant getCreationTime() { return creationTime; }
     public void setCreationTime(Instant creationTime) { this.creationTime = creationTime; }
+    @JsonIgnore
+    public StackDescriptions getDescriptions() { return descriptions; }
+    @JsonIgnore
+    public void setDescriptions(StackDescriptions descriptions) { this.descriptions = descriptions; }
+    public String getChangeSetId() { return changeSetId; }
+    public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
     public Instant getLastUpdatedTime() { return lastUpdatedTime; }
     public void setLastUpdatedTime(Instant lastUpdatedTime) { this.lastUpdatedTime = lastUpdatedTime; }
     public Instant getDeletionTime() { return deletionTime; }
@@ -154,6 +227,13 @@ public class Stack {
     }
     @JsonProperty("dynamicReferenceDigests")
     public Map<String, String> dynamicReferenceDigestsSnapshot() { return snapshot(dynamicReferenceDigests); }
+    public void replaceSsmReferenceValues(Map<String, String> source) { replace(ssmReferenceValues, source); }
+    @JsonProperty("ssmReferenceValues")
+    public void setSsmReferenceValues(Map<String, String> ssmReferenceValues) {
+        this.ssmReferenceValues = orderedMap(ssmReferenceValues);
+    }
+    @JsonProperty("ssmReferenceValues")
+    public Map<String, String> ssmReferenceValuesSnapshot() { return snapshot(ssmReferenceValues); }
     /** The key of the stack's dynamic reference digests, made the first time one is needed. */
     @JsonProperty("dynamicReferenceKey")
     public synchronized String dynamicReferenceKey() {
@@ -184,12 +264,40 @@ public class Stack {
     public void setOutputExportNames(Map<String, String> outputExportNames) { this.outputExportNames = orderedMap(outputExportNames); }
     @JsonProperty("outputExportNames")
     public Map<String, String> outputExportNamesSnapshot() { return snapshot(outputExportNames); }
+    public Set<String> getImportedExports() { return importedExports; }
+    public void setImportedExports(Set<String> importedExports) {
+        this.importedExports = importedExports == null
+                ? Set.of() : Collections.unmodifiableSet(new TreeSet<>(importedExports));
+    }
     @JsonIgnore
     public Map<String, StackResource> getResources() { return resources; }
     @JsonProperty("resources")
     public void setResources(Map<String, StackResource> resources) { this.resources = orderedMap(resources); }
     @JsonProperty("resources")
     public Map<String, StackResource> resourcesSnapshot() { return snapshot(resources); }
+
+    /**
+     * What {@code read} makes of the resources, in order, without the copy {@link #resourcesSnapshot} takes: for a
+     * lookup made once for each resource. The map's monitor is held throughout, so {@code read} must not call a
+     * service, nor return anything still backed by the collection it is given.
+     */
+    public <T> T readResources(Function<Collection<StackResource>, T> read) {
+        Map<String, StackResource> current = resources;
+        synchronized (current) {
+            return read.apply(current.values());
+        }
+    }
+
+    @JsonIgnore
+    public List<StackResource> getUndeletedResources() { return undeletedResources; }
+    @JsonProperty("undeletedResources")
+    public void setUndeletedResources(List<StackResource> undeletedResources) {
+        this.undeletedResources = new CopyOnWriteArrayList<>(
+                undeletedResources != null ? undeletedResources : List.of());
+    }
+    @JsonProperty("undeletedResources")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<StackResource> undeletedResourcesSnapshot() { return new ArrayList<>(undeletedResources); }
     @JsonIgnore
     public List<StackEvent> getEvents() { return events; }
     @JsonProperty("events")
@@ -199,6 +307,14 @@ public class Stack {
     /** The events in order; a copy-on-write list iterates a snapshot, so this is always consistent. */
     @JsonProperty("events")
     public List<StackEvent> eventsSnapshot() { return new ArrayList<>(events); }
+    @JsonIgnore
+    public List<StackOperation> getOperations() { return operations; }
+    @JsonProperty("operations")
+    public void setOperations(List<StackOperation> operations) {
+        this.operations = new CopyOnWriteArrayList<>(operations != null ? operations : List.of());
+    }
+    @JsonProperty("operations")
+    public List<StackOperation> operationsSnapshot() { return new ArrayList<>(operations); }
     @JsonIgnore
     public Map<String, ChangeSet> getChangeSets() { return changeSets; }
     @JsonProperty("changeSets")
@@ -250,10 +366,6 @@ public class Stack {
             return new LinkedHashMap<>(map);
         }
     }
-    /** What a failed create does, as {@code CreateStack}'s {@code OnFailure} names it; null means roll back. */
-    public String getOnFailure() { return onFailure; }
-    public void setOnFailure(String onFailure) { this.onFailure = onFailure; }
-
     public boolean isEnableTerminationProtection() { return enableTerminationProtection; }
     public void setEnableTerminationProtection(boolean enableTerminationProtection) { this.enableTerminationProtection = enableTerminationProtection; }
     public String getStackPolicyBody() { return stackPolicyBody; }
@@ -269,40 +381,16 @@ public class Stack {
     public void setDelegatedRoleBoundaryArn(String delegatedRoleBoundaryArn) {
         this.delegatedRoleBoundaryArn = delegatedRoleBoundaryArn;
     }
-
-    /**
-     * The IAM user or role whose request started this stack's current or last operation, null for another caller:
-     * CloudFormation acts for it ("By default, CloudFormation uses a temporary session that it generates from your user
-     * credentials for stack operations"), and a resource that records who created it, an EKS cluster, names it. A
-     * nested stack's is its parent's. Provisioning runs after the request, so it travels with the stack.
-     */
-    public String getCallerPrincipalArn() { return callerPrincipalArn; }
-    public void setCallerPrincipalArn(String callerPrincipalArn) { this.callerPrincipalArn = callerPrincipalArn; }
-    /**
-     * The role CloudFormation assumes for this stack's operations, null for none: "CloudFormation uses this role for
-     * all future operations on the stack ... If you don't specify a value, CloudFormation uses the role that was
-     * previously associated with the stack" ({@code CreateStack}'s {@code RoleARN}).
-     */
-    public String getRoleArn() { return roleArn; }
-    public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
-    /**
-     * Who this stack's current or last operation makes its resource handlers' calls as, captured when it was requested:
-     * its role, or its caller with none. Null where none was captured, for an operation no request asked for or one
-     * read back from storage, whose calls are not decided. A nested stack's is its parent's.
-     */
-    @JsonIgnore
-    public HandlerPrincipal getHandlerPrincipal() { return handlerPrincipal; }
-    @JsonIgnore
-    public void setHandlerPrincipal(HandlerPrincipal handlerPrincipal) { this.handlerPrincipal = handlerPrincipal; }
     public StackUpdateSnapshot getUpdateRollbackSnapshot() { return updateRollbackSnapshot; }
     public void setUpdateRollbackSnapshot(StackUpdateSnapshot updateRollbackSnapshot) { this.updateRollbackSnapshot = updateRollbackSnapshot; }
     public List<String> getUpdateRollbackResourceIds() { return updateRollbackResourceIds; }
     public void setUpdateRollbackResourceIds(List<String> updateRollbackResourceIds) { this.updateRollbackResourceIds = updateRollbackResourceIds; }
-    public List<String> getPendingUpdateResourceIds() { return pendingUpdateResourceIds; }
-    public void setPendingUpdateResourceIds(List<String> pendingUpdateResourceIds) { this.pendingUpdateResourceIds = pendingUpdateResourceIds; }
-    /** Whether the last update was requested with {@code DisableRollback}, to pause in UPDATE_FAILED if it fails. */
-    public boolean isRollbackDisabled() { return rollbackDisabled; }
-    public void setRollbackDisabled(boolean rollbackDisabled) { this.rollbackDisabled = rollbackDisabled; }
+    public String getDeployedTemplateBody() { return deployedTemplateBody; }
+    public void setDeployedTemplateBody(String deployedTemplateBody) {
+        this.deployedTemplateBody = deployedTemplateBody;
+    }
+    public StackUpdateSnapshot getLastStableState() { return lastStableState; }
+    public void setLastStableState(StackUpdateSnapshot lastStableState) { this.lastStableState = lastStableState; }
     public List<String> getRetainResources() { return retainResources; }
     public void setRetainResources(List<String> retainResources) { this.retainResources = retainResources; }
 }

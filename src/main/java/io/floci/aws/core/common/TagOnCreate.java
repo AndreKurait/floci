@@ -1,9 +1,13 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.appconfig.AppConfigResourceType;
+import io.floci.aws.services.ec2.Ec2ResourceType;
+import io.floci.aws.services.iam.StsSessionTags;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -19,10 +23,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The tagging actions a request that tags what it creates also needs, and the tags it attaches.
@@ -50,15 +57,24 @@ import java.util.regex.Pattern;
  */
 final class TagOnCreate {
 
+    /** The key of a resource's own tag, before the tag's key. */
+    private static final String RESOURCE_TAG = "aws:ResourceTag/";
+
     /** Numbers in number order, however many digits and leading zeros they are written with. */
     private static final Comparator<String> BY_NUMBER = Comparator.comparing((String number) ->
             number.replaceFirst("^0+(?=.)", ""), Comparator.comparingInt(String::length)
             .thenComparing(Comparator.naturalOrder())).thenComparing(Comparator.naturalOrder());
 
     /**
-     * The tags one resource gets, and the type of that resource where a tag specification names it, else null.
+     * The tags one resource gets, and the type of that resource where a tag specification names it, else null, with the
+     * index of the entry holding them where AWS authorizes the request's entries one by one
+     * ({@link RequestConditionKeys#entryList}), whose resource they go to: a Marketplace change's {@code EntityTags},
+     * the entity's of that change. Null for tags the whole request gives.
      */
-    record TagSet(String resourceType, Map<String, String> tags) {
+    record TagSet(String resourceType, Map<String, String> tags, Integer entry) {
+        TagSet(String resourceType, Map<String, String> tags) {
+            this(resourceType, tags, null);
+        }
     }
 
     /**
@@ -77,18 +93,50 @@ final class TagOnCreate {
      * TagOnCreateMembers.RequestTagNames}). {@code through} gives, of the actions, each one the tags need as the
      * namespace's tagging operation needs them, for a request of an API it is needed for ({@link
      * TagOnCreateMembers.Through}), with that operation, which places its check where it would check it for the
-     * resource tagged ({@link RequestResources#taggedThrough}).
+     * resource tagged ({@link RequestResources#taggedThrough}). {@code checkedAs} gives the actions checked in place of
+     * the operation's own ({@link #checkedApart}), null for most. {@code madeTagKeys} are the keys of a resource's own
+     * tags that a resource the request makes takes from it ({@link #madeChecks}), none for most.
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                    boolean requestTags, List<String> requestTagKeys, List<String> ownTagKeys, boolean anyResource,
                    boolean anyTagging, List<List<String>> tagKeys, List<Scoped> scoped,
-                   TagOnCreateMembers.RequestTagNames names, boolean onOperation, Map<String, String> through) {
+                   TagOnCreateMembers.RequestTagNames names, boolean onOperation, Map<String, String> through,
+                   TagOnCreateMembers.CheckedAs checkedAs, List<String> madeTagKeys) {
+
+        Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
+                boolean requestTags, List<String> requestTagKeys, List<String> ownTagKeys, boolean anyResource,
+                boolean anyTagging, List<List<String>> tagKeys, List<Scoped> scoped,
+                TagOnCreateMembers.RequestTagNames names, boolean onOperation, Map<String, String> through,
+                TagOnCreateMembers.CheckedAs checkedAs) {
+            this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, ownTagKeys, anyResource,
+                    anyTagging, tagKeys, scoped, names, onOperation, through, checkedAs, List.of());
+        }
 
         Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                 boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                 List<List<String>> tagKeys, List<Scoped> scoped) {
             this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, List.of(), anyResource,
-                    anyTagging, tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false, Map.of());
+                    anyTagging, tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false, Map.of(), null);
+        }
+
+        Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
+                boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
+                List<List<String>> tagKeys) {
+            this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, anyResource, anyTagging,
+                    tagKeys, List.of());
+        }
+
+        /** The same request with {@code sets} and {@code otherSpellings} in place of its own. */
+        private Tagging with(List<TagSet> sets, List<TagSet> otherSpellings) {
+            return new Tagging(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, ownTagKeys,
+                    anyResource, anyTagging, tagKeys, scoped, names, onOperation, through, checkedAs, madeTagKeys);
+        }
+
+        /** The same request with its sets of {@code types} of resource alone, empty where it has none of them. */
+        private Optional<Tagging> only(Collection<String> types) {
+            Predicate<TagSet> kept = set -> types.contains(set.resourceType());
+            Tagging only = with(sets.stream().filter(kept).toList(), otherSpellings.stream().filter(kept).toList());
+            return only.checked().isEmpty() ? Optional.empty() : Optional.of(only);
         }
 
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
@@ -122,7 +170,7 @@ final class TagOnCreate {
      * ({@link ReadTags}).
      */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx) {
-        return of(operation, ctx, false);
+        return of(operation, ctx, operation.startsWith("cloudfront:"));
     }
 
     /**
@@ -168,12 +216,14 @@ final class TagOnCreate {
 
     /**
      * As {@link #of(String, ContainerRequestContext)}, for a JSON request that is not an HTTP request of its own (a
-     * state machine's task to its integrated service).
+     * state machine's task to its integrated service). {@code header} reads the header a member of the body stands for,
+     * as a direct request sends an S3 object's tags in {@code x-amz-tagging} where the body has {@code Tagging}, null
+     * where the request has none.
      */
-    static Optional<Tagging> ofBody(String operation, JsonNode body) {
+    static Optional<Tagging> ofBody(String operation, JsonNode body, Function<String, String> header) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         return entry == null ? Optional.empty()
-                : of(operation, entry, Map.of(), body, null, null, null, needed -> true);
+                : of(operation, entry, Map.of(), body, null, null, header, needed -> true);
     }
 
     /**
@@ -183,6 +233,80 @@ final class TagOnCreate {
     static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         return entry == null ? Optional.empty() : of(operation, entry, form, null, null, null, null, needed -> true);
+    }
+
+    /**
+     * The tags a request gives what it creates with those it takes from a thing it names beside its own ({@code sent},
+     * empty for none): a launch's with those of its launch template. The tagging action is needed for them, as the EC2
+     * User Guide says ("The {@code ec2:CreateTags} action is also evaluated if tags are provided in a launch
+     * template"), and the operation's own action has them as the request's, as the Auto Scaling User Guide's policy
+     * for launches from a template takes it ("only if a tag with {@code owner=dev} is used in the request").
+     * {@code taken} is what it takes, as {@link StoredResourceArns#parameters} gives it, null for nothing. The tags of
+     * a resource type are the request's over the thing's, key by key, as the launch applies them, and the thing's
+     * alone where the request sends that type none.
+     */
+    static Optional<Tagging> withTaken(String operation, Optional<Tagging> sent, JsonNode taken) {
+        // A launch applies each set its template holds, however the parameters spell it.
+        return over(sent, taken == null ? Optional.empty() : ofBody(operation, taken, header -> null)
+                .map(tagging -> tagging.with(tagging.checked(), List.of())));
+    }
+
+    /**
+     * The tags of {@code first} over those of {@code under}, both of one operation: of a resource type both give
+     * tags, key by key, and of one only {@code under} does, those.
+     */
+    static Optional<Tagging> over(Optional<Tagging> first, Optional<Tagging> under) {
+        if (first.isEmpty() || under.isEmpty()) {
+            return under.isEmpty() ? first : under;
+        }
+        Tagging own = first.get();
+        List<TagSet> held = under.get().checked();
+        List<TagSet> sets = new ArrayList<>(over(held, own.sets()));
+        held.stream().filter(set -> own.sets().stream().noneMatch(each -> sameType(each, set))).forEach(sets::add);
+        return Optional.of(own.with(List.copyOf(sets), over(held, own.otherSpellings())));
+    }
+
+    /** Each of {@code sets} over each of {@code held} of its resource type, its own tag winning where both have one. */
+    private static List<TagSet> over(List<TagSet> held, List<TagSet> sets) {
+        List<TagSet> found = new ArrayList<>();
+        for (TagSet set : sets) {
+            List<TagSet> under = held.stream().filter(each -> sameType(each, set)).toList();
+            for (TagSet each : under.isEmpty() ? List.of(new TagSet(set.resourceType(), Map.of())) : under) {
+                Map<String, String> tags = new LinkedHashMap<>(each.tags());
+                tags.putAll(set.tags());
+                found.add(new TagSet(set.resourceType(), Collections.unmodifiableMap(tags), set.entry()));
+            }
+        }
+        return List.copyOf(found);
+    }
+
+    /**
+     * The tags {@code launch} gives what it makes: those of the request making it, read as one of the launch's own
+     * action, over those of the thing it launches from ({@link #withTaken}); a fleet's of its volumes over its launch
+     * template's. The launch is checked with them as with a request's own, as AWS's policy for launching the nodes of
+     * a cluster takes it, allowing {@code ec2:RunInstances} on what a launch makes only with their tags
+     * (https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonEKSComputePolicy.html). A set of a type
+     * that action has none of, the fleet's own, is not the launch's.
+     */
+    static Optional<Tagging> ofLaunch(RequestResources.Launch launch) {
+        Optional<Tagging> sent = ofForm(launch.action(), launch.request()).flatMap(tagging -> tagging.only(
+                RequestResourceMembers.table().types().getOrDefault(launch.action(), List.of())));
+        return withTaken(launch.action(), sent, launch.inheritance().parameters());
+    }
+
+    /**
+     * Of the tags {@code launch} gives ({@link #ofLaunch}) those it needs the tagging action for beside the request
+     * that makes it: of each type the thing it launches from tags.
+     */
+    static Optional<Tagging> taggedByLaunch(RequestResources.Launch launch) {
+        Set<String> types = new HashSet<>();
+        withTaken(launch.action(), Optional.empty(), launch.inheritance().parameters())
+                .ifPresent(taken -> taken.checked().forEach(set -> types.add(set.resourceType())));
+        return ofLaunch(launch).flatMap(tagging -> tagging.only(types));
+    }
+
+    private static boolean sameType(TagSet one, TagSet other) {
+        return Objects.equals(one.resourceType(), other.resourceType());
     }
 
     /**
@@ -197,12 +321,26 @@ final class TagOnCreate {
                                         JsonNode body, Map<String, List<String>> query, String xml,
                                         Function<String, String> header,
                                         Predicate<TagOnCreateMembers.Through> readFor) {
+        // Trust conditions and issuance must see the same consumed STS tags.
+        if ("sts:AssumeRole".equals(operation) && !form.isEmpty()) {
+            Map<String, String> tags = StsSessionTags.readForm(form);
+            return tags.isEmpty() ? Optional.empty() : Optional.of(new Tagging(entry.tagging(),
+                    List.of(new TagSet(null, tags)), List.of(), entry.createAction(), entry.requestTags(),
+                    entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(), List.of()));
+        }
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         Map<String, Set<TagSet>> scoped = new LinkedHashMap<>();
+        String entries = RequestConditionKeys.entryList(operation);
         for (TagOnCreateMembers.Member member : entry.members()) {
             if (member.header() != null) {
                 sets.addAll(inHeader(member, header, query));
+                continue;
+            }
+            // Entries that are not a list of a JSON body, as in a form, are read as the rest of the request is.
+            if (member.steps().size() > 1 && member.steps().getFirst().name().equals(entries)
+                    && form.isEmpty() && body != null && body.path(entries).isArray()) {
+                eachEntry(body, member, sets, otherSpellings);
                 continue;
             }
             boolean own = !member.tagging().isEmpty();
@@ -218,7 +356,10 @@ final class TagOnCreate {
             } else if (body != null && body.isObject()) {
                 Map<String, Map<String, String>> byType = new LinkedHashMap<>();
                 collect(body.get(member.steps().getFirst().name()), member, 0, null, byType);
-                byType.forEach((type, tags) -> add(read, type, tags));
+                // MemoryDB's JSON handlers replace exact duplicate keys on one resource. Case-distinct
+                // keys remain separate; multi-resource readers such as Auto Scaling still check every value.
+                boolean includeReplaced = !operation.startsWith("memorydb:");
+                byType.forEach((type, tags) -> read.addAll(setsOf(type, tags, includeReplaced)));
                 if (own) {
                     // AWS checks the member's own action whenever the request includes the member, empty too.
                     byType.forEach((type, tags) -> {
@@ -227,7 +368,7 @@ final class TagOnCreate {
                         }
                     });
                 }
-                spelled.addAll(anySpellingInBody(body, member));
+                spelled.addAll(anySpellingInBody(body, member, includeReplaced));
             }
             withoutRepeats(spelled, read);
             spelled.addAll(together(read, spelled));
@@ -283,7 +424,33 @@ final class TagOnCreate {
                 : Optional.of(new Tagging(List.copyOf(actions), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.ownTagKeys(),
                         entry.anyResource(), entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets),
-                        entry.requestTagNames(), entry.onOperation(), Collections.unmodifiableMap(through)));
+                        entry.requestTagNames(), entry.onOperation(), Collections.unmodifiableMap(through),
+                        entry.checkedAs(), entry.madeTagKeys()));
+    }
+
+    /**
+     * Adds the tags each entry of a JSON body gives at {@code member}, as an SDK sends them to {@code sets} and under
+     * any other spelling to {@code otherSpellings}, read as the body with that entry alone, each with its index.
+     */
+    private static void eachEntry(JsonNode body, TagOnCreateMembers.Member member, Set<TagSet> sets,
+                                  Set<TagSet> otherSpellings) {
+        String list = member.steps().getFirst().name();
+        int index = 0;
+        for (JsonNode element : body.path(list)) {
+            Integer entry = index++;
+            JsonNode alone = JsonNodeFactory.instance.objectNode()
+                    .set(list, JsonNodeFactory.instance.arrayNode().add(element));
+            Map<String, Map<String, String>> byType = new LinkedHashMap<>();
+            collect(alone.get(list), member, 0, null, byType);
+            Set<TagSet> read = new LinkedHashSet<>();
+            byType.forEach((type, tags) -> read.addAll(setsOf(type, tags)));
+            Set<TagSet> spelled = new LinkedHashSet<>(anySpellingInBody(alone, member, true));
+            withoutRepeats(spelled, read);
+            spelled.addAll(together(read, spelled));
+            withoutRepeats(spelled, read);
+            read.forEach(set -> sets.add(new TagSet(set.resourceType(), set.tags(), entry)));
+            spelled.forEach(set -> otherSpellings.add(new TagSet(set.resourceType(), set.tags(), entry)));
+        }
     }
 
     /**
@@ -675,7 +842,8 @@ final class TagOnCreate {
      * spelling, and for a tag specification each resource type; an object gives two, its elements read as tags
      * and its members read as a map.
      */
-    private static List<TagSet> anySpellingInBody(JsonNode body, TagOnCreateMembers.Member member) {
+    private static List<TagSet> anySpellingInBody(JsonNode body, TagOnCreateMembers.Member member,
+                                                boolean includeReplaced) {
         List<TagSet> found = new ArrayList<>();
         body.properties().forEach(top -> {
             if (!top.getKey().equalsIgnoreCase(member.steps().getFirst().name())
@@ -686,7 +854,7 @@ final class TagOnCreate {
             Map<String, Map<String, String>> asMap = new LinkedHashMap<>();
             anySpelling(top.getValue(), member, 0, null, asTags, asMap);
             for (Map<String, Map<String, String>> byType : List.of(asTags, asMap)) {
-                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags)));
+                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags, includeReplaced)));
             }
         });
         return found;
@@ -761,11 +929,15 @@ final class TagOnCreate {
 
     /** The sets {@code tags} gives the resources of {@code type}: its own, and each of the values it replaced. */
     private static List<TagSet> setsOf(String type, Map<String, String> tags) {
+        return setsOf(type, tags, true);
+    }
+
+    private static List<TagSet> setsOf(String type, Map<String, String> tags, boolean includeReplaced) {
         List<TagSet> sets = new ArrayList<>();
         if (!tags.isEmpty()) {
             sets.add(new TagSet(type, Collections.unmodifiableMap(tags)));
         }
-        if (tags instanceof ReadTags read) {
+        if (includeReplaced && tags instanceof ReadTags read) {
             read.replaced().forEach(replaced -> sets.add(new TagSet(type, Collections.unmodifiableMap(replaced))));
         }
         return sets;
@@ -956,6 +1128,29 @@ final class TagOnCreate {
      * under each other spelling and once all together.
      */
     static List<Map<String, List<String>>> requestTagContexts(Tagging tagging) {
+        List<Map<String, List<String>>> contexts = addedContexts(tagging);
+        contexts.addAll(removedContexts(tagging));
+        return contexts;
+    }
+
+    /**
+     * The actions a request is checked as in place of its operation's own, each with the condition keys of the tags
+     * it is checked for, one map for each reading of them as {@link #requestTagContexts} gives them:
+     * {@code elasticbeanstalk:AddTags} for the tags an UpdateTagsForResource adds and
+     * {@code elasticbeanstalk:RemoveTags} for the keys of those it removes. Empty for an operation checked as its own
+     * action.
+     */
+    static Map<String, List<Map<String, List<String>>>> checkedApart(Tagging tagging) {
+        Map<String, List<Map<String, List<String>>>> apart = new LinkedHashMap<>();
+        if (tagging.checkedAs() != null) {
+            apart.put(tagging.checkedAs().tags(), addedContexts(tagging));
+            apart.put(tagging.checkedAs().tagKeys(), removedContexts(tagging));
+            apart.values().removeIf(List::isEmpty);
+        }
+        return apart;
+    }
+
+    private static List<Map<String, List<String>>> addedContexts(Tagging tagging) {
         List<Map<String, List<String>>> contexts = new ArrayList<>();
         if (tagging.sets().isEmpty() && !tagging.otherSpellings().isEmpty()) {
             // The request sends none of its tags as an SDK does, so a create that requires a tag does not get it.
@@ -964,6 +1159,11 @@ final class TagOnCreate {
         for (TagSet set : tagging.checked()) {
             contexts.add(requestTagContext(tagging, tagging.ownTagKeys(), set));
         }
+        return contexts;
+    }
+
+    private static List<Map<String, List<String>>> removedContexts(Tagging tagging) {
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
         for (List<String> keys : tagging.tagKeys()) {
             contexts.add(new HashMap<>(Map.of(tagging.names().keys(), keys)));
         }
@@ -975,11 +1175,6 @@ final class TagOnCreate {
      */
     static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
         return requestTagContext(List.of(), TagOnCreateMembers.RequestTagNames.AWS, new TagSet(null, tags));
-    }
-
-    /** The keys of the tags a request removes, as {@code aws:TagKeys}: the names most operations give them under. */
-    static Map<String, List<String>> removedTagContext(Collection<String> keys) {
-        return new HashMap<>(Map.of(TagOnCreateMembers.RequestTagNames.AWS.keys(), List.copyOf(keys)));
     }
 
     private static Map<String, List<String>> requestTagContext(Tagging tagging, List<String> actionKeys, TagSet set) {
@@ -1019,13 +1214,243 @@ final class TagOnCreate {
      * where none is of it, in the request's partition, Region and account. So EC2's {@code RunInstances} is checked on
      * the instance with the instance's tags and on the volume with the volume's, as the EC2 User Guide's policies
      * require each of its own ("The tag must be applied to both instances and volumes"), and a volume's tags never
-     * stand in for an instance's nor refuse it. A resource the create makes, among {@code created}, of a type no set
-     * names is checked with none of them, as it is made with none: a fleet's instances, where the request tags only
-     * the fleet. Every other resource is checked with each set, as are all of them for a request whose tags name no
-     * resource type.
+     * stand in for an instance's nor refuse it. A resource the request makes, among {@code created} or beside those
+     * ({@link RequestResources#madeBeside}), of a type no set names is checked with none of them, as it is made with
+     * none: a fleet's instances, where the request tags only the fleet, or a launch's volumes, where it tags only the
+     * instance. Every other resource is checked with each set, as are all of them for a request whose tags name no
+     * resource type. Of those, a resource whose type doesn't take the request's tags is checked without them
+     * ({@link #taken}), the VPC a subnet is made in or a launch's image, beside one whose type does. {@code held} says
+     * whether a resource is there already ({@link StoredResourceArns#holds}), which one the request makes is not.
      */
     static List<OwnCheck> ownChecks(Tagging tagging, String operation, String partition, String region,
-                                    String accountId, List<String> resources, List<String> created) {
+                                    String accountId, List<String> resources, List<String> created,
+                                    List<Set<String>> entries, Function<String, Optional<Boolean>> held) {
+        List<OwnCheck> checks = placedChecks(tagging, operation, partition, region, accountId, resources, created,
+                entries);
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        if (entry == null) {
+            return checks;
+        }
+        String namespace = operation.substring(0, operation.indexOf(':'));
+        if (!entry.requestTagTypes().isEmpty()) {
+            checks = taken(namespace, entry.requestTagTypes(), checks);
+        }
+        // What an action is checked on as * may be what it makes or what it makes it in.
+        return entry.made().own().types().isEmpty() ? checks : byContexts(checks, (check, resource) -> asMade(
+                operation, entry.made().own(), entry.made(), "*".equals(resource), resource, resources, created,
+                check.requestTags(), held));
+    }
+
+    /** {@code checks} with the contexts {@code contexts} gives each of their resources, those with the same as one. */
+    private static List<OwnCheck> byContexts(
+            List<OwnCheck> checks, BiFunction<OwnCheck, String, List<Map<String, List<String>>>> contexts) {
+        List<OwnCheck> apart = new ArrayList<>();
+        for (OwnCheck check : checks) {
+            Map<List<Map<String, List<String>>>, List<String>> resources = new LinkedHashMap<>();
+            check.resources().forEach(resource -> resources.computeIfAbsent(contexts.apply(check, resource),
+                    ignored -> new ArrayList<>()).add(resource));
+            resources.forEach((tags, checked) -> apart.add(new OwnCheck(List.copyOf(checked), tags)));
+        }
+        return apart;
+    }
+
+    /**
+     * {@code contexts}, for a resource the request makes ({@link #makes}) with its tags also as those of the resource,
+     * {@code aws:ResourceTag/<key>}: the IAM User Guide has that key in the context of "requests that create a resource
+     * with an attached tag" too, and the service's own keys as {@link #tagKeys} says. One that may be there already is
+     * checked both ways.
+     */
+    private static List<Map<String, List<String>>> asMade(String operation, TagOnCreateMembers.MadeTypes types,
+                                                          TagOnCreateMembers.Made made, boolean any, String resource,
+                                                          List<String> resources, List<String> created,
+                                                          List<Map<String, List<String>>> contexts,
+                                                          Function<String, Optional<Boolean>> held) {
+        Optional<Boolean> makes = makes(operation, types.types(), made, any, resource, resources, created, held);
+        if (!makes.orElse(true)) {
+            return contexts;
+        }
+        Set<Map<String, List<String>>> own = new LinkedHashSet<>(makes.isEmpty() ? contexts : List.of());
+        contexts.forEach(context -> own.addAll(withTagsAsOwn(context, types, made)));
+        return List.copyOf(own);
+    }
+
+    /**
+     * Whether a request makes {@code resource}, with its tags as the resource's own, or empty where it may be there
+     * already. One it makes is of one of {@code types} and among {@code created}, or, for a request whose new resource
+     * isn't told from the others ({@code created} empty), the one resource of {@code resources} of those types, or
+     * {@code *}. A resource there already has the tags its service holds and none of the request's: the one a create
+     * names is where {@code held} says so, as a create made again names what the first made. It may be either where
+     * {@code held} can't tell, and so may one of several of those types, {@code *} with {@code any}, and what an
+     * operation may be checked on that is there already ({@link TagOnCreateMembers.Made}).
+     */
+    private static Optional<Boolean> makes(String operation, Set<String> types, TagOnCreateMembers.Made made,
+                                           boolean any, String resource, List<String> resources, List<String> created,
+                                           Function<String, Optional<Boolean>> held) {
+        Predicate<String> ofTypes = each -> {
+            String type = IamConditionContextResolver.resourceType(operation, types, each);
+            return type == null ? "*".equals(each) : types.contains(type);
+        };
+        if (!ofTypes.test(resource) || !created.isEmpty() && !created.contains(resource)) {
+            return Optional.of(false);
+        }
+        boolean either = any || made.mayExist(created)
+                || created.isEmpty() && resources.stream().filter(ofTypes).count() > 1;
+        if (!created.isEmpty() || !either || made.mayExist()) {
+            Optional<Boolean> there = held.apply(resource);
+            if (there.orElse(false)) {
+                return Optional.of(false);
+            }
+            // A wildcard stands for the id the service will give what it makes, which nothing there already has.
+            either = resource.indexOf('*') < 0 ? there.isEmpty() : either;
+        }
+        return either ? Optional.empty() : Optional.of(true);
+    }
+
+    /**
+     * Whether a request for {@code operation} makes {@code resource}, one of the {@code resources} its own action or,
+     * with {@code tagging}, its tagging action is checked on, with its tags as the resource's own, or empty where that
+     * may be there already ({@link #makes(String, Set, TagOnCreateMembers.Made, boolean, String, List, List,
+     * Function)}).
+     */
+    static Optional<Boolean> makes(String operation, boolean tagging, String resource, List<String> resources,
+                                   List<String> created, Function<String, Optional<Boolean>> held) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        Set<String> types = entry == null ? Set.of() : entry.made().of(tagging).types();
+        return types.isEmpty() ? Optional.of(false) : makes(operation, types, entry.made(),
+                !tagging && "*".equals(resource), resource, resources, created, held);
+    }
+
+    /**
+     * The contexts {@code action} of {@code operation}, its own or a tagging action, is checked with on {@code made},
+     * which the request makes, each of which must be allowed: {@code context} with the request's tags also as those of
+     * the resource where its type has them ({@link TagOnCreateMembers.Made}).
+     */
+    static List<Map<String, List<String>>> ofMade(String operation, String action, String made,
+                                                  Map<String, List<String>> context) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        if (entry == null) {
+            return List.of(context);
+        }
+        TagOnCreateMembers.MadeTypes types = action.equals(operation) ? entry.made().own() : entry.made().tagged();
+        String type = IamConditionContextResolver.resourceType(operation, types.types(), made);
+        return type != null && types.types().contains(type) ? withTagsAsOwn(context, types, entry.made())
+                : List.of(context);
+    }
+
+    /**
+     * {@code context} with each of the request's tags in it also as one of the resource's own, once for each of the
+     * ways {@link #tagKeys} says.
+     */
+    private static List<Map<String, List<String>>> withTagsAsOwn(Map<String, List<String>> context,
+                                                                 TagOnCreateMembers.MadeTypes types,
+                                                                 TagOnCreateMembers.Made made) {
+        return tagKeys(types, made).stream().map(keys -> withTagsUnder(keys, context)).distinct().toList();
+    }
+
+    /**
+     * The condition keys, as prefixes, a request's tags are under as those of what it makes, for each of the ways it is
+     * checked: {@code aws:ResourceTag} and the service's own. Where AWS isn't known to give a create those
+     * ({@link TagOnCreateMembers.Made#keysGranted}), it is checked both with them and without: a policy's Allow on one
+     * doesn't open the create then, and its Deny still applies.
+     */
+    private static List<List<String>> tagKeys(TagOnCreateMembers.MadeTypes types, TagOnCreateMembers.Made made) {
+        List<String> aws = List.of(RESOURCE_TAG);
+        List<String> all = Stream.concat(aws.stream(), types.keys().stream()).toList();
+        return made.keysGranted() || types.keys().isEmpty() ? List.of(all) : List.of(aws, all);
+    }
+
+    /**
+     * {@link #tagKeys(TagOnCreateMembers.MadeTypes, TagOnCreateMembers.Made)} for what {@code operation}, which makes
+     * something ({@link #makes(String, boolean, String, List, List, Function)}), is checked on for its own action, or,
+     * with {@code tagging}, for its tagging action. The last of the ways has every key.
+     */
+    static List<List<String>> tagKeys(String operation, boolean tagging) {
+        TagOnCreateMembers.Made made = TagOnCreateMembers.of(operation).made();
+        return tagKeys(made.of(tagging), made);
+    }
+
+    private static Map<String, List<String>> withTagsUnder(List<String> prefixes, Map<String, List<String>> context) {
+        String tag = TagOnCreateMembers.RequestTagNames.AWS.tag();
+        Map<String, List<String>> own = new HashMap<>(context);
+        context.forEach((key, value) -> {
+            if (key.startsWith(tag)) {
+                prefixes.forEach(prefix -> own.put(prefix + key.substring(tag.length()), value));
+            }
+        });
+        return own;
+    }
+
+    /**
+     * {@code checks} with, on each resource, only the keys for the request's tags its type takes: the Service Reference
+     * lists {@code aws:RequestTag} and {@code aws:TagKeys} for some types of these operations alone
+     * ({@link TagOnCreateMembers.Entry#requestTagTypes}), as the IAM User Guide says a key may be supported "with an
+     * action and a specific resource". A resource of none of the types, such as {@code *}, may be one that takes them
+     * or one that doesn't, so it is checked both ways. Where no resource checked with tags is of a type that takes
+     * them, the one that does isn't among those the request table gives (the endpoint Comprehend's CreateEndpoint
+     * makes), so every resource keeps them: a policy's condition on them holds somewhere.
+     */
+    private static List<OwnCheck> taken(String namespace, Map<String, Set<String>> types, List<OwnCheck> checks) {
+        if (checks.stream().filter(check -> !check.requestTags().isEmpty())
+                .allMatch(check -> noneTaken(namespace, types, check.resources()))) {
+            return checks;
+        }
+        return byContexts(checks, (check, resource) -> {
+            String type = IamConditionContextResolver.resourceType(namespace, resource);
+            return taken(type == null ? null : types.get(type), check.requestTags());
+        });
+    }
+
+    /** {@code requestTags} with {@code keys} alone of the keys for a request's tags, both ways where those are null. */
+    private static List<Map<String, List<String>>> taken(Set<String> keys,
+                                                         List<Map<String, List<String>>> requestTags) {
+        Set<Map<String, List<String>>> contexts = new LinkedHashSet<>(keys == null ? requestTags : List.of());
+        requestTags.forEach(tags -> contexts.add(onlyTaken(tags, keys == null ? Set.of() : keys)));
+        return contexts.stream().allMatch(Map::isEmpty) ? List.of() : List.copyOf(contexts);
+    }
+
+    /** Whether every one of {@code resources} is of a type that takes no key for the request's tags. */
+    private static boolean noneTaken(String namespace, Map<String, Set<String>> types, List<String> resources) {
+        return resources.stream().allMatch(resource -> {
+            String type = IamConditionContextResolver.resourceType(namespace, resource);
+            return type != null && types.containsKey(type) && types.get(type).isEmpty();
+        });
+    }
+
+    /**
+     * The keys for the request's tags that {@code resource}, one of the {@code resources} the own action of
+     * {@code operation} is checked on, doesn't take, {@code aws:RequestTag/} as a prefix, for each of the ways it is
+     * checked: one, or two for a resource of no type the table knows ({@link #taken(String, Map, List)}).
+     */
+    static List<Set<String>> tagKeysNotTaken(String operation, String resource, List<String> resources) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        String namespace = operation.substring(0, operation.indexOf(':'));
+        if (entry == null || entry.requestTagTypes().isEmpty()
+                || noneTaken(namespace, entry.requestTagTypes(), resources)) {
+            return List.of(Set.of());
+        }
+        TagOnCreateMembers.RequestTagNames names = TagOnCreateMembers.RequestTagNames.AWS;
+        Set<String> all = Set.of(names.tag(), names.keys());
+        String type = IamConditionContextResolver.resourceType(namespace, resource);
+        Set<String> taken = type == null ? null : entry.requestTagTypes().get(type);
+        return taken == null ? List.of(Set.of(), all) : List.of(all.stream().filter(key -> !taken.contains(key))
+                .collect(Collectors.toUnmodifiableSet()));
+    }
+
+    /** {@code tags} without the keys for a request's tags that {@code keys} doesn't have. */
+    private static Map<String, List<String>> onlyTaken(Map<String, List<String>> tags, Set<String> keys) {
+        TagOnCreateMembers.RequestTagNames names = TagOnCreateMembers.RequestTagNames.AWS;
+        Map<String, List<String>> taken = new HashMap<>(tags);
+        taken.keySet().removeIf(key -> key.startsWith(names.tag()) && !keys.contains(names.tag())
+                || key.equals(names.keys()) && !keys.contains(names.keys()));
+        return taken;
+    }
+
+    private static List<OwnCheck> placedChecks(Tagging tagging, String operation, String partition, String region,
+                                               String accountId, List<String> resources, List<String> created,
+                                               List<Set<String>> entries) {
+        if (!tagging.madeTagKeys().isEmpty()) {
+            return madeChecks(tagging, resources, created, entries);
+        }
         Map<String, String> arns = TagOnCreateMembers.table().resourceArns()
                 .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of());
         Map<String, List<TagSet>> byType = new LinkedHashMap<>();
@@ -1040,8 +1465,7 @@ final class TagOnCreate {
         List<OwnCheck> checks = new ArrayList<>();
         Set<String> typed = new LinkedHashSet<>();
         byType.forEach((type, sets) -> {
-            String arn = arns.get(type).replace("${Partition}", partition).replace("${Region}", region)
-                    .replace("${Account}", accountId);
+            String arn = TagOnCreateMembers.placed(arns.get(type), partition, region, accountId);
             Pattern ofType = Pattern.compile(Pattern.quote(arn).replace("*", "\\E.*\\Q"));
             List<String> matching = resources.stream().filter(resource -> ofType.matcher(resource).matches()).toList();
             typed.addAll(matching);
@@ -1053,8 +1477,10 @@ final class TagOnCreate {
             sets.forEach(set -> contexts.add(requestTagContext(tagging, tagging.ownTagKeys(), set)));
             checks.add(new OwnCheck(matching.isEmpty() ? List.of(arn) : matching, contexts));
         });
+        Set<String> made = new HashSet<>(created);
+        made.addAll(RequestResources.madeBeside(operation, resources, partition, region, accountId));
         List<String> untagged = resources.stream()
-                .filter(resource -> !typed.contains(resource) && created.contains(resource)).toList();
+                .filter(resource -> !typed.contains(resource) && made.contains(resource)).toList();
         if (!untagged.isEmpty()) {
             checks.add(new OwnCheck(untagged, List.of()));
         }
@@ -1076,6 +1502,78 @@ final class TagOnCreate {
         return checks;
     }
 
+    /**
+     * As {@link #ownChecks}, for an operation whose resources take their own tags from the request that makes them
+     * ({@link Tagging#madeTagKeys}): each resource apart, one the request makes with the tags it gives it as its own
+     * ({@code aws:ResourceTag/<key>}) besides as the request's. A StartChangeSet's condition on {@code aws:ResourceTag}
+     * "must match both the tag on the newly created entity and the tag on the newly created change set". What the
+     * request makes whichever its entries are ({@code created}, the change set) gets the tags the whole request gives,
+     * and what an entry makes, whose id is open, that entry's: {@code entries} gives what each names. A resource an
+     * entry names that is there already keeps the tags its service holds, and one made with no tags has none.
+     */
+    private static List<OwnCheck> madeChecks(Tagging tagging, List<String> resources, List<String> created,
+                                             List<Set<String>> entries) {
+        List<TagSet> whole = tagging.checked().stream().filter(set -> set.entry() == null).toList();
+        List<OwnCheck> checks = new ArrayList<>();
+        for (String resource : resources) {
+            Set<Map<String, List<String>>> contexts = new LinkedHashSet<>();
+            if (created.contains(resource)) {
+                whole.forEach(set -> contexts.add(madeContext(tagging, set, set)));
+            } else {
+                for (int entry = 0; entry < entries.size(); entry++) {
+                    if (entries.get(entry).contains(resource)) {
+                        contexts.addAll(entryContexts(tagging, whole, ofEntry(tagging, entry), madeByEntry(resource)));
+                    }
+                }
+                if (contexts.isEmpty()) {
+                    // Not read as an entry's: with every set of the request, none of them as its own.
+                    contexts.addAll(requestTagContexts(tagging));
+                }
+            }
+            checks.add(new OwnCheck(List.of(resource), List.copyOf(contexts)));
+        }
+        return checks;
+    }
+
+    private static List<TagSet> ofEntry(Tagging tagging, Integer entry) {
+        return tagging.checked().stream().filter(set -> entry.equals(set.entry())).toList();
+    }
+
+    /** Whether an entry's resource is one it makes, its id open. */
+    private static boolean madeByEntry(String resource) {
+        return resource.endsWith("*");
+    }
+
+    /** An entry's own tags, and the whole request's, each with the entry's as those of the resource it makes. */
+    private static Set<Map<String, List<String>>> entryContexts(Tagging tagging, List<TagSet> whole, List<TagSet> own,
+                                                                boolean made) {
+        Set<Map<String, List<String>>> contexts = new LinkedHashSet<>();
+        TagSet none = new TagSet(null, Map.of());
+        own.forEach(set -> contexts.add(madeContext(tagging, set, made ? set : none)));
+        for (TagSet set : whole) {
+            (made && !own.isEmpty() ? own : List.of(none)).forEach(its -> contexts.add(madeContext(tagging, set, its)));
+        }
+        if (contexts.isEmpty()) {
+            contexts.add(new HashMap<>());
+        }
+        return contexts;
+    }
+
+    /** {@code request}'s tags as the request's, and {@code resource}'s as those of the resource it makes. */
+    private static Map<String, List<String>> madeContext(Tagging tagging, TagSet request, TagSet resource) {
+        Map<String, List<String>> context = requestTagContext(tagging, tagging.ownTagKeys(), request);
+        context.putAll(madeKeys(tagging.madeTagKeys(), resource));
+        return context;
+    }
+
+    /** {@code resource}'s tags as those of the resource the request makes with them, under each of {@code prefixes}. */
+    private static Map<String, List<String>> madeKeys(List<String> prefixes, TagSet resource) {
+        Map<String, List<String>> keys = new HashMap<>();
+        prefixes.forEach(prefix -> resource.tags().forEach((key, value) ->
+                keys.put(prefix + key, List.of(value))));
+        return keys;
+    }
+
     /** A check of a tagging action for one set of tags: the resources it goes to and its condition keys. */
     record TagCheck(List<String> resources, Map<String, List<String>> context) {
     }
@@ -1084,16 +1582,46 @@ final class TagOnCreate {
      * {@code tagAction} for each of {@code sets}, as the filter and a state machine's task check it: on the resources
      * each set goes to ({@link #resources}) and with its condition keys ({@link #conditionContext}). A create normally
      * checks tagging on the resources it makes. Use the operation's own resources when AWS checks tagging
-     * there ({@link Tagging#onOperation}) or when the request names no created resources.
+     * there ({@link Tagging#onOperation}) or when the request names no created resources, and the ARN the table gives
+     * where AWS checks it on that ({@link TagOnCreateMembers.TaggedOn}). An entry's tags go to what
+     * that entry names, which {@code entries} gives for each. A resource made with the tags has them as its own where
+     * the operation's do ({@link #madeChecks}), unless {@code held} says it is there already.
      */
     static List<TagCheck> checks(Tagging tagging, String operation, String tagAction, List<TagSet> sets,
-                                 List<String> created, List<String> resources, String partition, String region,
-                                 String accountId) {
-        List<String> targets = tagging.onOperation() || created.isEmpty() ? resources : created;
+                                 List<String> created, List<String> resources, List<Set<String>> entries,
+                                 String partition, String region, String accountId,
+                                 Function<String, Optional<Boolean>> held) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        TagOnCreateMembers.TaggedOn on = TagOnCreateMembers.taggedOn(operation).orElse(null);
+        List<String> targets = on != null ? List.of(on.in(partition, region, accountId))
+                : tagging.onOperation() || created.isEmpty() ? resources : created;
         List<TagCheck> checks = new ArrayList<>();
         for (TagSet set : sets) {
-            checks.add(new TagCheck(resources(tagging, operation, set, partition, region, accountId, targets),
-                    conditionContext(tagging, tagAction, set, operation)));
+            if (!tagging.madeTagKeys().isEmpty()) {
+                List<String> tagged = set.entry() == null ? targets : set.entry() >= entries.size() ? resources
+                        : entries.get(set.entry()).stream().filter(resource -> !created.contains(resource)).toList();
+                for (String resource : tagged) {
+                    Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
+                    if (created.contains(resource) || madeByEntry(resource)) {
+                        context.putAll(madeKeys(tagging.madeTagKeys(), set));
+                    }
+                    checks.add(new TagCheck(List.of(resource), context));
+                }
+                continue;
+            }
+            Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
+            if (on != null) {
+                context.putAll(madeKeys(on.tagKeys(), set));
+            }
+            List<String> tagged = resources(tagging, operation, set, partition, region, accountId, targets);
+            if (entry == null || entry.made().tagged().types().isEmpty()) {
+                checks.add(new TagCheck(tagged, context));
+                continue;
+            }
+            byContexts(List.of(new OwnCheck(tagged, List.of(context))), (check, resource) -> asMade(operation,
+                    entry.made().tagged(), entry.made(), false, resource, tagged, created, check.requestTags(), held))
+                    .forEach(check -> check.requestTags().forEach(each ->
+                            checks.add(new TagCheck(check.resources(), each))));
         }
         return checks;
     }
@@ -1110,12 +1638,26 @@ final class TagOnCreate {
         if (tagging.anyResource()) {
             return List.of("*");
         }
-        if (set.resourceType() == null) {
+        return resources(operation, set, partition, region, accountId, resources);
+    }
+
+    static List<String> resources(String operation, TagSet set, String partition, String region, String accountId,
+                                  List<String> resources) {
+        AppConfigResourceType createdType = switch (operation) {
+            case "appconfig:CreateApplication" -> AppConfigResourceType.APPLICATION;
+            case "appconfig:CreateDeploymentStrategy" -> AppConfigResourceType.DEPLOYMENT_STRATEGY;
+            case null, default -> null;
+        };
+        if (createdType != null) {
+            return List.of(new AwsArnUtils.Arn(partition, "appconfig", region, accountId,
+                    createdType.resource("*")).toString());
+        }
+        if (set.resourceType() == null
+                || ("ec2:CreatePlacementGroup".equals(operation) && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(set.resourceType()))) {
             return resources;
         }
         String arn = TagOnCreateMembers.table().resourceArns()
                 .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of()).get(set.resourceType());
-        return arn == null ? resources : List.of(arn.replace("${Partition}", partition)
-                .replace("${Region}", region).replace("${Account}", accountId));
+        return arn == null ? resources : List.of(TagOnCreateMembers.placed(arn, partition, region, accountId));
     }
 }

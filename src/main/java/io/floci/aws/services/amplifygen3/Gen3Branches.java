@@ -14,6 +14,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.util.List;
@@ -192,7 +193,8 @@ public class Gen3Branches {
     }
 
     static String arn(Gen3Deployment deployment, String name) {
-        return deployment.arn().substring(0, deployment.arn().lastIndexOf("/deployment/")) + "/branch/" + name;
+        return deployment.arn().substring(0, deployment.arn().lastIndexOf(
+                AmplifyGen3ResourceType.DEPLOYMENT.prefix())) + AmplifyGen3ResourceType.BRANCH.resource(name);
     }
 
     /** One that failed is created again. */
@@ -240,6 +242,11 @@ public class Gen3Branches {
                 store.put(current.withDatabase(applied));
             });
         }
+    }
+
+    /** A connection to the database of the branch as the owner of the tables of the app. */
+    Connection connect(Gen3Branch branch) throws SQLException {
+        return Gen3Databases.connect(wake(branch));
     }
 
     /** Has the branch of a deployment that went live use its sign-in settings. Called with the service's lock. */

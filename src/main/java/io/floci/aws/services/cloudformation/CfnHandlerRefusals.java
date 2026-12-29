@@ -2,17 +2,15 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.VendoredResources;
-import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.AccessDeniedMessages;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -37,8 +35,8 @@ import java.util.concurrent.ThreadLocalRandom;
  * from AWS's evaluation suite, whose record of what AWS reports a service's refused call with (its status, the shape
  * of the diagnostic and how the refusal writes the action) is the evidence where it has one. A service neither names
  * relays the refusal with no diagnostic, as the emulator does. The file also holds how the emulator refuses a stack
- * operation naming a role CloudFormation cannot assume, and which roles a resource's properties hand to its service,
- * which the stack's caller passes. A missing or malformed file is a build defect, so loading fails.
+ * operation naming a role CloudFormation cannot assume, and a resource whose properties hand its service a role the
+ * stack's caller may not pass. A missing or malformed file is a build defect, so loading fails.
  */
 public final class CfnHandlerRefusals {
 
@@ -67,19 +65,11 @@ public final class CfnHandlerRefusals {
                            List<String> writingVerbs, String verbObject) {
     }
 
-    private record Unassumable(String message, String code, int status, Map<String, String> members) {
+    private record Unassumable(String message, String code, int status) {
     }
 
-    /**
-     * The roles a resource's properties hand to its service ({@code passed_roles}): a property whose name, less the
-     * first of {@code suffixes} it ends in, ends in {@code stem} and whose value is the ARN of a resource of
-     * {@code roleType} of {@code roleVendor}, from {@code fromDepth} down to {@code maxDepth}; {@code action} is
-     * decided on each, as the stack's caller alone where {@code asCaller}, before a call of {@code handlers}, and a
-     * refusal carries {@code code}.
-     */
-    private record PassRole(String action, List<String> suffixes, String stem, int fromDepth, int maxDepth,
-                            String roleVendor, String roleType, boolean asCaller, Set<Handler> handlers,
-                            String code) {
+    /** The action a role a resource's properties hand to its service is decided by, and the code of its refusal. */
+    private record PassRole(String action, String code) {
     }
 
     private record Table(String sessionName, int unauthorizedStatus, String unauthorizedCode,
@@ -115,67 +105,37 @@ public final class CfnHandlerRefusals {
     }
 
     /**
-     * The member of {@code operation}'s request naming a role the operation is refused for when CloudFormation cannot
-     * assume it ({@link #unassumableRole}), as AWS's emulator's handler of the operation refuses it; empty for an
-     * operation that refuses none.
+     * What a request for a resource of {@code typeName} that was refused with {@code message} is reported with. A
+     * stack's resource has the reason CloudFormation words: the call's ({@link #reason}), or for a role that may not
+     * be passed the refusal alone ({@link #passRoleReason}). Cloud Control, which the create and the delete of a
+     * resource of its own report to, has the refusal as it reads, as has a stack's resource of a type CloudFormation
+     * reports in its own words ({@code ownWords}). So has a message that is no refusal by IAM.
+     *
+     * @param typeName  the resource's type, or null where the request is of none that has its own words
+     * @param operation the call, as {@code <namespace>:<Operation>}, or null where it goes by the refused action's name
      */
-    public static Optional<String> unassumableRoleMember(String operation) {
-        return Optional.ofNullable(Holder.TABLE.unassumableRole().members().get(operation));
-    }
-
-    /** The action deciding a role a resource's properties hand to its service ({@code PASS_ROLE}). */
-    public static String passRoleAction() {
-        return Holder.TABLE.passRole().action();
-    }
-
-    /**
-     * Whether the roles a resource's properties name are decided before a call of {@code handler}, the stack's
-     * operation acting as its caller where {@code asCaller} and as a role otherwise: AWS's emulator decides them as
-     * the caller alone ({@code principal_of}).
-     */
-    public static boolean passesRoles(Handler handler, boolean asCaller) {
-        PassRole rule = Holder.TABLE.passRole();
-        return rule.handlers().contains(handler) && (asCaller || !rule.asCaller());
-    }
-
-    /** The roles {@code properties} hand to the resource's service, as AWS's emulator reads them. */
-    public static List<String> passedRoles(JsonNode properties) {
-        PassRole rule = Holder.TABLE.passRole();
-        List<String> found = new ArrayList<>();
-        collectRoles(rule, properties, rule.fromDepth(), found);
-        return List.copyOf(found);
-    }
-
-    private static void collectRoles(PassRole rule, JsonNode value, int depth, List<String> found) {
-        if (value == null || depth > rule.maxDepth()) {
-            return;
+    public static String reported(String typeName, String operation, String message) {
+        String action = AccessDeniedMessages.action(message).orElse(null);
+        if (action == null || CloudFormationExecutionScope.checked().filter(ExecutionIdentity::cloudControl)
+                .isPresent()) {
+            return message;
         }
-        if (value.isObject()) {
-            for (Map.Entry<String, JsonNode> member : value.properties()) {
-                JsonNode held = member.getValue();
-                if (held.isString() && namesARole(rule, member.getKey())
-                        && RequestResources.isOfType(rule.roleVendor(), rule.roleType(), held.stringValue())
-                        && !found.contains(held.stringValue())) {
-                    found.add(held.stringValue());
-                }
-                collectRoles(rule, held, depth + 1, found);
-            }
-        } else if (value.isArray()) {
-            for (JsonNode item : value) {
-                collectRoles(rule, item, depth + 1, found);
-            }
+        Table table = Holder.TABLE;
+        if (action.equals(table.passRole().action())) {
+            return passRoleReason(typeName, message);
         }
+        if (inOwnWords(table, typeName, table.unauthorizedCode())) {
+            return message;
+        }
+        String call = operation == null ? action : operation;
+        int colon = call.indexOf(':');
+        return reason(IamAuthorizedActions.scopesOf(call.substring(0, colon)), call.substring(colon + 1), message);
     }
 
-    private static boolean namesARole(PassRole rule, String name) {
-        String stem = name;
-        for (String suffix : rule.suffixes()) {
-            if (name.endsWith(suffix)) {
-                stem = name.substring(0, name.length() - suffix.length());
-                break;
-            }
-        }
-        return stem.endsWith(rule.stem());
+    /** Whether CloudFormation reports a refusal with {@code code} in its own words, not quoted, for the type. */
+    private static boolean inOwnWords(Table table, String typeName, String code) {
+        Set<String> quotedCodes = typeName == null ? null : table.ownWords().get(typeName);
+        return quotedCodes != null && !quotedCodes.contains(code);
     }
 
     /**
@@ -187,8 +147,7 @@ public final class CfnHandlerRefusals {
     public static String passRoleReason(String typeName, String message) {
         Table table = Holder.TABLE;
         String code = table.passRole().code();
-        Set<String> quotedCodes = table.ownWords().get(typeName);
-        if (quotedCodes != null && !quotedCodes.contains(code)) {
+        if (inOwnWords(table, typeName, code)) {
             return message;
         }
         return worded(table.envelope(), Map.of("quoted", quoted(table, message), "token",
@@ -352,12 +311,7 @@ public final class CfnHandlerRefusals {
         JsonNode report = object(root, "report");
         JsonNode tagging = object(root, "tagging");
         JsonNode unassumable = object(root, "unassumableRole");
-        Map<String, String> roleMembers = new HashMap<>();
-        for (Map.Entry<String, JsonNode> member : object(unassumable, "members").properties()) {
-            roleMembers.put(member.getKey(), text(unassumable.path("members"), member.getKey()));
-        }
         JsonNode passRole = object(root, "passRole");
-        JsonNode roleArn = object(passRole, "roleArn");
         Map<String, Set<String>> ownWords = new HashMap<>();
         for (Map.Entry<String, JsonNode> type : object(root, "ownWords").properties()) {
             ownWords.put(type.getKey(), Set.copyOf(texts(root.path("ownWords"), type.getKey())));
@@ -374,26 +328,9 @@ public final class CfnHandlerRefusals {
                 new Tagging(text(tagging, "class"), text(tagging, "message"), texts(tagging, "operationPrefixes"),
                         texts(tagging, "writingVerbs"), text(tagging, "verbObject")),
                 new Unassumable(text(unassumable, "message"), text(unassumable, "code"),
-                        number(unassumable, "status"), Map.copyOf(roleMembers)),
-                new PassRole(text(passRole, "action"), texts(passRole, "suffixes"), text(passRole, "stem"),
-                        number(passRole, "fromDepth"), number(passRole, "maxDepth"), text(roleArn, "vendor"),
-                        text(roleArn, "type"), flag(passRole, "asCaller"), handlers(passRole, "handlers"),
-                        text(passRole, "code")),
+                        number(unassumable, "status")),
+                new PassRole(text(passRole, "action"), text(passRole, "code")),
                 Map.copyOf(ownWords));
-    }
-
-    private static Set<Handler> handlers(JsonNode node, String field) {
-        Set<Handler> found = new HashSet<>();
-        for (String name : texts(node, field)) {
-            found.add(Arrays.stream(Handler.values())
-                    .filter(handler -> handler.name().toLowerCase(Locale.ROOT).equals(name)).findFirst()
-                    .orElseThrow(() -> malformed("the handler " + name + " no resource type has")));
-        }
-        return Set.copyOf(found);
-    }
-
-    private static boolean flag(JsonNode node, String field) {
-        return VendoredResources.flag(RESOURCE_NAME, node, field);
     }
 
     private static String call(JsonNode row) {

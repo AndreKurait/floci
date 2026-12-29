@@ -34,10 +34,10 @@ import java.util.Set;
  * keys) are looked up via {@link SessionAccountLookup}; if
  * neither matches, the configured default account applies.
  *
- * <p>An Amazon Bedrock API key sent as a bearer token on a route of a service that takes them is read as the
- * credential it stands for ({@link BedrockApiKeys}): a short-term key as the presigned credential it carries, a
- * long-term one as its IAM user's, in the account holding it. The key is left on the request for
- * {@link IamEnforcementFilter} under {@link BedrockApiKeys#PROPERTY}.
+ * <p>An API key, as Amazon Bedrock and CloudWatch Logs have them, sent as a bearer token on a route of a service that
+ * takes them is read as the credential it stands for ({@link BedrockApiKeys}): a short-term key as the presigned
+ * credential it carries, a long-term one as its IAM user's, in the account holding it. The key is left on the request
+ * for {@link IamEnforcementFilter} under {@link BedrockApiKeys#PROPERTY}.
  *
  * <p>A request whose credentials resolve to a closed account (see {@link ClosedAccountLookup}) is refused.
  */
@@ -59,6 +59,17 @@ public class AccountContextFilter implements ContainerRequestFilter {
      * that acts in one), which the request then runs in instead of the default Region.
      */
     public static final String PINNED_REGION_PROPERTY = AccountContextFilter.class.getName() + ".region";
+
+    /**
+     * Set beside {@link #PINNED_ACCOUNT_PROPERTY} by a filter whose request a service sends for a caller of its own:
+     * the {@link PinnedCaller} what the request asks other services is asked as. The filter has authenticated the
+     * request, and the caller's permissions do not decide the request itself.
+     */
+    public static final String PINNED_CALLER_PROPERTY = AccountContextFilter.class.getName() + ".caller";
+
+    /** The caller whose access key is {@code accessKeyId}, for whom {@code service}, a service principal, sends it. */
+    public record PinnedCaller(String accessKeyId, String service) {
+    }
 
     private static final Logger LOG = Logger.getLogger(AccountContextFilter.class);
 
@@ -114,7 +125,12 @@ public class AccountContextFilter implements ContainerRequestFilter {
         Object pinnedAccount = ctx.getProperty(PINNED_ACCOUNT_PROPERTY);
         if (pinnedAccount != null) {
             requestContext.setAccountId(pinnedAccount.toString());
-            requestContext.setAccessKeyId(null);
+            if (ctx.getProperty(PINNED_CALLER_PROPERTY) instanceof PinnedCaller caller) {
+                requestContext.setAccessKeyId(caller.accessKeyId());
+                requestContext.setForwardedVia(caller.service());
+            } else {
+                requestContext.setAccessKeyId(null);
+            }
             requestContext.setSessionToken(null);
             Object pinnedRegion = ctx.getProperty(PINNED_REGION_PROPERTY);
             applyRegion(pinnedRegion != null ? pinnedRegion.toString() : regionResolver.resolveRegionFromAuth(null));
@@ -164,8 +180,9 @@ public class AccountContextFilter implements ContainerRequestFilter {
             // A present Authorization header wins, as in IamEnforcementFilter: an unrecognised one
             // must not let the query string pick an account that IAM then never checks.
             boolean hasAuthHeader = auth != null && !auth.isBlank();
-            Optional<BedrockApiKeys.ApiKey> apiKey = BearerTokens.isBearerToken(auth) && takesApiKeys()
-                    ? apiKeys.get().resolve(auth) : Optional.empty();
+            Optional<BedrockApiKeys.ApiKey> apiKey = BearerTokens.isBearerToken(auth)
+                    ? apiKeyNamespace().flatMap(namespace -> apiKeys.get().resolve(namespace, auth))
+                    : Optional.empty();
             if (apiKey.isPresent()) {
                 routeApiKey(ctx, apiKey.get());
                 return;
@@ -208,16 +225,18 @@ public class AccountContextFilter implements ContainerRequestFilter {
     }
 
     /**
-     * Whether the matched route belongs to a service whose routes take an Amazon Bedrock API key: one read under a
-     * namespace the generated table gives a bearer token's action for ({@link IamAuthorizedActions#bearerToken}).
+     * The namespace the matched route takes an API key for: one its service's routes are read under that the generated
+     * table gives a bearer token's action for ({@link IamAuthorizedActions#bearerToken}); empty where there is none.
      */
-    private boolean takesApiKeys() {
-        return resourceInfo != null && resourceInfo.getResourceClass() != null
-                && catalog().byResourceClass(resourceInfo.getResourceClass())
-                        .map(descriptor -> descriptor.routeScopes().stream()
-                                .map(catalog()::canonicalCredentialScope)
-                                .anyMatch(scope -> IamAuthorizedActions.bearerToken(scope).isPresent()))
-                        .orElse(false);
+    private Optional<String> apiKeyNamespace() {
+        if (resourceInfo == null || resourceInfo.getResourceClass() == null) {
+            return Optional.empty();
+        }
+        return catalog().byResourceClass(resourceInfo.getResourceClass())
+                .flatMap(descriptor -> descriptor.routeScopes().stream()
+                        .map(catalog()::canonicalCredentialScope)
+                        .filter(scope -> IamAuthorizedActions.bearerToken(scope).isPresent())
+                        .findFirst());
     }
 
     /**
@@ -242,15 +261,15 @@ public class AccountContextFilter implements ContainerRequestFilter {
         requestContext.setSessionToken(key.sessionToken());
         applyRegion(region);
         if (!servesRegion(region)) {
-            rejectUnknownRegion(ctx, region, Optional.of(BedrockApiKeys.SIGNING_NAME));
+            rejectUnknownRegion(ctx, region, Optional.of(key.signingName()));
             return;
         }
         if (accountClosed()) {
-            rejectClosedAccount(ctx, BedrockApiKeys.SIGNING_NAME);
+            rejectClosedAccount(ctx, key.signingName());
             return;
         }
         if (config().partitions().strict()) {
-            rejectPartitionAbsentService(ctx, BedrockApiKeys.SIGNING_NAME);
+            rejectPartitionAbsentService(ctx, key.signingName());
         }
     }
 

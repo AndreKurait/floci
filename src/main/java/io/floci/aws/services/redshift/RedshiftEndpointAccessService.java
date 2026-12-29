@@ -65,6 +65,15 @@ public class RedshiftEndpointAccessService implements Resettable {
     @PostConstruct
     void registerWithClusters() {
         redshift.onClusterRemoved(owned::removeOfCluster);
+        redshift.endpointVpcs(this::leadingTo);
+    }
+
+    /** The endpoints that lead to a cluster from a VPC EC2 knows; read without this service's lock. */
+    private List<EndpointAccess> leadingTo(String accountId, String region, String clusterIdentifier) {
+        return endpoints.scanForAccount(accountId, key -> true).stream()
+                .filter(endpoint -> clusterIdentifier.equals(endpoint.getClusterIdentifier())
+                        && region.equals(endpoint.getRegion()) && given(endpoint.getVpcId()))
+                .toList();
     }
 
     // Observing startup builds this lazy bean at boot, so its removal listener is registered before any

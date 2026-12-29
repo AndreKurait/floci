@@ -1,7 +1,6 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cognito.CognitoService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -21,12 +20,12 @@ public class Gen3AuthProviders {
     private static final String SECRET = "clientSecret";
 
     private final CognitoService cognito;
-    private final ContainerReachableEndpoint floci;
+    private final Gen3AuthSidecar sidecar;
 
     @Inject
-    public Gen3AuthProviders(CognitoService cognito, ContainerReachableEndpoint floci) {
+    public Gen3AuthProviders(CognitoService cognito, Gen3AuthSidecar sidecar) {
         this.cognito = cognito;
-        this.floci = floci;
+        this.sidecar = sidecar;
     }
 
     /**
@@ -91,7 +90,7 @@ public class Gen3AuthProviders {
                 .put("clientId", provider.path("clientId").stringValue(""))
                 .put(SECRET, provider.path(SECRET).stringValue(""))
                 .put("authorizationUrl", cognito.getAuthorizationEndpoint(id))
-                .put("tokenUrl", floci.baseUrl() + "/cognito-idp/oauth2/token");
+                .put("tokenUrl", sidecar.flociUrl() + "/cognito-idp/oauth2/token");
         ArrayNode scopes = own.putArray("scopes");
         List.of("openid", "profile", "email").forEach(scopes::add);
         return own;

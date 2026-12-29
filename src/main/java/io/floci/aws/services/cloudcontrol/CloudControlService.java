@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudcontrol;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
@@ -10,6 +11,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.CreateAuthorization;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.Refusal;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -54,6 +56,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,6 +69,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class CloudControlService {
@@ -73,6 +78,8 @@ public class CloudControlService {
     private static final Logger LOG = Logger.getLogger(CloudControlService.class);
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String CLEANUP_KEY_PREFIX = "cleanup/";
+    /** The code of a request refused in a handler that makes several calls, and the handler error code it reports. */
+    private static final String HANDLER_ACCESS_DENIED = "AccessDenied";
 
     private final S3Service s3Service;
     private final Ec2Service ec2Service;
@@ -81,13 +88,18 @@ public class CloudControlService {
     private final ObjectMapper mapper;
     private final AccountAwareStorageBackend<PersistedRequest> requestStore;
     private final AccountAwareStorageBackend<PersistedCreatedResource> createdStore;
+    /**
+     * The last order stamp handed out. Stamps are the clock's milliseconds, pushed past the previous
+     * one when the clock has not moved, so requests recorded in one millisecond keep their order.
+     */
+    private final AtomicLong lastOrderStamp = new AtomicLong();
     /** How many finished request tokens to keep before evicting the oldest. */
     private static final int MAX_RETAINED_REQUESTS = 1000;
     /** "Resource operation requests expire after 7 days." */
     private static final long REQUEST_LIFETIME_MILLIS = Duration.ofDays(7).toMillis();
     private static final int MAX_NEXT_TOKEN_LENGTH = 2048;
     private static final String CANCEL_MESSAGE = "User Initialized the Cancellation";
-    /** The newest request first, and those of one millisecond by their token. */
+    /** The newest request first, and those of one order stamp by their token. */
     private static final Comparator<PersistedRequest> NEWEST_FIRST =
             Comparator.comparingLong(PersistedRequest::createdAt).reversed()
                     .thenComparing(request -> request.event().requestToken());
@@ -186,12 +198,13 @@ public class CloudControlService {
                 .thenComparing(entry -> entry.value().event().requestToken()));
         for (AccountAwareStorageBackend.AccountEntry<PersistedRequest> entry : persistedRequests) {
             PersistedRequest persisted = entry.value();
+            lastOrderStamp.accumulateAndGet(persisted.createdAt(), Math::max);
             ProgressEvent event = persisted.event();
             String accountId = event.accountId() == null ? DEFAULT_ACCOUNT : event.accountId();
             ProgressEvent normalized = (event.accountId() == null
                     ? new ProgressEvent(event.typeName(), event.identifier(), event.requestToken(),
                     event.operation(), event.operationStatus(), event.statusMessage(),
-                    event.resourceModel(), accountId) : event).at(persisted.createdAt());
+                    event.resourceModel(), accountId) : event).at(madeAt(persisted));
             String requestToken = normalized.requestToken();
             CreatedResource recovered = created.values().stream()
                     .filter(resource -> requestToken.equals(resource.requestToken()))
@@ -208,7 +221,7 @@ public class CloudControlService {
                         .findFirst().orElse(normalized.identifier());
                 normalized = new ProgressEvent(normalized.typeName(), identifier, normalized.requestToken(),
                         normalized.operation(), "SUCCESS", null, recovered.model(), accountId)
-                        .at(persisted.createdAt());
+                        .at(madeAt(persisted));
                 if (cancelling) {
                     normalized = normalized.cancelled("CANCEL_COMPLETE");
                 }
@@ -232,10 +245,23 @@ public class CloudControlService {
                     record(normalized.failed("Persisted DesiredState is not valid JSON."), attributesOf(persisted));
                     continue;
                 }
-                submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true);
+                // The identity it was requested with is not stored: what needs one is refused.
+                submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true,
+                        UnaryOperator.identity());
             }
         }
         trimPersistedRequests();
+    }
+
+    private long nextOrderStamp() {
+        long now = clock.millis();
+        return lastOrderStamp.updateAndGet(previous -> Math.max(previous + 1, now));
+    }
+
+    /** When the request was made, which its order stamp can be past; one stored without a time has the stamp alone. */
+    private static long madeAt(PersistedRequest request) {
+        Long made = request.event().eventTime();
+        return made == null ? request.createdAt() : made;
     }
 
     private static Map<String, String> attributesOf(PersistedRequest request) {
@@ -278,6 +304,54 @@ public class CloudControlService {
     record PersistedCreatedResource(String requestToken, String accountId, String region, String typeName,
                                             String identifier, Map<String, String> attributes,
                                             String model) {}
+
+    /** Types identified by several of their own properties, which the desired state already names. */
+    private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of(
+            "AWS::ApiGateway::DocumentationVersion", "AWS::Athena::PreparedStatement",
+            "AWS::Backup::LogicallyAirGappedBackupVault", "AWS::Backup::RestoreTestingSelection",
+            "AWS::ECS::PrimaryTaskSet",
+            "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Cognito::UserPoolRiskConfigurationAttachment",
+            "AWS::Cognito::UserPoolUICustomizationAttachment", "AWS::Config::AggregationAuthorization",
+            "AWS::EC2::GatewayRouteTableAssociation", "AWS::EC2::SecurityGroupVpcAssociation",
+            "AWS::EC2::VPNConnectionRoute",
+            "AWS::FIS::TargetAccountConfiguration", "AWS::Glue::Partition",
+            "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::Glue::TableOptimizer",
+            "AWS::GuardDuty::Filter", "AWS::GuardDuty::Member",
+            "AWS::IoT::PolicyPrincipalAttachment", "AWS::IoT::ThingPrincipalAttachment",
+            "AWS::LakeFormation::DataLakeSettings", "AWS::LakeFormation::Permissions",
+            "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
+            "AWS::LakeFormation::TagAssociation",
+            "AWS::Logs::AccountPolicy", "AWS::RAM::PrincipalAssociation", "AWS::RAM::ResourceAssociation",
+            "AWS::Route53::DNSSEC", "AWS::Route53::KeySigningKey", "AWS::Route53Resolver::ResolverConfig",
+            "AWS::S3Tables::Namespace", "AWS::SSO::ApplicationAssignment", "AWS::SageMaker::UserProfile",
+            "AWS::ServiceCatalog::PortfolioPrincipalAssociation", "AWS::ServiceCatalog::PortfolioProductAssociation",
+            "AWS::ServiceCatalog::PortfolioShare", "AWS::ServiceCatalog::ServiceActionAssociation",
+            "AWS::ServiceCatalog::TagOptionAssociation");
+
+    /** The properties whose values are the whole identifier, the physical id being something else, by type. */
+    private static final Map<String, List<String>> PROPERTIES_AS_IDENTIFIER = Map.of(
+            "AWS::Cognito::UserPoolRiskConfigurationAttachment", List.of("UserPoolId", "ClientId"),
+            "AWS::Cognito::UserPoolUICustomizationAttachment", List.of("UserPoolId", "ClientId"),
+            "AWS::Config::AggregationAuthorization", List.of("AuthorizedAccountId", "AuthorizedAwsRegion"),
+            "AWS::EC2::GatewayRouteTableAssociation", List.of("GatewayId"));
+
+    /** The properties whose values an identifier has in front of the physical id, by type. */
+    private static final Map<String, List<String>> PARENTS_IN_IDENTIFIER = Map.of(
+            "AWS::ApiGatewayV2::IntegrationResponse", List.of("ApiId", "IntegrationId"),
+            "AWS::ApiGatewayV2::RouteResponse", List.of("ApiId", "RouteId"),
+            "AWS::Cognito::ManagedLoginBranding", List.of("UserPoolId"),
+            "AWS::EC2::SubnetCidrReservation", List.of("SubnetId"),
+            "AWS::GuardDuty::Filter", List.of("DetectorId"),
+            "AWS::GuardDuty::Member", List.of("DetectorId"),
+            "AWS::GuardDuty::PublishingDestination", List.of("DetectorId"));
+
+    /** The property whose value an identifier has behind the physical id, by type. */
+    private static final Map<String, String> PARENT_BEHIND_IDENTIFIER = Map.of(
+            "AWS::ApiGateway::DocumentationPart", "RestApiId", "AWS::ApiGatewayV2::ApiMapping", "DomainName",
+            "AWS::AutoScaling::ScheduledAction", "AutoScalingGroupName", "AWS::GuardDuty::IPSet", "DetectorId",
+            "AWS::GuardDuty::ThreatEntitySet", "DetectorId", "AWS::GuardDuty::ThreatIntelSet", "DetectorId",
+            "AWS::GuardDuty::TrustedEntitySet", "DetectorId", "AWS::VerifiedPermissions::IdentitySource",
+            "PolicyStoreId", "AWS::VerifiedPermissions::Policy", "PolicyStoreId");
 
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
@@ -362,16 +436,18 @@ public class CloudControlService {
     }
 
     public ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson) {
-        return createResource(region, accountId, typeName, desiredStateJson, desiredState -> Optional.empty());
+        return createResource(region, accountId, typeName, desiredStateJson, desiredState -> Optional.empty(),
+                UnaryOperator.identity());
     }
 
     /**
      * {@link #createResource(String, String, String, String)}, with {@code authorization} deciding the call the
-     * type's create handler makes for the desired state. A refused create is accepted as any other, ends FAILED and
-     * makes nothing, since the handler is what the service it calls refuses.
+     * type's create handler makes for the desired state, and {@code asRequested} having the provisioning run as the
+     * identity the request is made for. A refused create is accepted as any other, ends FAILED and makes nothing,
+     * since the handler is what the service it calls refuses.
      */
     ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson,
-                                 CreateAuthorization authorization) {
+                                 CreateAuthorization authorization, UnaryOperator<Runnable> asRequested) {
         // DesiredState is a required member of CreateResourceInput. Defaulting an absent one to an
         // empty object provisioned a resource the caller never described.
         if (desiredStateJson == null || desiredStateJson.isBlank()) {
@@ -386,30 +462,30 @@ public class CloudControlService {
         JsonNode named = authorization.named(props);
         Optional<Refusal> refusal = authorization.refusal(named);
         String token = UUID.randomUUID().toString();
-        long now = clock.millis();
         ProgressEvent pending = new ProgressEvent(typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId)
-                .at(now);
+                .at(clock.millis());
         if (refusal.isPresent()) {
             record(region, pending.failed(CloudControlHandlerRefusals.createCode(),
                     CloudControlHandlerRefusals.deniedCreate(refusal.get().request().call(),
                             refusal.get().request().client(), refusal.get().message())));
             return pending;
         }
-        PersistedRequest request = new PersistedRequest(pending, region, named.toString(), now);
+        PersistedRequest request = new PersistedRequest(pending, region, named.toString(), nextOrderStamp());
         // Held until a worker's queue takes the create, so none is cancelled that a full queue then refuses.
         synchronized (requestLock) {
             persistRequest(request);
             remember(request);
-            submitCreate(region, pending, named, null, false);
+            submitCreate(region, pending, named, null, false, asRequested);
         }
         return pending;
     }
 
     private void submitCreate(String region, ProgressEvent pending, JsonNode props,
-                              Map<String, String> interruptedAttributes, boolean replay) {
+                              Map<String, String> interruptedAttributes, boolean replay,
+                              UnaryOperator<Runnable> asRequested) {
         String accountId = pending.accountId();
         String token = pending.requestToken();
-        Runnable task = () -> RequestScopes.runAs(accountId, region, () -> {
+        Runnable task = asRequested.apply(() -> RequestScopes.runAs(accountId, region, () -> {
             if (!begin(token)) {
                 return;
             }
@@ -430,7 +506,7 @@ public class CloudControlService {
             if (!executor.isShutdown()) {
                 provisionCreate(region, attempt, props);
             }
-        });
+        }));
         try {
             executor.submit(task);
         } catch (RejectedExecutionException e) {
@@ -523,11 +599,21 @@ public class CloudControlService {
         Map<String, String> attributes = resource.getAttributes();
         if (resource.getPhysicalId() == null || attributes == null
                 || !"true".equals(attributes.get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
-            recordCreateFailure(pending, resource.getStatusReason(), Map.of());
+            recordCreateFailure(pending, handlerErrorCode(resource), resource.getStatusReason(), Map.of());
             return;
         }
         String identifier = identifierOf(pending.typeName(), resource.getPhysicalId(), props);
-        recordCreateFailure(pending.withIdentifier(identifier), resource.getStatusReason(), Map.copyOf(attributes));
+        recordCreateFailure(pending.withIdentifier(identifier), handlerErrorCode(resource),
+                resource.getStatusReason(), Map.copyOf(attributes));
+    }
+
+    /** A create that failed for a call it was refused says so, and any other gives no code. */
+    private static String handlerErrorCode(StackResource resource) {
+        return HANDLER_ACCESS_DENIED.equals(resource.getErrorCode()) ? HANDLER_ACCESS_DENIED : null;
+    }
+
+    private void recordCreateFailure(ProgressEvent pending, String message, Map<String, String> deleteAttributes) {
+        recordCreateFailure(pending, null, message, deleteAttributes);
     }
 
     /**
@@ -536,13 +622,14 @@ public class CloudControlService {
      * persisted as IN_PROGRESS and replays on the next start, like a create still in the queue. A
      * cancelled create has nothing to replay, so it ends here either way.
      */
-    private void recordCreateFailure(ProgressEvent pending, String message, Map<String, String> deleteAttributes) {
+    private void recordCreateFailure(ProgressEvent pending, String handlerErrorCode, String message,
+                                     Map<String, String> deleteAttributes) {
         // A worker interrupted by the shutdown may need a file channel to persist its state.
         boolean interrupted = executor.isShutdown() && Thread.interrupted();
         try {
             synchronized (requestLock) {
                 if (!executor.isShutdown() || cancelling(pending.requestToken())) {
-                    settle(pending.failed(message), deleteAttributes);
+                    settle(pending.failed(handlerErrorCode, message), deleteAttributes);
                 } else if (!deleteAttributes.isEmpty()) {
                     record(pending, deleteAttributes);
                 }
@@ -640,13 +727,26 @@ public class CloudControlService {
             // The registry marks both creation inputs as write-only.
             model.remove(List.of("AWSServiceName", "CustomSuffix"));
         }
-        // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
-        int separator = physicalId.indexOf('|');
-        // A namespace is identified by two of its own properties, which the desired state already names.
-        if (!"AWS::S3Tables::Namespace".equals(typeName)) {
-            model.put(primaryIdentifierField(typeName),
-                    "AWS::VerifiedPermissions::PolicyTemplate".equals(typeName) && separator >= 0
-                            ? physicalId.substring(separator + 1) : physicalId);
+        if (!IDENTIFIED_BY_PROPERTIES.contains(typeName)) {
+            // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>, a budget action's
+            // <ActionId>|<BudgetName>, a group's <GroupId>|<IdentityStoreId> and so on; the model names the
+            // resource alone.
+            model.put(primaryIdentifierField(typeName), switch (typeName) {
+                case "AWS::BedrockAgentCore::GatewayRule", "AWS::BedrockAgentCore::GatewayTarget",
+                        "AWS::EC2::ClientVpnTargetNetworkAssociation", "AWS::EC2::IPAMPoolCidr",
+                        "AWS::IoT::SoftwarePackageVersion", "AWS::ServiceDiscovery::Instance",
+                        "AWS::VerifiedPermissions::PolicyTemplate" ->
+                        physicalId.substring(physicalId.indexOf('|') + 1);
+                case "AWS::EC2::IPAMAllocation" -> physicalId.split("\\|", 3)[1];
+                case "AWS::ECS::TaskSet", "AWS::ElasticBeanstalk::ApplicationVersion",
+                        "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
+                        physicalId.substring(physicalId.lastIndexOf('|') + 1);
+                case "AWS::ACMPCA::Certificate", "AWS::Budgets::BudgetsAction",
+                        "AWS::ElasticLoadBalancingV2::TrustStoreRevocation", "AWS::IdentityStore::Group",
+                        "AWS::IdentityStore::GroupMembership", "AWS::SSM::ResourcePolicy" ->
+                        physicalId.split("\\|", 2)[0];
+                default -> physicalId;
+            });
         }
         return propertiesString(model);
     }
@@ -655,17 +755,35 @@ public class CloudControlService {
      * The identifier Cloud Control hands out for a created resource: the type's primary identifier,
      * which for most types is the physical id. A compound one joins its parts with {@code |}, as
      * Cloud Control does; an {@code AWS::ApiGatewayV2::ApiMapping} is {@code <ApiMappingId>|<DomainName>}
-     * and an {@code AWS::VerifiedPermissions::Policy} {@code <PolicyId>|<PolicyStoreId>}, where
+     * and an {@code AWS::VerifiedPermissions::Policy} {@code <PolicyId>|<PolicyStoreId>}, an identity source too, where
      * CloudFormation's {@code Ref} is the bare id.
      */
     private static String identifierOf(String typeName, String physicalId, JsonNode desiredState) {
-        if ("AWS::ApiGatewayV2::ApiMapping".equals(typeName) && desiredState != null
-                && desiredState.path("DomainName").isString()) {
-            return physicalId + "|" + JsonNodes.asText(desiredState.path("DomainName"));
+        String parentBehind = PARENT_BEHIND_IDENTIFIER.get(typeName);
+        if (parentBehind != null) {
+            return desiredState != null && desiredState.path(parentBehind).isString()
+                    ? physicalId + "|" + JsonNodes.asText(desiredState.path(parentBehind)) : physicalId;
         }
-        if ("AWS::VerifiedPermissions::Policy".equals(typeName) && desiredState != null
-                && desiredState.path("PolicyStoreId").isString()) {
-            return physicalId + "|" + JsonNodes.asText(desiredState.path("PolicyStoreId"));
+        if (PROPERTIES_AS_IDENTIFIER.containsKey(typeName) && desiredState != null) {
+            return PROPERTIES_AS_IDENTIFIER.get(typeName).stream()
+                    .map(property -> JsonNodes.asText(desiredState.path(property))).collect(Collectors.joining("|"));
+        }
+        if ("AWS::Backup::LogicallyAirGappedBackupVault".equals(typeName)) {
+            return AwsArnUtils.afterLastColon(physicalId);
+        }
+        if ("AWS::Glue::Connection".equals(typeName) && desiredState != null
+                && desiredState.path("CatalogId").isString()) {
+            return JsonNodes.asText(desiredState.path("CatalogId")) + "|" + physicalId;
+        }
+        if (PARENTS_IN_IDENTIFIER.containsKey(typeName) && desiredState != null) {
+            StringJoiner identifier = new StringJoiner("|");
+            for (String parent : PARENTS_IN_IDENTIFIER.get(typeName)) {
+                if (!desiredState.path(parent).isString()) {
+                    return physicalId;
+                }
+                identifier.add(JsonNodes.asText(desiredState.path(parent)));
+            }
+            return identifier.add(physicalId).toString();
         }
         return physicalId;
     }
@@ -673,6 +791,13 @@ public class CloudControlService {
     /** The read-only primary identifier property name for the common EC2/IAM types. */
     private static String primaryIdentifierField(String typeName) {
         return switch (typeName) {
+            case "AWS::EC2::TransitGatewayPeeringAttachment" -> "TransitGatewayAttachmentId";
+            case "AWS::EC2::SubnetCidrReservation" -> "SubnetCidrReservationId";
+            case "AWS::AutoScaling::WarmPool" -> "AutoScalingGroupName";
+            case "AWS::RDS::DBClusterEndpoint" -> "DBClusterEndpointArn";
+            case "AWS::CloudWatch::MetricStream" -> "Name";
+            case "AWS::KMS::ReplicaKey" -> "KeyId";
+            case "AWS::AutoScaling::ScheduledAction" -> "ScheduledActionName";
             case "AWS::EC2::VPC" -> "VpcId";
             case "AWS::EC2::Subnet" -> "SubnetId";
             case "AWS::EC2::SecurityGroup" -> "GroupId";
@@ -680,12 +805,219 @@ public class CloudControlService {
             case "AWS::EC2::InternetGateway" -> "InternetGatewayId";
             case "AWS::EC2::RouteTable" -> "RouteTableId";
             case "AWS::EC2::LaunchTemplate" -> "LaunchTemplateId";
+            case "AWS::EC2::CustomerGateway" -> "CustomerGatewayId";
+            case "AWS::EC2::PlacementGroup" -> "GroupName";
+            case "AWS::EC2::TransitGatewayRouteTable" -> "TransitGatewayRouteTableId";
+            case "AWS::EC2::Volume" -> "VolumeId";
+            case "AWS::EC2::NetworkInterfaceAttachment" -> "AttachmentId";
+            case "AWS::Athena::DataCatalog", "AWS::Athena::WorkGroup" -> "Name";
+            case "AWS::Athena::NamedQuery" -> "NamedQueryId";
+            case "AWS::Glue::Classifier", "AWS::Glue::Connection", "AWS::Glue::Crawler", "AWS::Glue::CustomEntityType",
+                    "AWS::Glue::DataQualityRuleset", "AWS::Glue::Job", "AWS::Glue::SecurityConfiguration",
+                    "AWS::Glue::Trigger", "AWS::Glue::Workflow" -> "Name";
+            case "AWS::Glue::Database" -> "DatabaseName";
+            case "AWS::Glue::DataCatalogEncryptionSettings" -> "CatalogId";
+            case "AWS::Glue::Registry", "AWS::Glue::Schema", "AWS::Glue::UserDefinedFunction" -> "Arn";
+            case "AWS::Glue::SchemaVersion" -> "VersionId";
             case "AWS::IAM::ServiceLinkedRole" -> "RoleName";
+            case "AWS::ECR::PullThroughCacheRule" -> "EcrRepositoryPrefix";
+            case "AWS::ECR::RegistryScanningConfiguration", "AWS::ECR::ReplicationConfiguration" -> "RegistryId";
+            case "AWS::ECR::RepositoryCreationTemplate" -> "Prefix";
+            case "AWS::ElastiCache::ParameterGroup" -> "CacheParameterGroupName";
+            case "AWS::Logs::Delivery" -> "DeliveryId";
+            case "AWS::Logs::DeliveryDestination", "AWS::Logs::DeliverySource" -> "Name";
+            case "AWS::Logs::Destination" -> "DestinationName";
+            case "AWS::Logs::QueryDefinition" -> "QueryDefinitionId";
+            case "AWS::SES::ReceiptRuleSet" -> "RuleSetName";
             case "AWS::ApiGatewayV2::ApiMapping" -> "ApiMappingId";
             case "AWS::VerifiedPermissions::PolicyStore" -> "PolicyStoreId";
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";
             case "AWS::VerifiedPermissions::Policy" -> "PolicyId";
             case "AWS::S3Tables::TableBucket" -> "TableBucketARN";
+            case "AWS::VerifiedPermissions::IdentitySource" -> "IdentitySourceId";
+            case "AWS::DocDB::DBCluster", "AWS::Neptune::DBCluster" -> "DBClusterIdentifier";
+            case "AWS::DocDB::DBInstance", "AWS::Neptune::DBInstance" -> "DBInstanceIdentifier";
+            case "AWS::DocDB::DBSubnetGroup", "AWS::Neptune::DBSubnetGroup" -> "DBSubnetGroupName";
+            case "AWS::DocDB::DBClusterParameterGroup", "AWS::Neptune::DBClusterParameterGroup",
+                    "AWS::Neptune::DBParameterGroup" -> "Name";
+            case "AWS::Config::ConfigurationAggregator" -> "ConfigurationAggregatorName";
+            case "AWS::Config::ConformancePack" -> "ConformancePackName";
+            case "AWS::Config::ConfigurationRecorder", "AWS::Config::DeliveryChannel" -> "Name";
+            case "AWS::Budgets::BudgetsAction" -> "ActionId";
+            case "AWS::Backup::BackupPlan" -> "BackupPlanId";
+            case "AWS::Backup::Framework" -> "FrameworkArn";
+            case "AWS::Backup::ReportPlan" -> "ReportPlanArn";
+            case "AWS::Route53Resolver::ResolverEndpoint" -> "ResolverEndpointId";
+            case "AWS::Route53Resolver::ResolverRuleAssociation" -> "ResolverRuleAssociationId";
+            case "AWS::Route53Resolver::ResolverRule" -> "ResolverRuleId";
+            case "AWS::CodeArtifact::Domain", "AWS::CodeArtifact::PackageGroup", "AWS::CodeArtifact::Repository" -> "Arn";
+            case "AWS::MSK::Cluster", "AWS::MSK::Configuration", "AWS::MSK::ServerlessCluster" -> "Arn";
+            case "AWS::MSK::BatchScramSecret" -> "ClusterArn";
+            case "AWS::AccessAnalyzer::Analyzer" -> "Arn";
+            case "AWS::DLM::LifecyclePolicy" -> "PolicyId";
+            case "AWS::XRay::SamplingRule" -> "RuleARN";
+            case "AWS::RAM::ResourceShare" -> "Arn";
+            case "AWS::CE::AnomalyMonitor" -> "MonitorArn";
+            case "AWS::CE::AnomalySubscription" -> "SubscriptionArn";
+            case "AWS::CE::CostCategory" -> "Arn";
+            case "AWS::CodeBuild::ReportGroup", "AWS::CodeBuild::SourceCredential" -> "Arn";
+            case "AWS::SES::ContactList" -> "ContactListName";
+            case "AWS::ApiGateway::VpcLink" -> "VpcLinkId";
+            case "AWS::ApiGateway::ClientCertificate" -> "ClientCertificateId";
+            case "AWS::SecurityHub::Hub" -> "ARN";
+            case "AWS::SecurityHub::ConfigurationPolicy" -> "Arn";
+            case "AWS::SecurityHub::PolicyAssociation" -> "AssociationIdentifier";
+            case "AWS::SecurityHub::DelegatedAdmin" -> "DelegatedAdminIdentifier";
+            case "AWS::SecurityHub::FindingAggregator" -> "FindingAggregatorArn";
+            case "AWS::SecurityHub::OrganizationConfiguration" -> "OrganizationConfigurationIdentifier";
+            case "AWS::SecurityHub::Standard" -> "StandardsSubscriptionArn";
+            case "AWS::ApiGateway::DocumentationPart" -> "DocumentationPartId";
+            case "AWS::ApiGatewayV2::IntegrationResponse" -> "IntegrationResponseId";
+            case "AWS::Cognito::ManagedLoginBranding" -> "ManagedLoginBrandingId";
+            case "AWS::ApiGatewayV2::RouteResponse" -> "RouteResponseId";
+            case "AWS::CloudFront::FieldLevelEncryptionConfig", "AWS::CloudFront::FieldLevelEncryptionProfile",
+                    "AWS::CloudFront::RealtimeLogConfig" -> "Arn";
+            case "AWS::CloudFront::MonitoringSubscription" -> "DistributionId";
+            case "AWS::CloudFront::CloudFrontOriginAccessIdentity",
+                    "AWS::CloudFront::ContinuousDeploymentPolicy" -> "Id";
+            case "AWS::CloudFront::KeyValueStore" -> "Name";
+            case "AWS::IdentityStore::User" -> "Arn";
+            case "AWS::IdentityStore::Group" -> "GroupId";
+            case "AWS::IdentityStore::GroupMembership" -> "MembershipId";
+            case "AWS::GlobalAccelerator::Accelerator" -> "AcceleratorArn";
+            case "AWS::GlobalAccelerator::EndpointGroup" -> "EndpointGroupArn";
+            case "AWS::GlobalAccelerator::Listener" -> "ListenerArn";
+            case "AWS::NetworkFirewall::Firewall", "AWS::NetworkFirewall::LoggingConfiguration" -> "FirewallArn";
+            case "AWS::NetworkFirewall::FirewallPolicy" -> "FirewallPolicyArn";
+            case "AWS::NetworkFirewall::RuleGroup" -> "RuleGroupArn";
+            case "AWS::SageMaker::Endpoint" -> "EndpointArn";
+            case "AWS::SageMaker::EndpointConfig" -> "EndpointConfigArn";
+            case "AWS::SageMaker::Model" -> "ModelArn";
+            case "AWS::ServiceDiscovery::Instance" -> "InstanceId";
+            case "AWS::DMS::Certificate" -> "CertificateArn";
+            case "AWS::DMS::Endpoint" -> "EndpointArn";
+            case "AWS::DMS::ReplicationConfig" -> "ReplicationConfigArn";
+            case "AWS::DMS::ReplicationInstance" -> "ReplicationInstanceArn";
+            case "AWS::DMS::ReplicationSubnetGroup" -> "ReplicationSubnetGroupIdentifier";
+            case "AWS::DMS::ReplicationTask" -> "ReplicationTaskArn";
+            case "AWS::APS::AnomalyDetector", "AWS::APS::RuleGroupsNamespace", "AWS::APS::Scraper",
+                    "AWS::APS::Workspace" -> "Arn";
+            case "AWS::APS::ResourcePolicy" -> "WorkspaceArn";
+            case "AWS::ElasticBeanstalk::Application" -> "ApplicationName";
+            case "AWS::ElasticBeanstalk::Environment" -> "EnvironmentName";
+            case "AWS::ElasticBeanstalk::ApplicationVersion" -> "Id";
+            case "AWS::ElasticBeanstalk::ConfigurationTemplate" -> "TemplateName";
+            case "AWS::S3Tables::Table", "AWS::S3Tables::TablePolicy" -> "TableARN";
+            case "AWS::S3Tables::TableBucketPolicy" -> "TableBucketARN";
+            case "AWS::MemoryDB::ACL" -> "ACLName";
+            case "AWS::MemoryDB::Cluster" -> "ClusterName";
+            case "AWS::MemoryDB::ParameterGroup" -> "ParameterGroupName";
+            case "AWS::MemoryDB::SubnetGroup" -> "SubnetGroupName";
+            case "AWS::MemoryDB::User" -> "UserName";
+            case "AWS::LakeFormation::Permissions", "AWS::LakeFormation::Resource" -> "Id";
+            case "AWS::LakeFormation::PrincipalPermissions" -> "PrincipalIdentifier";
+            case "AWS::LakeFormation::TagAssociation" -> "ResourceIdentifier";
+            case "AWS::LakeFormation::Tag" -> "TagKey";
+            case "AWS::LakeFormation::DataLakeSettings" -> "UniqueId";
+            case "AWS::FIS::TargetAccountConfiguration" -> "ExperimentTemplateId";
+            case "AWS::FIS::ExperimentTemplate" -> "Id";
+            case "AWS::DataSync::Agent" -> "AgentArn";
+            case "AWS::DataSync::LocationAzureBlob", "AWS::DataSync::LocationEFS", "AWS::DataSync::LocationFSxLustre",
+                 "AWS::DataSync::LocationFSxONTAP", "AWS::DataSync::LocationFSxOpenZFS",
+                 "AWS::DataSync::LocationFSxWindows", "AWS::DataSync::LocationHDFS", "AWS::DataSync::LocationNFS",
+                 "AWS::DataSync::LocationObjectStorage", "AWS::DataSync::LocationS3",
+                 "AWS::DataSync::LocationSMB" -> "LocationArn";
+            case "AWS::DataSync::Task" -> "TaskArn";
+            case "AWS::KinesisVideo::Stream" -> "Name";
+            case "AWS::IoT::Logging" -> "AccountId";
+            case "AWS::IoT::Command" -> "CommandId";
+            case "AWS::IoT::Certificate" -> "Id";
+            case "AWS::IoT::JobTemplate" -> "JobTemplateId";
+            case "AWS::IoT::PolicyPrincipalAttachment" -> "PolicyName";
+            case "AWS::IoT::ThingGroup" -> "ThingGroupName";
+            case "AWS::IoT::ThingPrincipalAttachment" -> "ThingName";
+            case "AWS::IoT::ThingType" -> "ThingTypeName";
+            case "AWS::Oam::Link", "AWS::Oam::Sink" -> "Arn";
+            case "AWS::MSK::ClusterPolicy" -> "ClusterArn";
+            case "AWS::IoT::SoftwarePackage" -> "PackageName";
+            case "AWS::IoT::SoftwarePackageVersion" -> "VersionName";
+            case "AWS::EC2::SnapshotBlockPublicAccess" -> "AccountId";
+            case "AWS::EC2::Snapshot" -> "Arn";
+            case "AWS::EC2::ClientVpnTargetNetworkAssociation" -> "AssociationId";
+            case "AWS::EC2::IPAM" -> "IpamId";
+            case "AWS::EC2::IPAMAllocation" -> "IpamPoolAllocationId";
+            case "AWS::EC2::IPAMPoolCidr" -> "IpamPoolCidrId";
+            case "AWS::EC2::IPAMPool" -> "IpamPoolId";
+            case "AWS::SageMaker::Domain" -> "DomainId";
+            case "AWS::SES::DedicatedIpPool" -> "PoolName";
+            case "AWS::SES::CustomVerificationEmailTemplate" -> "TemplateName";
+            case "AWS::SES::Tenant" -> "TenantName";
+            case "AWS::SES::VdmAttributes" -> "VdmAttributesResourceId";
+            case "AWS::SecurityHub::ActionTarget" -> "ActionTargetArn";
+            case "AWS::SecurityHub::Insight" -> "InsightArn";
+            case "AWS::SecurityHub::AutomationRule" -> "RuleArn";
+            case "AWS::SSO::Application" -> "ApplicationArn";
+            case "AWS::SSO::InstanceAccessControlAttributeConfiguration" -> "InstanceArn";
+            case "AWS::SSM::ResourcePolicy" -> "PolicyId";
+            case "AWS::ElastiCache::Snapshot", "AWS::Redshift::SnapshotCopyGrant", "AWS::Redshift::SnapshotSchedule" -> "Arn";
+            case "AWS::RDS::ClusterSnapshot" -> "DBClusterSnapshotArn";
+            case "AWS::RDS::DBSnapshot" -> "DBSnapshotArn";
+            case "AWS::Redshift::ScheduledAction" -> "ScheduledActionName";
+            case "AWS::Redshift::Snapshot" -> "SnapshotArn";
+            case "AWS::VerifiedPermissions::PolicyStoreAlias" -> "AliasName";
+            case "AWS::Cognito::LogDeliveryConfiguration" -> "Id";
+            case "AWS::ECR::PullTimeUpdateExclusion" -> "PrincipalArn";
+            case "AWS::EMRContainers::JobTemplate" -> "Arn";
+            case "AWS::Rekognition::Collection" -> "CollectionId";
+            case "AWS::BCMDataExports::Export" -> "ExportArn";
+            case "AWS::AppIntegrations::EventIntegration", "AWS::RUM::AppMonitor" -> "Name";
+            case "AWS::CUR::ReportDefinition" -> "ReportName";
+            case "AWS::PaymentCryptography::Alias" -> "AliasName";
+            case "AWS::Batch::ConsumableResource" -> "ConsumableResourceArn";
+            case "AWS::Batch::SchedulingPolicy", "AWS::ResourceExplorer2::Index", "AWS::Route53::DelegationSet",
+                    "AWS::Route53::QueryLoggingConfig" -> "Arn";
+            case "AWS::ResourceExplorer2::DefaultViewAssociation" -> "AssociatedAwsPrincipal";
+            case "AWS::CodeGuruReviewer::RepositoryAssociation" -> "AssociationArn";
+            case "AWS::EC2::Host" -> "HostId";
+            case "AWS::EC2::VPCEncryptionControl" -> "VpcEncryptionControlId";
+            case "AWS::PaymentCryptography::Key" -> "KeyIdentifier";
+            case "AWS::RedshiftServerless::Snapshot" -> "SnapshotName";
+            case "AWS::ResourceExplorer2::View" -> "ViewArn";
+            case "AWS::Lightsail::Disk" -> "DiskName";
+            case "AWS::Lightsail::Instance" -> "InstanceName";
+            case "AWS::Lightsail::KeyPair" -> "KeyPairName";
+            case "AWS::Lightsail::StaticIp" -> "StaticIpName";
+            case "AWS::ResourceGroups::Group" -> "Name";
+            case "AWS::RolesAnywhere::CRL" -> "CrlId";
+            case "AWS::RolesAnywhere::Profile" -> "ProfileId";
+            case "AWS::RolesAnywhere::TrustAnchor" -> "TrustAnchorId";
+            case "AWS::EC2::VPNGateway" -> "VPNGatewayId";
+            case "AWS::EC2::VPNConnection" -> "VpnConnectionId";
+            case "AWS::Route53Resolver::FirewallConfig" -> "Arn";
+            case "AWS::Config::RemediationConfiguration" -> "ConfigRuleName";
+            case "AWS::Config::StoredQuery" -> "QueryName";
+            case "AWS::ACMPCA::Certificate" -> "Arn";
+            case "AWS::ACMPCA::CertificateAuthorityActivation" -> "CertificateAuthorityArn";
+            case "AWS::SSM::ServiceSetting" -> "Arn";
+            case "AWS::Logs::Transformer" -> "LogGroupIdentifier";
+            case "AWS::BedrockAgentCore::BrowserCustom" -> "BrowserId";
+            case "AWS::BedrockAgentCore::CodeInterpreterCustom" -> "CodeInterpreterId";
+            case "AWS::BedrockAgentCore::BrowserProfile" -> "ProfileId";
+            case "AWS::BedrockAgentCore::Gateway" -> "GatewayIdentifier";
+            case "AWS::BedrockAgentCore::GatewayRule" -> "RuleId";
+            case "AWS::BedrockAgentCore::GatewayTarget" -> "TargetId";
+            case "AWS::BedrockAgentCore::Harness" -> "Arn";
+            case "AWS::BedrockAgentCore::ApiKeyCredentialProvider",
+                 "AWS::BedrockAgentCore::OAuth2CredentialProvider" -> "CredentialProviderArn";
+            case "AWS::CloudWatch::AnomalyDetector" -> "AnomalyDetectorId";
+            case "AWS::Logs::LogAnomalyDetector" -> "AnomalyDetectorArn";
+            case "AWS::ElasticLoadBalancingV2::TrustStoreRevocation" -> "RevocationId";
+            case "AWS::ElasticLoadBalancingV2::TrustStore" -> "TrustStoreArn";
+            case "AWS::Backup::RestoreTestingPlan" -> "RestoreTestingPlanName";
+            case "AWS::SageMaker::CodeRepository" -> "CodeRepositoryArn";
+            case "AWS::SageMaker::ModelPackageGroup" -> "ModelPackageGroupArn";
+            case "AWS::SageMaker::NotebookInstance" -> "NotebookInstanceArn";
+            case "AWS::SageMaker::NotebookInstanceLifecycleConfig" -> "NotebookInstanceLifecycleConfigArn";
             default -> "Id";
         };
     }
@@ -728,6 +1060,10 @@ public class CloudControlService {
             return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
                     "DELETE", "FAILED", "Resource belongs to another account.", null, accountId));
         }
+        if (state == null && owned.isEmpty() && namesAnotherAccountOrRegion(typeName, identifier, accountId, region)) {
+            return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE",
+                    "FAILED", "Resource belongs to another account or Region.", null, accountId));
+        }
         boolean custom = typeName != null
                 && (typeName.startsWith("Custom::") || "AWS::CloudFormation::CustomResource".equals(typeName));
         boolean deleteFromCreatedStateOrIdentifier = state != null || owned.isEmpty();
@@ -741,21 +1077,46 @@ public class CloudControlService {
                     + "not hold for " + identifier + ".", null, accountId));
         }
 
-        for (PersistedRequest partial : owned) {
-            RequestScopes.runAs(accountId, region,
-                    () -> provisioner.deleteStandalone(typeName, identifier, region, partial.deleteAttributes()));
-            String token = partial.event().requestToken();
-            requestStore.deleteForAccount(accountId, CLEANUP_KEY_PREFIX + token);
-            partialCreates.remove(token);
-        }
-        if (deleteFromCreatedStateOrIdentifier) {
-            RequestScopes.runAs(accountId, region,
-                    () -> provisioner.deleteStandalone(typeName, identifier, region, attributes));
-            created.remove(key);
-            removePersistedCreated(accountId, region, typeName, identifier);
+        try {
+            for (PersistedRequest partial : owned) {
+                RequestScopes.runAs(accountId, region,
+                        () -> provisioner.deleteStandalone(typeName, identifier, region, partial.deleteAttributes()));
+                String token = partial.event().requestToken();
+                requestStore.deleteForAccount(accountId, CLEANUP_KEY_PREFIX + token);
+                partialCreates.remove(token);
+            }
+            if (deleteFromCreatedStateOrIdentifier) {
+                RequestScopes.runAs(accountId, region,
+                        () -> provisioner.deleteStandalone(typeName, identifier, region, attributes));
+                created.remove(key);
+                removePersistedCreated(accountId, region, typeName, identifier);
+            }
+        } catch (AwsException e) {
+            if (!HANDLER_ACCESS_DENIED.equals(e.getErrorCode())) {
+                throw e;
+            }
+            return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE",
+                    "IN_PROGRESS", null, null, accountId).failed(HANDLER_ACCESS_DENIED, e.getMessage()));
         }
         return record(region, new ProgressEvent(typeName, identifier,
                 UUID.randomUUID().toString(), "DELETE", "SUCCESS", null, null, accountId));
+    }
+
+    /**
+     * Whether an identifier that is an ARN, or a compound one that starts with an ARN, is of another account or Region
+     * than the request, which finds only its own resources. A subscription's ARN has its topic's account.
+     */
+    private static boolean namesAnotherAccountOrRegion(String typeName, String identifier, String accountId,
+                                                       String region) {
+        int separator = identifier.indexOf('|');
+        String first = separator < 0 ? identifier : identifier.substring(0, separator);
+        if (!AwsArnUtils.isArn(first)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(first);
+        boolean anotherRegion = !arn.region().isEmpty() && !arn.region().equals(region);
+        return anotherRegion || !"AWS::SNS::Subscription".equals(typeName)
+                && AwsArnUtils.isForeignAccount(arn, accountId);
     }
 
     private JsonNode modelOf(CreatedResource state) {
@@ -789,7 +1150,7 @@ public class CloudControlService {
     }
 
     private boolean expired(PersistedRequest request) {
-        return !request.event().unfinished() && clock.millis() - request.createdAt() >= REQUEST_LIFETIME_MILLIS;
+        return !request.event().unfinished() && clock.millis() - madeAt(request) >= REQUEST_LIFETIME_MILLIS;
     }
 
     /**
@@ -917,8 +1278,8 @@ public class CloudControlService {
         PersistedRequest previous = requestStore.getForAccount(accountId, token).orElse(null);
         String region = previous == null ? requestRegion : previous.region();
         String desiredState = previous == null ? null : previous.desiredStateJson();
-        long createdAt = previous == null ? clock.millis() : previous.createdAt();
-        ProgressEvent event = latest.at(createdAt);
+        long createdAt = previous == null ? nextOrderStamp() : previous.createdAt();
+        ProgressEvent event = latest.at(previous == null ? clock.millis() : madeAt(previous));
         PersistedRequest next;
         if (deleteAttributes.isEmpty() || event.unfinished()) {
             next = new PersistedRequest(event, region, desiredState, createdAt,
@@ -1064,7 +1425,7 @@ public class CloudControlService {
                                             Supplier<Optional<Refusal>> authorization) {
         authorization.get().ifPresent(refusal -> {
             throw CloudControlHandlerRefusals.deniedListing(typeName, refusal.request().call(),
-                    CloudControlHandlerRequests.account(typeName).orElse(null), refusal.message());
+                    CfnHandlerRequests.account(typeName).orElse(null), refusal.message());
         });
         List<ResourceDescription> resources = RequestScopes.callAs(accountId,
                 () -> resourcesForType(region, typeName));
