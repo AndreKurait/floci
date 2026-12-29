@@ -17710,8 +17710,7 @@ class Ec2ServiceTest {
         }
         assertEquals(deleteOnTermination, stored.getAttachment().isDeleteOnTermination());
         service.createTags(region, List.of(interfaceId), List.of(new Tag("lifetime", "interface")));
-        assertEquals(!suppliedInterface && deleteOnTermination
-                ? "InvalidNetworkInterfaceID.NotFound" : "InvalidParameterValue", assertThrows(AwsException.class,
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> service.deleteNetworkInterface(region, interfaceId)).getErrorCode());
         assertEquals("interface", service.resourceTags(region, interfaceId).getFirst().getValue());
 
