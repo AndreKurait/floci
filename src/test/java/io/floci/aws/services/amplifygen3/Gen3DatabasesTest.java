@@ -34,7 +34,7 @@ import static org.mockito.Mockito.when;
 class Gen3DatabasesTest {
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null);
+            "dev", 0, Gen3Branch.READY, null, List.of());
     private final TrustingPostgres postgres = mock(TrustingPostgres.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
     private final Gen3Databases databases = new Gen3Databases(postgres, config);
@@ -102,7 +102,7 @@ class Gen3DatabasesTest {
                 AccountAwareStorageBackend.inMemory("000000000000"), databases, task -> { });
         for (String name : List.of("a", "b", "c")) {
             branches.put(new Gen3Branch("000000000000", "us-east-1", "shop", "preview", name, "arn:" + name, name, name,
-                    0, name.equals("b") ? Gen3Branch.FAILED_TO_CREATE : Gen3Branch.READY, null));
+                    0, name.equals("b") ? Gen3Branch.FAILED_TO_CREATE : Gen3Branch.READY, null, List.of()));
         }
         doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", "a", true);
         doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", "b", true);
