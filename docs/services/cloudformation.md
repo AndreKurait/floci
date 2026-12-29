@@ -251,8 +251,15 @@ An operation with `DeploymentConfig.Mode` `EXPRESS` that fails is not rolled bac
 in the request or in `DeploymentConfig`; two values that differ are refused. A nested stack has its parent's mode. The
 mode of `RollbackStack` and `DeleteStack` is not kept.
 
-Floci does not publish stack events to the topics, does not watch the triggers' alarms and does not end a stack's
-creation after `TimeoutInMinutes`.
+Every event `DescribeStackEvents` returns is published to the stack's topics as the `Key='value'` lines CloudFormation
+sends, with the subject `AWS CloudFormation Notification`. An update that gives topics publishes to those and to the
+stack's former ones, and its last event to the given ones alone. An update that is rolled back publishes that to both.
+With IAM enforcement on, the stack's service role or, without one, the caller needs `sns:Publish` on the topic and, for an
+encrypted topic, the use of its key. AWS does not document who publishes, so this is Floci's reading. An event that cannot
+be published is logged and the operation goes on. `ResourceProperties` is always `null`, and events not yet published when
+Floci stops are not sent later.
+
+Floci does not watch the triggers' alarms and does not end a stack's creation after `TimeoutInMinutes`.
 
 ## Request constraints
 

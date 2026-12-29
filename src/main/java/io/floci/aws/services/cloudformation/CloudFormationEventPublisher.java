@@ -82,7 +82,7 @@ public class CloudFormationEventPublisher {
         try {
             while (true) {
                 held = pending.take();
-                awaitStatusWrite(held);
+                awaitStatusWrite(held.stack(), held.statusWhenRecorded(), held.status());
                 if (Thread.interrupted()) {
                     throw new InterruptedException();
                 }
@@ -104,12 +104,12 @@ public class CloudFormationEventPublisher {
      * event wakes must see the status too, so delivery waits out the few statements between the two.
      * Bounded, since a status left unwritten must not hold up every later event.
      */
-    private static void awaitStatusWrite(StatusChange change) throws InterruptedException {
-        if (Objects.equals(change.statusWhenRecorded(), change.status())) {
+    static void awaitStatusWrite(Stack stack, String statusWhenRecorded, String status) throws InterruptedException {
+        if (Objects.equals(statusWhenRecorded, status)) {
             return;
         }
         long deadline = System.nanoTime() + STATUS_WRITE_WAIT_NANOS;
-        while (Objects.equals(change.statusWhenRecorded(), change.stack().getStatus())
+        while (Objects.equals(statusWhenRecorded, stack.getStatus())
                 && System.nanoTime() < deadline) {
             Thread.sleep(1);
         }

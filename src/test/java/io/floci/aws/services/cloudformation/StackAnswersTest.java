@@ -68,7 +68,7 @@ class StackAnswersTest {
     private static final String ALARM = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:high";
 
     private final S3Service s3 = mock(S3Service.class);
-    private final CloudFormationService service = CloudFormationServiceFixture.create(s3, new TestProvisioner());
+    private final CloudFormationService service = CloudFormationServiceFixture.create(s3, null, new TestProvisioner());
 
     @AfterEach
     void stop() {
