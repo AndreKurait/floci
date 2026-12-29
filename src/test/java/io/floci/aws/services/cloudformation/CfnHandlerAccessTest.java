@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsStoredResourceArns;
@@ -913,6 +914,77 @@ class CfnHandlerAccessTest {
                 Set.of()));
     }
 
+    /**
+     * The keys of the template's tags are in the request of the create and of what gives them, and the stack may add
+     * others, so a condition is decided where those cannot change it.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Deny  | "ForAnyValue:StringEquals": {"aws:TagKeys": ["team"]}    | true
+            Deny  | "ForAnyValue:StringEquals": {"aws:TagKeys": ["cost"]}    | false
+            Deny  | "ForAnyValue:StringNotEquals": {"aws:TagKeys": ["cost"]} | true
+            Deny  | "ForAllValues:StringEquals": {"aws:TagKeys": ["team"]}   | false
+            Deny  | "Null": {"aws:TagKeys": "false"}                         | true
+            Deny  | "Null": {"aws:TagKeys": "true"}                          | false
+            Allow | "ForAllValues:StringEquals": {"aws:TagKeys": ["cost"]}   | true
+            Allow | "ForAllValues:StringEquals": {"aws:TagKeys": ["team"]}   | false
+            Allow | "ForAnyValue:StringEquals": {"aws:TagKeys": ["team"]}    | false
+            Allow | "ForAnyValue:StringEquals": {"aws:TagKeys": ["cost"]}    | false
+            Allow | "Null": {"aws:TagKeys": "true"}                          | true
+            Allow | "Null": {"aws:TagKeys": "false"}                         | false
+            """)
+    void theKeysOfTheTemplatesTagsAreAmongTheTagKeysOfACreate(String effect, String condition, boolean refused) {
+        for (String action : List.of("wafv2:CreateIPSet", "wafv2:TagResource")) {
+            String other = action.equals("wafv2:TagResource") ? "wafv2:CreateIPSet" : "wafv2:TagResource";
+            String policy = statement("Allow", effect.equals("Deny") ? "*" : other) + """
+                    , {"Effect": "%s", "Action": "%s", "Resource": "*", "Condition": {%s}}"""
+                    .formatted(effect, action, condition);
+            Executable tagged = () -> create(policy, IP_SET, ipSet("red"), Set.of());
+
+            if (refused) {
+                assertTrue(assertRefused(tagged).getMessage().contains(action), action);
+            } else {
+                assertDoesNotThrow(tagged, action);
+            }
+            assertDoesNotThrow(() -> create(policy, IP_SET, UNTAGGED, null), action);
+        }
+    }
+
+    /** Route 53 takes the tags of a zone in a request of their own, for whose action no keys are listed. */
+    @ParameterizedTest
+    @ValueSource(strings = {"route53:CreateHostedZone", "route53:ChangeTagsForResource"})
+    void theTagKeysOfARequestThatIsNotKnownToHaveThemDecideNothing(String action) {
+        String policy = statement("Allow", "*") + """
+                , {"Effect": "Deny", "Action": "%s", "Resource": "*",
+                 "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": ["team"]}}}""".formatted(action);
+
+        assertDoesNotThrow(() -> create(policy, "AWS::Route53::HostedZone", """
+                {"Name": "example.com", "HostedZoneTags": [{"Key": "team", "Value": "red"}]}""", Set.of()));
+    }
+
+    /** What a provisioner asks for with the request it makes has the template's tag keys too. */
+    @ParameterizedTest
+    @CsvSource({"Deny, ForAnyValue, team, true", "Deny, ForAnyValue, cost, false", "Deny, ForAllValues, team, false",
+            "Allow, ForAllValues, cost, true", "Allow, ForAllValues, team, false", "Allow, ForAnyValue, cost, false"})
+    void theKeysOfTheTemplatesTagsAreAmongTheTagKeysOfARequestAsItIsSent(String effect, String quantifier, String key,
+                                                                         boolean refused) {
+        SentRequest vpc = new SentRequest(null, Map.of("CidrBlock", "10.0.0.0/16",
+                "TagSpecification.1.ResourceType", "vpc", "TagSpecification.1.Tag.1.Key", "team",
+                "TagSpecification.1.Tag.1.Value", "red"));
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                (effect.equals("Deny") ? statement("Allow", "*") + "," : "") + """
+                        {"Effect": "%s", "Action": ["ec2:CreateVpc", "ec2:CreateTags"], "Resource": "*",
+                         "Condition": {"%s:StringEquals": {"aws:TagKeys": ["%s"]}}}"""
+                        .formatted(effect, quantifier, key))));
+        Executable make = () -> access.requireCreateRequest("ec2:CreateVpc", vpc, Set.of(), REGION);
+
+        if (refused) {
+            assertRefused(make);
+        } else {
+            assertDoesNotThrow(make);
+        }
+    }
+
     /** RDS reads a request's tags as its own key too, known, open and missing where they are as AWS's. */
     @ParameterizedTest
     @ValueSource(strings = {"aws:RequestTag/", "rds:req-tag/"})
@@ -1051,6 +1123,11 @@ class CfnHandlerAccessTest {
                 type, subnet, Set.of()));
         assertRefused(() -> create(everything + condition.formatted("Deny", own + "vpc/*", "Null", "true"), type,
                 subnet, Set.of()));
+        String keys = """
+                {"Effect": "Deny", "Action": "ec2:CreateSubnet", "Resource": "%s",
+                 "Condition": {"ForAllValues:StringEquals": {"aws:TagKeys": ["cost"]}}}""";
+        assertRefused(() -> create(everything + keys.formatted(own + "vpc/*"), type, subnet, Set.of()));
+        assertDoesNotThrow(() -> create(everything + keys.formatted(own + "subnet/*"), type, subnet, Set.of()));
     }
 
     /** The tags of a new schema are not those of the registry it is made in, so what that has decides nothing here. */
@@ -2215,6 +2292,93 @@ class CfnHandlerAccessTest {
         assertRefused(() -> change(statement("Allow", "s3tables:UntagResource"), Work.TAG));
         assertRefused(() -> change(statement("Allow", "s3tables:TagResource"), Work.UNTAG));
         assertRefused(() -> change(statement("Allow", "s3tables:PutTableBucketEncryption"), Work.UNTAG));
+    }
+
+    /**
+     * The tags an update gives are in the request whatever names the resource there, as its ARN made of the name. A
+     * service's own key for the tags of a request has them too, and one that AWS says an action does not take, or of
+     * which it says nothing, decides nothing.
+     */
+    @ParameterizedTest
+    @CsvSource({"AWS::SQS::Queue, sqs:TagQueue, aws:RequestTag/team, true",
+            "AWS::Glue::Job, glue:TagResource, aws:RequestTag/team, true",
+            "AWS::Kinesis::StreamConsumer, kinesis:TagResource, aws:RequestTag/team, true",
+            "AWS::EC2::VPC, ec2:CreateTags, aws:RequestTag/team, true",
+            "AWS::ApiGateway::RestApi, apigateway:PUT, aws:RequestTag/team, true",
+            "AWS::RDS::DBParameterGroup, rds:AddTagsToResource, aws:RequestTag/team, true",
+            "AWS::RDS::DBParameterGroup, rds:AddTagsToResource, rds:req-tag/team, true",
+            "AWS::S3::Bucket, s3:*, aws:RequestTag/team, false",
+            "AWS::Route53::HostedZone, route53:ChangeTagsForResource, aws:RequestTag/team, false",
+            "AWS::CloudFormation::StackSet, cloudformation:TagResource, aws:RequestTag/team, false"})
+    void theTagsAnUpdateGivesAreTheConditionKeysOfTheRequestThatGivesThem(String type, String action, String key,
+                                                                          boolean known) {
+        String deny = """
+                {"Effect": "Deny", "Action": "%s", "Resource": "*", "Condition": {"StringEquals": {"%s": "red"}}}"""
+                .formatted(action, key);
+
+        assertDoesNotThrow(() -> tag(deny, type, Map.of("team", "blue"), Set.of()));
+        if (known) {
+            assertRefused(() -> tag(deny, type, Map.of("team", "red"), Set.of()));
+        } else {
+            assertDoesNotThrow(() -> tag(deny, type, Map.of("team", "red"), Set.of()));
+        }
+    }
+
+    /** A tag of the stack may be in the request, though the template gives another, and one that neither has is not. */
+    @Test
+    void aTagThatNeitherTheTemplateNorTheStackHasIsNotInTheRequestOfAnUpdate() {
+        String deny = """
+                {"Effect": "Deny", "Action": "sqs:TagQueue", "Resource": "*",
+                 "Condition": {"Null": {"aws:RequestTag/cost": "true"}}}""";
+
+        assertRefused(() -> tag(deny, "AWS::SQS::Queue", Map.of("team", "red"), Set.of("zone")));
+        assertDoesNotThrow(() -> tag(deny, "AWS::SQS::Queue", Map.of("team", "red"), Set.of("cost")));
+        assertDoesNotThrow(() -> tag(deny, "AWS::SQS::Queue", Map.of("team", "red"), null));
+        assertDoesNotThrow(() -> tag(deny.replace("cost", "aws:cloudformation:stack-name"), "AWS::SQS::Queue",
+                Map.of("team", "red"), Set.of()));
+    }
+
+    /** An update may leave a tag as it is whose former value is not known, so that decides nothing. */
+    @Test
+    void aTagWhoseFormerValueIsNotKnownIsNotTakenForOneThatIsGiven() {
+        String deny = """
+                {"Effect": "Deny", "Action": "sqs:TagQueue", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:RequestTag/team": "red"}}}""";
+        Map<String, String> red = Map.of("team", "red");
+
+        assertDoesNotThrow(() -> tag(deny, "AWS::SQS::Queue", Collections.singletonMap("team", null), red, Set.of()));
+        assertRefused(() -> tag(deny, "AWS::SQS::Queue", Map.of("team", "blue"), red, Set.of()));
+    }
+
+    /** A request that takes tags away has values of tags only where the action takes them, as EC2's does. */
+    @ParameterizedTest
+    @CsvSource({"AWS::SQS::Queue, sqs:UntagQueue, false", "AWS::EC2::VPC, ec2:DeleteTags, true",
+            "AWS::Route53::HostedZone, route53:ChangeTagsForResource, true"})
+    void aRequestThatTakesTagsAwayHasTheirValuesOnlyWhereItsActionTakesThem(String type, String action, boolean may) {
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy("""
+                {"Effect": "Allow", "Action": "%s", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:RequestTag/team": "red"}}}""".formatted(action))));
+        Executable untag = () -> access.requireChange(type, List.of(Work.UNTAG),
+                CfnRequestTags.between(Map.of("team", "red"), Map.of(), Set.of()), null, UnaryOperator.identity(),
+                "one", Map.of(), REGION);
+
+        if (may) {
+            assertDoesNotThrow(untag);
+        } else {
+            assertRefused(untag);
+        }
+    }
+
+    /** Gives the tags {@code after} to a resource that has none, by a caller with every right but what is denied. */
+    private static void tag(String deny, String type, Map<String, String> after, Set<String> stackTagKeys) {
+        tag(deny, type, Map.of(), after, stackTagKeys);
+    }
+
+    private static void tag(String deny, String type, Map<String, String> before, Map<String, String> after,
+                            Set<String> stackTagKeys) {
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statement("Allow", "*") + "," + deny)))
+                .requireChange(type, List.of(Work.TAG), CfnRequestTags.between(before, after, stackTagKeys), null,
+                        UnaryOperator.identity(), "one", Map.of(), REGION);
     }
 
     /** Route 53 has one action for both, and S3 one that deletes the tags of a bucket beside the one that puts them. */

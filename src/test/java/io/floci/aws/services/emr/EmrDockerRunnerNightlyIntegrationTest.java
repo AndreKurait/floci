@@ -55,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.emr.EmrCertificateFixtures.CERTIFICATE_FILE;
 import static io.floci.aws.testing.EmrRequests.awaitStep;
 import static io.floci.aws.testing.EmrRequests.emr;
 import static io.floci.aws.testing.EmrRequests.terminateClusterAndAwaitCleanup;
@@ -101,9 +102,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 print(word + "\\t" + str(counts[word]))
             """;
 
-    // Where a check of a cluster's TLS writes the zip file's certificate in a node's container, and the curl that
-    // fetches a page trusting it, its answer an error where the fetch fails.
-    private static final String CERTIFICATE_FILE = "/tmp/floci-ca.pem";
+    // The curl that fetches a page trusting the zip file's certificate, its answer an error where the fetch fails.
     private static final String CURL_TRUSTING_CERTIFICATE = "curl -sSf -m 20 --cacert " + CERTIFICATE_FILE + " ";
     // The Release Guide's commands for a HiveServer2 client on the primary node, which read the trust store and its
     // password out of /etc/hadoop/conf/ssl-server.xml ("In-transit encryption in HiveServer2").
@@ -433,7 +432,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
     @Test
     @Timeout(value = 5, unit = TimeUnit.MINUTES)
     void aClusterWhoseInTransitEncryptionServesItsShuffleAndWebInterfacesOverTlsWithItsPemCertificates() {
-        String securityConfiguration = inTransitSecurityConfiguration();
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
                 + "\"InstanceCount\":1}", securityConfiguration,
                 "[{\"Name\":\"Hadoop\"},{\"Name\":\"Hive\"},{\"Name\":\"Spark\"},{\"Name\":\"Tez\"}]");
@@ -500,11 +500,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
         // That step's Hive kept its tables in the cluster's metastore, which serves TLS with it too from emr-7.3.0,
         // valid for the primary node's name, and a Spark SQL step reads one back through it, as Spark's defaults from
         // emr-7.4.0 have it trust the metastore's certificate.
-        ContainerExec.Result metastore = trustingCertificate(core, "openssl s_client -connect"
-                + " \"$FLOCI_HDFS_HOST:9083\" -CAfile " + CERTIFICATE_FILE + " -verify_return_error"
-                + " -verify_hostname \"$FLOCI_HDFS_HOST\" < /dev/null");
-        assertEquals(0, metastore.exitCode(), metastore.summary());
-        assertTrue(metastore.stdout().contains("Verify return code: 0 (ok)"), metastore.stdout());
+        EmrCertificateFixtures.assertMetastoreServesTls(lifecycle.getDockerClient(), core);
         assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c",
                 "spark-sql -S -e 'SELECT x * 10 + n FROM tls_counts' | grep -qx 11"));
         // Its HiveServer2, started as the cluster got ready, serves TLS with the zip file's certificate, valid for the
@@ -527,7 +523,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
 
     @Test
     void aClusterWhoseSecurityConfigurationEncryptsInTransitRunsItsSparkStepsWithAesEncryptedRpc() {
-        String securityConfiguration = inTransitSecurityConfiguration();
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         put("side/rpc.py", """
                 import sys
                 from pyspark.sql import SparkSession
@@ -730,12 +727,9 @@ class EmrDockerRunnerNightlyIntegrationTest {
         cleanup.register(() -> terminateClusterAndAwaitCleanup(clusterId, emrService));
     }
 
-    // Runs command with bash in container, the zip file's certificate written to CERTIFICATE_FILE first, its output
-    // merged, two minutes given.
+    // Runs command with bash in container, the zip file's certificate in CERTIFICATE_FILE.
     private ContainerExec.Result trustingCertificate(String container, String command) {
-        return ContainerExec.runMerged(lifecycle.getDockerClient(), container, new String[]{"bash", "-c",
-                "printf '%s' \"$1\" > " + CERTIFICATE_FILE + " && " + command, "_",
-                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        return EmrCertificateFixtures.trustingCertificate(lifecycle.getDockerClient(), container, command);
     }
 
     // Fetches each of urls from container, trusting the zip file's certificate, the command failing at the first one
@@ -744,24 +738,6 @@ class EmrDockerRunnerNightlyIntegrationTest {
         String quoted = Arrays.stream(urls).map(url -> "\"" + url + "\"").collect(Collectors.joining(" "));
         return trustingCertificate(container, "for url in " + quoted + "; do " + CURL_TRUSTING_CERTIFICATE
                 + "\"$url\" > /dev/null || exit; done");
-    }
-
-    /**
-     * A security configuration of in-transit encryption with EmrCertificateFixtures' PEM certificates, in a zip file in
-     * the test's bucket, by its name.
-     */
-    private String inTransitSecurityConfiguration() {
-        String name = "docker-runner-in-transit-" + System.nanoTime();
-        s3.putObject(request -> request.bucket(bucket).key("certificates/certs.zip"),
-                RequestBody.fromBytes(EmrCertificateFixtures.certificatesZip()));
-        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", name)
-                .put("SecurityConfiguration", """
-                    {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                      "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                        "CertificateProviderType": "PEM", "S3Object": "%s"}}}}"""
-                        .formatted(s3Uri("certificates/certs.zip"))).toString()).then().statusCode(200);
-        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + name + "\"}"));
-        return name;
     }
 
     /** Runs a tiny streaming fixture with one mapper and one reducer. */

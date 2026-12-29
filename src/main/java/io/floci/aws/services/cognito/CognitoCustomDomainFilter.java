@@ -1,10 +1,12 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountContextFilter;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import jakarta.annotation.Priority;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -80,10 +82,13 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
     private static final String NOT_FOUND_BODY = "{\"error\":\"This URL doesn't exist on the authorization server.\"}";
 
     private final CognitoService cognitoService;
+    // Looked up on use: a provider is built while the application starts, before the configuration mapping is there.
+    private final Instance<EmulatorConfig> config;
 
     @Inject
-    public CognitoCustomDomainFilter(CognitoService cognitoService) {
+    public CognitoCustomDomainFilter(CognitoService cognitoService, Instance<EmulatorConfig> config) {
         this.cognitoService = cognitoService;
+        this.config = config;
     }
 
     @Override
@@ -98,7 +103,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
             return;
         }
         String host = RequestHost.of(requestContext);
-        if (host == null) {
+        if (host == null || RequestHost.isOwnName(host, config.get())) {
             return;
         }
         Optional<UserPoolDomain> domain = cognitoService.findServedDomain(stripPort(host));

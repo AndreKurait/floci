@@ -226,6 +226,11 @@ KEYED = {
            "Resources": [{"Name": "bucket", "ConditionKeys": ["aws:ResourceTag/${TagKey}"]},
                          {"Name": "accessgrant", "ConditionKeys": [TAG_KEYS, REQUEST_TAG]}]},
     "apigateway": {"Actions": [keyed("PUT", REQUEST_TAG, TAG_KEYS), keyed("GET")]},
+    "kinesis": {"Actions": [{**keyed("UntagResource", REQUEST_TAG, tagging=True), "Resources": [
+        {"Name": "stream", "ConditionKeys": [TAG_KEYS, REQUEST_TAG, "aws:ResourceTag/${TagKey}"]},
+        {"Name": "queue", "ConditionKeys": [REQUEST_TAG]}, {"Name": "channel"},
+        {"Name": "consumer", "ConditionKeys": [TAG_KEYS]}]}],
+        "Resources": [{"Name": "consumer", "ConditionKeys": [TAG_KEYS]}]},
 }
 
 
@@ -234,10 +239,13 @@ def test_the_request_keys_of_each_action_the_tagging_table_may_name_and_of_each_
     # Tagging-only actions, an action a type also needs (with none), and every action of a namespace authorized by
     # method; not another action listing request-tag keys (CreateBucket).
     assert found["actions"] == {"apigateway:GET": [], "apigateway:PUT": [REQUEST_TAG, TAG_KEYS],
-                                "s3:GetBucketTagging": [], "s3:TagResource": [REQUEST_TAG, TAG_KEYS],
+                                "kinesis:UntagResource": [REQUEST_TAG], "s3:GetBucketTagging": [],
+                                "s3:TagResource": [REQUEST_TAG, TAG_KEYS],
                                 "s3:UntagResource": [TAG_KEYS]}
     # Only the types listing a request-tag key, each with those, in the table's order.
-    assert found["types"] == {"s3": {"accessgrant": [REQUEST_TAG, TAG_KEYS]}}
+    assert found["types"] == {"kinesis": {"consumer": [TAG_KEYS]}, "s3": {"accessgrant": [REQUEST_TAG, TAG_KEYS]}}
+    # Only the rows of an action that list one which neither the action nor the type does.
+    assert found["rows"] == {"kinesis:UntagResource": {"stream": [TAG_KEYS]}}
 
 
 @pytest.mark.parametrize("also, refusal", [

@@ -13,6 +13,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.MemorySettings;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -110,12 +111,15 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     private final BedrockAgentCoreControlService runtimeService;
     private final BedrockAgentCoreMemoryService memoryService;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
     public BedrockAgentCoreCfnProvisioner(BedrockAgentCoreControlService runtimeService,
-                                          BedrockAgentCoreMemoryService memoryService) {
+                                          BedrockAgentCoreMemoryService memoryService,
+                                          CfnOperationCaller operationCaller) {
         this.runtimeService = runtimeService;
         this.memoryService = memoryService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -363,7 +367,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props, prior != null);
             // CreateMemory stores the tags with the memory, so there is no step after it to undo.
             publishMemory(r, memoryService.create(name, eventExpiryDuration, description, encryptionKeyArn,
-                    executionRoleArn, declared, tags, null, region), region);
+                    executionRoleArn, declared, tags, null, region, operationCaller.caller(region)), region);
         }
     }
 

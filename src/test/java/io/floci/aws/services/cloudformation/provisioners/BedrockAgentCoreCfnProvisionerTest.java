@@ -9,8 +9,10 @@ import io.floci.aws.services.bedrockagentcorecontrol.MemorySettings;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -68,7 +70,9 @@ class BedrockAgentCoreCfnProvisionerTest {
 
     private final BedrockAgentCoreControlService runtimes = mock(BedrockAgentCoreControlService.class);
     private final BedrockAgentCoreMemoryService memories = mock(BedrockAgentCoreMemoryService.class);
-    private final BedrockAgentCoreCfnProvisioner provisioner = new BedrockAgentCoreCfnProvisioner(runtimes, memories);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final BedrockAgentCoreCfnProvisioner provisioner =
+            new BedrockAgentCoreCfnProvisioner(runtimes, memories, operationCaller);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /** A real engine (conditions and intrinsics resolve as in a stack) with no conditions defined. */
@@ -562,8 +566,10 @@ class BedrockAgentCoreCfnProvisionerTest {
     @Test
     void aCreatedMemoryCarriesItsIndexedKeysNamespaceKeysAndStreamDeliveryInTheApiShape() {
         Memory created = memory(null, null);
-        when(memories.create(any(), any(), any(), any(), any(), any(MemorySettings.class), any(), any(), eq(REGION)))
-                .thenReturn(created);
+        Caller caller = Caller.role(ROLE_ARN);
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        when(memories.create(any(), any(), any(), any(), any(), any(MemorySettings.class), any(), any(), eq(REGION),
+                any())).thenReturn(created);
         when(memories.arn(any(), eq(REGION))).thenReturn(MEMORY_ARN);
         StackResource r = resource("AWS::BedrockAgentCore::Memory");
 
@@ -572,7 +578,7 @@ class BedrockAgentCoreCfnProvisionerTest {
 
         ArgumentCaptor<MemorySettings> settings = ArgumentCaptor.forClass(MemorySettings.class);
         verify(memories).create(eq("mem"), eq(30), isNull(), isNull(), isNull(), settings.capture(), anyMap(),
-                isNull(), eq(REGION));
+                isNull(), eq(REGION), eq(caller));
         assertEquals(json("[{\"key\":\"tier\",\"type\":\"STRING\"}]"), settings.getValue().indexedKeys());
         assertEquals(json("[{\"key\":\"team\",\"validation\":{\"allowedValues\":[\"a\",\"b\"]}}]"),
                 settings.getValue().namespaceKeys());

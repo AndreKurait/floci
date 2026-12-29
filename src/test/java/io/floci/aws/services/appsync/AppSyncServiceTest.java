@@ -575,6 +575,32 @@ class AppSyncServiceTest {
         assertEquals("BadRequestException", thrown.getErrorCode());
     }
 
+    /** A channel namespace has the tags it is created with, and takes tags by its own ARN, as IAM lists it to. */
+    @Test
+    void aChannelNamespaceHasItsOwnTags() {
+        GraphqlApi api = service.createGraphqlApi(apiRequest("channels"), "us-east-1");
+        ChannelNamespace created = service.createChannelNamespace(api.getApiId(),
+                Map.of("name", "chat", "tags", Map.of("team", "red", "env", "test")));
+        String arn = created.getChannelNamespaceArn();
+
+        assertEquals(Map.of("team", "red", "env", "test"), created.getTags());
+        assertEquals(Map.of("team", "red", "env", "test"), service.storedTags(arn));
+        service.tagResource(arn, Map.of("team", "blue"));
+        service.untagResource(arn, List.of("env"));
+        assertEquals(Map.of("team", "blue"), service.getTags(arn));
+        assertEquals(Map.of("team", "blue"), service.getChannelNamespace(api.getApiId(), "chat").getTags());
+        assertEquals(Map.of(), service.getTags(arnOf(api)));
+
+        String untagged = service.createChannelNamespace(api.getApiId(), Map.of("name", "news"))
+                .getChannelNamespaceArn();
+        assertEquals(Map.of(), service.getTags(untagged));
+        AwsException missing = assertThrows(AwsException.class, () -> service.getTags(arn + "s"));
+        assertEquals("NotFoundException", missing.getErrorCode());
+        assertEquals(404, missing.getHttpStatus());
+        assertEquals(Map.of(), service.storedTags(arn + "s"));
+        assertEquals(Map.of(), service.storedTags(arn.replace("us-east-1", "us-west-2")));
+    }
+
     @Test
     void tagResourceRejectsAnArnThatIsNotAppSync() {
         assertThrows(AwsException.class, () -> service.tagResource(

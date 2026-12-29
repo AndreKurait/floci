@@ -327,7 +327,7 @@ final class SAMLAssertionVerifier {
                 + " a session tag takes a single value.";
     }
 
-    private static X509Certificate certificate(String encoded) throws Exception {
+    static X509Certificate certificate(String encoded) throws Exception {
         byte[] der = Base64.getDecoder().decode(encoded.replaceAll("\\s+", ""));
         return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(der));
     }

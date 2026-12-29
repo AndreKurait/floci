@@ -1,12 +1,15 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
@@ -30,6 +33,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -69,7 +73,7 @@ public class OpenSearchController {
 
     @POST
     @Path("/opensearch/domain")
-    public Response createDomain(@Context HttpHeaders headers, String body) {
+    public Response createDomain(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body);
@@ -83,7 +87,7 @@ public class OpenSearchController {
             OpenSearchService.DomainOptions options = OpenSearchRequests.domainOptions(req);
 
             Domain domain = service.createDomain(domainName, engineVersion, clusterConfig,
-                    ebsOptions, tags, accessPolicies, options, region);
+                    ebsOptions, tags, accessPolicies, options, region, caller(headers, uriInfo));
 
             ObjectNode response = objectMapper.createObjectNode();
             response.set("DomainStatus", toDomainStatusNode(domain));
@@ -171,7 +175,7 @@ public class OpenSearchController {
 
     @POST
     @Path("/opensearch/domain/{domainName}/config")
-    public Response updateDomainConfig(@Context HttpHeaders headers,
+    public Response updateDomainConfig(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                         @PathParam("domainName") String domainName,
                                         String body) {
         try {
@@ -185,7 +189,8 @@ public class OpenSearchController {
             OpenSearchService.DomainOptions options = OpenSearchRequests.domainOptions(req);
 
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
-                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun);
+                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun,
+                    caller(headers, uriInfo));
             String deploymentType = dryRun ? OpenSearchDeploymentTypes.of(objectMapper, domain, engineVersion,
                     clusterConfig, ebsOptions, accessPolicies, options) : null;
 
@@ -630,6 +635,48 @@ public class OpenSearchController {
         return vpcEndpointSummaries(vpcEndpoints.listForDomain(domainName, regionResolver.resolveRegion(headers)));
     }
 
+    @POST
+    @Path("/opensearch/domain/{domainName}/authorizeVpcEndpointAccess")
+    public Response authorizeVpcEndpointAccess(@Context HttpHeaders headers,
+                                               @PathParam("domainName") String domainName, String body) {
+        AuthorizedPrincipal principal = vpcEndpoints.authorize(domainName, readBody(body),
+                regionResolver.resolveRegion(headers));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("AuthorizedPrincipal", toAuthorizedPrincipalNode(principal));
+        return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/opensearch/domain/{domainName}/revokeVpcEndpointAccess")
+    public Response revokeVpcEndpointAccess(@Context HttpHeaders headers,
+                                            @PathParam("domainName") String domainName, String body) {
+        vpcEndpoints.revoke(domainName, readBody(body), regionResolver.resolveRegion(headers));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** A domain has at most ten principals, so one page holds them all. */
+    @GET
+    @Path("/opensearch/domain/{domainName}/listVpcEndpointAccess")
+    public Response listVpcEndpointAccess(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode list = response.putArray("AuthorizedPrincipalList");
+        vpcEndpoints.authorizedPrincipals(domainName, regionResolver.resolveRegion(headers))
+                .forEach(principal -> list.add(toAuthorizedPrincipalNode(principal)));
+        response.putNull("NextToken");
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode toAuthorizedPrincipalNode(AuthorizedPrincipal principal) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("PrincipalType", principal.type());
+        node.put("Principal", principal.principal());
+        if (principal.supportedRegions() != null) {
+            ArrayNode regions = node.putObject("ServiceOptions").putArray("SupportedRegions");
+            principal.supportedRegions().forEach(regions::add);
+        }
+        return node;
+    }
+
     private Response vpcEndpointSummaries(List<OpenSearchVpcEndpoint> endpoints) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode list = response.putArray("VpcEndpointSummaryList");
@@ -850,6 +897,12 @@ public class OpenSearchController {
             }
         }
         return node;
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     private ObjectNode toEncryptionAtRestNode(EncryptionAtRestOptions enc) {

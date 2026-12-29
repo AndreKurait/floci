@@ -266,6 +266,20 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.createStack(deployer, stack, tagged, "CREATE_COMPLETE");
     }
 
+    /** The keys of the tags a resource gets are in the request that makes it, whatever others CloudFormation adds. */
+    @Test
+    void aTagPolicyHoldsForTheTagKeysOfWhatAStackCreates() {
+        String queue = "{\"Resources\": {\"Queue\": {\"Type\": \"AWS::SQS::Queue\"}}}";
+        grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "sqs:*", "*") + """
+                ,{"Effect": "Deny", "Action": "sqs:CreateQueue", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": "cost"}}}""");
+
+        createWithStackTag(queue, "cost", "1", "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "sqs:CreateQueue");
+        CfnStackWaits.deleteStack(root, stack);
+        createWithStackTag(queue, "zone", "1", "CREATE_COMPLETE");
+    }
+
     /** Changing the tags of a stack writes those of its resources, which takes the rights to give and to take tags. */
     @Test
     void otherTagsOfTheStackAreGivenAndTakenOnlyAsTheCallerMay() {
@@ -282,6 +296,26 @@ class CloudFormationHandlerAccessIntegrationTest {
         updateStackTag(sets, "cost", "2", "UPDATE_COMPLETE");
         grant("wafv2:TagResource", "wafv2:UntagResource");
         updateStackTag(sets, "zone", "2", "UPDATE_COMPLETE");
+    }
+
+    /** The tags of the stack that an update gives and takes are those of the requests that do. */
+    @Test
+    void aTagPolicyHoldsForWhatAnUpdateOfTheStacksTagsGivesAndTakes() {
+        String queue = "{\"Resources\": {\"Queue\": {\"Type\": \"AWS::SQS::Queue\"}}}";
+        String all = statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "sqs:*", "*");
+        grantStatements(all);
+        createWithStackTag(queue, "cost", "1", "CREATE_COMPLETE");
+
+        grantStatements(all + """
+                ,{"Effect": "Deny", "Action": "sqs:TagQueue", "Resource": "*",
+                  "Condition": {"StringEquals": {"aws:RequestTag/cost": "2"}}},
+                 {"Effect": "Deny", "Action": "sqs:UntagQueue", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": "cost"}}}""");
+        updateStackTag(queue, "cost", "2", "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "sqs:TagQueue");
+        updateStackTag(queue, "zone", "1", "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "sqs:UntagQueue");
+        updateStackTag(queue, "cost", "3", "UPDATE_COMPLETE");
     }
 
     /** The resources of a stack kept from before stacks gave their tags get them only when an update writes them. */

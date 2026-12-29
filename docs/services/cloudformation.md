@@ -114,7 +114,8 @@ changing credentials already issued.
 returned by `GetRole` and `ListRoles`. An update changes it, a template that
 stops declaring it takes it off the role, and a failed update restores the
 previous value. Floci does not apply it to a console sign-in, which it does not
-have.
+have. The `MaxSigninSessionDuration` of an `AWS::IAM::User`'s `LoginProfile` is
+handled the same way.
 
 ## Load balancer target registrations
 
@@ -330,11 +331,12 @@ request that empties the list.
 ## IAM SAML providers and server certificates
 
 [`AWS::IAM::SAMLProvider`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-samlprovider.html)
-registers a SAML provider. A new `Name` replaces it, `SamlMetadataDocument` and `Tags` update in place, and a template
-without a `Name` gets a generated one. `Ref` and `Fn::GetAtt` `Arn` give the ARN, `SamlProviderUUID` the provider's
-unique ID. Floci does not read encrypted assertions, so `AssertionEncryptionMode: Required` fails the resource;
-`AddPrivateKey`, `RemovePrivateKey`, `PrivateKeyList`, `ContextProvider` and `IdentityCenterInstanceArn` are accepted
-and have no effect, and `IdentityStoreArn` is not provided.
+registers a SAML provider. A new `Name` replaces it, and a template without a `Name` gets a generated one.
+`SamlMetadataDocument`, `ContextProvider`, `IdentityCenterInstanceArn` and `Tags` update in place, and one of the first
+three that the template no longer has stays as it was. `Ref` and `Fn::GetAtt` `Arn` give the ARN, `SamlProviderUUID` the
+provider's unique ID, and `IdentityStoreArn` the identity store while an IAM Identity Center instance of the account is
+associated. Floci does not read encrypted assertions, so `AssertionEncryptionMode: Required` fails the resource, and
+`AddPrivateKey`, `RemovePrivateKey` and `PrivateKeyList` are accepted and have no effect.
 
 [`AWS::IAM::ServerCertificate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-servercertificate.html)
 uploads a certificate. `Path` and `Tags` update in place, a dropped `Path` becoming `/`. A new `CertificateBody`,
@@ -1122,10 +1124,22 @@ are all it may need, more than one request takes, so Floci asks for less:
   a secret such as the `Token` of a source credential, which the stack doesn't keep.
 - The tags of the template and [those of the stack](#tags-of-the-stack) are `aws:RequestTag` keys of a create, and a tag
   that neither has is missing, so a `Deny` of creates without it holds in a stack too. Both take the tagging action, so
-  who may create a resource and not tag it creates it only in a stack without tags. `aws:TagKeys` and the
-  `aws:cloudformation:` tags decide nothing and ask for no action, since
+  who may create a resource and not tag it creates it only in a stack without tags. The keys of both are among its
+  [`aws:TagKeys`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-tagkeys),
+  so a `Deny` where any of them is `team` refuses a resource that gets that tag, and an `Allow` where all of them are
+  `cost` allows none. The `aws:cloudformation:` tags decide nothing and ask for no action, since
   [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
-  "varies by resource type".
+  "varies by resource type", and neither does a condition on `aws:TagKeys` that one of theirs could change.
+- An update is checked with the tags it gives and takes. One that is new or has another value is an
+  [`aws:RequestTag/<key>`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-requesttag)
+  of the tagging action, and its key is one of its `aws:TagKeys`, as that of a tag the update takes away is one of the
+  untagging action's: a `Deny` of `sqs:TagQueue` on `aws:RequestTag/team` with the value `red` refuses the update that
+  gives a queue that tag, and one of `sqs:UntagQueue` where any of `aws:TagKeys` is `team` the update that takes it
+  away. A tag that the update leaves as it is may be in the request too, so a condition on it refuses nothing, and
+  neither does one on `aws:TagKeys` that another key could change. A tag that neither the template nor the stack has is
+  missing. The rollback is checked with the tags it gives back and takes away again. An action for which the
+  [Service Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html) lists
+  none of these keys, as `s3:PutBucketTagging`, decides nothing by them.
 - What a create makes has those tags as its own `aws:ResourceTag/<key>` too, as for
   [the request made directly](iam.md): a `Deny` on `aws:ResourceTag/team` refuses a queue whose template gives it that
   tag, and an `Allow` that requires the tag allows no queue without it. What a create is checked on beside that and
@@ -1169,10 +1183,8 @@ the types AWS publishes no permissions of, `AWS::CloudFormation::CustomResource`
 `AWS::Redshift::ClusterSecurityGroup`, `AWS::Route53::RecordSetGroup` and `Custom::DynamoDBReplica`; the operations
 whose handler lists no action that changes something, such as the delete of an `AWS::EMR::Step` (`unasked` in the
 generated table names each); `iam:PassRole` for the `Ec2InstanceProfileArn` of Batch managed instances, which no AWS
-page or Service Reference entry says the caller must pass, and the roles in the task `Overrides` of a pipe; the key of a
-delivery stream's `DeliveryStreamEncryptionConfigurationInput`, which
-Floci's `StartDeliveryStreamEncryption` does not check either; and the reads of IAM itself, such as whether a role
-the template names exists. The reads, passwords and code under
+page or Service Reference entry says the caller must pass, and the roles in the task `Overrides` of a pipe; and the
+reads of IAM itself, such as whether a role the template names exists. The reads, passwords and code under
 [Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With
 enforcement off nothing is checked.
 
@@ -1451,7 +1463,7 @@ cross-resource references.
 | API Gateway v2 | `Api`, `Authorizer`, `Route`, `Integration`, `Stage`, `Deployment`, `DomainName`, `ApiMapping`, `IntegrationResponse` (`Ref` returns the ID; an update leaves a setting that the template drops), `RouteResponse` (`Ref` returns the ID; an update leaves a setting that the template drops), `VpcLink` |
 | AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`, `DomainName`, `DomainNameApiAssociation`. `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
 | Amplify Hosting | `App`, `Branch`, `Domain`, `Webhook`. `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates. |
-| Amplify Gen 3 | `App`, `Environment`. `Ref` returns the ARN of each. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates. |
+| Amplify Gen 3 | `App`, `Environment`, `DomainAssociation`. `Ref` returns the ARN of each. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates. |
 | Amplify UI Builder | `Component`, `Form`, `Theme`. `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation). |
 | Step Functions | `Activity` (`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack), `StateMachine`, `StateMachineAlias` (`DeploymentPreference` points the alias at its version with all traffic at once, the end state of a deployment: exact for `ALL_AT_ONCE` without `Alarms`; `LINEAR` and `CANARY` take no increments and `Alarms` are not evaluated, which a stack event says), `StateMachineVersion` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |

@@ -609,6 +609,15 @@ public class LambdaMicrovmsService implements ResourceProvider {
                                             List<String> subnetIds, List<String> securityGroupIds,
                                             String operatorRole, String clientToken,
                                             List<String> computeResourceTypes, String networkProtocol) {
+        return createConnector(region, accountId, name, subnetIds, securityGroupIds, operatorRole, clientToken,
+                computeResourceTypes, networkProtocol, Map.of());
+    }
+
+    public NetworkConnector createConnector(String region, String accountId, String name,
+                                            List<String> subnetIds, List<String> securityGroupIds,
+                                            String operatorRole, String clientToken,
+                                            List<String> computeResourceTypes, String networkProtocol,
+                                            Map<String, String> tags) {
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "Name is required", 400);
         }
@@ -657,6 +666,7 @@ public class LambdaMicrovmsService implements ResourceProvider {
         // Settle instantly, as with VMs.
         connector.state = "ACTIVE";
         connector.versions.add(snapshot(connector, 1));
+        connector.tags.putAll(tags);
         connectors.put(key(region, connector.id), connector);
         // The create response is a snapshot taken before the instant settle,
         // so it reports PENDING while the stored connector is already ACTIVE.

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.ClusterNode;
@@ -643,7 +644,8 @@ class ElastiCacheQueryHandlerTest {
                 "old-stream", "text", "active", null);
         g.setLogDeliveryConfigurations(List.of(slow, engine));
         when(service.getReplicationGroup("g1")).thenReturn(g);
-        when(service.modifyReplicationGroup(eq("g1"), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+        when(service.modifyReplicationGroup(eq("g1"), any(), any(), anyBoolean(), any(AuthTokenUpdate.class), any(),
+                any(), any()))
                 .thenReturn(g);
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -656,7 +658,7 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
 
-        verify(service).modifyReplicationGroup("g1", null, null, false, false,
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null, null, null, false, "sun:23:00-mon:01:30",
                         TOPIC_ARN, "ipv6", null),
                 null, List.of(new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
@@ -666,7 +668,8 @@ class ElastiCacheQueryHandlerTest {
     @Test
     void modifyReplicationGroup_leavesLogDeliveryAloneWhenItNamesNone() {
         ReplicationGroup g = group("g1");
-        when(service.modifyReplicationGroup(eq("g1"), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+        when(service.modifyReplicationGroup(eq("g1"), any(), any(), anyBoolean(), any(AuthTokenUpdate.class), any(),
+                any(), any()))
                 .thenReturn(g);
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -674,7 +677,7 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
 
-        verify(service).modifyReplicationGroup("g1", null, null, false, false,
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null, null, null, null, null, "", null, null),
                 null, null);
     }
@@ -689,7 +692,8 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(400, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("InvalidParameterValue"));
-        verify(service, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(),
+        verify(service, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), any(AuthTokenUpdate.class),
+                any(), any(),
                 any());
     }
 
@@ -815,8 +819,8 @@ class ElastiCacheQueryHandlerTest {
 
     @Test
     void modifyReplicationGroup_passesSnapshotSettingsOnly() {
-        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(false), any(), isNull(),
-                isNull())).thenReturn(group("g1"));
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(AuthTokenUpdate.NONE), any(),
+                isNull(), isNull())).thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
         p.add("SnapshotRetentionLimit", "3");
@@ -825,13 +829,14 @@ class ElastiCacheQueryHandlerTest {
         p.add("KmsKeyId", "alias/other");
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
-        verify(service).modifyReplicationGroup("g1", null, null, false, false,
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, 3, "01:00-02:00"), null, null);
     }
 
     @Test
     void modifyReplicationGroup_passesRemoveUserGroupsAndAuthTokenDelete() {
-        when(service.modifyReplicationGroup(eq("g1"), any(), isNull(), eq(true), eq(true), any(), isNull(), isNull()))
+        when(service.modifyReplicationGroup(eq("g1"), any(), isNull(), eq(true), eq(AuthTokenUpdate.DELETE), any(),
+                isNull(), isNull()))
                 .thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -840,21 +845,21 @@ class ElastiCacheQueryHandlerTest {
         p.add("AuthTokenUpdateStrategy", "DELETE");
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
-        verify(service).modifyReplicationGroup("g1", List.of("new-users"), null, true, true,
+        verify(service).modifyReplicationGroup("g1", List.of("new-users"), null, true, AuthTokenUpdate.DELETE,
                 new ReplicationGroupSettings(null, null, null, null), null, null);
     }
 
     @Test
     void modifyReplicationGroup_passesNamedSecurityGroupIdsAndUnchangedOtherwise() {
-        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(false), any(), any(),
-                isNull())).thenReturn(group("g1"));
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(AuthTokenUpdate.NONE), any(),
+                any(), isNull())).thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
         p.add("SecurityGroupIds.SecurityGroupId.1", "sg-1");
         p.add("SecurityGroupIds.SecurityGroupId.2", "sg-2");
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
-        verify(service).modifyReplicationGroup("g1", null, null, false, false,
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null), List.of("sg-1", "sg-2"), null);
     }
 

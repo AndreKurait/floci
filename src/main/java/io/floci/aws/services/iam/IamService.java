@@ -4582,8 +4582,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // Login Profiles
     // =========================================================================
 
-    /** A user holds at most one login profile: creating a second is EntityAlreadyExists. */
     public LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired) {
+        return createLoginProfile(userName, password, passwordResetRequired, null);
+    }
+
+    /**
+     * A user holds at most one login profile: creating a second is EntityAlreadyExists. A null
+     * {@code maxSigninSessionDuration} leaves the sign-in session without a limit of the profile's own.
+     */
+    public LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired,
+                                           Integer maxSigninSessionDuration) {
         getUser(userName);
         LoginProfile profile;
         synchronized (loginProfileLock) {
@@ -4596,6 +4604,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // profile deleted and recreated takes its history with it.
             checkPasswordPolicy(password, null);
             profile = new LoginProfile(userName, password, passwordResetRequired);
+            profile.setMaxSigninSessionDuration(maxSigninSessionDuration);
             // Stamped from the service's clock, as every later password change is, so the
             // credential report compares times read from one timeline.
             Instant now = clock.instant();
@@ -4614,14 +4623,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         "Login Profile for User " + userName + " cannot be found.", 404));
     }
 
+    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
+        updateLoginProfile(userName, password, passwordResetRequired, null, false);
+    }
+
     /**
      * Replaces the fields the caller supplies; unlike {@link #updateAccountPasswordPolicy}, an
      * omitted field here carries over its previous value rather than resetting to a default.
-     * {@code Password} and {@code PasswordResetRequired} are independently optional on AWS's
-     * {@code UpdateLoginProfile}, so a caller rotating only the password must not accidentally
-     * clear the reset-required flag, and vice versa.
+     * {@code Password}, {@code PasswordResetRequired} and {@code MaxSigninSessionDuration} are independently
+     * optional on AWS's {@code UpdateLoginProfile}, so a caller rotating only the password must not accidentally
+     * clear the reset-required flag, and vice versa. {@code resetMaxSigninSessionDuration} takes the limit of the
+     * sign-in session off first, as {@link #updateRole} does for a role's.
      */
-    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
+    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired,
+                                   Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
         synchronized (loginProfileLock) {
             LoginProfile profile = getLoginProfile(userName);
             if (password != null) {
@@ -4633,6 +4648,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             if (passwordResetRequired != null) {
                 profile.setPasswordResetRequired(passwordResetRequired);
+            }
+            if (resetMaxSigninSessionDuration) {
+                profile.setMaxSigninSessionDuration(null);
+            }
+            if (maxSigninSessionDuration != null) {
+                profile.setMaxSigninSessionDuration(maxSigninSessionDuration);
             }
             loginProfiles.put(userName, profile);
         }
@@ -6640,16 +6661,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                                              Map<String, String> providerTags,
                                                              ContextProvider contextProvider,
                                                              String identityCenterInstanceArn) {
-        if (identityCenterInstanceArn != null) {
-            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
-            if (contextProvider == null) {
-                throw new AwsException("InvalidInput",
-                        "ContextProvider must be specified when IdentityCenterInstanceArn is provided.", 400);
-            }
-        }
-        if (contextProvider != null) {
-            validateContextProvider(contextProvider);
-        }
+        validatePropagation(contextProvider, identityCenterInstanceArn);
         if (url == null || url.isBlank()) {
             throw new AwsException("ValidationError", "The request must contain the parameter Url.", 400);
         }
@@ -6708,6 +6720,44 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                             boolean removeContextProvider,
                                             boolean removeIdentityCenterInstance) {
         requireProviderArn(arn);
+        validatePropagationChange(contextProvider, identityCenterInstanceArn, removeContextProvider,
+                removeIdentityCenterInstance);
+        synchronized (oidcProviderLock) {
+            OpenIDConnectProvider existing = getOpenIDConnectProvider(arn);
+            validatePropagationOf(existing.getContextProvider(), existing.getIdentityCenterInstanceArn(),
+                    identityCenterInstanceArn, removeContextProvider);
+            OpenIDConnectProvider updated = existing.copy();
+            if (contextProvider != null) {
+                updated.setContextProvider(contextProvider.copy());
+            } else if (removeContextProvider) {
+                updated.setContextProvider(null);
+            }
+            if (identityCenterInstanceArn != null) {
+                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn);
+            } else if (removeIdentityCenterInstance) {
+                updated.setIdentityCenterInstanceArn(null);
+            }
+            oidcProviders.put(arn, updated);
+        }
+    }
+
+    /** The trusted identity propagation a new OIDC or SAML provider may be given. */
+    static void validatePropagation(ContextProvider contextProvider, String identityCenterInstanceArn) {
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+            if (contextProvider == null) {
+                throw new AwsException("InvalidInput",
+                        "ContextProvider must be specified when IdentityCenterInstanceArn is provided.", 400);
+            }
+        }
+        if (contextProvider != null) {
+            validateContextProvider(contextProvider);
+        }
+    }
+
+    /** What one request may change of a provider's trusted identity propagation. */
+    static void validatePropagationChange(ContextProvider contextProvider, String identityCenterInstanceArn,
+                                          boolean removeContextProvider, boolean removeIdentityCenterInstance) {
         if (contextProvider != null && removeContextProvider) {
             throw new AwsException("InvalidInput",
                     "ContextProvider and RemoveContextProvider cannot both be specified in the same request.", 400);
@@ -6729,28 +6779,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (identityCenterInstanceArn != null) {
             validateIdentityCenterInstanceArn(identityCenterInstanceArn);
         }
-        synchronized (oidcProviderLock) {
-            OpenIDConnectProvider existing = getOpenIDConnectProvider(arn);
-            if (removeContextProvider && existing.getIdentityCenterInstanceArn() != null) {
-                throw new AwsException("InvalidInput",
-                        "Cannot remove ContextProvider while an IAM Identity Center instance is associated.", 400);
-            }
-            if (identityCenterInstanceArn != null && existing.getContextProvider() == null) {
-                throw new AwsException("InvalidInput",
-                        "ContextProvider must be configured before associating an IAM Identity Center instance.", 400);
-            }
-            OpenIDConnectProvider updated = existing.copy();
-            if (contextProvider != null) {
-                updated.setContextProvider(contextProvider.copy());
-            } else if (removeContextProvider) {
-                updated.setContextProvider(null);
-            }
-            if (identityCenterInstanceArn != null) {
-                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn);
-            } else if (removeIdentityCenterInstance) {
-                updated.setIdentityCenterInstanceArn(null);
-            }
-            oidcProviders.put(arn, updated);
+    }
+
+    /** What a provider with this context provider and instance may be changed to. */
+    static void validatePropagationOf(ContextProvider held, String heldInstanceArn, String identityCenterInstanceArn,
+                                      boolean removeContextProvider) {
+        if (removeContextProvider && heldInstanceArn != null) {
+            throw new AwsException("InvalidInput",
+                    "Cannot remove ContextProvider while an IAM Identity Center instance is associated.", 400);
+        }
+        if (identityCenterInstanceArn != null && held == null) {
+            throw new AwsException("InvalidInput",
+                    "ContextProvider must be configured before associating an IAM Identity Center instance.", 400);
         }
     }
 

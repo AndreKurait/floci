@@ -35,7 +35,48 @@ A cluster created with a witness Region is `PENDING_SETUP`, and lists itself amo
 Once it and each peer it is updated with name one another, all of them are `ACTIVE`, as on AWS,
 where this takes about two minutes; a cluster whose database has not answered yet is `CREATING`
 until it does. Each has a database of its own; nothing is replicated between
-them. A customer-managed KMS key is recorded and reported; nothing is encrypted with it.
+them.
+
+### KMS keys {#kms-keys}
+
+`CreateCluster` and `UpdateCluster` take the key a cluster is encrypted with in `kmsEncryptionKey`, as a
+key ID, a key ARN, an alias or an alias ARN. The ARN of the key it names at the time is stored and
+returned, and stays when an alias moves. `AWS_OWNED_KMS_KEY`, the default, is AWS's own key.
+
+A key that does not exist in the cluster's Region is refused with `ValidationException` (400), with the
+message AWS gives. So is one that is asymmetric: "[Aurora DSQL supports only symmetric KMS
+keys](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/data-encryption.html)". With IAM
+enforcement on, one that is disabled or pending deletion is refused too, as AWS KMS refuses the requests
+below for it. With enforcement off it is taken, since no AWS source gives an answer for it. For all but a
+missing key the message is that of AWS KMS, which is Floci's choice. A refused request makes no cluster
+and changes nothing.
+
+Aurora DSQL uses the key "on behalf of the principal who makes the selection", and "[that principal, a
+user or role, must have the permissions on the AWS KMS key that Aurora DSQL
+requires](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/data-encryption.html)". With IAM
+enforcement on, the caller of either operation therefore also needs `kms:Decrypt`, `kms:Encrypt`,
+`kms:GenerateDataKey` and `kms:DescribeKey` on a customer managed key: the ones both handlers of
+`AWS::DSQL::Cluster` call for in its
+[resource schema](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/resource-type-schemas.html),
+each of which the user guide lists as required. The guide lists `kms:ReEncryptFrom` and
+`kms:ReEncryptTo` too, which no handler has, so Floci does not ask the caller for them. One who lacks
+any is answered `AccessDeniedException` (403) with the message of AWS KMS, which is Floci's choice too.
+A cluster of a stack needs them of whoever the stack acts as. A request that names no key, or AWS's
+own, asks for none.
+
+The guide's example key policy names the service principal `dsql.amazonaws.com` alone. A key policy with
+nothing else gives no caller the permissions, so Floci refuses the request: keep the statement of the
+default key policy that lets the account's IAM policies give them, or name the callers beside it.
+
+Each request carries `kms:ViaService` as `dsql.<region>.amazonaws.com`, and all but the one for
+`kms:DescribeKey` the encryption context `aws:dsql:ClusterId`, the identifier of the cluster, as
+[`AmazonAuroraDSQLFullAccess`](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonAuroraDSQLFullAccess.html)
+requires. The guide doesn't give a request's other parameters, so a policy that limits one by them, such
+as with `kms:RequestAlias`, refuses it.
+
+Floci does not encrypt what a cluster stores, so a key disabled later does not stop the cluster, and its
+`encryptionStatus` stays `ENABLED`. A cluster stored by an earlier Floci version keeps its key as the
+request gave it.
 
 ## Connecting
 

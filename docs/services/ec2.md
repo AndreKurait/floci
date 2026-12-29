@@ -1514,7 +1514,18 @@ it is.
 The IP name always resolves to its address. The resource name resolves only for clients in the instance's VPC, to its
 private IPv4 address with `EnableResourceNameDnsARecord` and to the first IPv6 address of its primary interface with
 `EnableResourceNameDnsAAAARecord`; without them it has no address. A Route 53 Resolver rule for a broader domain doesn't
-take the name from its VPC. The guest's own `hostname` is still its container's.
+take the name from its VPC.
+
+The guest's own `hostname` is its `privateDnsName` at the launch when it starts on its VPC's Docker network alone.
+Elsewhere, as under native public routing or on the EC2 control network, it is its container's: Docker answers a host
+name on every network of the container, and instances of several VPCs can have the same one. Another `HostnameType`
+does not change it later.
+
+On a VPC network, the guest completes a short name (`ip-10-24-34-0`) with the `domain-name` of its VPC's DHCP options at
+the launch: `/etc/resolv.conf` gets a `search` line with it, and loses Docker's `ndots:0`. The default options have
+`ec2.internal`, or `REGION.compute.internal` outside `us-east-1`. Options without a `domain-name`, or a VPC without
+options, give it none. On an internal VPC network (`FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL=true`) without
+security-group enforcement, the containers share one read-only resolver file, and an instance completes no short name.
 
 An instance that a spot request launched reports `instanceLifecycle` `spot` and the id of that request as
 `spotInstanceRequestId`, and the `instance-lifecycle` and `spot-instance-request-id` filters answer from them.
@@ -3861,7 +3872,7 @@ requested VPC network. A confirmed match at the requested private address recove
 response. An absent or different endpoint, or an unsuccessful inspection, fails the launch
 through normal instance cleanup. It does not silently start the guest on its bridge alone.
 
-Inside such an instance its own host name, the container's, leads to that private address alone, so a program that
+Inside such an instance its own host name leads to that private address alone, so a program that
 tells its peers the address of its own name (`hostname -i`, Java's `InetAddress.getLocalHost()`) gives them one they
 can reach. Docker's hosts file also gives that name the container's address on the default bridge. Once the network
 helper is on all its networks at launch, Floci replaces the lines that give the name another address in the helper's

@@ -6,6 +6,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -317,6 +319,53 @@ class GlueConnectionIntegrationTest {
         .then()
                 .statusCode(400)
                 .body("__type", equalTo("InvalidInputException"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "DATABRICKS, INSTANCE_URL, WAREHOUSE_ID",
+            "DATABRICKSICEBERGRESTCATALOG, INSTANCE_URL, ROLE_ARN",
+            "SNOWFLAKE, WAREHOUSE, TABLE_DEPTH",
+            "SNOWFLAKEICEBERGRESTCATALOG, INSTANCE_URL, CATALOG_CASING_FILTER",
+            "WORKDAYICEBERGRESTCATALOG, INSTANCE_URL, CATALOG_CASING_FILTER",
+            "WORKDAYLDQ, HOST, ROLE_ARN",
+            "SALESFORCE, INSTANCE_URL, ROLE_ARN"})
+    void aConnectorHasPropertiesOfItsOwn(String type, String first, String second) {
+        String name = GlueRequests.unique("connector");
+        String properties = "{\"" + first + "\": \"one\", \"" + second
+                + "\": \"two\", \"CREDENTIAL_VENDING_MODE\": \"SOURCE_VENDED\"}";
+        connection("CreateConnection", name, type, properties).then().statusCode(200);
+
+        given().contentType(CONTENT_TYPE).header("X-Amz-Target", "AWSGlue.GetConnection")
+                .body("{\"Name\": \"" + name + "\"}")
+        .when().post("/")
+        .then().statusCode(200)
+                .body("Connection.ConnectionType", equalTo(type))
+                .body("Connection.ConnectionProperties." + first, equalTo("one"))
+                .body("Connection.ConnectionProperties." + second, equalTo("two"))
+                .body("Connection.ConnectionProperties.CREDENTIAL_VENDING_MODE", equalTo("SOURCE_VENDED"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "JDBC, INSTANCE_URL, https://lake.example",
+            "DATABRICKS, instance_url, https://lake.example",
+            "DATABRICKS, CREDENTIAL_VENDING_MODE, source_vended",
+            "DATALAKE, INSTANCE_URL, https://lake.example"})
+    void aConnectionWithATypeAPropertyOrAVendingModeThatAwsDoesNotNameIsInvalidInput(String type, String key,
+                                                                                     String value) {
+        connection("CreateConnection", GlueRequests.unique("bad"), type, "{\"" + key + "\": \"" + value + "\"}").then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidInputException"));
+    }
+
+    private static Response connection(String operation, String name, String type, String properties) {
+        return given().contentType(CONTENT_TYPE)
+                .header("X-Amz-Target", "AWSGlue." + operation)
+                .body("""
+                        {"ConnectionInput": {"Name": "%s", "ConnectionType": "%s", "ConnectionProperties": %s}}
+                        """.formatted(name, type, properties))
+        .when().post("/");
     }
 
     @Test

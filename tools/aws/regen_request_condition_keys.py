@@ -121,7 +121,8 @@ it. Two readings say which, and where:
   - `glue`: a request that defines a job or a session is checked with the VPC, the subnets and the security groups of
     the connections it names as `glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds`: the guide says a job's VPC
     setting is "inferred from the job "connections" field", so they are read from the stored connections
-    (`namedRecordKeys`).
+    (`namedRecordKeys`). One that defines a connection is checked with its `INSTANCE_URL` and `URL` property as
+    `glue:InstanceUrl` and with its `CREDENTIAL_VENDING_MODE` one as `glue:CredentialVendingMode`.
   - `batch`: a RegisterJobDefinition request is checked with the image, the user and the privileges of each container it
     defines, in `containerProperties`, a node range or a task, as `batch:Image`, `batch:User` and `batch:Privileged`,
     with its log driver and awslogs options as `batch:LogDriver` and `batch:AWSLogsGroup` and the like, and with those
@@ -201,6 +202,10 @@ it. Two readings say which, and where:
 - `cloudformation`: a CreateStackInstances, UpdateStackInstances, DeleteStackInstances or UpdateStackSet request is
   checked with its `Regions` as `cloudformation:TargetRegion`, and a CreateChangeSet one with the `ResourceType` of each
   of its `ResourcesToImport` as `cloudformation:ImportResourceTypes`.
+- `account`, `ecr`, `iam`, `logs`, `servicequotas`, `wafv2` and `xray`: a request on an alternate contact or a Region of
+  an account, on a registry's account setting, on a role, a login profile or an identity provider, on a delivery source
+  or destination, on a service's quota, on a web ACL's logging or on a resource policy gives its key the member
+  fetch_named_member_conditions.py names, whose docstring lists each.
 - `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
 
 The table comes from two sources:
@@ -1079,14 +1084,6 @@ NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": 
               "present": {}, "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "associated": {},
               "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "namedRecords": {},
               "storedMembers": {}, "of": {}, "flags": {}, "cases": {}, "recorded": {}}
-# Account's key names the target Region, while its API member is RegionName.
-# Preserve this supported mapping alongside the generic same-name resolver.
-SERVICES["account"] = {**NO_SERVICE, "models": {"account:TargetRegion": "account"},
-                       "request": {"account:TargetRegion": {None: "RegionName"}},
-                       "stored": (), "operations": {}, "omitted": {}, "vendored": frozenset(),
-                       "clients": {"account:TargetRegion": ("account",)},
-                       "byClient": {"account": {"request": {"account:TargetRegion": {None: "RegionName"}},
-                                                "headers": {}}}}
 
 
 def page_reads(namespace: str, key: str, operation: str) -> bool:

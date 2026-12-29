@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iot.model.IotCertificate;
@@ -89,6 +90,7 @@ final class IotServiceTestSupport {
                 certificateAuthority,
                 new IamPolicyEvaluator(objectMapper), () -> fleetIndexing,
                 AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
-                AllowingAuthorizers::allowStreamKeys, AllowingAuthorizers.allowing(IotRuleActionAccess.class));
+                AllowingAuthorizers::allowStreamKeys, () -> mock(FirehoseKeyAuthorizer.class),
+                AllowingAuthorizers.allowing(IotRuleActionAccess.class));
     }
 }

@@ -145,7 +145,8 @@ class Ec2LocalDiskDockerIntegrationTest {
                         execIn(helper(), "test ! -e " + backingFile(instanceId)).exitCode() == 0);
                 assertEquals("", execIn(helper(), "losetup -a | grep " + backingFile(instanceId) + " || true")
                         .stdout().trim());
-                assertEquals(0, instance.getLocalDiskGib());
+                // Cleared once the deletion has answered, which is after the file is gone.
+                await().atMost(Duration.ofSeconds(30)).until(() -> instance.getLocalDiskGib() == 0);
             } finally {
                 if (id != null) {
                     String launched = id;

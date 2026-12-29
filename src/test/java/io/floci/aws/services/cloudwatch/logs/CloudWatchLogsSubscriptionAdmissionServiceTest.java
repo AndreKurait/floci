@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
@@ -20,6 +21,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -38,10 +40,12 @@ class CloudWatchLogsSubscriptionAdmissionServiceTest {
     private final ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
     private final RoleResourceAccessAuthorizer access = mock(RoleResourceAccessAuthorizer.class);
     private final KinesisKeyAuthorizer streamKeys = mock(KinesisKeyAuthorizer.class);
+    private final FirehoseKeyAuthorizer deliveryStreamKeys = mock(FirehoseKeyAuthorizer.class);
     private final CloudWatchLogsSubscriptionAdmissionService admission = new CloudWatchLogsSubscriptionAdmissionService(
             config, mock(CloudWatchLogsCrossAccountService.class), mock(CloudWatchLogsDestinationAccess.class),
             mock(CloudWatchLogsDestinationTargetService.class), mock(LambdaService.class),
-            mock(ServiceCallAuthorizer.class), roles, access, streamKeys, new RegionResolver("us-east-1", ACCOUNT));
+            mock(ServiceCallAuthorizer.class), roles, access, streamKeys, deliveryStreamKeys,
+            new RegionResolver("us-east-1", ACCOUNT));
 
     @BeforeEach
     void allowEverything() {
@@ -77,6 +81,18 @@ class CloudWatchLogsSubscriptionAdmissionServiceTest {
         assertEquals("InvalidParameterException", refused.getErrorCode());
         assertEquals("Could not deliver test message to specified Kinesis stream. not on this key",
                 refused.getMessage());
+    }
+
+    @Test
+    void aRoleThatMayNotUseTheKeyOfAFirehoseStreamIsRefusedToo() {
+        String stream = "arn:aws:firehose:" + REGION + ":" + ACCOUNT + ":deliverystream/orders";
+        when(deliveryStreamKeys.roleRefusal(ROLE, "PutRecord", stream)).thenReturn(Optional.of("not on this key"));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> admission.requireStreamRole(stream, ROLE, "app", REGION, ACCOUNT));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertTrue(refused.getMessage().endsWith("not on this key"), refused.getMessage());
     }
 
     @Test

@@ -30,9 +30,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class SecurityHubService implements Resettable, StoredResourceArns {
+    /** The characters of the model's TagKey. Its {@code +-=} is a range, which the digits are in. */
+    private static final Pattern TAG_KEY = Pattern.compile("[a-zA-Z+-=._:/]+");
     private static final String SELF_MANAGED = "SELF_MANAGED_SECURITY_HUB";
     private static final String MEMBER_CREATED = "Created";
     private static final String MEMBER_ENABLED = "Enabled";
@@ -1120,7 +1123,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
     private static void validateTag(String key, JsonNode value) {
         if (key == null || key.isBlank() || key.length() > 128
                 || key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)
-                || !key.matches("[a-zA-Z+\\-=._:/]+")
+                || !TAG_KEY.matcher(key).matches()
                 || value == null || !value.isString() || value.stringValue(null).length() > 256) {
             throw invalid("Tags contain an invalid key or value.");
         }

@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration;
@@ -86,7 +87,8 @@ class CfnStableNameUpdatePathTest {
         when(firehose.createDeliveryStream(anyString(), anyString(), any(), nullable(RedshiftDestination.class), any(),
                 any(), any(), nullable(DeliveryStreamEncryptionConfiguration.class)))
                 .thenReturn("arn:aws:firehose:us-east-1:000000000000:deliverystream/created");
-        FirehoseCfnProvisioner provisioner = new FirehoseCfnProvisioner(firehose);
+        FirehoseCfnProvisioner provisioner = new FirehoseCfnProvisioner(firehose,
+                mock(FirehoseKeyAuthorizer.class), mock(CfnOperationCaller.class));
 
         ObjectNode props = mapper.createObjectNode();
         props.set("S3DestinationConfiguration",

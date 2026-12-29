@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.firehose.FirehoseClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.Record;
 import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Object;
 
@@ -138,6 +139,37 @@ class SchedulerStreamTargetsIntegrationTest extends SchedulerExecutionRoleTestSu
         assertEquals("AccessDeniedException", attribute(message, "ERROR_CODE"));
         String denied = attribute(message, "ERROR_MESSAGE");
         assertTrue(denied.matches(deniedPattern(roleName, service + ":PutRecord", streamArn)), denied);
+    }
+
+    // Catches: a record put into an encrypted Firehose stream as an execution role that may not use its key.
+    @Test
+    void aRoleThatMayNotUseTheKeyOfAnEncryptedFirehoseStreamIsDenied() {
+        String key;
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            key = kms.createKey().keyMetadata().arn();
+        }
+        String stream = uniqueName("sched-keyed");
+        firehose.createDeliveryStream(r -> r.deliveryStreamName(stream)
+                .deliveryStreamEncryptionConfigurationInput(e -> e.keyType("CUSTOMER_MANAGED_CMK").keyARN(key))
+                .extendedS3DestinationConfiguration(d -> d.bucketARN("arn:aws:s3:::sched-keyed")
+                        .roleARN("arn:aws:iam::" + ACCOUNT + ":role/sched-keyed")));
+        cleanup.register(() -> firehose.deleteDeliveryStream(r -> r.deliveryStreamName(stream)));
+        String streamArn = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/" + stream;
+        String allowed = SEND_MESSAGE + "," + statement("Allow", "firehose:PutRecord", streamArn);
+        String dlqName = uniqueName("sched-stream-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce(streamArn, role(uniqueName("sched-stream-role"), allowed), "{}", dlqName);
+
+        Message message = harness.deadLetter(dlqUrl);
+        assertEquals("AccessDeniedException", attribute(message, "ERROR_CODE"));
+        String denied = attribute(message, "ERROR_MESSAGE");
+        assertTrue(denied.contains("kms:GenerateDataKey"), denied);
+
+        String keyed = allowed + "," + statement("Allow", List.of("kms:GenerateDataKey", "kms:Decrypt"), key);
+        harness.fireOnce(streamArn, role(uniqueName("sched-stream-role"), keyed), "{}", dlqName);
+        assertEquals(List.of(), sqsService.receiveMessage(dlqUrl, 10, 30, 0, "us-east-1").stream()
+                .filter(other -> !other.getMessageId().equals(message.getMessageId())).toList());
     }
 
     private String role(String name, String statements) {

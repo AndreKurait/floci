@@ -787,7 +787,8 @@ refuses SES, as on AWS.
 A Firehose event destination's role must trust `ses.amazonaws.com` for the configuration set (its ARN
 as `aws:SourceArn`), and its policies must allow what the SES Developer Guide's policy for that role
 gives on the stream, `firehose:PutRecordBatch`. Floci checks it when the destination is set and again
-when SES delivers an event.
+when SES delivers an event. An event for a stream encrypted with a customer managed key is delivered only
+while the role has the permissions on [that key](firehose.md#kms-keys) too; the destination is set without them.
 
 `CreateReceiptRule` and `UpdateReceiptRule` check the same way: an action whose `TopicArn` names a
 topic whose policy, or whose key's, does not let SES publish for that rule is refused with

@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.firehose.model.DeliveryStreamEncryptionCo
 import software.amazon.awssdk.services.firehose.model.DeliveryStreamEncryptionConfigurationInput;
 import software.amazon.awssdk.services.firehose.model.KeyType;
 import software.amazon.awssdk.services.firehose.model.Record;
+import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.util.List;
 import java.util.UUID;
@@ -83,6 +84,32 @@ class FirehoseStreamEncryptionIntegrationTest {
         AwsSdkErrors.assertAwsError("InvalidArgumentException", 400, refusal, () ->
                 firehose.startDeliveryStreamEncryption(request -> request.deliveryStreamName(stream)
                         .deliveryStreamEncryptionConfigurationInput(unnamed)));
+    }
+
+    // Catches: a stream encrypted with a key AWS KMS cannot use, or records taken under one, with IAM enforcement off.
+    @Test
+    void aKeyThatCannotBeUsedIsRefused() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            String signing = kms.createKey(request -> request.keySpec("RSA_2048").keyUsage("SIGN_VERIFY"))
+                    .keyMetadata().arn();
+            String key = kms.createKey().keyMetadata().arn();
+            kms.disableKey(request -> request.keyId(key));
+            for (String unusable : List.of(signing, key)) {
+                AwsSdkErrors.assertAwsError("InvalidKMSResourceException", 400, () ->
+                        create(request -> request.deliveryStreamEncryptionConfigurationInput(
+                                input(KeyType.CUSTOMER_MANAGED_CMK, unusable))));
+            }
+            kms.enableKey(request -> request.keyId(key));
+            create(request -> request.deliveryStreamEncryptionConfigurationInput(
+                    input(KeyType.CUSTOMER_MANAGED_CMK, key)));
+            assertEquals(List.of(true, true), puts());
+
+            kms.disableKey(request -> request.keyId(key));
+            AwsSdkErrors.assertAwsError("InvalidKMSResourceException", 400, key + " is disabled.", this::puts);
+            AwsSdkErrors.assertAwsError("InvalidKMSResourceException", 400, () ->
+                    firehose.startDeliveryStreamEncryption(request -> request.deliveryStreamName(stream)
+                            .deliveryStreamEncryptionConfigurationInput(input(KeyType.CUSTOMER_MANAGED_CMK, signing))));
+        }
     }
 
     // Catches: a put whose answer leaves out whether the stream was encrypted, or goes on saying so after a stop.

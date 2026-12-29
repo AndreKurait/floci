@@ -22,6 +22,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
@@ -169,6 +170,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
     private final ServiceCallAuthorizer serviceCalls;
     private final LambdaMicrovmsService microvmsService;
     private final LambdaWebPolicyPrincipals policyPrincipals;
+    private final LambdaWebRevisionKeys revisionKeys;
 
     /** Keyed {@code region/functionName}. The backend adds the caller's account to every key. */
     private StorageBackend<String, WebFunction> functions;
@@ -183,7 +185,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
                             S3Service s3Service, LambdaWebCode code, ObjectMapper objectMapper,
                             Instance<RequestContext> requestContext, LambdaWebExecutionRole executionRole,
                             ServiceCallAuthorizer serviceCalls, LambdaMicrovmsService microvmsService,
-                            LambdaWebPolicyPrincipals policyPrincipals) {
+                            LambdaWebPolicyPrincipals policyPrincipals, LambdaWebRevisionKeys revisionKeys) {
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
         this.config = config;
@@ -195,6 +197,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
         this.serviceCalls = serviceCalls;
         this.microvmsService = microvmsService;
         this.policyPrincipals = policyPrincipals;
+        this.revisionKeys = revisionKeys;
     }
 
     @PostConstruct
@@ -357,7 +360,8 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
 
     // ---------------------------------------------------------------- functions
 
-    public WebFunction createFunction(String region, JsonNode request) {
+    /** As {@code caller}, who has to be allowed the revision's key where the request names one. */
+    public WebFunction createFunction(String region, JsonNode request, Caller caller) {
         String functionName = LambdaWebJson.text(request, "functionName");
         JsonNode revisionConfig = LambdaWebJson.structure(request, "revisionConfig");
         JsonNode endpointConfig = LambdaWebJson.structure(request, "endpointConfig");
@@ -390,6 +394,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
         return storeNewFunction(region, functionName, tags, fn -> {
             requireUsableConnector(region, revisionConfig);
             WebFunctionRevision revision = buildRevision(fn, revisionConfig);
+            requireUsableKey("CreateWebFunction", caller, revision);
             keepCode(region, fn, revision);
             attachEndpoint(region, fn, endpoint, revision);
             endpoint.failed = revision.failureReason != null;
@@ -491,7 +496,9 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
 
     // ---------------------------------------------------------------- revisions
 
-    public WebFunctionRevision createRevision(String region, String functionNameOrArn, JsonNode request) {
+    /** As {@code caller}, who has to be allowed the revision's key where the request names one. */
+    public WebFunctionRevision createRevision(String region, String functionNameOrArn, JsonNode request,
+                                              Caller caller) {
         LambdaWebValidation validation = new LambdaWebValidation();
         validateRevisionShape(validation, request, "");
         validation.throwIfAny();
@@ -501,6 +508,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
             WebFunction fn = function(region, functionName);
             requireUsableConnector(region, request);
             WebFunctionRevision revision = buildRevision(fn, request);
+            requireUsableKey("CreateWebFunctionRevision", caller, revision);
             keepCode(region, fn, revision);
             fn.revisions.put(revision.revisionId, revision);
             // Before the endpoints move, as AWS keeps the revision a LatestRevision endpoint leaves.
@@ -732,6 +740,13 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
         revision.revisionArn = fn.functionArn + LambdaResourceType.WEB_REVISION.resource(revisionId);
         revision.createdAt = now();
         return revision;
+    }
+
+    /** Checks the revision's key before anything of the revision is kept. */
+    private void requireUsableKey(String operation, Caller caller, WebFunctionRevision revision) {
+        if (revision.kmsKeyArn != null) {
+            revisionKeys.use(operation, caller, revision.kmsKeyArn, revision.revisionArn);
+        }
     }
 
     private static WebFunctionRevision.BuildConfig buildConfigOf(JsonNode build) {

@@ -25,14 +25,24 @@ public final class SamlMetadata {
 
     /** The same, carrying {@code certificateBase64} as the signing certificate. */
     public static String forEntity(String entityId, String certificateBase64) {
+        return withKeys(entityId, key("signing", certificateBase64));
+    }
+
+    /** The same, with these {@link #key keys} of the identity provider. */
+    public static String withKeys(String entityId, String... keys) {
         String document = "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\""
-                + " entityID=\"" + entityId + "\"><md:IDPSSODescriptor>"
-                + "<md:KeyDescriptor use=\"signing\">"
-                + "<ds:KeyInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:X509Data>"
-                + "<ds:X509Certificate>" + certificateBase64 + "</ds:X509Certificate>"
-                + "</ds:X509Data></ds:KeyInfo></md:KeyDescriptor></md:IDPSSODescriptor>";
+                + " entityID=\"" + entityId + "\"><md:IDPSSODescriptor>" + String.join("", keys)
+                + "</md:IDPSSODescriptor>";
         String end = "</md:EntityDescriptor>";
         return document + padding(document.length() + end.length()) + end;
+    }
+
+    /** A key of the document with its certificate, for {@code use}, or for both uses where that is null. */
+    public static String key(String use, String certificateBase64) {
+        return "<md:KeyDescriptor" + (use == null ? "" : " use=\"" + use + "\"") + ">"
+                + "<ds:KeyInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:X509Data>"
+                + "<ds:X509Certificate>" + certificateBase64 + "</ds:X509Certificate>"
+                + "</ds:X509Data></ds:KeyInfo></md:KeyDescriptor>";
     }
 
     /**

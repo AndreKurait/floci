@@ -643,6 +643,9 @@ Supported rule behavior:
   not say whose permission that is, so taking it to be the role the action names, which the pages have make the send,
   is inferred. An action the role may not make fails like any other failed action, and the rule's `errorAction`
   receives it.
+- With IAM enforcement on, a `firehose` action to a stream encrypted with a customer managed KMS key needs the
+  permissions on the [stream's key](firehose.md#kms-keys) for the action's role too. The Firehose action page says
+  nothing of that key, so this is inferred from what the Firehose guide requires of who calls `PutRecord`.
 - `s3` action writes to the configured bucket/key through Floci's S3 service boundary.
 - `dynamoDBv2` action writes JSON object fields as DynamoDB attribute values through Floci's DynamoDB service boundary, as the account that owns the rule.
 - `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary, as the account that owns the rule.

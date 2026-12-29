@@ -2,8 +2,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.opensearch.OpenSearchService.DomainOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
@@ -33,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -58,9 +61,11 @@ class OpenSearchCfnProvisionerTest {
              "Tags": [{"Key": "team", "Value": "data"}, {"Key": "cost", "Value": "7"}]}
             """;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final Caller CALLER = Caller.role("arn:aws:iam::000000000000:role/stacks");
 
     private final OpenSearchService openSearch = mock(OpenSearchService.class);
-    private final OpenSearchCfnProvisioner provisioner = new OpenSearchCfnProvisioner(openSearch);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final OpenSearchCfnProvisioner provisioner = new OpenSearchCfnProvisioner(openSearch, operationCaller);
 
     private static ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
         return ctx(priorPhysicalId, priorProperties, null);
@@ -115,8 +120,10 @@ class OpenSearchCfnProvisionerTest {
 
     @Test
     void aCreateSendsTheTemplateAndWaitsUntilTheDomainAnswers() {
+        when(operationCaller.caller(REGION)).thenReturn(CALLER);
         live(null, domain(true), domain(false));
-        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(domain(true));
+        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(domain(true));
         when(openSearch.endpointHost(any())).thenReturn("", "search-logs-1.us-east-1.es.amazonaws.com");
         StackResource r = resource();
 
@@ -127,7 +134,7 @@ class OpenSearchCfnProvisionerTest {
         ArgumentCaptor<DomainOptions> options = ArgumentCaptor.forClass(DomainOptions.class);
         verify(openSearch).createDomain(eq("logs"), eq("OpenSearch_2.17"), cluster.capture(), ebs.capture(),
                 eq(Map.of("team", "data", "cost", "7")), eq("{\"Version\":\"2012-10-17\",\"Statement\":[]}"),
-                options.capture(), eq(REGION));
+                options.capture(), eq(REGION), same(CALLER));
         assertEquals(3, cluster.getValue().getInstanceCount());
         assertTrue(cluster.getValue().isDedicatedMasterEnabled());
         assertEquals(3, cluster.getValue().getAvailabilityZoneCount());
@@ -148,7 +155,7 @@ class OpenSearchCfnProvisionerTest {
         Domain domain = domain(false);
         domain.setVpcOptions(new VpcOptions());
         live(null, domain);
-        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(domain);
+        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(domain);
         when(openSearch.endpointHost(any())).thenReturn("vpc-logs-1.us-east-1.es.amazonaws.com");
         StackResource r = resource();
 
@@ -162,7 +169,8 @@ class OpenSearchCfnProvisionerTest {
     @Test
     void aCreateWhoseContainerDoesNotStartFails() {
         live(null, domain(true), null);
-        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(domain(true));
+        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(domain(true));
         when(openSearch.endpointHost(any())).thenReturn("");
 
         AwsException failure = assertThrows(AwsException.class,
@@ -180,7 +188,7 @@ class OpenSearchCfnProvisionerTest {
                 () -> provisioner.provision(resource(), template(), ctx(null, null)));
 
         assertEquals("AlreadyExists", failure.getErrorCode());
-        verify(openSearch, never()).createDomain(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(openSearch, never()).createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any());
         verify(openSearch, never()).deleteDomain(any(), any());
     }
 
@@ -194,18 +202,21 @@ class OpenSearchCfnProvisionerTest {
     @Test
     void aDomainWithoutANameGetsOneTheServiceTakes() {
         when(openSearch.findDomain(anyString(), eq(REGION))).thenReturn(Optional.empty(), Optional.of(domain(false)));
-        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(domain(false));
+        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(domain(false));
         when(openSearch.endpointHost(any())).thenReturn("host");
 
         provisioner.provision(resource(), MAPPER.createObjectNode(), ctx(null, null));
 
         ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
-        verify(openSearch).createDomain(name.capture(), isNull(), isNull(), isNull(), eq(Map.of()), isNull(), any(), eq(REGION));
+        verify(openSearch).createDomain(name.capture(), isNull(), isNull(), isNull(), eq(Map.of()), isNull(), any(),
+                eq(REGION), any());
         assertTrue(name.getValue().matches("my-stack-[a-z0-9-]{3,19}"), name.getValue());
     }
 
     @Test
     void anUpdateSendsTheTemplateAndKeepsTagsSetOutsideTheStack() {
+        when(operationCaller.caller(REGION)).thenReturn(CALLER);
         live(domain(false));
         when(openSearch.endpointHost(any())).thenReturn("host");
         ObjectNode changed = template();
@@ -216,7 +227,8 @@ class OpenSearchCfnProvisionerTest {
         provisioner.provision(r, changed, ctx("logs", template()));
 
         ArgumentCaptor<ClusterConfig> cluster = ArgumentCaptor.forClass(ClusterConfig.class);
-        verify(openSearch).updateDomainConfig(eq("logs"), isNull(), cluster.capture(), any(), any(), any(), eq(REGION));
+        verify(openSearch).updateDomainConfig(eq("logs"), isNull(), cluster.capture(), any(), any(), any(), eq(REGION),
+                eq(false), same(CALLER));
         assertEquals(5, cluster.getValue().getInstanceCount());
         verify(openSearch).removeTags(ARN, List.of("cost"));
         verify(openSearch).addTags(ARN, Map.of("team", "ml"));
@@ -303,7 +315,7 @@ class OpenSearchCfnProvisionerTest {
                 ctx("logs", template(), MAPPER.createObjectNode().put("EnableVersionUpgrade", true)));
 
         verify(openSearch).upgradeDomain("logs", "OpenSearch_2.19", REGION);
-        verify(openSearch, never()).createDomain(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(openSearch, never()).createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     /** The domain runs another version than either template names, as after an UpgradeDomain of its owner's. */
@@ -327,7 +339,7 @@ class OpenSearchCfnProvisionerTest {
 
         assertEquals("logs", r.getPhysicalId());
         verify(openSearch).addTags(ARN, Map.of("team", "search"));
-        verify(openSearch, never()).createDomain(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(openSearch, never()).createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any());
         verify(openSearch, never()).upgradeDomain(any(), any(), any());
     }
 
@@ -345,7 +357,8 @@ class OpenSearchCfnProvisionerTest {
         replacement.setDomainName("my-stack-search-1");
         when(openSearch.findDomain(startsWith("my-stack"), eq(REGION)))
                 .thenReturn(Optional.empty(), Optional.of(replacement));
-        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(replacement);
+        when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(replacement);
         when(openSearch.endpointHost(any())).thenReturn("host");
         ObjectNode unnamed = template();
         unnamed.remove("DomainName");

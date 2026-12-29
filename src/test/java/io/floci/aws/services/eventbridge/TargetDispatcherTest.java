@@ -9,6 +9,7 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
@@ -683,7 +684,8 @@ class TargetDispatcherTest {
         EventBridgeTargetAccess enforced = new EventBridgeTargetAccess(config, serviceRoles,
                 mock(RoleResourceAccessAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
                 mock(ServiceCallAuthorizer.class), allowQueueKeys(), allowing(SnsKeyAuthorizer.class),
-                allowing(KinesisKeyAuthorizer.class));
+                allowing(KinesisKeyAuthorizer.class),
+                        allowing(FirehoseKeyAuthorizer.class));
         StepFunctionsService stepFunctions = mock(StepFunctionsService.class);
         invoker = new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class), null, null, null, null, null,
                 null, stepFunctions, mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class),

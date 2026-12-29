@@ -1141,10 +1141,10 @@ Admin for the calling account, `GetOpenIDConnectProvider` also returns its resol
 
 | Action | Description |
 |--------|-------------|
-| CreateSAMLProvider | Creates a SAML identity provider from a metadata document, with optional tags echoed back in the response. |
-| GetSAMLProvider | Returns a provider's metadata document, unique ID, creation date and tags. |
+| CreateSAMLProvider | Creates a SAML identity provider from a metadata document, with optional trusted identity propagation configuration and tags, which are echoed back in the response. |
+| GetSAMLProvider | Returns a provider's metadata document, the hashes of its signing keys, unique ID, creation date and tags. |
 | ListSAMLProviders | Lists the stored SAML providers of the calling account. |
-| UpdateSAMLProvider | Replaces a provider's metadata document. |
+| UpdateSAMLProvider | Replaces a provider's metadata document, or sets or removes its context provider or IAM Identity Center instance. |
 | DeleteSAMLProvider | Deletes a SAML identity provider. |
 | TagSAMLProvider | Adds tags to a SAML identity provider. |
 | UntagSAMLProvider | Removes tags from a SAML identity provider. |
@@ -1158,8 +1158,12 @@ fails without leaving a provider behind, as AWS documents.
 
 `GetSAMLProvider` returns the metadata document as it was uploaded and the provider's `SAMLProviderUUID`. A provider
 stored by an earlier version of Floci has no UUID, and may have a minimal document rebuilt from its entity ID and
-signing certificate. `UpdateSAMLProvider` parses a new `SAMLMetadataDocument` and replaces the stored one; omitting it
-leaves the provider unchanged, since it is optional on the request. AWS's current `UpdateSAMLProvider`
+signing certificate. The certificate assertions are verified with is the first that the document's `IDPSSODescriptor`
+gives for signing, or without a `use`. `UpdateSAMLProvider` parses a new `SAMLMetadataDocument` and replaces the stored one; omitting it
+leaves the document unchanged, since it is optional on the request. A provider also keeps a `ContextProvider` for
+trusted identity propagation and an `IdentityCenterInstanceArn`, set, changed and removed as those of an OIDC provider
+are. "A single request can change either the context provider or the provider metadata, but not both", so an update that
+gives a document and changes the context provider is refused with `InvalidInput`. AWS's current `UpdateSAMLProvider`
 and `GetSAMLProvider` also manage an `AssertionEncryptionMode` and a private-key list for decrypting
 encrypted assertions; Floci's assertion verifier only checks signatures against a single certificate and
 does not model encrypted assertions at all, so neither of those is modeled here either.
@@ -1177,7 +1181,7 @@ validation.
 |--------|-------------|
 | CreateLoginProfile | Creates a console password login profile for a user. |
 | GetLoginProfile | Returns a user's login profile. |
-| UpdateLoginProfile | Updates a user's login profile password and/or reset-required flag. |
+| UpdateLoginProfile | Updates a user's login profile password, reset-required flag and sign-in session limit. |
 | DeleteLoginProfile | Deletes a user's login profile. |
 | ChangePassword | Changes the console password of the user who is calling. |
 
@@ -1188,9 +1192,11 @@ required on `UpdateLoginProfile`, matching the AWS API.
 A user holds at most one login profile: `CreateLoginProfile` on a user that already has one
 returns `EntityAlreadyExists`; `Get`/`Update`/`DeleteLoginProfile` on a user with none return
 `NoSuchEntity`. `Password` is required on `CreateLoginProfile` and optional on
-`UpdateLoginProfile`; an omitted field on `UpdateLoginProfile` (`Password` or
-`PasswordResetRequired`) leaves that field unchanged, unlike `UpdateAccountPasswordPolicy`'s
-wholesale replace. A password must be 1–128 characters from AWS's documented password character
+`UpdateLoginProfile`; an omitted field on `UpdateLoginProfile` (`Password`,
+`PasswordResetRequired` or `MaxSigninSessionDuration`) leaves that field unchanged, unlike `UpdateAccountPasswordPolicy`'s
+wholesale replace. `MaxSigninSessionDuration`, 3,600 to 7,776,000 seconds, is stored and answered by `GetLoginProfile`,
+and `ResetMaxSigninSessionDuration` takes it off; it limits sessions of `signin:CreateOAuth2Token`, which Floci does not
+have. A password must be 1–128 characters from AWS's documented password character
 class, and when the account has an [account password policy](#account-password-policy) set, it is
 also checked against that policy's length and character-class requirements, with
 `PasswordPolicyViolation` returned on either action if it doesn't comply, naming the one rule the
@@ -3941,6 +3947,24 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   is `undocumented`: see [KMS keys](backup.md#kms-keys).
   S3 Vectors' come from the S3 user guide's list of required permissions, for the operations on vectors, and from AWS's
   create handlers of its two resource types: see [KMS keys](s3vectors.md#kms-keys).
+  Amazon Data Firehose's come from its developer guide, for the operations that turn a stream's encryption on and those
+  that put records. It says nothing of the encryption context or the grant, so the condition keys on them are
+  undecided: see [KMS keys](firehose.md#kms-keys).
+  Lambda's for a Web Function revision come from its developer guide, for the two operations that create one, with the
+  encryption context the guide gives. What Lambda itself needs on the key is under `serviceGrants`: see
+  [KMS keys](lambda-web-functions.md#kms-keys).
+  Bedrock AgentCore's for a memory come from its developer guide's policy for whoever sets one up, which names the
+  actions AWS's create handler of `AWS::BedrockAgentCore::Memory` needs too. It says nothing of the grant or the
+  encryption context, so the condition keys on them are undecided: see [KMS keys](bedrock-agentcore.md#kms-keys).
+  Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
+  `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
+  [KMS keys](dsql.md#kms-keys).
+  OpenSearch Service's come from its developer guide's page on encryption at rest, for each operation with a `KmsKeyId`
+  in `EncryptionAtRestOptions`. It doesn't say what the grant holds, so the condition keys on it are undecided: see
+  [KMS keys](opensearch.md#kms-keys).
+  What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
+  by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
+  [Customer managed keys](pipes.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -4879,7 +4903,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - EventBridge event bus policies, the statements `PutPermission` adds, take part the same way for a call on the bus; see [EventBridge](eventbridge.md#event-bus-policies-under-iam-enforcement).
 - A role's trust policy takes part the same way for `sts:AssumeRole` on the role, with the role as its resource: a trust policy names no `Resource`. It is not consulted for IAM actions on the role, such as `iam:GetRole` or `iam:PassRole`. See [STS trust policy enforcement](sts.md#trust-policy-enforcement).
 - An API Gateway REST API's resource policy takes part for a call to one of the API's methods on the execute path, as `execute-api:Invoke` on the method's ARN: for the signing caller of an `AWS_IAM` method, and for the anonymous caller of a `NONE` method. It is not consulted for the management calls on the API. The signing caller of an `AWS_IAM` method of an API without a policy, of an HTTP API's `AWS_IAM` route, and of a WebSocket API's `AWS_IAM` `$connect` route, is checked against its own policies alone, and refused when it is of another account than the API's. A call to a WebSocket API's `@connections` API is checked, for its signing caller, as `execute-api:ManageConnections` on the call's ARN in the format of REST APIs, against the caller's own policies alone. The actions, and the ARN formats of a WebSocket route and of a `@connections` call, are the ones the generated authorized-actions table reads from the API Gateway developer guide and the Service Reference. See [API Gateway](api-gateway.md#resource-policies) and [WebSocket APIs under IAM authorization](api-gateway.md#websocket-apis-under-iam-authorization).
-- A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic also carries each key the [Amazon SNS Developer Guide](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html) says that service sets beside `aws:SourceAccount`, in its list of services or its policy examples, with the source account as its value: `aws:SourceOwner` for CloudWatch, SES, Redshift, RDS and others, which is what the default topic policy checks, so that policy admits them acting for the topic owner's account and no other. The services are those of the list whose principal the guide names in its [table of services publishing to an encrypted topic](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html), which leaves out API Gateway and Lambda. These keys and the services setting them come from the generated table `src/main/resources/aws/sns-publisher-keys.json` (`make sns-source-owner-sync` regenerates it from the guide), not from a list in code. SES, CloudWatch alarm actions on [SNS topics](cloudwatch.md#sns-alarm-actions), [S3 event notifications](s3.md#event-notifications), Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, API Gateway REST and WebSocket `AWS` service integrations without credentials, SNS when it delivers a topic's notification to an SQS queue, a Lambda function or a subscription's dead-letter queue, and Amazon Managed Service for Prometheus when a workspace's alert manager publishes to SNS, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [SNS to SQS fan-out](sns.md#sns-sqs-fan-out), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior), [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement), [API Gateway integration settings](api-gateway.md#integration-settings) and [AMP's IAM](managed-prometheus.md#iam).
+- A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic also carries each key the [Amazon SNS Developer Guide](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html) says that service sets beside `aws:SourceAccount`, in its list of services or its policy examples, with the source account as its value: `aws:SourceOwner` for CloudWatch, SES, Redshift, RDS and others, which is what the default topic policy checks, so that policy admits them acting for the topic owner's account and no other. The services are those of the list whose principal the guide names in its [table of services publishing to an encrypted topic](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html), which leaves out API Gateway and Lambda. These keys and the services setting them come from the generated table `src/main/resources/aws/sns-publisher-keys.json` (`make sns-source-owner-sync` regenerates it from the guide), not from a list in code. SES, CloudWatch alarm actions on [SNS topics](cloudwatch.md#sns-alarm-actions), [S3 event notifications](s3.md#event-notifications), Lambda when it reads the code of a Web Function revision from S3 and when it checks the revision's [KMS key](lambda-web-functions.md#kms-keys), API Gateway REST API Lambda integrations when they invoke a function, API Gateway REST and WebSocket `AWS` service integrations without credentials, SNS when it delivers a topic's notification to an SQS queue, a Lambda function or a subscription's dead-letter queue, and Amazon Managed Service for Prometheus when a workspace's alert manager publishes to SNS, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [SNS to SQS fan-out](sns.md#sns-sqs-fan-out), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior), [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement), [API Gateway integration settings](api-gateway.md#integration-settings) and [AMP's IAM](managed-prometheus.md#iam).
 - A process outside Floci that makes such calls for a service, as a workspace's Alertmanager in AMP's Cortex container publishes alerts, signs them with an access key Floci issues for that service acting for one resource. A request signed with it runs in the resource's account and is decided as above, by each target's resource policy alone, for the service principal with `aws:SourceArn` and `aws:SourceAccount` the resource's; it reaches only the actions the service's guides have resource owners grant it, the `serviceGrants` of `src/main/resources/aws/iam-authorized-actions.json`, which `tools/aws/fetch_service_principal_grants.py` vendors from those guides, and any other action is denied. The issuing service stores the key beside its resources, in the resource's account and under its own storage mode, so the key lasts across restarts as the resource does; it is revoked with the resource or by a reset.
 - A role a service assumes with a session of another role, for one of its resources, is assumed with the request the service makes for that resource: the action, and each condition key the service sets with the resource's ARN as its value, as the trust policies its guide gives such a role condition them. These are the `resourceRequests` of `src/main/resources/aws/iam-authorized-actions.json`, read from the guides' statements allowing an AWS principal, which `tools/aws/fetch_service_principal_grants.py` vendors; two pages giving one resource type's request differently fail the generation. The role's trust and the assuming role's own policies decide it as for any `sts:AssumeRole`. An Amazon Managed Service for Prometheus scraper assumes the role it writes as this way, with `sts:ExternalId` the scraper's ARN; see [AMP's IAM](managed-prometheus.md#iam).
 - Each role of a chain a service takes, as Amazon Redshift's `IAM_ROLE 'RoleA,RoleB'`, assumes the next with the action the policies its guide gives the two roles allow. These are the `roleChains` of the same file, by service, read from the same vendored source. The next role's trust and the assuming role's own policies decide each hop as above.
@@ -6892,6 +6916,41 @@ floci populates:
   `AWS::CloudFormation::StackSet` is checked with the Regions of the instances it makes or drops, and its own
   `UpdateStackSet` names none. The same script vendors the rows into
   `tools/aws/sources/cloudformation-request-condition-keys.json`.
+- The keys whose row in the Service Authorization Reference names what the request holds, under another name than the
+  request's own member. Each is read from that member, for a direct request and for one a stack makes, and has no value
+  where the request leaves it out:
+
+    | Key | Member | Operations |
+    |---|---|---|
+    | `account:AlternateContactTypes` | `AlternateContactType` | `PutAlternateContact`, `GetAlternateContact`, `DeleteAlternateContact` |
+    | `ecr:AccountSetting` | `name` | `PutAccountSetting`, `GetAccountSetting` |
+    | `iam:RequestSigninSessionDuration` | `MaxSigninSessionDuration` | `CreateRole`, `UpdateRole`, `CreateLoginProfile`, `UpdateLoginProfile` |
+    | `iam:RequestIdentityCenterInstanceArn` | `IdentityCenterInstanceArn` | `CreateOpenIDConnectProvider`, `UpdateOpenIDConnectProvider`, `CreateSAMLProvider`, `UpdateSAMLProvider` |
+    | `logs:DeliveryDestinationResourceArn` | `deliveryDestinationConfiguration.destinationResourceArn` | `PutDeliveryDestination` |
+    | `logs:LogGeneratingResourceArns` | `resourceArn` | `PutDeliverySource` |
+    | `servicequotas:service` | `ServiceCode` | `GetServiceQuota`, `RequestServiceQuotaIncrease`, `ListRequestedServiceQuotaChangeHistoryByQuota`, `PutServiceQuotaIncreaseRequestIntoTemplate`, `GetServiceQuotaIncreaseRequestFromTemplate` |
+    | `wafv2:LogDestinationResource` | `LoggingConfiguration.LogDestinationConfigs` | `PutLoggingConfiguration` |
+    | `xray:ResourcePolicyName` | `PolicyName` | `PutResourcePolicy`, `DeleteResourcePolicy` |
+
+  The same script vendors the rows and botocore's words on each member into
+  `tools/aws/sources/<service>-request-condition-keys.json`. `iam:RoleTemplateARN` has no value: no request has a member
+  for the ARN of a role template.
+- The keys of an OpenID Connect or SAML identity provider that no one member holds, as the
+  [IAM user guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) gives
+  them, on a create, an update or a delete of a provider, made directly or by a stack:
+
+    | Key | Value |
+    |---|---|
+    | `iam:EnableIdentityPropagation` | `true` where the request gives a `ContextProvider`, `false` where it sets `RemoveContextProvider` to `true`, otherwise none |
+    | `iam:EnableIdentityCenterAssociation` | `true` where the request gives an `IdentityCenterInstanceArn`, `false` where it sets `RemoveIdentityCenterInstance` to `true`, otherwise none |
+    | `iam:RequestIdentityProviderIssuers` | The `Url` of an OIDC provider without `https://`, as it is written, or the hash of each signing key of the `SAMLMetadataDocument` |
+    | `iam:ResourceIdentityProviderIssuers` | The same of the provider the request updates or deletes, or creates |
+    | `iam:ResourceIdentityCenterInstanceArn` | The IAM Identity Center instance of that provider |
+
+  A hash is the lowercase hexadecimal SHA-384 of the key's DER `SubjectPublicKeyInfo`, one for each distinct key the
+  document gives for `signing` or without a `use`, and `GetSAMLProvider` returns them as `SAMLKeyHashes`. A certificate
+  that can't be read has no key. The hash of its text stands for it, so that a policy that names the approved issuers
+  does not pass over it.
 - The AWS Glue keys on the network of a job, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsglue.html)
   gives them: `glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds` of a `CreateJob` or `UpdateJob`, made directly
@@ -6903,6 +6962,12 @@ floci populates:
   They count as unknown there, so an `Allow` with one does not apply and a `Deny` does.
   `tools/aws/fetch_glue_connection_conditions.py` vendors the rows into
   `tools/aws/sources/glue-connection-condition-keys.json`.
+- The AWS Glue keys on the properties of a connection, from the same reference and by the same script:
+  `glue:InstanceUrl`, "the URL and INSTANCE_URL connection property specified in the request", and
+  `glue:CredentialVendingMode`, the `CREDENTIAL_VENDING_MODE` one, of a `CreateConnection` or `UpdateConnection`, made
+  directly or by a stack. A request that gives both `URL` and `INSTANCE_URL` is checked with each of the two values, so
+  an `Allow` has to match both and a `Deny` either one. A request without the property gives its key no value, although
+  AWS Glue then takes `AWS_VENDED` as the mode.
 - The Auto Scaling keys on what a group is made with, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html)
   and the

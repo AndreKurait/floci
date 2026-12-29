@@ -50,6 +50,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private static final String DELETE = "wafv2:DeleteRuleGroup";
     private static final String TAG = "wafv2:TagResource";
     private static final String UNTAG = "wafv2:UntagResource";
+    private static final String QUEUE = "AWS::SQS::Queue";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> done = new ArrayList<>();
@@ -198,6 +199,93 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertThrows(AwsException.class, () -> rollback(allowed(TAG), changed));
         assertThrows(AwsException.class, () -> rollback(allowed(UNTAG), changed));
         rollback(allowed(TAG, UNTAG), changed);
+    }
+
+    /**
+     * The request that gives tags has those that are new or have another value, and may have the others the resource
+     * has: "When multiple tags are passed in the request, there is one context key for each tag key-value pair", says
+     * the page of AWS's global condition keys, and that {@code aws:TagKeys} compares "the tag keys in a request".
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
+            Deny | TagQueue | StringEquals | aws:RequestTag/team | red | - | team=red | TagQueue
+            Deny | TagQueue | StringEquals | aws:RequestTag/team | red | team=blue | team=red | TagQueue
+            Deny | TagQueue | StringEquals | aws:RequestTag/team | red | team=blue | team=green | -
+            Deny | TagQueue | StringEquals | aws:RequestTag/team | red | team=red | team=red,cost=1 | -
+            Deny | TagQueue | Null | aws:RequestTag/cost | true | - | team=red | TagQueue
+            Deny | TagQueue | Null | aws:RequestTag/cost | true | - | team=red,cost=1 | -
+            Deny | TagQueue | Null | aws:RequestTag/cost | true | cost=1 | team=red,cost=1 | -
+            Deny | TagQueue | StringLike | aws:RequestTag/aws:cloudformation:stack-name | * | - | team=red | -
+            Allow | TagQueue | StringEquals | aws:RequestTag/team | red | - | team=blue | TagQueue
+            Allow | TagQueue | StringEquals | aws:RequestTag/team | red | - | team=red | -
+            Allow | TagQueue | StringEquals | aws:RequestTag/team | red | - | cost=1 | TagQueue
+            Allow | TagQueue | StringEquals | aws:RequestTag/team | red | team=red | team=red,cost=1 | -
+            Deny | TagQueue | ForAnyValue:StringEquals | aws:TagKeys | team | - | team=red | TagQueue
+            Deny | TagQueue | ForAnyValue:StringEquals | aws:TagKeys | team | - | cost=1 | -
+            Allow | TagQueue | ForAllValues:StringEquals | aws:TagKeys | team | - | team=red,cost=1 | TagQueue
+            Allow | TagQueue | ForAllValues:StringEquals | aws:TagKeys | team | - | team=red | -
+            Deny | UntagQueue | ForAnyValue:StringEquals | aws:TagKeys | team | team=red | - | UntagQueue
+            Deny | UntagQueue | ForAnyValue:StringEquals | aws:TagKeys | team | team=red,cost=1 | team=red | -
+            Deny | UntagQueue | ForAllValues:StringEquals | aws:TagKeys | team | team=red | - | -
+            Allow | UntagQueue | ForAllValues:StringEquals | aws:TagKeys | cost | team=red,cost=1 | - | UntagQueue
+            Allow | UntagQueue | ForAllValues:StringEquals | aws:TagKeys | cost | team=red,cost=1 | team=red | -
+            Allow | UntagQueue | ForAnyValue:StringEquals | aws:TagKeys | cost | team=red | - | -
+            Allow | UntagQueue | StringEquals | aws:RequestTag/team | red | team=red | - | UntagQueue
+            """)
+    void aPolicyOnTheTagsOfARequestHoldsForThoseAnUpdateGivesAndTakes(String effect, String action, String operator,
+            String key, String value, String before, String after, String refused) {
+        type = QUEUE;
+        CfnResourceAccess access = tagging(effect, action, operator, key, value);
+
+        StackResource updated = update(access, queue(before), queue(after));
+
+        if (refused == null) {
+            assertAllowed(updated);
+        } else {
+            assertRefused(updated, "sqs:" + refused);
+            assertEquals(List.of(), done);
+        }
+    }
+
+    /** The rollback gives the tags back that the update changed or took, and takes those away that it gave. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
+            Deny | TagQueue | StringEquals | aws:RequestTag/team | red | team=red | team=blue | TagQueue
+            Deny | TagQueue | StringEquals | aws:RequestTag/team | red | team=red | - | TagQueue
+            Deny | TagQueue | StringEquals | aws:RequestTag/team | red | team=red,cost=1 | team=red | -
+            Allow | TagQueue | StringEquals | aws:RequestTag/team | red | team=blue | - | TagQueue
+            Deny | UntagQueue | ForAnyValue:StringEquals | aws:TagKeys | team | - | team=red | UntagQueue
+            Deny | UntagQueue | ForAnyValue:StringEquals | aws:TagKeys | team | team=red | team=red,cost=1 | -
+            """)
+    void aPolicyOnTheTagsOfARequestHoldsForThoseARollbackGivesAndTakes(String effect, String action, String operator,
+            String key, String value, String before, String after, String refused) {
+        type = QUEUE;
+        StackResource updated = update(allowed("sqs:*"), queue(before), queue(after));
+        assertAllowed(updated);
+        CfnResourceAccess access = tagging(effect, action, operator, key, value);
+
+        if (refused == null) {
+            rollback(access, updated);
+        } else {
+            AwsException denied = assertThrows(AwsException.class, () -> rollback(access, updated));
+            assertTrue(denied.getMessage().contains("sqs:" + refused), denied.getMessage());
+        }
+    }
+
+    /** All that SQS has, but for {@code action} on tags that the condition is about, or without it on those alone. */
+    private static CfnResourceAccess tagging(String effect, String action, String operator, String key,
+                                             String value) {
+        return CfnResourceAccesses.enforcing("""
+                {"Statement": [{"Effect": "Allow", "Resource": "*", "%s": "%s"},
+                  {"Effect": "%s", "Resource": "*", "Action": "sqs:%s", "Condition": {"%s": {"%s": "%s"}}}]}"""
+                .formatted("Deny".equals(effect) ? "Action" : "NotAction",
+                        "Deny".equals(effect) ? "*" : "sqs:" + action, effect, action, operator, key, value));
+    }
+
+    private static String queue(String tags) {
+        return "{\"Name\": \"one\", \"Tags\": [" + Stream.ofNullable(tags).flatMap(all -> Stream.of(all.split(",")))
+                .map(tag -> tag.split("=")).map(tag -> "{\"Key\": \"" + tag[0] + "\", \"Value\": \"" + tag[1] + "\"}")
+                .collect(Collectors.joining(",")) + "]}";
     }
 
     /** It was asked for no right to give one, so a tag that was changed outside the stack stays as it is. */

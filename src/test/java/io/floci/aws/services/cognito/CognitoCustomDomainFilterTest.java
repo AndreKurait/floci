@@ -1,8 +1,10 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountContextFilter;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -21,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -36,7 +39,15 @@ class CognitoCustomDomainFilterTest {
             "/login", "/signup", "/confirm", "/forgotPassword", "/confirmforgotPassword", "/logout");
 
     private final CognitoService cognitoService = mock(CognitoService.class);
-    private final CognitoCustomDomainFilter filter = new CognitoCustomDomainFilter(cognitoService);
+    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    @SuppressWarnings("unchecked")
+    private final Instance<EmulatorConfig> configs = mock(Instance.class);
+    private final CognitoCustomDomainFilter filter = new CognitoCustomDomainFilter(cognitoService, configs);
+
+    CognitoCustomDomainFilterTest() {
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        when(configs.get()).thenReturn(config);
+    }
 
     @Test
     void rewritesAnOauthPathOnACustomDomainAndPinsThePool() {
@@ -87,6 +98,19 @@ class CognitoCustomDomainFilterTest {
             verify(request, never()).setProperty(any(), any());
             verify(request.getUriInfo(), never()).getRequestUri();
         }
+        verifyNoInteractions(cognitoService);
+    }
+
+    /** A custom domain named as Floci itself is never served, so its paths stay with Floci. */
+    @Test
+    void leavesFlociOwnHostAloneEvenWithADomainOfThatName() {
+        when(cognitoService.findServedDomain("localhost")).thenReturn(Optional.of(domain("us-east-1_abc")));
+        ContainerRequestContext request = request("POST", "http://localhost:4566/oauth2/token", "localhost:4566");
+
+        filter.filter(request);
+
+        verify(request, never()).setRequestUri(any());
+        verify(request, never()).setProperty(any(), any());
         verifyNoInteractions(cognitoService);
     }
 

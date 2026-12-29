@@ -5,7 +5,9 @@ import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -965,5 +967,65 @@ class LambdaWebIntegrationTest {
 
         given().when().delete(BASE + "/web-functions/" + fn).then().statusCode(204);
         given().when().delete("/2026-04-04/network-connectors/" + connectorArn).then().statusCode(202);
+    }
+
+    // AWS's evaluation suite recorded these refusals for CreateWebFunctionRevision: a disabled key's and a missing one's
+    // words, and that an asymmetric one's name it as that.
+    @Test
+    @Order(15)
+    void aRevisionIsCreatedOnlyUnderAnEnabledSymmetricKeyThatExists() {
+        String fn = FN + "-key";
+        createFunctionUnder(fn, null).statusCode(202);
+        String revisions = BASE + "/web-functions/" + fn + "/revisions";
+        String key = createKey("{}");
+        String missing = key.substring(0, key.lastIndexOf('/') + 1) + "00000000-0000-0000-0000-000000000000";
+        kms("DisableKey", "{\"KeyId\": \"" + key + "\"}");
+        Map<String, Matcher<String>> refusals = Map.of(
+                key, equalTo(key + " is disabled."),
+                missing, equalTo("Key '" + missing + "' does not exist"),
+                createKey("{\"KeySpec\": \"RSA_2048\", \"KeyUsage\": \"ENCRYPT_DECRYPT\"}"),
+                containsString("asymmetric"));
+        refusals.forEach((refused, message) -> {
+            given().contentType("application/json").body(revisionUnder(refused)).when().post(revisions)
+                    .then().statusCode(400).header("X-Amzn-Errortype", "ValidationException").body("message", message);
+            createFunctionUnder(fn + "-2", refused).statusCode(400)
+                    .header("X-Amzn-Errortype", "ValidationException").body("message", message);
+        });
+        given().when().get(BASE + "/web-functions/" + fn + "-2").then().statusCode(404);
+        given().contentType("application/json").body("{}").when()
+                .post(BASE + "/web-functions/" + fn + "/list-revisions")
+                .then().statusCode(200).body("revisions", hasSize(1));
+
+        kms("EnableKey", "{\"KeyId\": \"" + key + "\"}");
+        String revision = given().contentType("application/json").body(revisionUnder(key)).when().post(revisions)
+                .then().statusCode(202).body("kmsKeyArn", equalTo(key)).extract().path("revisionId");
+        given().when().get(revisions + "/" + revision).then().statusCode(200)
+                .body("state", equalTo("Active")).body("kmsKeyArn", equalTo(key));
+        given().when().delete(BASE + "/web-functions/" + fn).then().statusCode(204);
+    }
+
+    private static ValidatableResponse createFunctionUnder(String name, String key) {
+        return given().contentType("application/json")
+                .body("""
+                        {"functionName": "%s", "revisionConfig": %s,
+                         "endpointConfig": {"endpointName": "dev", "endpointType": "HomeRegion",
+                                            "authType": "ApplicationManaged"}}
+                        """.formatted(name, revisionUnder(key)))
+                .when().put(BASE + "/web-functions").then();
+    }
+
+    private static String revisionUnder(String key) {
+        return """
+                {"buildConfig": %s, "serviceConfig": {"executionRoleArn": "%s"}%s}
+                """.formatted(BUILD, ROLE, key == null ? "" : ", \"kmsKeyArn\": \"" + key + "\"");
+    }
+
+    private static String createKey(String request) {
+        return kms("CreateKey", request).extract().path("KeyMetadata.Arn");
+    }
+
+    private static ValidatableResponse kms(String action, String request) {
+        return given().header("X-Amz-Target", "TrentService." + action).contentType("application/x-amz-json-1.1")
+                .body(request.getBytes(StandardCharsets.UTF_8)).when().post("/").then().statusCode(200);
     }
 }

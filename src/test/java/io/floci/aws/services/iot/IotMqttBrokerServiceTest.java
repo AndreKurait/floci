@@ -17,6 +17,7 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.IamAuthorizedActions.BrokerCheck;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -2714,7 +2715,8 @@ class IotMqttBrokerServiceTest {
                 mock(LambdaService.class), mock(FirehoseService.class), mock(CloudWatchLogsService.class), ca,
                 new IamPolicyEvaluator(mapper), null,
                 AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
-                AllowingAuthorizers::allowStreamKeys, AllowingAuthorizers.allowing(IotRuleActionAccess.class));
+                AllowingAuthorizers::allowStreamKeys, () -> mock(FirehoseKeyAuthorizer.class),
+                AllowingAuthorizers.allowing(IotRuleActionAccess.class));
         when(iotService.get()).thenReturn(service);
         service.createTopicRule("toTable", mapper.readTree("""
                 {"sql": "SELECT * FROM 'devices/+/metrics'",

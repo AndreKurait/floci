@@ -1,8 +1,16 @@
 package io.floci.aws.services.opensearch;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeySpec;
+import software.amazon.awssdk.services.kms.model.KeyUsageType;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
@@ -31,7 +39,7 @@ class OpenSearchDomainOptionsIntegrationTest {
     void cleanup() {
         // Delete every domain we touch so test order is irrelevant.
         for (String name : new String[]{"opts-vpc", "opts-adv", "opts-enc", "opts-endpoint", "opts-update", "opts-access",
-                "opts-partial"}) {
+                "opts-partial", "opts-key"}) {
             given().header("Authorization", AUTH_HEADER)
                 .when().delete("/2021-01-01/opensearch/domain/" + name);
         }
@@ -128,6 +136,31 @@ class OpenSearchDomainOptionsIntegrationTest {
             .body("DomainStatus.EncryptionAtRestOptions.KmsKeyId",
                     equalTo("arn:aws:kms:us-east-1:000000000000:key/my-key"))
             .body("DomainStatus.NodeToNodeEncryptionOptions.Enabled", is(true));
+    }
+
+    // Catches: a domain under a key OpenSearch Service can't encrypt with ("OpenSearch Service supports only symmetric
+    // encryption KMS keys, not asymmetric ones"), and an answer AWS doesn't document for one that is not enabled.
+    @Test
+    void anAsymmetricKeyIsRefusedAndOneThatIsNotEnabledIsTaken() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            String asymmetric = kms.createKey(create -> create.keyUsage(KeyUsageType.ENCRYPT_DECRYPT)
+                    .keySpec(KeySpec.RSA_2048)).keyMetadata().arn();
+            createKeyed(asymmetric).statusCode(400).body("__type", equalTo("ValidationException"));
+            given().header("Authorization", AUTH_HEADER).get("/2021-01-01/opensearch/domain/opts-key").then()
+                    .statusCode(409);
+
+            String disabled = kms.createKey().keyMetadata().arn();
+            kms.disableKey(disable -> disable.keyId(disabled));
+            createKeyed(disabled).statusCode(200)
+                    .body("DomainStatus.EncryptionAtRestOptions.KmsKeyId", equalTo(disabled));
+        }
+    }
+
+    private static ValidatableResponse createKeyed(String key) {
+        return given().contentType("application/json").header("Authorization", AUTH_HEADER)
+                .body("{\"DomainName\": \"opts-key\", \"EncryptionAtRestOptions\": {\"Enabled\": true,"
+                        + " \"KmsKeyId\": \"" + key + "\"}}")
+                .post("/2021-01-01/opensearch/domain").then();
     }
 
     @Test

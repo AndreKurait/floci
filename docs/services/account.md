@@ -77,6 +77,7 @@ State belongs to the owning account and partition, shared across signing Regions
 An explicit `AccountId` uses the existing Organizations membership, trusted-access and administrator checks.
 The four operations authorize the account or actual organization-member ARN. Enable, disable and named
 status reads support `account:TargetRegion`; list requests do not invent that condition.
+The three operations on an alternate contact support `account:AlternateContactTypes`.
 
 Transition intents and deadlines use the existing Account storage configuration. Floci settles a transition
 after a local 500 ms schedule, including after restart. AWS completion may take much longer. Opposing requests during a transition conflict; repeated requests toward the same state are

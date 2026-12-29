@@ -20,7 +20,9 @@ import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
@@ -57,6 +59,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Domain metadata, scoped to an account and a region the way AWS scopes it: a domain name is
@@ -85,6 +88,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     private final RegionResolver regionResolver;
     private final OpenSearchDomainManager domainManager;
     private final OpenSearchSettingAccess settingAccess;
+    private final OpenSearchDomainKeys keys;
     private final EndpointStrategy endpointStrategy;
     /** The ids that the configuration chose for domains' hosts, by account, Region and name. */
     private final Map<String, String> hostIds;
@@ -120,19 +124,20 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
                              RegionResolver regionResolver, OpenSearchDomainManager domainManager,
-                             OpenSearchSettingAccess settingAccess) {
+                             OpenSearchSettingAccess settingAccess, OpenSearchDomainKeys keys) {
         this(storageFactory.create("opensearch", "opensearch-domains.json", new TypeReference<Map<String, Domain>>() {}),
-                config, regionResolver, domainManager, settingAccess);
+                config, regionResolver, domainManager, settingAccess, keys);
     }
 
     OpenSearchService(AccountAwareStorageBackend<Domain> domainStore, EmulatorConfig config,
                       RegionResolver regionResolver, OpenSearchDomainManager domainManager,
-                      OpenSearchSettingAccess settingAccess) {
+                      OpenSearchSettingAccess settingAccess, OpenSearchDomainKeys keys) {
         this.domainStore = domainStore;
         this.config = config;
         this.regionResolver = regionResolver;
         this.domainManager = domainManager;
         this.settingAccess = settingAccess;
+        this.keys = keys;
         this.endpointStrategy = config.services().opensearch().endpointStrategy();
         this.hostIds = hostIds(config.services().opensearch().domainIds().orElse(List.of()));
     }
@@ -605,15 +610,25 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                 DomainOptions.EMPTY, region);
     }
 
+    /** For a domain that nobody asks for by an API request: with IAM enforcement on, one under a key is refused. */
     public Domain createDomain(String domainName, String engineVersion, ClusterConfig clusterConfig,
                                 EbsOptions ebsOptions, Map<String, String> tags, String accessPolicies,
                                 DomainOptions options, String region) {
+        return createDomain(domainName, engineVersion, clusterConfig, ebsOptions, tags, accessPolicies, options, region,
+                null);
+    }
+
+    /** As above, for {@code caller}, who is checked for the permission on the key {@code options} name. */
+    public Domain createDomain(String domainName, String engineVersion, ClusterConfig clusterConfig,
+                                EbsOptions ebsOptions, Map<String, String> tags, String accessPolicies,
+                                DomainOptions options, String region, Caller caller) {
         return gate.call(regionResolver.getAccountId(), () -> create(domainName, engineVersion, clusterConfig,
-                ebsOptions, tags, accessPolicies, options, region));
+                ebsOptions, tags, accessPolicies, options, region, caller));
     }
 
     private Domain create(String domainName, String engineVersion, ClusterConfig clusterConfig, EbsOptions ebsOptions,
-                          Map<String, String> tags, String accessPolicies, DomainOptions options, String region) {
+                          Map<String, String> tags, String accessPolicies, DomainOptions options, String region,
+                          Caller caller) {
         validateDomainName(domainName);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
@@ -660,6 +675,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             if (findDomain(accountId, region, domainName).isPresent()) {
                 throw domainAlreadyExists(domainName);
             }
+            requireUsableKey("CreateDomain", caller, null, options, domain.getArn());
             if (config.services().opensearch().mock()) {
                 domain.setProcessing(false);
                 domain.setEndpoint(synthesizedEndpoint(domain));
@@ -764,6 +780,24 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         }
     }
 
+    /**
+     * Changes who can create VPC endpoints for a domain of the caller. False, and nothing changed, when there is no
+     * such domain or it is being deleted.
+     */
+    boolean changeAuthorizedPrincipals(String domainName, String region,
+                                       UnaryOperator<List<AuthorizedPrincipal>> change) {
+        String accountId = regionResolver.getAccountId();
+        String key = storageKey(region, domainName);
+        synchronized (storedDomainLock(accountId, key)) {
+            Optional<Domain> domain = findDomain(accountId, region, domainName).filter(found -> !found.isDeleted());
+            domain.ifPresent(found -> {
+                found.setAuthorizedPrincipals(change.apply(found.getAuthorizedPrincipals()));
+                domainStore.putForAccount(accountId, key, found);
+            });
+            return domain.isPresent();
+        }
+    }
+
     public List<Domain> describeDomains(List<String> domainNames, String region) {
         return domainNames.stream()
                 .map(name -> describeDomain(name, region))
@@ -790,20 +824,25 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                                       ClusterConfig clusterConfig, EbsOptions ebsOptions,
                                       String accessPolicies, DomainOptions options, String region) {
         return updateDomainConfig(domainName, engineVersion, clusterConfig, ebsOptions, accessPolicies, options,
-                region, false);
+                region, false, null);
     }
 
     /**
      * As above; with {@code dryRun}, returns the domain as it is after every check the update makes, and changes
      * nothing. AWS looks the domain up before it answers a dry run (measured in us-east-1).
+     *
+     * @param caller who is checked for the permission on a key {@code options} give the domain; null for nobody, for
+     *               whom one is refused with IAM enforcement on
      */
     public Domain updateDomainConfig(String domainName, String engineVersion,
                                       ClusterConfig clusterConfig, EbsOptions ebsOptions,
-                                      String accessPolicies, DomainOptions options, String region, boolean dryRun) {
+                                      String accessPolicies, DomainOptions options, String region, boolean dryRun,
+                                      Caller caller) {
         Domain domain = describeDomain(domainName, region);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
         settingsWith(domain, options, false);
+        requireUsableKey("UpdateDomainConfig", caller, domain.getEncryptionAtRestOptions(), options, domain.getArn());
         if (dryRun) {
             return domain;
         }
@@ -1301,6 +1340,24 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         String password = options.getMasterUserOptions().getMasterUserPassword();
         options.getMasterUserOptions().setMasterUserPassword(null);
         return password;
+    }
+
+    /**
+     * Checks the key {@code options} have the domain {@code domainArn} encrypted with, where it isn't the one of
+     * {@code current}, the encryption it has.
+     */
+    private void requireUsableKey(String operation, Caller caller, EncryptionAtRestOptions current,
+                                  DomainOptions options, String domainArn) {
+        String key = options == null ? null : keyInUse(options.encryptionAtRestOptions());
+        if (key != null && !key.equals(keyInUse(current))) {
+            keys.requireUsable(operation, caller, key, domainArn);
+        }
+    }
+
+    /** The key {@code encryption} names, null where it is off or names none. */
+    private static String keyInUse(EncryptionAtRestOptions encryption) {
+        String key = encryption == null || !encryption.isEnabled() ? null : encryption.getKmsKeyId();
+        return key == null || key.isBlank() ? null : key;
     }
 
     /** Copy non-null fields from {@code options} onto {@code domain}. Null leaves the field untouched. */

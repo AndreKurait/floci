@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
@@ -240,6 +242,7 @@ class LambdaMicrovmsIntegrationTest {
                         {
                           "Name": "microvm-it-connector",
                           "ClientToken": "microvm-it-token-1",
+                          "Tags": { "team": "red" },
                           "OperatorRole": "arn:aws:iam::000000000000:role/microvm-connector-operator",
                           "Configuration": { "VpcEgressConfiguration": {
                             "AssociatedComputeResourceTypes": ["MicroVm"],
@@ -263,6 +266,13 @@ class LambdaMicrovmsIntegrationTest {
                 .statusCode(200)
                 .body("State", equalTo("ACTIVE"))
                 .body("Name", equalTo("microvm-it-connector"));
+
+        given()
+                .when()
+                .get(TAGS + "/tags/arn:aws:lambda:us-east-1:000000000000:network-connector:" + connectorId)
+                .then()
+                .statusCode(200)
+                .body("Tags", equalTo(Map.of("team", "red")));
 
         // UpdateNetworkConnector changes the operator role and protocol as well as the subnets.
         given()

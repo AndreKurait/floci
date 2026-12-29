@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kms.KmsService;
@@ -62,7 +63,7 @@ class SchedulerServiceRoleTrustTest {
                         .contains(call.<String>getArgument(3)) ? Optional.empty() : Optional.of("does not trust"));
         SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config,
                 mock(RoleResourceAccessAuthorizer.class), serviceRoles, mock(SqsKeyAuthorizer.class),
-                mock(SnsKeyAuthorizer.class), mock(KmsService.class));
+                mock(SnsKeyAuthorizer.class), mock(FirehoseKeyAuthorizer.class), mock(KmsService.class));
         return new SchedulerService(new InMemoryStorage<>(), schedules,
                 new RegionResolver(REGION, ACCOUNT), time.clock(), executionRole);
     }

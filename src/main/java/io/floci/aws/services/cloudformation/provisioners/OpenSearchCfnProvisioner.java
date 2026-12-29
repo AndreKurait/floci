@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.opensearch.OpenSearchRequests;
 import io.floci.aws.services.opensearch.OpenSearchService;
@@ -59,10 +60,12 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
     private static final Duration TIMEOUT = Duration.ofMinutes(60);
 
     private final OpenSearchService openSearchService;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public OpenSearchCfnProvisioner(OpenSearchService openSearchService) {
+    public OpenSearchCfnProvisioner(OpenSearchService openSearchService, CfnOperationCaller operationCaller) {
         this.openSearchService = openSearchService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -178,7 +181,7 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
         publish(r, openSearchService.createDomain(name, template.path("EngineVersion").stringValue(null),
                 OpenSearchRequests.clusterConfig(template.path("ClusterConfig")),
                 OpenSearchRequests.ebsOptions(template.path("EBSOptions")), tags, accessPolicies(template),
-                OpenSearchRequests.domainOptions(template), ctx.region()));
+                OpenSearchRequests.domainOptions(template), ctx.region(), operationCaller.caller(ctx.region())));
         recordManagedTags(r, tags.keySet());
         CfnRollback.guarded(r, ctx, true, () -> delete(TYPE, name, ctx.region()), () -> { },
                 () -> publish(r, awaitReady(name, ctx.region())));
@@ -216,7 +219,8 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
                     openSearchService.updateDomainConfig(name, null,
                             OpenSearchRequests.clusterConfig(changed.path("ClusterConfig")),
                             OpenSearchRequests.ebsOptions(changed.path("EBSOptions")), accessPolicies(changed),
-                            OpenSearchRequests.domainOptions(changed), ctx.region());
+                            OpenSearchRequests.domainOptions(changed), ctx.region(), false,
+                            operationCaller.caller(ctx.region()));
                     if (!ctx.leaves(TYPE, props, "Tags")) {
                         reconcileTags(live.getArn(), MovedTags.dropped(texts(managed), tags), ctx.givenTags(r, tags));
                     }

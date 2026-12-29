@@ -1,7 +1,11 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -25,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -930,5 +935,42 @@ class S3VirtualHostFilterTest {
         ArgumentCaptor<URI> rewritten = ArgumentCaptor.forClass(URI.class);
         verify(ctx).setRequestUri(rewritten.capture());
         assertEquals("/existing-cdk-bucket/template.json", rewritten.getValue().getRawPath());
+    }
+
+    /** A bucket named as the first label of a Floci's own host is not that host's bucket; the one under it still is. */
+    @Test
+    void aBucketNamedAsFlociOwnHostIsNotTheBucketOfThatHost() {
+        S3Service s3Service = mock(S3Service.class);
+        when(s3Service.bucketExists("localhost")).thenReturn(true);
+        @SuppressWarnings("unchecked")
+        Instance<S3Service> s3ServiceInstance = mock(Instance.class);
+        when(s3ServiceInstance.isResolvable()).thenReturn(true);
+        when(s3ServiceInstance.get()).thenReturn(s3Service);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        S3VirtualHostFilter filter = new S3VirtualHostFilter(config, mock(ContainerDetector.class),
+                s3ServiceInstance, mock(Instance.class), new RequestContext(), mock(CurrentVertxRequest.class));
+
+        ContainerRequestContext own = signedS3Request("localhost.floci.io", "/template.json");
+        filter.filter(own);
+        verify(own, never()).setRequestUri(any());
+
+        ContainerRequestContext under = signedS3Request("localhost.localhost.floci.io", "/template.json");
+        filter.filter(under);
+        ArgumentCaptor<URI> rewritten = ArgumentCaptor.forClass(URI.class);
+        verify(under).setRequestUri(rewritten.capture());
+        assertEquals("/localhost/template.json", rewritten.getValue().getRawPath());
+    }
+
+    private static ContainerRequestContext signedS3Request(String host, String path) {
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://floci:4566" + path));
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getUriInfo()).thenReturn(uriInfo);
+        when(ctx.getHeaderString("Host")).thenReturn(host);
+        when(ctx.getHeaderString("Authorization")).thenReturn(
+                "AWS4-HMAC-SHA256 Credential=test/20260915/us-east-1/s3/aws4_request, Signature=fake");
+        return ctx;
     }
 }

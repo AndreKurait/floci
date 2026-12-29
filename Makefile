@@ -127,6 +127,8 @@
 # generated from botocore's WAFv2 model by tools/aws/regen_wafv2_api_key_shapes.py.
 # src/main/resources/aws/tagging-request-shapes.json, the Resource Groups Tagging API request constraints of the tag
 # policy operations, is generated from botocore's model by tools/aws/regen_tagging_shapes.py.
+# src/main/resources/aws/opensearch-request-shapes.json, the OpenSearch Service request constraints of the VPC endpoint
+# access operations, is generated from botocore's OpenSearch model by tools/aws/regen_opensearch_shapes.py.
 # src/main/resources/aws/route53-request-shapes.json, the Route 53 request constraints of the CIDR collection operations
 # and the elements their XML bodies name list items by, is generated from botocore's Route 53 model by
 # tools/aws/regen_route53_shapes.py.
@@ -825,6 +827,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
 	$(PYTHON) tools/aws/regen_autoscaling_shapes.py
 	$(PYTHON) tools/aws/regen_tagging_shapes.py
+	$(PYTHON) tools/aws/regen_opensearch_shapes.py
 	$(PYTHON) tools/aws/regen_route53_shapes.py
 	$(PYTHON) tools/aws/regen_control_catalog_shapes.py
 	$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py
@@ -1132,6 +1135,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_tagging_shapes.py --check || { \
 		echo "error: Resource Groups Tagging API request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_opensearch_shapes.py --check || { \
+		echo "error: OpenSearch Service request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_route53_shapes.py --check || { \
@@ -1622,6 +1629,18 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_backup_kms_permissions.py \
 	tools/aws/sources/s3vectors-kms-permissions.json tools/aws/fetch_s3vectors_kms_permissions.py \
 	tools/aws/test_fetch_s3vectors_kms_permissions.py \
+	tools/aws/sources/firehose-kms-permissions.json tools/aws/fetch_firehose_kms_permissions.py \
+	tools/aws/test_fetch_firehose_kms_permissions.py \
+	tools/aws/sources/lambda-web-kms-permissions.json tools/aws/fetch_lambda_web_kms_permissions.py \
+	tools/aws/test_fetch_lambda_web_kms_permissions.py \
+	tools/aws/sources/agentcore-kms-permissions.json tools/aws/fetch_agentcore_kms_permissions.py \
+	tools/aws/test_fetch_agentcore_kms_permissions.py \
+	tools/aws/sources/dsql-kms-permissions.json tools/aws/fetch_dsql_kms_permissions.py \
+	tools/aws/test_fetch_dsql_kms_permissions.py \
+	tools/aws/sources/opensearch-kms-permissions.json tools/aws/fetch_opensearch_kms_permissions.py \
+	tools/aws/test_fetch_opensearch_kms_permissions.py \
+	tools/aws/sources/pipes-kms-permissions.json tools/aws/fetch_pipes_kms_permissions.py \
+	tools/aws/test_fetch_pipes_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \
 	tools/aws/test_fetch_emr_serverless_kms_permissions.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
@@ -1874,8 +1893,15 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_autoscaling_traffic_conditions.py \
 	tools/aws/sources/autoscaling-group-condition-keys.json tools/aws/fetch_autoscaling_group_conditions.py \
 	tools/aws/test_fetch_autoscaling_group_conditions.py \
+	tools/aws/sources/account-request-condition-keys.json \
 	tools/aws/sources/cloudformation-request-condition-keys.json \
-	tools/aws/sources/transfer-request-condition-keys.json tools/aws/fetch_named_member_conditions.py \
+	tools/aws/sources/ecr-request-condition-keys.json \
+	tools/aws/sources/iam-request-condition-keys.json \
+	tools/aws/sources/logs-request-condition-keys.json \
+	tools/aws/sources/servicequotas-request-condition-keys.json \
+	tools/aws/sources/transfer-request-condition-keys.json \
+	tools/aws/sources/wafv2-request-condition-keys.json \
+	tools/aws/sources/xray-request-condition-keys.json tools/aws/fetch_named_member_conditions.py \
 	tools/aws/test_fetch_named_member_conditions.py \
 	tools/aws/sources/autoscaling-subnet-condition-keys.json tools/aws/fetch_autoscaling_subnet_conditions.py \
 	tools/aws/test_fetch_autoscaling_subnet_conditions.py \

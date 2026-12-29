@@ -45,7 +45,7 @@ inputs cannot be reconstructed.
 
 | Action | Description |
 | --- | --- |
-| `CreateNetworkConnector` | Create a VPC egress connector |
+| `CreateNetworkConnector` | Create a VPC egress connector, with its `Tags` |
 | `GetNetworkConnector` | Connector detail, or one version with `:<version>` |
 | `ListNetworkConnectors` | List connectors — a six-member summary per item |
 | `ListNetworkConnectorVersions` | The versions of a connector, oldest first |

@@ -76,6 +76,18 @@ class CloudFormationDsqlIntegrationTest {
         assertThat(state.reason(), containsString("failed to delete"));
     }
 
+    /** As AWS's evaluation suite recorded it (deploy-dsql-cluster-invalid-kms-key-rejected-and-rolled-back). */
+    @Test
+    void aClusterUnderAKeyThatIsNotThereIsRolledBack() {
+        String key = "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000";
+        createStack("dsql-no-key", TEMPLATE.formatted("{\"DeletionProtectionEnabled\": false, "
+                + "\"KmsEncryptionKey\": \"" + key + "\"}"));
+        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal("dsql-no-key").status());
+        assertThat(CfnStackWaits.failedResourceReason("dsql-no-key"), containsString("AWS KMS key " + key
+                + " not found. Verify the key ID or ARN and ensure the key exists in your AWS account and Region."));
+        CfnStackWaits.deleteStack("dsql-no-key");
+    }
+
     /** AWS::NoValue leaves a property out: the cluster is protected by default and has no policy. */
     @Test
     void aPropertyLeftOutByNoValueTakesItsDefault() {

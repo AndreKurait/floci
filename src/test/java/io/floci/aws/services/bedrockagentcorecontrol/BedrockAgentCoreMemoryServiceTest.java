@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService.MemoryDeleted;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class BedrockAgentCoreMemoryServiceTest {
 
@@ -33,18 +39,21 @@ class BedrockAgentCoreMemoryServiceTest {
     private static final String STREAM_ARN = "arn:aws:kinesis:us-east-1:000000000000:stream/mem-stream";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    private static final Caller CALLER = Caller.role(ROLE_ARN);
+
     private final MutableClock clock = new MutableClock();
+    private final BedrockAgentCoreMemoryKeys keys = mock(BedrockAgentCoreMemoryKeys.class);
     private BedrockAgentCoreMemoryService service;
 
     @BeforeEach
     void setUp() {
         service = new BedrockAgentCoreMemoryService(
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), clock);
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), keys, clock);
     }
 
     private Memory create(String name) {
-        return service.create(name, 30, "desc", KEY_ARN, ROLE_ARN,
-                Map.of("team", "core"), null, REGION);
+        return service.create(name, 30, "desc", KEY_ARN, ROLE_ARN, MemorySettings.NONE,
+                Map.of("team", "core"), null, REGION, CALLER);
     }
 
     @Test
@@ -61,11 +70,28 @@ class BedrockAgentCoreMemoryServiceTest {
         assertEquals("core", fetched.getTags().get("team"));
     }
 
+    // Catches: a key used as another caller or for another memory than the one made, asked for again by a request that
+    // makes none, or a memory kept with a key AWS KMS refused.
+    @Test
+    void aMemorysKeyIsUsedAsTheCallerBeforeTheMemoryIsKept() {
+        Memory memory = create("keyed");
+        verify(keys).use(CALLER, KEY_ARN, service.arn(memory, REGION));
+        service.update(memory.getMemoryId(), "other", 60, null, REGION);
+        createWith(MemorySettings.NONE);
+        verifyNoMoreInteractions(keys);
+
+        doThrow(new AwsException("ValidationException", "refused", 400)).when(keys).use(any(), any(), any());
+        assertEquals("refused", assertThrows(AwsException.class, () -> create("refused")).getMessage());
+        assertEquals(List.of("keyed", "setMemory"), service.list(null, null, REGION).items().stream()
+                .map(Memory::getName).sorted().toList());
+    }
+
     @Test
     void clientTokenReplayReturnsOriginalAndIgnoresNewFields() {
-        Memory first = service.create("tokMem", 30, null, null, null, null, "tok-1", REGION);
-        Memory replay = service.create("otherName", 60, null, KEY_ARN, ROLE_ARN,
-                Map.of("late", "tag"), "tok-1", REGION);
+        Memory first = service.create("tokMem", 30, null, null, null, MemorySettings.NONE, null, "tok-1", REGION,
+                CALLER);
+        Memory replay = service.create("otherName", 60, null, KEY_ARN, ROLE_ARN, MemorySettings.NONE,
+                Map.of("late", "tag"), "tok-1", REGION, CALLER);
         assertEquals(first.getMemoryId(), replay.getMemoryId());
         assertEquals("tokMem", replay.getName());
         assertNull(replay.getEncryptionKeyArn());
@@ -117,7 +143,7 @@ class BedrockAgentCoreMemoryServiceTest {
             + "\"level\":\"FULL_CONTENT\"}]}}]}";
 
     private Memory createWith(MemorySettings settings) {
-        return service.create("setMemory", 30, null, null, null, settings, Map.of(), null, REGION);
+        return service.create("setMemory", 30, null, null, null, settings, Map.of(), null, REGION, CALLER);
     }
 
     private void assertRefused(MemorySettings settings, String member) {
@@ -272,7 +298,7 @@ class BedrockAgentCoreMemoryServiceTest {
     void deleteAnnouncesTheMemoryOnceAndNotOnReplay() {
         List<MemoryDeleted> deleted = new ArrayList<>();
         service = new BedrockAgentCoreMemoryService(
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), clock, deleted::add);
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), keys, clock, deleted::add);
         String id = create("myMemory").getMemoryId();
         service.delete(id, "del-1", REGION);
         service.delete(id, "del-1", REGION);
@@ -284,7 +310,7 @@ class BedrockAgentCoreMemoryServiceTest {
         AtomicBoolean cleanupFails = new AtomicBoolean(true);
         List<MemoryDeleted> deleted = new ArrayList<>();
         service = new BedrockAgentCoreMemoryService(
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), clock, event -> {
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), keys, clock, event -> {
                     if (cleanupFails.get()) {
                         throw new IllegalStateException("events file write failed");
                     }
@@ -305,7 +331,7 @@ class BedrockAgentCoreMemoryServiceTest {
     void deleteWaitsForAnEventWriteInProgress() throws InterruptedException {
         List<String> order = Collections.synchronizedList(new ArrayList<>());
         service = new BedrockAgentCoreMemoryService(
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), clock,
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), keys, clock,
                 event -> order.add("cleanup"));
         String id = create("myMemory").getMemoryId();
         CountDownLatch writing = new CountDownLatch(1);

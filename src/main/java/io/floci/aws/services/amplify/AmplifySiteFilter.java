@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.services.amplify.AmplifyService.HostedApp;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
@@ -27,7 +28,7 @@ import java.util.regex.Pattern;
  */
 @Provider
 @PreMatching
-@Priority(16)
+@Priority(17) // after Gen3SiteFilter (16), which has a custom domain of both only when it came later
 public class AmplifySiteFilter implements ContainerRequestFilter {
 
     /** Set on a request that is routed to a site, for the filters that route by host after this one. */
@@ -43,11 +44,14 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
 
     // Looked up on use: a pre-matching filter is made at build time, and the service holds a SecureRandom.
     private final Instance<AmplifyService> amplify;
+    private final Instance<EmulatorConfig> config;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
-    public AmplifySiteFilter(Instance<AmplifyService> amplify, CurrentVertxRequest currentVertxRequest) {
+    public AmplifySiteFilter(Instance<AmplifyService> amplify, Instance<EmulatorConfig> config,
+                             CurrentVertxRequest currentVertxRequest) {
         this.amplify = amplify;
+        this.config = config;
         this.currentVertxRequest = currentVertxRequest;
     }
 
@@ -66,7 +70,7 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext request) {
         String host = RequestHost.of(request);
-        if (host == null || isRouted(request)) {
+        if (host == null || isRouted(request) || Boolean.TRUE.equals(request.getProperty(ROUTED_PROPERTY))) {
             return;
         }
         if (WEBHOOK_HOST.matcher(host.toLowerCase(Locale.ROOT)).matches()
@@ -76,8 +80,8 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
             return;
         }
         Optional<HostedApp> app = amplify.get().hostedApp(host);
-        if (app.isEmpty()) {
-            // No site's host, so it may be the name of a bucket.
+        if (app.isEmpty() || RequestHost.isOwnName(host, config.get())) {
+            // No site's host, so it may be the name of a bucket or of Floci itself.
             return;
         }
         String uri = currentVertxRequest.getCurrent().request().uri();

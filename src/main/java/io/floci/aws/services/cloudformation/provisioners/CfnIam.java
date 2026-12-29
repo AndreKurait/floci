@@ -427,10 +427,39 @@ public class CfnIam {
         return iam.createLoginProfile(userName, password, passwordResetRequired);
     }
 
+    /** As the one above, for a profile that limits its sign-in session, which the check is given. */
+    LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired,
+                                    Integer maxSigninSessionDuration) {
+        if (maxSigninSessionDuration == null) {
+            return createLoginProfile(userName, password, passwordResetRequired);
+        }
+        access.requireIam("iam:CreateLoginProfile", form("UserName", userName,
+                "MaxSigninSessionDuration", Integer.toString(maxSigninSessionDuration)));
+        return iam.createLoginProfile(userName, password, passwordResetRequired, maxSigninSessionDuration);
+    }
+
     /** A {@code null} password or reset flag is left as it is, as {@code UpdateLoginProfile} leaves it. */
     void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
         access.requireIam("iam:UpdateLoginProfile", form("UserName", userName));
         iam.updateLoginProfile(userName, password, passwordResetRequired);
+    }
+
+    /**
+     * As the one above, where the limit of the sign-in session changes too: {@code maxSigninSessionDuration} sets it
+     * and {@code resetMaxSigninSessionDuration} takes it off.
+     */
+    void updateLoginProfile(String userName, String password, Boolean passwordResetRequired,
+                            Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
+        if (maxSigninSessionDuration == null && !resetMaxSigninSessionDuration) {
+            updateLoginProfile(userName, password, passwordResetRequired);
+            return;
+        }
+        access.requireIam("iam:UpdateLoginProfile", form("UserName", userName,
+                "MaxSigninSessionDuration", maxSigninSessionDuration == null ? null
+                        : Integer.toString(maxSigninSessionDuration),
+                "ResetMaxSigninSessionDuration", resetMaxSigninSessionDuration ? "true" : null));
+        iam.updateLoginProfile(userName, password, passwordResetRequired, maxSigninSessionDuration,
+                resetMaxSigninSessionDuration);
     }
 
     /** A user without a login profile has none to delete, which needs no permission. */
@@ -692,7 +721,7 @@ public class CfnIam {
         return form;
     }
 
-    private static void putContextProvider(Map<String, String> form, ContextProvider context) {
+    static void putContextProvider(Map<String, String> form, ContextProvider context) {
         if (context == null) {
             return;
         }

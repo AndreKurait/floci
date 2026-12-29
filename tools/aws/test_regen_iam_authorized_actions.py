@@ -10233,6 +10233,395 @@ def test_an_efs_guide_the_generator_cannot_read_fails_rather_than_dropping_a_che
         efs_forwarded(**changed)
 
 
+# The Aurora DSQL user guide on the key of a cluster, as tools/aws/fetch_dsql_kms_permissions.py copies it.
+DSQL_KEY_SOURCE = {"required": {"actions": ["kms:Encrypt", "kms:Decrypt", "kms:ReEncryptFrom", "kms:DescribeKey"]},
+                   "context": {"key": "aws:dsql:ClusterId", "value": "identifier", "resource": "cluster"}}
+DSQL_KEY_REFERENCE = [
+    {**service("dsql", {name: [f"dsql:{name}"] for name in ("CreateCluster", "GetCluster", "UpdateCluster")}),
+     "Resources": [{"Name": "Cluster", "ARNFormats": [
+         "arn:${Partition}:dsql:${Region}:${Account}:cluster/${Identifier}"]}]},
+    {"Name": "kms", "Actions": [
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:RequestAlias", "kms:ViaService"]},
+        {"Name": "Decrypt", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:EncryptionAlgorithm", "kms:EncryptionContext:${EncryptionContextKey}",
+                                 "kms:EncryptionContextKeys", "kms:ViaService"]}]}]
+DSQL_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "dsql"},
+    "operations": {name: {"input": {"shape": name}} for name in (
+        "CreateCluster", "GetCluster", "UpdateCluster", "CopyUnlisted")},
+    "shapes": {"CreateCluster": {"type": "structure", "members": {"kmsEncryptionKey": {"shape": "Key"}}},
+               "GetCluster": {"type": "structure", "members": {"identifier": {"shape": "Key"}}},
+               "UpdateCluster": {"type": "structure", "members": {"kmsEncryptionKey": {"shape": "Key"}}},
+               "CopyUnlisted": {"type": "structure", "members": {"kmsEncryptionKey": {"shape": "Key"}}},
+               "Key": {"type": "string"}}}
+DSQL_KMS_MODEL = {
+    "operations": {"Decrypt": {"input": {"shape": "Decrypt"}}, "DescribeKey": {"input": {"shape": "DescribeKey"}}},
+    "shapes": {"Decrypt": {"type": "structure", "members": {"EncryptionContext": {"shape": "Text"}}},
+               "DescribeKey": {"type": "structure", "members": {"KeyId": {"shape": "Text"}}},
+               "Text": {"type": "string"}}}
+
+
+def dsql_handlers(create=("kms:Decrypt", "kms:DescribeKey"), update=("kms:DescribeKey", "kms:Decrypt")):
+    return {"AWS::DSQL::Cluster": {"handlers": {"create": ["dsql:CreateCluster", *create], "update": [*update]}}}
+
+
+def dsql_policies(via="dsql.*.amazonaws.com", context="aws:dsql:ClusterId", describe=("kms:DescribeKey",)):
+    """The two statements of AmazonAuroraDSQLFullAccess on AWS KMS."""
+    through = {"StringLike": {"kms:ViaService": [via]}}
+    return {"AmazonAuroraDSQLFullAccess": {"Statement": [
+        {"Effect": "Allow", "Action": ["dsql:CreateCluster"], "Resource": "*"},
+        {"Effect": "Allow", "Action": [*describe], "Resource": "*", "Condition": through},
+        {"Effect": "Allow", "Action": ["kms:Decrypt"], "Resource": "*",
+         "Condition": {**through, "ForAnyValue:StringEquals": {"kms:EncryptionContextKeys": context}}}]}}
+
+
+def dsql_forwarded(documents=DSQL_KEY_REFERENCE, source=DSQL_KEY_SOURCE, policies=None, model=None, kms_model=None,
+                   handlers=None):
+    return r.dsql_forwarded(documents, source, dsql_policies() if policies is None else policies,
+                            model or DSQL_KEY_MODEL, kms_model or DSQL_KMS_MODEL, handlers or dsql_handlers())
+
+
+def test_a_request_giving_a_dsql_cluster_its_key_needs_what_both_handlers_do_on_it():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "dsql"}
+    uses = [{"action": "kms:Decrypt", **use,
+             "context": {"member": "EncryptionContext", "pairs": {"aws:dsql:ClusterId": "name"}},
+             "undocumented": ["kms:EncryptionAlgorithm"]},
+            {"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]}]
+    found = dsql_forwarded()
+    # Not an operation that names no key, nor one the Service Reference does not list.
+    assert found == {"dsql": {"CreateCluster": uses, "UpdateCluster": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert dsql_forwarded(DSQL_KEY_REFERENCE[1:]) == dsql_forwarded(DSQL_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_dsql_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["dsql"]
+    kms = {"Name": "kms", "Actions": [
+        {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *use["undocumented"]]}
+        for use in vendored["CreateCluster"]]}
+    assert r.dsql_forwarded([DSQL_KEY_REFERENCE[0], kms], r.load_dsql_kms_permissions(),
+                            r.load_managed_policy_documents())["dsql"] == vendored
+
+
+def test_the_vendored_dsql_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_dsql_kms_permissions(tmp_path / "dsql-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"policies": {}}, "does not allow kms:Decrypt through dsql"),
+    ({"policies": dsql_policies(via="*")}, "does not allow kms:Decrypt through dsql"),
+    ({"policies": dsql_policies(context="aws:dsql:other")}, "under aws:dsql:ClusterId"),
+    ({"policies": dsql_policies(describe=())}, "does not allow kms:DescribeKey through dsql"),
+    ({"source": {**DSQL_KEY_SOURCE, "context": {**DSQL_KEY_SOURCE["context"], "value": "name"}}},
+     "no ARN of the Service"),
+    ({"source": {**DSQL_KEY_SOURCE, "context": {**DSQL_KEY_SOURCE["context"], "resource": "stream"}}},
+     "no ARN of the Service"),
+    ({"source": {**DSQL_KEY_SOURCE, "required": {"actions": ["kms:DescribeKey"]}}}, "does not require"),
+    ({"documents": [DSQL_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
+    ({"handlers": dsql_handlers(update=("kms:Decrypt",))}, "not the same"),
+    ({"handlers": dsql_handlers((), ())}, "not the same"),
+    ({"model": {**DSQL_KEY_MODEL, "operations": {}}}, "no operation of Aurora DSQL names a kmsEncryptionKey"),
+])
+def test_a_dsql_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        dsql_forwarded(**changed)
+
+
+# The OpenSearch Service developer guide on the key of a domain, as tools/aws/fetch_opensearch_kms_permissions.py copies
+# it.
+DOMAIN_KEY_SOURCE = {"required": {"action": "kms:CreateGrant"},
+                     "condition": {"endpoint": "es", "keys": ["kms:ViaService", "kms:GrantIsForAWSResource"]}}
+DOMAIN_KEY_REFERENCE = [
+    {"Name": "es", "Actions": [{"Name": name} for name in ("CreateDomain", "CreateElasticsearchDomain",
+                                                           "DescribeDomain")]},
+    {"Name": "kms", "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantIsForAWSResource", "kms:GrantOperations", "kms:ViaService"]}]}]
+DOMAIN_VIA = {"Amazon OpenSearch Service": "es.AWS_region.amazonaws.com, aoss.AWS_region.amazonaws.com"}
+
+
+def domain_model(create, endpoint="es", key="KmsKeyId"):
+    """One of botocore's two models of the API, whose create takes a key and whose read doesn't."""
+    return {"metadata": {"endpointPrefix": endpoint},
+            "operations": {create: {"input": {"shape": "Create"}}, "DescribeDomain": {"input": {"shape": "Describe"}}},
+            "shapes": {"Create": {"type": "structure", "members": {"EncryptionAtRestOptions": {"shape": "AtRest"}}},
+                       "Describe": {"type": "structure", "members": {"DomainName": {"shape": "Text"}}},
+                       "AtRest": {"type": "structure", "members": {"Enabled": {"shape": "Flag"},
+                                                                   key: {"shape": "Text"}}},
+                       "Flag": {"type": "boolean"}, "Text": {"type": "string"}}}
+
+
+DOMAIN_MODELS = [domain_model("CreateDomain"), domain_model("CreateElasticsearchDomain")]
+
+
+def opensearch_forwarded(documents=DOMAIN_KEY_REFERENCE, source=DOMAIN_KEY_SOURCE, via=None, models=None):
+    return r.opensearch_forwarded(documents, source, DOMAIN_VIA if via is None else via, models or DOMAIN_MODELS)
+
+
+def test_a_request_giving_a_domain_its_key_needs_the_grant_the_guide_names():
+    uses = [{"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "es",
+             "request": dict.fromkeys((*r.UNDOCUMENTED_GRANT, "Operations"))}]
+    found = opensearch_forwarded()
+    # Not an operation that names no key.
+    assert found == {"es": {"CreateDomain": uses, "CreateElasticsearchDomain": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert opensearch_forwarded(DOMAIN_KEY_REFERENCE[1:]) == opensearch_forwarded(DOMAIN_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_opensearch_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["es"]
+    assert sorted(vendored) == ["CreateDomain", "CreateElasticsearchDomain", "UpdateDomainConfig",
+                                "UpdateElasticsearchDomainConfig"]
+    documents = [{"Name": "es", "Actions": [{"Name": name} for name in vendored]}, DOMAIN_KEY_REFERENCE[1]]
+    found = r.opensearch_forwarded(documents, r.load_opensearch_kms_permissions(), r.load_via_services())
+    assert found["es"] == vendored
+
+
+def test_the_vendored_opensearch_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_opensearch_kms_permissions(tmp_path / "opensearch-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the same"),
+    ({"via": {"Amazon OpenSearch Service": "aoss.AWS_region.amazonaws.com"}}, "not the same"),
+    ({"models": [DOMAIN_MODELS[0], domain_model("CreateElasticsearchDomain", endpoint="elasticsearch")]},
+     "not the same"),
+    ({"source": {**DOMAIN_KEY_SOURCE, "required": {"action": "kms:RetireGrant"}}}, "does not list as a grant's"),
+    ({"source": {**DOMAIN_KEY_SOURCE, "condition": {"endpoint": "es", "keys": ["kms:CallerAccount"]}}},
+     "does not list as a grant's"),
+    ({"documents": [DOMAIN_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "does not list as a grant's"),
+    ({"documents": [DOMAIN_KEY_REFERENCE[0], {"Name": "kms", "Actions": [
+        {**DOMAIN_KEY_REFERENCE[1]["Actions"][0], "Resources": [{"Name": "alias"}, {"Name": "key"}]}]}]},
+     "does not give a key alone"),
+    ({"models": [DOMAIN_MODELS[0], domain_model("CreateElasticsearchDomain", key="KeyArn")]}, "not some of each API"),
+    ({"models": [DOMAIN_MODELS[0], domain_model("CopyUnlisted")]}, "not some of each API"),
+])
+def test_an_opensearch_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        opensearch_forwarded(**changed)
+
+
+# The AgentCore developer guide on the key of a memory, as tools/aws/fetch_agentcore_kms_permissions.py copies it.
+AGENTCORE_KEY_SOURCE = {"memory": {"actions": ["kms:CreateGrant", "kms:ReEncrypt*"],
+                                   "viaService": "bedrock-agentcore.us-east-1.amazonaws.com"}}
+AGENTCORE_KEY_REFERENCE = [
+    {"Name": "bedrock-agentcore", "Actions": [{"Name": "CreateMemory"}, {"Name": "GetMemory"}]},
+    {"Name": "kms", "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantOperations", "kms:ViaService"]},
+        {"Name": "ReEncryptTo", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:ReEncryptOnSameKey", "kms:ViaService"]}]}]
+AGENTCORE_HANDLERS = {"AWS::BedrockAgentCore::Memory": {"handlers": {"create": [
+    "bedrock-agentcore:CreateMemory", "bedrock-agentcore:GetMemory", "kms:ReEncryptTo", "kms:CreateGrant"]}}}
+AGENTCORE_MODEL = {
+    "metadata": {"endpointPrefix": "bedrock-agentcore-control", "signingName": "bedrock-agentcore"},
+    "operations": {name: {"input": {"shape": name}} for name in ("CreateMemory", "GetMemory", "CreatePolicyEngine")},
+    "shapes": {"CreateMemory": {"type": "structure", "members": {"encryptionKeyArn": {"shape": "Text"}}},
+               "GetMemory": {"type": "structure", "members": {"memoryId": {"shape": "Text"}}},
+               "CreatePolicyEngine": {"type": "structure", "members": {"encryptionKeyArn": {"shape": "Text"}}},
+               "Text": {"type": "string"}}}
+
+
+def agentcore_forwarded(documents=AGENTCORE_KEY_REFERENCE, source=AGENTCORE_KEY_SOURCE, model=AGENTCORE_MODEL,
+                        handlers=AGENTCORE_HANDLERS):
+    return r.agentcore_forwarded(documents, source, model, handlers)
+
+
+def test_creating_a_memory_with_a_key_needs_what_the_guide_and_the_handler_list():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "bedrock-agentcore"}
+    found = agentcore_forwarded()
+    # Not the policy engine, which the memory's handler doesn't make and the memory's page says nothing of.
+    assert found == {"bedrock-agentcore": {"CreateMemory": [
+        {"action": "kms:CreateGrant", **use, "request": dict.fromkeys((*r.UNDOCUMENTED_GRANT, "Operations"))},
+        {"action": "kms:ReEncryptTo", **use, "undocumented": ["kms:ReEncryptOnSameKey"]}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert agentcore_forwarded(AGENTCORE_KEY_REFERENCE[1:]) == agentcore_forwarded(AGENTCORE_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_agentcore_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["bedrock-agentcore"]
+    assert {name: [use["action"] for use in uses] for name, uses in vendored.items()} == {"CreateMemory": [
+        "kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]}
+
+
+def test_the_vendored_agentcore_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_agentcore_kms_permissions(tmp_path / "agentcore-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {"memory": {**AGENTCORE_KEY_SOURCE["memory"], "viaService": "bedrock.us-east-1.amazonaws.com"}}},
+     "not through the service botocore signs"),
+    ({"source": {"memory": {**AGENTCORE_KEY_SOURCE["memory"], "viaService": "bedrock-agentcore.*.amazonaws.com"}}},
+     "not through the service botocore signs"),
+    ({"source": {"memory": {**AGENTCORE_KEY_SOURCE["memory"], "actions": ["kms:CreateGrant"]}}}, "and the create handler"),
+    ({"source": {"memory": {**AGENTCORE_KEY_SOURCE["memory"], "actions": ["kms:Unlisted"]}}}, "does not list"),
+    ({"handlers": {"AWS::BedrockAgentCore::Memory": {"handlers": {"create": [
+        "bedrock-agentcore:CreateMemory", "kms:CreateGrant"]}}}}, "and the create handler"),
+    ({"handlers": {"AWS::BedrockAgentCore::Memory": {"handlers": {"create": [
+        "bedrock-agentcore:GetMemory", "kms:ReEncryptTo", "kms:CreateGrant"]}}}}, "no operation of the create handler"),
+    ({"documents": [AGENTCORE_KEY_REFERENCE[0], {"Name": "kms", "Actions": [
+        AGENTCORE_KEY_REFERENCE[1]["Actions"][0], {"Name": "ReEncryptTo", "Resources": [{"Name": "alias"}]}]}]},
+     "does not give a key alone"),
+])
+def test_an_agentcore_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        agentcore_forwarded(**changed)
+
+
+# The Lambda developer guide on the key of a web function revision, as tools/aws/fetch_lambda_web_kms_permissions.py
+# copies it.
+WEB_REVISIONS = "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"
+WEB_VIA = "lambda.us-east-1.amazonaws.com"
+WEB_CONTEXT = {"key": "aws:lambda:WebFunctionRevisionArn", "holds": WEB_REVISIONS}
+WEB_KEY_SOURCE = {"required": {"actions": ["kms:DescribeKey", "kms:Decrypt"]},
+                  "creator": [{"actions": ["kms:Decrypt"], "viaService": WEB_VIA, "context": WEB_CONTEXT},
+                              {"actions": ["kms:DescribeKey"], "viaService": WEB_VIA}]}
+WEB_OPERATIONS = ("CreateWebFunction", "CreateWebFunctionRevision", "GetWebFunction")
+WEB_KEY_REFERENCE = [
+    {**service("lambda", {name: [f"lambda:{name}"] for name in WEB_OPERATIONS}),
+     "Resources": [{"Name": "webFunctionRevision", "ARNFormats": [
+         "arn:${Partition}:lambda:${Region}:${Account}:web-function/${FunctionName}/revision/${RevisionId}"]}]},
+    DSQL_KEY_REFERENCE[1]]
+WEB_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "lambda"},
+    "operations": {name: {"input": {"shape": name}} for name in (*WEB_OPERATIONS, "CopyUnlisted")},
+    "shapes": {"CreateWebFunction": {"type": "structure", "members": {"revisionConfig": {"shape": "Revision"}}},
+               "CreateWebFunctionRevision": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
+               "GetWebFunction": {"type": "structure", "members": {"functionName": {"shape": "Key"}}},
+               "CopyUnlisted": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
+               "Revision": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
+               "Key": {"type": "string"}}}
+
+
+def web_forwarded(documents=WEB_KEY_REFERENCE, source=WEB_KEY_SOURCE, model=None):
+    return r.lambda_web_forwarded(documents, source, model or WEB_KEY_MODEL, DSQL_KMS_MODEL)
+
+
+def test_creating_a_web_function_revision_with_a_key_needs_what_the_guide_lists():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "lambda", "calledVia": "lambda.amazonaws.com"}
+    uses = [{"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]},
+            {"action": "kms:Decrypt", **use,
+             "context": {"member": "EncryptionContext", "pairs": {"aws:lambda:WebFunctionRevisionArn": "arn"}},
+             "undocumented": ["kms:EncryptionAlgorithm"]}]
+    found = web_forwarded()
+    # Not an operation that names no key, nor one the Service Reference does not list.
+    assert found == {"lambda": {"CreateWebFunction": uses, "CreateWebFunctionRevision": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert web_forwarded(WEB_KEY_REFERENCE[1:]) == web_forwarded(WEB_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_web_functions_gives_the_vendored_requests_and_what_lambda_does_itself():
+    vendored = json.loads(r.OUTPUT.read_text())
+    uses = vendored["forwarded"]["lambda"]["CreateWebFunction"]
+    kms = {"Name": "kms", "Actions": [
+        {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *use["undocumented"]]} for use in uses]}
+    found = r.lambda_web_forwarded([WEB_KEY_REFERENCE[0], kms], r.load_lambda_web_kms_permissions())["lambda"]
+    assert found == {name: vendored["forwarded"]["lambda"][name] for name in WEB_OPERATIONS[:2]}
+    assert set(vendored["serviceGrants"]["lambda"]["kms"]) <= {use["action"] for use in uses}
+
+
+def test_the_vendored_web_function_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_lambda_web_kms_permissions(tmp_path / "lambda-web-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**WEB_KEY_SOURCE, "required": {"actions": ["kms:DescribeKey"]}}}, "allows other actions"),
+    ({"source": {**WEB_KEY_SOURCE, "creator": [{**statement, "viaService": "s3.us-east-1.amazonaws.com"}
+                                               for statement in WEB_KEY_SOURCE["creator"]]}}, "not through lambda"),
+    ({"source": {**WEB_KEY_SOURCE, "creator": [{**statement, "context": WEB_CONTEXT}
+                                               for statement in WEB_KEY_SOURCE["creator"]]}}, "allows kms:DescribeKey"),
+    ({"source": {**WEB_KEY_SOURCE, "creator": [{"actions": ["kms:DescribeKey", "kms:Decrypt"], "viaService": WEB_VIA}]}},
+     "allows kms:Decrypt"),
+    ({"source": {**WEB_KEY_SOURCE, "creator": [
+        {**WEB_KEY_SOURCE["creator"][0], "context": {**WEB_CONTEXT, "holds": WEB_REVISIONS.replace("revision", "x")}},
+        WEB_KEY_SOURCE["creator"][1]]}}, "no ARN the Service Reference gives"),
+    ({"documents": [WEB_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
+    ({"model": {**WEB_KEY_MODEL, "operations": {}}}, "no operation of Lambda names a kmsKeyArn"),
+])
+def test_a_web_function_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        web_forwarded(**changed)
+
+
+def test_an_operation_two_pages_give_requests_for_fails():
+    with pytest.raises(ValueError, match="two pages give the requests"):
+        r._of_one_namespace({"lambda": {"Invoke": []}}, {"lambda": {"Invoke": []}})
+
+
+# The EventBridge user guide on the key of a pipe, as tools/aws/fetch_pipes_kms_permissions.py copies it.
+PIPES_KEY_SOURCE = {"required": {"actions": ["kms:DescribeKey", "kms:Decrypt"]}, "role": "pipe-execution-role",
+                    "context": {"key": "aws:pipe:arn", "service": "pipes", "resource": "pipe",
+                                "actions": ["kms:Decrypt"]}}
+PIPES_KEY_REFERENCE = [
+    {**service("pipes", {"CreatePipe": ["pipes:CreatePipe"]}), "Resources": [{"Name": "pipe", "ARNFormats": [
+        "arn:${Partition}:pipes:${Region}:${Account}:pipe/${Name}"]}]}, DSQL_KEY_REFERENCE[1]]
+
+
+def role_keys(documents=PIPES_KEY_REFERENCE, source=PIPES_KEY_SOURCE):
+    return r.role_keys(documents, source, {"metadata": {"endpointPrefix": "pipes"}})
+
+
+def test_the_role_of_a_pipe_needs_what_the_guide_requires_on_its_key():
+    found = role_keys()
+    assert found == {"pipes": {"pipe": [
+        {"action": "kms:DescribeKey", "type": "key", "endpoint": "pipes",
+         "undocumented": ["kms:RequestAlias", "kms:ViaService"]},
+        {"action": "kms:Decrypt", "type": "key", "endpoint": "pipes",
+         "context": {"member": "EncryptionContext", "pairs": {"aws:pipe:arn": "arn"}},
+         "undocumented": ["kms:EncryptionAlgorithm", "kms:ViaService"]}]}}
+    document = anchored()
+    document["roleKeys"] = found
+    assert r.validate(document, []) == []
+    del found["pipes"]["pipe"][0]["type"]
+    assert r.validate(document, []) != []
+    assert role_keys(PIPES_KEY_REFERENCE[1:]) == role_keys(PIPES_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_pipes_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["roleKeys"]
+    context = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"]
+    kms = {"Name": "kms", "Actions": [
+        {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", *context * ("context" in use), *use["undocumented"]]}
+        for use in vendored["pipes"]["pipe"]]}
+    assert r.role_keys([PIPES_KEY_REFERENCE[0], kms], r.load_pipes_kms_permissions()) == vendored
+
+
+def test_the_vendored_pipes_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_pipes_kms_permissions(tmp_path / "pipes-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**PIPES_KEY_SOURCE, "context": {**PIPES_KEY_SOURCE["context"], "service": "events"}}},
+     "no resource the Service Reference gives Pipes"),
+    ({"source": {**PIPES_KEY_SOURCE, "context": {**PIPES_KEY_SOURCE["context"], "resource": "rule"}}},
+     "no resource the Service Reference gives Pipes"),
+    ({"source": {**PIPES_KEY_SOURCE, "context": {**PIPES_KEY_SOURCE["context"], "actions": ["kms:DescribeKey"]}}},
+     "gives no condition key on the encryption context"),
+    ({"documents": [PIPES_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "does not give a key alone"),
+])
+def test_a_pipes_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        role_keys(**changed)
+
+
 # The AWS Backup developer guide on the key of a vault, as tools/aws/fetch_backup_kms_permissions.py copies it.
 BACKUP_VIA = {"AWS Backup": "backup.AWS_region.amazonaws.com"}
 BACKUP_KEY_SOURCE = {
@@ -10470,6 +10859,95 @@ def vectors_source(name, **changed):
 def test_an_s3_guide_on_vectors_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         s3vectors_forwarded(**changed)
+
+
+# The Firehose developer guide on the key of a delivery stream, as tools/aws/fetch_firehose_kms_permissions.py copies
+# it.
+FIREHOSE_KEY_SOURCE = {
+    "records": {"actions": ["kms:GenerateDataKey", "kms:Decrypt"], "operations": ["PutRecord", "PutRecordBatch"]},
+    "encryption": {"actions": ["kms:CreateGrant"],
+                   "operations": ["CreateDeliveryStream", "StartDeliveryStreamEncryption"]}}
+FIREHOSE_VIA = {"Amazon Data Firehose": "firehose.AWS_region.amazonaws.com"}
+FIREHOSE_OPERATIONS = ("CreateDeliveryStream", "DescribeDeliveryStream", "PutRecord", "PutRecordBatch",
+                       "StartDeliveryStreamEncryption")
+FIREHOSE_KEY_REFERENCE = [
+    service("firehose", {name: [f"firehose:{name}"] for name in FIREHOSE_OPERATIONS}),
+    {"Name": "kms", "Actions": [
+        *({"Name": name, "Resources": [{"Name": "key"}],
+           "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionContext:${EncryptionContextKey}",
+                                   "kms:EncryptionContextKeys", "kms:ViaService"]}
+          for name in ("Decrypt", "GenerateDataKey")),
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantOperations", "kms:ViaService"]}]}]
+FIREHOSE_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "firehose"},
+    "operations": {name: {"input": {"shape": "Encrypting" if name in FIREHOSE_KEY_SOURCE["encryption"]["operations"]
+                                    else "Named"},
+                          "errors": [] if name == "DescribeDeliveryStream" else [
+                              {"shape": "InvalidArgumentException"}, {"shape": "InvalidKMSResourceException"}]}
+                   for name in FIREHOSE_OPERATIONS},
+    "shapes": {"Encrypting": {"type": "structure", "members": {"Name": {"shape": "Text"},
+                                                               "Input": {"shape": "EncryptionInput"}}},
+               "Named": {"type": "structure", "members": {"Name": {"shape": "Text"}}},
+               "EncryptionInput": {"type": "structure", "members": {"KeyARN": {"shape": "Text"}}},
+               "Text": {"type": "string"}}}
+
+
+def firehose_forwarded(documents=FIREHOSE_KEY_REFERENCE, source=FIREHOSE_KEY_SOURCE, via=None, model=None):
+    return r.firehose_forwarded(documents, source, FIREHOSE_VIA if via is None else via, model or FIREHOSE_KEY_MODEL)
+
+
+def test_records_and_the_encryption_of_a_stream_need_what_the_firehose_guide_gives_them():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "firehose"}
+    unsaid = {"undocumented": ["kms:EncryptionContext:*", "kms:EncryptionContextKeys"]}
+    records = [{"action": action, **use, **unsaid} for action in ("kms:GenerateDataKey", "kms:Decrypt")]
+    grant = [{"action": "kms:CreateGrant", **use, "request": dict.fromkeys(
+        ("GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal", "RetiringServicePrincipal", "Constraints",
+         "Operations"))}]
+    found = firehose_forwarded()
+    assert found == {"firehose": {"CreateDeliveryStream": grant, "PutRecord": records, "PutRecordBatch": records,
+                                  "StartDeliveryStreamEncryption": grant}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert firehose_forwarded(FIREHOSE_KEY_REFERENCE[1:]) == firehose_forwarded(FIREHOSE_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_firehose_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["firehose"]
+    keys = {use["action"]: use.get("undocumented", []) for uses in vendored.values() for use in uses}
+    kms = {"Name": "kms", "Actions": [
+        {"Name": action.split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService",
+                                 *(key.replace("*", "${Key}") for key in named)]} for action, named in keys.items()]}
+    reference = [service("firehose", {name: [f"firehose:{name}"] for name in vendored}), kms]
+    assert r.firehose_forwarded(reference, r.load_firehose_kms_permissions(),
+                                r.load_via_services())["firehose"] == vendored
+
+
+def test_the_vendored_firehose_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_firehose_kms_permissions(tmp_path / "firehose-kms-permissions.json")
+
+
+def firehose_source(name, **changed):
+    return {"source": {**FIREHOSE_KEY_SOURCE, name: {**FIREHOSE_KEY_SOURCE[name], **changed}}}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {"Amazon Data Firehose": "kinesis.AWS_region.amazonaws.com"}}, "not the endpoint of its operations"),
+    (firehose_source("encryption", operations=["StartDeliveryStreamEncryption"]), "naming a KeyARN"),
+    (firehose_source("records", operations=["PutRecord", "PutRecords"]), "answering InvalidKMSResourceException"),
+    (firehose_source("records", operations=["PutRecord", "DescribeDeliveryStream"]),
+     "answering InvalidKMSResourceException"),
+    ({"documents": [service("firehose", {"PutRecord": [], "PutRecordBatch": []}), FIREHOSE_KEY_REFERENCE[1]]},
+     "naming a KeyARN"),
+    ({"documents": [FIREHOSE_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
+])
+def test_a_firehose_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        firehose_forwarded(**changed)
 
 
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.

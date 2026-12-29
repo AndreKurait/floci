@@ -8,6 +8,7 @@
       "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
       "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-data-encryption.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
       "https://docs.aws.amazon.com/ses/latest/dg/toc-contents.json",
       "https://docs.aws.amazon.com/prometheus/latest/userguide/toc-contents.json",
       "https://docs.aws.amazon.com/redshift/latest/mgmt/toc-contents.json",
@@ -137,6 +138,26 @@
     {
       "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-data-encryption.html",
       "service": "indexing.s3vectors",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
+      "service": "lambda",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
+      "service": "lambda",
       "actions": [
         "kms:Decrypt"
       ],
@@ -4937,6 +4958,83 @@
             "aws:s3vectors:arn",
             "aws:s3vectors:resource-id"
           ]
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/MyWebFunctionDeployRole"
+      ],
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringLike": {
+          "kms:EncryptionContext:aws:lambda:WebFunctionRevisionArn": "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"
+        },
+        "StringEquals": {
+          "kms:ViaService": "lambda.us-east-1.amazonaws.com"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/MyWebFunctionDeployRole"
+      ],
+      "actions": [
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "kms:ViaService": "lambda.us-east-1.amazonaws.com"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/MyWebFunctionDeployRole"
+      ],
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringLike": {
+          "kms:EncryptionContext:aws:lambda:WebFunctionRevisionArn": "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/MyWebFunctionDeployRole"
+      ],
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringLike": {
+          "kms:EncryptionContext:aws:lambda:WebFunctionRevisionArn": "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"
+        },
+        "StringEquals": {
+          "kms:ViaService": "lambda.us-east-1.amazonaws.com"
         }
       }
     },

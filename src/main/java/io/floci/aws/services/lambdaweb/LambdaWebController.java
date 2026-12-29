@@ -1,8 +1,10 @@
 package io.floci.aws.services.lambdaweb;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambdaweb.LambdaWebResponses.View;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
@@ -52,9 +54,9 @@ public class LambdaWebController {
 
     @PUT
     @Path("/web-functions")
-    public Response createWebFunction(@Context HttpHeaders headers, String body) {
+    public Response createWebFunction(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
-        WebFunction fn = service.createFunction(region, parse(body));
+        WebFunction fn = service.createFunction(region, parse(body), caller(headers, uriInfo));
         WebFunctionRevision revision = fn.revisions.values().iterator().next();
         WebFunctionEndpoint endpoint = fn.endpoints.values().iterator().next();
         return Response.status(202).entity(LambdaWebResponses.createdFunction(fn, revision, endpoint)).build();
@@ -86,10 +88,11 @@ public class LambdaWebController {
 
     @POST
     @Path("/web-functions/{functionName}/revisions")
-    public Response createWebFunctionRevision(@Context HttpHeaders headers,
+    public Response createWebFunctionRevision(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                               @PathParam("functionName") String functionName, String body) {
         String region = regionResolver.resolveRegion(headers);
-        WebFunctionRevision revision = service.createRevision(region, functionName, parse(body));
+        WebFunctionRevision revision = service.createRevision(region, functionName, parse(body),
+                caller(headers, uriInfo));
         return Response.status(202).entity(LambdaWebResponses.revision(revision, View.CREATED)).build();
     }
 
@@ -240,6 +243,12 @@ public class LambdaWebController {
         String region = regionResolver.resolveRegion(headers);
         service.deleteResourcePolicy(region, resourceArn, revisionId);
         return Response.noContent().build();
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     private JsonNode parse(String body) {

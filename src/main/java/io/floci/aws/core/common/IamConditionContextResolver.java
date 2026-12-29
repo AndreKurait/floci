@@ -1985,14 +1985,17 @@ public class IamConditionContextResolver {
     /**
      * The {@code iam:} keys of a request to IAM with the Query parameters {@code parameters}, read only for an action
      * that has any: from its members, as {@code iam:PolicyARN}, and from the role or user it names, found in the
-     * account the request is made in, as {@code iam:ResourceTag/<key>}. Null when it gives none.
+     * account the request is made in, as {@code iam:ResourceTag/<key>}, with those IAM makes from the whole of it
+     * ({@link RequestConditionSpelling#madeOfForm}). Null when it gives none.
      */
     private Map<String, List<String>> iamConditions(String action, Supplier<Map<String, String>> parameters) {
         Map<String, String> members = IamConditionKeys.members(action);
         Map<String, String> targets = IamConditionKeys.targets(action);
         Map<String, IamConditionKeys.MapKeyPart> mapKeyParts = IamConditionKeys.mapKeyParts(action);
+        RequestConditionSpelling spelling = requestConditionSpelling("iam");
+        Map<String, List<String>> made = spelling == null ? Map.of() : spelling.madeOfForm(action, parameters);
         if (members.isEmpty() && targets.isEmpty() && mapKeyParts.isEmpty()) {
-            return null;
+            return made.isEmpty() ? null : new LinkedHashMap<>(made);
         }
         Map<String, String> form = parameters.get();
         Map<String, List<String>> conditions = iamRequestConditions(action, form);
@@ -2013,6 +2016,7 @@ public class IamConditionContextResolver {
         if (!mapKeyParts.isEmpty()) {
             addIamMapKeyParts(conditions, form, mapKeyParts);
         }
+        made.forEach(conditions::putIfAbsent);
         return conditions.isEmpty() ? null : conditions;
     }
 
@@ -2200,7 +2204,10 @@ public class IamConditionContextResolver {
         return List.copyOf(each);
     }
 
-    /** The same generated condition keys read from the original flat Query parameters. */
+    /**
+     * The same generated condition keys read from the original flat Query parameters, with those the service makes from
+     * the whole request ({@link RequestConditionSpelling#madeOfForm}).
+     */
     public static Map<String, List<String>> requestConditionsOfForm(String operation, Map<String, String> form,
                                                                      RequestConditionSpelling spelling) {
         String entry = RequestConditionKeys.entry(requestAction(operation), operation);
@@ -2213,7 +2220,14 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = requestConditions(entry,
                 member -> formattedValues(entry, member, values), NOTHING_FILLED, member -> false, NAMING_NOTHING,
                 FINDING_NOTHING, spelling);
-        return conditions == null ? Map.of() : Map.copyOf(conditions);
+        Map<String, List<String>> made = spelling == null ? Map.of()
+                : spelling.madeOfForm(requestAction(operation), () -> form);
+        if (made.isEmpty()) {
+            return conditions == null ? Map.of() : Map.copyOf(conditions);
+        }
+        Map<String, List<String>> all = new LinkedHashMap<>(made);
+        all.putAll(conditions == null ? Map.of() : conditions);
+        return Map.copyOf(all);
     }
 
     /** The generated request keys carried in HTTP headers for one action. */

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
@@ -192,7 +193,7 @@ class BedrockAgentCoreRuntimeArnTest {
                 .put("Name", "prod").put("Description", "new");
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone("000000000000", REGION,
                 "legacy-stack", mapper, value -> value);
-        new BedrockAgentCoreCfnProvisioner(service, mock(BedrockAgentCoreMemoryService.class)).provision(
+        provisioner().provision(
                 resource, props, new ProvisionContext(engine, REGION, "000000000000", "legacy-stack", arn));
         assertEquals(service.endpointArn(runtime.getAgentRuntimeId(), endpoint, REGION), resource.getPhysicalId());
         assertEquals("new", service.getEndpoint(runtime.getAgentRuntimeId(), "prod", REGION).getDescription());
@@ -205,8 +206,12 @@ class BedrockAgentCoreRuntimeArnTest {
         AgentRuntimeEndpoint endpoint = service.createEndpoint(runtime.getAgentRuntimeId(), "prod",
                 null, null, null, REGION);
         String arn = resolver.buildArn("bedrock-agentcore", REGION, "agentEndpoint/" + endpoint.getUuid());
-        new BedrockAgentCoreCfnProvisioner(service, mock(BedrockAgentCoreMemoryService.class))
-                .delete("AWS::BedrockAgentCore::RuntimeEndpoint", arn, REGION);
+        provisioner().delete("AWS::BedrockAgentCore::RuntimeEndpoint", arn, REGION);
         assertThrows(AwsException.class, () -> service.getEndpoint(runtime.getAgentRuntimeId(), "prod", REGION));
+    }
+
+    private BedrockAgentCoreCfnProvisioner provisioner() {
+        return new BedrockAgentCoreCfnProvisioner(service, mock(BedrockAgentCoreMemoryService.class),
+                mock(CfnOperationCaller.class));
     }
 }

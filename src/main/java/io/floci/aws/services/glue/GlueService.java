@@ -152,7 +152,14 @@ public class GlueService {
             "CMDB", "DATALAKEGEN2", "DB2", "DB2AS400", "DOCUMENTDB", "DOMO", "DYNAMODB",
             "GOOGLECLOUDSTORAGE", "HBASE", "KUSTOMER", "MICROSOFTDYNAMICS365CRM", "MONDAY", "MYSQL", "OKTA",
             "OPENSEARCH", "ORACLE", "PIPEDRIVE", "POSTGRESQL", "SAPHANA", "SQLSERVER", "SYNAPSE", "TERADATA",
-            "TERADATANOS", "TIMESTREAM", "TPCDS", "VERTICA");
+            "TERADATANOS", "TIMESTREAM", "TPCDS", "VERTICA",
+            // The API reference leaves these out; the Glue and Lake Formation guides define connections of them.
+            "DATABRICKS", "DATABRICKSICEBERGRESTCATALOG", "SNOWFLAKE", "SNOWFLAKEICEBERGRESTCATALOG",
+            "WORKDAYICEBERGRESTCATALOG", "WORKDAYLDQ");
+    /** The types whose properties the API reference names; every other connector has properties of its own. */
+    private static final Set<String> TYPES_OF_REFERENCED_PROPERTIES = Set.of(
+            "JDBC", "SFTP", "MONGODB", "KAFKA", "NETWORK", "MARKETPLACE", "CUSTOM", "VIEW_VALIDATION_REDSHIFT",
+            "VIEW_VALIDATION_ATHENA");
     private static final Set<String> CONNECTION_PROPERTY_KEYS = Set.of(
             "HOST", "PORT", "USERNAME", "PASSWORD", "ENCRYPTED_PASSWORD", "JDBC_DRIVER_JAR_URI",
             "JDBC_DRIVER_CLASS_NAME", "JDBC_ENGINE", "JDBC_ENGINE_VERSION", "CONFIG_FILES", "INSTANCE_ID",
@@ -167,6 +174,10 @@ public class GlueService {
             "KAFKA_SASL_GSSAPI_KRB5_CONF", "KAFKA_SASL_GSSAPI_SERVICE", "KAFKA_SASL_GSSAPI_PRINCIPAL",
             "SECRET_ID", "CONNECTOR_URL", "CONNECTOR_TYPE", "CONNECTOR_CLASS_NAME", "ENDPOINT",
             "ENDPOINT_TYPE", "ROLE_ARN", "REGION", "WORKGROUP_NAME", "CLUSTER_IDENTIFIER", "DATABASE");
+    /** How AWS spells the name of every connection property. */
+    private static final Pattern CONNECTION_PROPERTY_NAME = Pattern.compile("[A-Z][A-Z0-9_]*");
+    private static final String CREDENTIAL_VENDING_MODE = "CREDENTIAL_VENDING_MODE";
+    private static final Set<String> CREDENTIAL_VENDING_MODES = Set.of("AWS_VENDED", "SOURCE_VENDED");
     private static final String CONNECTION_STATUS_READY = "READY";
 
     // The catalog holds one resource policy and one security configuration; both stores are
@@ -3306,7 +3317,7 @@ public class GlueService {
         validateRequired(connectionType, "TestConnectionInput.ConnectionType");
         validateConnectionType(connectionType);
         validateRequired(connectionProperties, "TestConnectionInput.ConnectionProperties");
-        validateConnectionProperties(connectionProperties);
+        validateConnectionProperties(connectionType, connectionProperties);
     }
 
     private Connection toConnection(ConnectionInput input) {
@@ -3345,7 +3356,7 @@ public class GlueService {
         validateRequired(input.getConnectionType(), "ConnectionInput.ConnectionType");
         validateConnectionType(input.getConnectionType());
         validateRequired(input.getConnectionProperties(), "ConnectionInput.ConnectionProperties");
-        validateConnectionProperties(input.getConnectionProperties());
+        validateConnectionProperties(input.getConnectionType(), input.getConnectionProperties());
         if (input.getDescription() != null && input.getDescription().length() > MAX_CONNECTION_DESCRIPTION_LENGTH) {
             throw new AwsException("InvalidInputException",
                     "ConnectionInput.Description must be at most " + MAX_CONNECTION_DESCRIPTION_LENGTH + " characters.", 400);
@@ -3363,16 +3374,24 @@ public class GlueService {
         }
     }
 
-    private void validateConnectionProperties(Map<String, String> properties) {
+    /** Refuses a property {@code connectionType} is known not to have, and any whose name AWS doesn't spell so. */
+    private void validateConnectionProperties(String connectionType, Map<String, String> properties) {
         if (properties.size() > MAX_CONNECTION_PROPERTIES) {
             throw new AwsException("InvalidInputException",
                     "ConnectionProperties must have at most " + MAX_CONNECTION_PROPERTIES + " entries.", 400);
         }
+        boolean referenced = TYPES_OF_REFERENCED_PROPERTIES.contains(connectionType);
         for (String key : properties.keySet()) {
-            if (!CONNECTION_PROPERTY_KEYS.contains(key)) {
+            if (referenced ? !CONNECTION_PROPERTY_KEYS.contains(key)
+                    : !CONNECTION_PROPERTY_NAME.matcher(key).matches()) {
                 throw new AwsException("InvalidInputException",
                         "Unsupported connection property key: " + key, 400);
             }
+        }
+        String vendingMode = properties.get(CREDENTIAL_VENDING_MODE);
+        if (vendingMode != null && !CREDENTIAL_VENDING_MODES.contains(vendingMode)) {
+            throw new AwsException("InvalidInputException",
+                    "Unsupported " + CREDENTIAL_VENDING_MODE + ": " + vendingMode, 400);
         }
     }
 

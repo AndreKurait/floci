@@ -21,6 +21,7 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2StoredResourceArns;
 import io.floci.aws.services.ec2.model.Image;
+import io.floci.aws.services.ec2.model.KeyPair;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Placement;
@@ -1234,10 +1235,18 @@ class IamConditionContextResolverTest {
 
     @Test
     void accountListAndNonTextualTargetsDoNotInventTargetRegionConditions() throws Exception {
-        for (String action : List.of("ListRegions", "GetAlternateContact", "PutAlternateContact", "DeleteAlternateContact")) {
+        for (String action : List.of("ListRegions", "GetContactInformation", "PutContactInformation")) {
             ContainerRequestContext request = mock(ContainerRequestContext.class);
             when(request.getEntityStream()).thenThrow(new AssertionError("Unrelated action must not read the body"));
             assertNull(resolver.resolve("account", "account:" + action, request));
+        }
+        for (String action : List.of("GetAlternateContact", "PutAlternateContact", "DeleteAlternateContact")) {
+            ContainerRequestContext request = mock(ContainerRequestContext.class);
+            when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(
+                    "{\"RegionName\":\"us-east-1\",\"AlternateContactType\":\"BILLING\"}"
+                            .getBytes(StandardCharsets.UTF_8)));
+            assertEquals(Map.of("account:AlternateContactTypes", List.of("BILLING")),
+                    resolver.resolve("account", "account:" + action, request));
         }
         for (String body : List.of("{}", "{\"RegionName\":4}", "{\"RegionName\":null}")) {
             ContainerRequestContext request = mock(ContainerRequestContext.class);
@@ -3917,6 +3926,21 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("ebs"), fromAmazon.get("ec2:RootDeviceType"));
         assertEquals(List.of("123456789012"), fromOwn.get("ec2:Owner"));
         assertEquals(List.of("false"), fromOwn.get("ec2:Public"));
+    }
+
+    /** A key pair's {@code ec2:KeyPairName} is the name EC2 holds it under. */
+    @Test
+    void aKeyPairsNameKeyIsItsKeyName() {
+        KeyPair keyPair = new KeyPair();
+        keyPair.setKeyName("held-key");
+        keyPair.setKeyPairId("key-0123456789abcdef0");
+        when(ec2Service.heldResources("us-east-1", "key-pair", List.of("held-key")))
+                .thenReturn(Map.of("held-key", keyPair));
+
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1:123456789012:key-pair/held-key", "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of("held-key"), context.get("ec2:KeyPairName"));
     }
 
     /** An image's {@code ec2:ImageType} is the type DescribeImages reports for it, {@code machine}. */

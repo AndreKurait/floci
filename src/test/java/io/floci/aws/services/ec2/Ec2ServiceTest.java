@@ -5860,6 +5860,35 @@ class Ec2ServiceTest {
     }
 
     /**
+     * A key pair's ARN names it by its name, which IAM's reads find it and its tags under: the caller's key pair in the
+     * Region, not another Region's or another account's.
+     */
+    @Test
+    void readingAKeyPairForIamFindsItAndItsTagsByItsName() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("111122223333");
+        jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(contexts), contexts);
+        KeyPair keyPair = service.createKeyPair("us-east-1", "held-key");
+        service.createTags("us-east-1", List.of(keyPair.getKeyPairId()), List.of(new Tag("team", "data")));
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service,
+                new RegionResolver("us-east-1", "111122223333"));
+
+        Map<String, Object> held = service.heldResources("us-east-1", "key-pair", List.of("held-key", "absent-key"));
+
+        assertEquals(Ec2Service.iamReadKeyPair("held-key", "rsa"), held.get("held-key"));
+        assertFalse(held.containsKey("absent-key"));
+        assertTrue(service.heldResources("us-west-2", "key-pair", List.of("held-key")).isEmpty());
+        assertEquals(Map.of("team", "data"), stored.storedTags("arn:aws:ec2:us-east-1:111122223333:key-pair/held-key"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:ec2:us-east-1:111122223333:key-pair/absent-key"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:ec2:us-east-1:444455556666:key-pair/held-key"));
+        context.setAccountId("444455556666");
+        assertTrue(service.heldResources("us-east-1", "key-pair", List.of("held-key")).isEmpty());
+    }
+
+    /**
      * IAM reads the record of each resource a request names from the store EC2 keeps it in, as stored: a VPC, its
      * security group and an instance launched into it, under the ids a request names them by, nothing for an id the
      * caller holds nothing under, and a volume stored before accounts, under its bare key, read where it is.
@@ -11863,6 +11892,7 @@ class Ec2ServiceTest {
         verify(forwarding).setPersister(any());
         verify(containers).setPersister(any());
         verify(containers).setGuestShutdownHandler(any());
+        verify(containers).setVpcDomainName(any());
         verify(containers).setNamespaceListener(any());
         if (enabled) {
             verify(containers).restoreMetadataRegistration(instance);
@@ -13951,10 +13981,10 @@ class Ec2ServiceTest {
         when(manager.enforcesSecurityGroups(eq("000000000000"), eq(region), anySet())).thenReturn(true);
         AtomicReference<Map<String, List<String>>> policyLists = new AtomicReference<>();
         doAnswer(invocation -> {
-            Supplier<SecurityGroupFirewallManager.Rules> current = invocation.getArgument(2);
+            Supplier<SecurityGroupFirewallManager.Rules> current = invocation.getArgument(3);
             policyLists.set(current.get().prefixLists());
             return null;
-        }).when(manager).refreshSecurityGroups(eq("000000000000"), eq(region), any());
+        }).when(manager).refreshSecurityGroupRules(eq("000000000000"), eq(region), anySet(), any());
         Ec2Service service = new Ec2Service(config, manager, mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
                 new InMemoryStorageFactory());
@@ -16467,10 +16497,11 @@ class Ec2ServiceTest {
         when(manager.enforcesSecurityGroups("000000000000", "us-east-1", Set.of(held))).thenReturn(true);
 
         changeEveryRule(service, unused);
-        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), any());
+        verify(manager, never()).refreshSecurityGroupRules(anyString(), anyString(), anySet(), any());
 
         changeEveryRule(service, held);
-        verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), any());
+        verify(manager, times(6)).refreshSecurityGroupRules(eq("000000000000"), eq("us-east-1"), eq(Set.of(held)), any());
+        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), any());
     }
 
     /** The namespaces of a VPC decide what its endpoint's groups let in, though none of them holds these groups. */
@@ -16497,8 +16528,14 @@ class Ec2ServiceTest {
         clearInvocations(manager);
         changeEveryRule(service, byDefault);
         verify(manager, times(6)).refreshServiceEndpoints(vpc);
-        // That one hands over the groups as they were before it waits, and fails for an interface with a newer one.
         verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), any());
+        verify(manager, never()).refreshSecurityGroupRules(anyString(), anyString(), anySet(), any());
+
+        when(manager.enforcesSecurityGroups("000000000000", "us-east-1", Set.of(given))).thenReturn(true);
+        clearInvocations(manager);
+        changeEveryRule(service, given);
+        verify(manager, times(6)).refreshSecurityGroupRules(anyString(), anyString(), eq(Set.of(given)), any());
+        verify(manager, times(6)).refreshServiceEndpoints(vpc);
 
         Map<List<String>, Set<String>> groups = service.serviceEndpoints("000000000000", "us-east-1", vpc).stream()
                 .collect(Collectors.toMap(SecurityGroupNftCompiler.ServiceEndpoint::addresses,
@@ -16583,7 +16620,7 @@ class Ec2ServiceTest {
 
         service.associateAmazonProvidedIpv6CidrBlock("us-east-1", vpc.getVpcId());
 
-        verify(manager, times(1)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), any());
+        verify(manager, times(1)).refreshSecurityGroupRules(eq("000000000000"), eq("us-east-1"), anySet(), any());
         for (String name : List.of("default", "first", "second")) {
             assertEquals(List.of("::/0"), ipv6Egress(groupNamed(service, vpc.getVpcId(), name)));
         }
@@ -16599,7 +16636,7 @@ class Ec2ServiceTest {
         service.createSecurityGroup("us-east-1", "second", "second", vpc.getVpcId());
         clearInvocations(manager);
         doThrow(new IllegalStateException("firewall unavailable")).doNothing().when(manager)
-                .refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), any());
+                .refreshSecurityGroupRules(eq("000000000000"), eq("us-east-1"), anySet(), any());
 
         assertThrows(IllegalStateException.class,
                 () -> service.associateAmazonProvidedIpv6CidrBlock("us-east-1", vpc.getVpcId()));
@@ -16608,7 +16645,7 @@ class Ec2ServiceTest {
                     "A failed firewall refresh must not leave later groups without their default rule");
         }
         assertDoesNotThrow(() -> service.associateAmazonProvidedIpv6CidrBlock("us-east-1", vpc.getVpcId()));
-        verify(manager, times(2)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), any());
+        verify(manager, times(2)).refreshSecurityGroupRules(eq("000000000000"), eq("us-east-1"), anySet(), any());
         for (String name : List.of("default", "first", "second")) {
             SecurityGroup group = groupNamed(service, vpc.getVpcId(), name);
             assertEquals(1, service.describeSecurityGroupRules("us-east-1", List.of(group.getGroupId()), List.of())

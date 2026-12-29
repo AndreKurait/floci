@@ -1737,6 +1737,64 @@
         }
       }
     },
+    "AWS::AmplifyGen3::DomainAssociation": {
+      "identifier": [
+        "DomainAssociationArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateDomainAssociation",
+            "call": "amplifygen3:CreateDomainAssociation",
+            "members": {
+              "AppName": "AppName",
+              "DomainName": "DomainName",
+              "Routing.alias.AliasArn": "Routing/Alias/AliasArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:UpdateDomainAssociation",
+            "call": "amplifygen3:UpdateDomainAssociation",
+            "members": {
+              "AppName": "AppName",
+              "DomainName": "DomainName",
+              "Routing.alias.AliasArn": "Routing/Alias/AliasArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteDomainAssociation",
+            "call": "amplifygen3:DeleteDomainAssociation",
+            "members": {
+              "AppName": "AppName",
+              "DomainName": "DomainName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "DomainAssociationArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "DomainAssociationArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::AmplifyGen3::Environment": {
       "identifier": [
         "EnvironmentArn"
@@ -23592,6 +23650,9 @@
             "members": {
               "RoleName": "RoleName"
             },
+            "conditions": {
+              "MaxSigninSessionDuration": "MaxSigninSessionDuration"
+            },
             "requestTags": true
           }
         ],
@@ -23601,6 +23662,9 @@
             "call": "iam:UpdateRole",
             "members": {
               "RoleName": "RoleName"
+            },
+            "changed": {
+              "MaxSigninSessionDuration": "MaxSigninSessionDuration"
             }
           },
           {
@@ -40625,6 +40689,9 @@
             "call": "wafv2:PutLoggingConfiguration",
             "members": {
               "LoggingConfiguration.ResourceArn": "ResourceArn"
+            },
+            "conditions": {
+              "LoggingConfiguration.LogDestinationConfigs[]": "LogDestinationConfigs"
             }
           }
         ],
@@ -40634,6 +40701,9 @@
             "call": "wafv2:PutLoggingConfiguration",
             "members": {
               "LoggingConfiguration.ResourceArn": "ResourceArn"
+            },
+            "changed": {
+              "LoggingConfiguration.LogDestinationConfigs[]": "LogDestinationConfigs"
             }
           }
         ],

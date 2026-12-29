@@ -185,6 +185,8 @@ whether the change gives its details as `DetailsDocument` or as the `Details` st
 once for each of its changes with `catalog:ChangeType` holding that change's `ChangeType`, as the Catalog API's
 access control page limits the action "to one or multiple change types", so every change's type must be allowed.
 
+The `tags` of a `StartDeploymentConfigurationJob` need `aws-marketplace:TagResource` on the deployment configuration too.
+
 A `BatchDescribeEntities`, which the API reference says "uses the same IAM permission action as DescribeEntity API",
 is checked as `aws-marketplace:DescribeEntity` on each entity it lists, by that entry's catalog and id, under the ARN
 the catalog minted it with. Floci refuses the whole request when the caller may not describe one of them; the API

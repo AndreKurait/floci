@@ -424,6 +424,48 @@ public class ControlTowerService {
                         "The request references a resource that does not exist.", 404));
     }
 
+    /**
+     * The tags of the enabled baseline whose ARN is {@code arn} in {@code region}, read in place as
+     * {@link #storedLandingZoneTags} reads a landing zone's. {@link ControlTowerStoredResourceArns} asks it.
+     */
+    public Map<String, String> storedEnabledBaselineTags(String accountId, String region, String arn) {
+        return AccountAwareStorageBackend.readAllInAccount(enabledBaselineStore, accountId,
+                        key -> key.startsWith(region + "::"))
+                .stream()
+                .filter(baseline -> arn.equals(baseline.getArn()))
+                .findFirst()
+                .map(EnabledBaseline::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
+    public synchronized Map<String, String> listEnabledBaselineTags(String accountId, String region, String arn) {
+        Map<String, String> tags = getEnabledBaseline(accountId, region, arn).getTags();
+        return tags == null ? Map.of() : tags;
+    }
+
+    public synchronized void tagEnabledBaseline(String accountId, String region, String arn,
+                                                Map<String, String> tags) {
+        Map<String, String> merged = new LinkedHashMap<>(listEnabledBaselineTags(accountId, region, arn));
+        merged.putAll(tags);
+        ControlTowerTags.validate(merged);
+        commitTags(region, getEnabledBaseline(accountId, region, arn), merged);
+    }
+
+    public synchronized void untagEnabledBaseline(String accountId, String region, String arn, List<String> tagKeys) {
+        Map<String, String> remaining = new LinkedHashMap<>(listEnabledBaselineTags(accountId, region, arn));
+        tagKeys.forEach(remaining::remove);
+        commitTags(region, getEnabledBaseline(accountId, region, arn), remaining);
+    }
+
+    private void commitTags(String region, EnabledBaseline baseline, Map<String, String> tags) {
+        Map<String, String> previous = baseline.getTags();
+        baseline.setTags(tags);
+        TagCommits.put(enabledBaselineStore,
+                enabledBaselineKey(region, baseline.getTargetIdentifier(), baseline.getBaselineIdentifier()),
+                baseline, previous, baseline::setTags);
+    }
+
     private static BaselineCatalogEntry requireBaseline(String region, String baselineIdentifier) {
         return BASELINE_CATALOG.stream()
                 .filter(entry -> entry.arn(region).equals(baselineIdentifier))
@@ -506,6 +548,7 @@ public class ControlTowerService {
         }
         JsonNode parameters = request.get("parameters");
         validateParameters(parameters);
+        Map<String, String> tags = ControlTowerTags.fromRequest(request.get("tags"));
         requireBaseline(region, baselineIdentifier);
         requireSupportedBaselineVersion(region, baselineIdentifier, baselineVersion);
         requireOrganizationalUnitTarget(accountId, targetIdentifier);
@@ -526,6 +569,7 @@ public class ControlTowerService {
         EnabledBaseline value = new EnabledBaseline(
                 arn, baselineIdentifier, baselineVersion, targetIdentifier, OP_SUCCEEDED, parameters);
         value.setLastOperationIdentifier(opId);
+        value.setTags(tags);
         enabledBaselineStore.put(key, value);
 
         recordOperation(accountId, region, opId, OP_TYPE_BASELINE_ENABLED);

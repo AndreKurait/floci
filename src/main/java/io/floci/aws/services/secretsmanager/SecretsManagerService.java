@@ -83,7 +83,6 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private static final Set<String> REENCRYPTED_STAGES = Set.of(AWSCURRENT, "AWSPENDING", AWSPREVIOUS);
     private static final String AWS_MANAGED_KEY = "aws/secretsmanager";
     private static final String AWS_MANAGED_KEY_ALIAS = KmsResourceType.ALIAS.prefix() + AWS_MANAGED_KEY;
-    private static final String PENDING_DELETION_STATE = "PendingDeletion";
     /** KMS's error code for a key it holds nothing under. */
     private static final String KEY_NOT_FOUND = "NotFoundException";
     private static final Pattern SECRET_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9/_+=.@-]+");
@@ -2893,7 +2892,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             throw new AwsException("InvalidParameterException",
                     "You can't access the KMS key " + kmsKeyId + " in this Region.", 400);
         }
-        if (!key.isEnabled() || PENDING_DELETION_STATE.equals(key.getKeyState())) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
             throw encryptionFailure();
         }
     }

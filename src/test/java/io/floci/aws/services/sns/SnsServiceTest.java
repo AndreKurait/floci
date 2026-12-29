@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -1982,7 +1983,8 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), regionResolver),
+                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), mock(FirehoseKeyAuthorizer.class),
+                        regionResolver),
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-topic", null, null, REGION);
@@ -2019,7 +2021,8 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), regionResolver),
+                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), mock(FirehoseKeyAuthorizer.class),
+                        regionResolver),
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-topic-raw", null, null, REGION);
@@ -2048,7 +2051,8 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), regionResolver),
+                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), mock(FirehoseKeyAuthorizer.class),
+                        regionResolver),
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-bare-topic", null, null, REGION);
@@ -2068,7 +2072,8 @@ class SnsServiceTest {
         ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver, null, null,
-                new SnsFirehoseDelivery(firehoseService, roles, regionResolver), allowServiceCalls(),
+                new SnsFirehoseDelivery(firehoseService, roles, mock(FirehoseKeyAuthorizer.class), regionResolver),
+                allowServiceCalls(),
                 AllowingAuthorizers::allowQueueKeys);
         String topicArn = service.createTopic("firehose-role-topic", null, null, REGION).getTopicArn();
         String streamArn = "arn:aws:firehose:eu-west-1:000000000000:deliverystream/records";
@@ -2097,7 +2102,8 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), regionResolver),
+                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), mock(FirehoseKeyAuthorizer.class),
+                        regionResolver),
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-fail-topic", null, null, REGION);

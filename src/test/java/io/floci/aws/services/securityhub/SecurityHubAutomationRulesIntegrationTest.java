@@ -55,7 +55,7 @@ class SecurityHubAutomationRulesIntegrationTest {
 
     @Test
     void aRuleIsKeptUpdatedAndDeleted() {
-        String arn = create(KEPT, 7, "{\"Id\": " + ONE + "}", "{\"Confidence\": 5}", "\"Tags\": {\"team\": \"web\"},");
+        String arn = create(KEPT, 7, "{\"Id\": " + ONE + "}", "{\"Confidence\": 5}", "\"Tags\": {\"team1\": \"web\"},");
         get(arn).body("Rules[0].RuleArn", equalTo(arn)).body("Rules[0].RuleStatus", equalTo("ENABLED"))
                 .body("Rules[0].IsTerminal", equalTo(false)).body("Rules[0].RuleOrder", equalTo(7))
                 .body("Rules[0].CreatedBy", equalTo("arn:aws:iam::555566668153:root"))
@@ -78,7 +78,7 @@ class SecurityHubAutomationRulesIntegrationTest {
                 .body("AutomationRulesMetadata.find { it.RuleArn == '" + arn + "' }.Criteria", nullValue());
 
         as(KEPT).body("{\"Tags\": {\"env\": \"dev\"}}").post("/tags/{arn}", arn).then().statusCode(200);
-        as(KEPT).delete("/tags/{arn}?tagKeys=team", arn).then().statusCode(200);
+        as(KEPT).delete("/tags/{arn}?tagKeys=team1", arn).then().statusCode(200);
         as(KEPT).get("/tags/{arn}", arn).then().statusCode(200).body("Tags", equalTo(Map.of("env", "dev")));
 
         as(KEPT).body("{\"AutomationRulesArns\": [\"" + arn + "\", \"" + missing + "\"]}")

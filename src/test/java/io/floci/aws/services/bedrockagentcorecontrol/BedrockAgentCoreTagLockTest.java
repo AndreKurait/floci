@@ -13,6 +13,7 @@ import java.util.Map;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
 
 /**
  * A tag write reads the stored resource, changes its tags and stores it, and a failed store gives it its old tags
@@ -48,8 +49,9 @@ class BedrockAgentCoreTagLockTest {
     @ValueSource(strings = {"untag", "update"})
     void aMemoryWriteWaitsForATagWriteInFlight(String other) throws Exception {
         ParkingStore<Memory> store = new ParkingStore<>();
-        BedrockAgentCoreMemoryService service = new BedrockAgentCoreMemoryService(store, regions);
-        Memory memory = service.create("tagged", 30, null, null, null, tags(), null, REGION);
+        BedrockAgentCoreMemoryService service = new BedrockAgentCoreMemoryService(store, regions,
+                mock(BedrockAgentCoreMemoryKeys.class));
+        Memory memory = service.create("tagged", 30, null, null, null, MemorySettings.NONE, tags(), null, REGION, null);
         String arn = service.arn(memory, REGION);
         store.parkNextWrite();
 

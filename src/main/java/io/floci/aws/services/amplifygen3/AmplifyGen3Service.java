@@ -13,6 +13,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Domain;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
@@ -61,22 +62,28 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     private final AccountAwareStorageBackend<Gen3App> apps;
     private final Gen3DeploymentStore deployments;
+    private final Gen3DomainStore domains;
+    private final Gen3AccessStore access;
     private final CloudWatchLogsService logs;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final Object lock = new Object();
 
     @Inject
-    public AmplifyGen3Service(StorageFactory storageFactory, Gen3DeploymentStore deployments,
-                              CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
+    public AmplifyGen3Service(StorageFactory storageFactory, Gen3DeploymentStore deployments, Gen3DomainStore domains,
+                              Gen3AccessStore access, CloudWatchLogsService logs, RegionResolver regionResolver,
+                              Clock clock) {
         this(storageFactory.create(SERVICE, "amplifygen3-apps.json", new TypeReference<Map<String, Gen3App>>() {}),
-                deployments, logs, regionResolver, clock);
+                deployments, domains, access, logs, regionResolver, clock);
     }
 
     AmplifyGen3Service(AccountAwareStorageBackend<Gen3App> apps, Gen3DeploymentStore deployments,
-                       CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
+                       Gen3DomainStore domains, Gen3AccessStore access, CloudWatchLogsService logs,
+                       RegionResolver regionResolver, Clock clock) {
         this.apps = apps;
         this.deployments = deployments;
+        this.domains = domains;
+        this.access = access;
         this.logs = logs;
         this.regionResolver = regionResolver;
         this.clock = clock;
@@ -217,20 +224,25 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         }
     }
 
-    private static void requireSame(String arn, double createdBefore, double created) {
+    static void requireSame(String arn, double createdBefore, double created) {
         if (created != createdBefore) {
             throw new AwsException("ConflictException",
                     arn + " was deleted and made again since, so it is left as it is", 409);
         }
     }
 
-    /** Deletes the app with its environments and deployments. Their log groups stay, as on AWS. */
+    /**
+     * Deletes the app with its environments, deployments, domains and access control. Their log groups stay, as on
+     * AWS.
+     */
     public void deleteApp(String name, String region) {
         AmplifyGen3RequestShapes.check("DeleteApp", named(name));
         synchronized (lock) {
             requireApp(name, region);
             apps.delete(key(region, name));
             deployments.deleteOfApp(region, name);
+            domains.deleteOfApp(region, name);
+            access.deleteOfApp(region, name);
         }
     }
 
@@ -294,6 +306,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             }
             apps.put(key(region, appName), app.withoutEnvironment(name));
             deployments.deleteOfEnvironment(region, appName, name);
+            access.deleteControl(region, appName, name);
         }
     }
 
@@ -430,7 +443,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        return deployment(region, arn).map(Gen3Deployment::tags).orElseGet(() -> tagged(region, arn).tags());
+        return deployment(region, arn).map(Gen3Deployment::tags)
+                .or(() -> domain(region, arn).map(Gen3Domain::tags)).orElseGet(() -> tagged(region, arn).tags());
     }
 
     @Override
@@ -457,6 +471,11 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                 deployments.put(deployment.get().withTags(change.apply(new TreeMap<>(deployment.get().tags()))));
                 return;
             }
+            Optional<Gen3Domain> domain = domain(region, arn);
+            if (domain.isPresent()) {
+                domains.put(domain.get().withTags(change.apply(new TreeMap<>(domain.get().tags()))));
+                return;
+            }
             Tagged tagged = tagged(region, arn);
             Gen3App app = tagged.app();
             Gen3Environment environment = tagged.environment();
@@ -471,6 +490,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return deployment(arn, path -> deployments.find(parsed.accountId(), parsed.region(), path[1], path[3], path[5]))
                 .map(Gen3Deployment::tags)
+                .or(() -> domain(arn, named -> domains.find(parsed.accountId(), named.region(), named.app(),
+                        named.domain())).map(Gen3Domain::tags))
                 .or(() -> tagged(arn, name -> apps.getForAccount(parsed.accountId(), key(parsed.region(), name)))
                         .map(Tagged::tags)).orElse(Map.of());
     }
@@ -483,6 +504,14 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                                                        Function<String[], Optional<Gen3Deployment>> stored) {
         String[] path = AwsArnUtils.parse(arn).resource().split("/");
         return path.length != 6 ? Optional.empty() : stored.apply(path).filter(found -> found.arn().equals(arn));
+    }
+
+    private Optional<Gen3Domain> domain(String region, String arn) {
+        return domain(arn, named -> domains.find(region, named.app(), named.domain()));
+    }
+
+    private static Optional<Gen3Domain> domain(String arn, Function<Gen3Domain.Named, Optional<Gen3Domain>> stored) {
+        return Gen3Domain.Named.find(arn).flatMap(stored).filter(found -> found.arn().equals(arn));
     }
 
     private record Tagged(Gen3App app, Gen3Environment environment) {
@@ -587,5 +616,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     @Override
     public void clear() {
         apps.clear();
+        domains.clear();
+        access.clear();
     }
 }

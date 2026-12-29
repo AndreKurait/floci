@@ -14,6 +14,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Custom insights: saved filters, whose results count the findings they match by the values of one attribute. */
@@ -58,12 +59,19 @@ public class SecurityHubInsightsService {
     public synchronized PaginatedResult<ObjectNode> insights(String region, JsonNode request) {
         hub.requireSubscribed(region);
         SecurityHubRequestShapes.check("GetInsights", request);
-        return resources.page(region, TYPE, ARN, request, "InsightArns");
+        return resources.page(region, TYPE, ARN, request, "InsightArns",
+                arn -> Optional.of(insight(region, arn)));
     }
 
     public ObjectNode insight(String region, String arn) {
         hub.requireSubscribed(region);
-        return resources.require(region, TYPE, arn);
+        return resources.find(region, TYPE, arn).orElseThrow(() -> unknown("ResourceNotFoundException", 404));
+    }
+
+    /** The insight whose results are asked for: AWS answers an unknown one here as input that is not valid. */
+    public ObjectNode insightOfResults(String region, String arn) {
+        hub.requireSubscribed(region);
+        return resources.find(region, TYPE, arn).orElseThrow(() -> unknown("InvalidInputException", 400));
     }
 
     public synchronized void update(String region, String arn, JsonNode request) {
@@ -84,6 +92,10 @@ public class SecurityHubInsightsService {
         return findings.count(region, insight.path("Filters"), JsonNodes.asText(insight.path("GroupByAttribute")))
                 .entrySet().stream().sorted(Map.Entry.comparingByValue(Comparator.reverseOrder())).limit(MAX_RESULTS)
                 .toList();
+    }
+
+    private static AwsException unknown(String code, int status) {
+        return new AwsException(code, "Cannot find any insight for the given Arn", status);
     }
 
     private void check(String operation, JsonNode request) {

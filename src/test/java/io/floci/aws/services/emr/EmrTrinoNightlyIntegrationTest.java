@@ -2,8 +2,10 @@ package io.floci.aws.services.emr;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.PullImageResultCallback;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.DockerAvailability;
@@ -70,7 +72,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code trino-exchange-manager} spools a fault-tolerant query in the cluster's HDFS. A
  * cluster with no step starts its Trino as it becomes ready, and a client outside the cluster queries it through Floci
  * on the cluster's own host. With {@code trino-password-authenticator}, Trino checks passwords against a file a
- * bootstrap action wrote, over HTTPS alone. A core node runs a Trino worker, which runs the cluster's queries.
+ * bootstrap action wrote, over HTTPS alone. A core node runs a Trino worker, which runs the cluster's queries. With a
+ * security configuration's PEM certificates, its Trino reaches the metastore over TLS.
  *
  * <p>A nightly check: it pulls the Trino image of {@code emr-7.5.0}'s Trino, 446, about 1 GB, and the release's Spark
  * and Hive images.
@@ -97,6 +100,9 @@ class EmrTrinoNightlyIntegrationTest {
 
     @Inject
     DockerClient docker;
+
+    @Inject
+    EmulatorConfig config;
 
     private S3Client s3;
     private String bucket;
@@ -302,6 +308,83 @@ class EmrTrinoNightlyIntegrationTest {
                 .isEmpty());
     }
 
+    // With PEM certificates for encryption in transit, the metastore serves TLS alone, and Trino reads through it the
+    // table a Hive step made there. The coordinator leaves the query to the core node's worker, so both of them started
+    // with a hive catalog that trusts the certificates.
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES)
+    void trinoReadsAHiveTableThroughTheMetastoreThatServesTlsWithTheClustersPemCertificates() {
+        startCluster("[]", null, 1, "[{\"Name\":\"Hive\"},{\"Name\":\"Trino\"}]",
+                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, "trino-in-transit-", cleanup));
+
+        assertCompleted(EmrRequests.addStep(clusterId, "hive", "command-runner.jar", "hive", "-e", """
+                create external table sales (id int, item string, qty int)
+                  row format delimited fields terminated by ',' location '%s';
+                create table totals location '%s' as select item, sum(qty) as total from sales group by item;
+                """.formatted(s3Uri("data/sales/"), s3Uri("warehouse/totals/"))));
+        EmrCertificateFixtures.assertMetastoreServesTls(docker,
+                ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-node-1-1"));
+        String query = trinoStep("SELECT item, total FROM hive.default.totals ORDER BY item");
+
+        assertCompleted(query);
+        String logs = logs(query);
+        assertTrue(logs.contains("\"apple\",\"10\"\n\"pear\",\"5\""), logs);
+    }
+
+    // In-transit encryption with PEM certificates: Trino's coordinator and the core node's worker serve HTTPS alone, on
+    // EMR's port for it, 8446, with the primary node's key stores, and reach each other over it, the worker running
+    // the query; the step's trino-cli reaches the coordinator so at the primary node's name, trusting the node's trust
+    // store, nothing answering on 8889, and a client outside the cluster reaches it through Floci's host for it, which
+    // reaches Trino over HTTPS.
+    @Test
+    @Timeout(value = 7, unit = TimeUnit.MINUTES)
+    void withInTransitEncryptionTrinosNodesServeHttpsAloneWhereTrinoCliAndAClientOutsideTheClusterReachIt() {
+        startCluster("[{\"Classification\": \"trino-connector-tpch\", \"Properties\": {}}]", null, 1,
+                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, "trino-in-transit-", cleanup));
+
+        String query = trinoStep("SELECT count(*) FROM tpch.tiny.nation; "
+                + "SELECT coordinator, count(*) FROM system.runtime.nodes GROUP BY coordinator ORDER BY coordinator");
+        assertCompleted(query);
+        String logs = logs(query);
+        assertTrue(logs.contains("\"25\"\n"), logs);
+        assertTrue(logs.contains("\"false\",\"1\"\n\"true\",\"1\""), logs);
+        String ports = EmrRequests.addStep(clusterId, "ports", "command-runner.jar", "bash", "-c", """
+                echo "server $FLOCI_TRINO_SERVER"
+                host=${FLOCI_TRINO_SERVER#https://}
+                echo "http $(curl -s -o /dev/null -w '%{http_code}' "http://${host%:*}:8889/v1/info")"
+                """);
+        assertCompleted(ports);
+        String answers = logs(ports);
+        assertTrue(answers.matches("(?s)server https://ip-[0-9-]+\\.ec2\\.internal:8446\nhttp 000\n.*"), answers);
+        String host = clusterId.toLowerCase(Locale.ROOT) + "." + EmrTrino.HOST_LABEL + ".localhost:" + RestAssured.port;
+        assertTrue(query(host, "SHOW CATALOGS").contains(List.of("tpch")));
+    }
+
+    // With in-transit encryption a step's trino-cli reaches Trino over HTTPS, so Trino takes the password it sends,
+    // checked against a password file a bootstrap action wrote: the right one lets it in, a wrong one is refused.
+    @Test
+    @Timeout(value = 7, unit = TimeUnit.MINUTES)
+    void withInTransitEncryptionAStepsTrinoCliSendsAPasswordTrinoChecks() {
+        s3.putObject(request -> request.bucket(bucket).key("bootstrap/passwords.sh"), RequestBody.fromString(
+                "#!/bin/bash\nmkdir -p /home/hadoop/trino\necho '" + PASSWORDS + "' > " + PASSWORD_FILE + "\n"));
+        startCluster("""
+                [{"Classification": "trino-config", "Properties": {"http-server.authentication.type": "PASSWORD"}},
+                 {"Classification": "trino-password-authenticator",
+                  "Properties": {"password-authenticator.name": "file", "file.password-file": "%s"}}]"""
+                .formatted(PASSWORD_FILE), "[{\"Name\": \"passwords\", \"ScriptBootstrapAction\": {\"Path\": \""
+                + s3Uri("bootstrap/passwords.sh") + "\"}}]", 0,
+                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, "trino-in-transit-", cleanup));
+
+        String step = EmrRequests.addStep(clusterId, "passwords", "command-runner.jar", "bash", "-c", """
+                TRINO_PASSWORD=secret1 trino-cli --user alice --password --execute 'SELECT 1' && echo right
+                TRINO_PASSWORD=secret2 trino-cli --user alice --password --execute 'SELECT 1' || echo wrong
+                """);
+
+        assertCompleted(step);
+        String logs = logs(step);
+        assertTrue(logs.contains("\"1\"\nright\nwrong"), logs);
+    }
+
     private String tables(String schema) {
         return "CREATE SCHEMA hive." + schema + " WITH (location = '" + s3Uri("warehouse/") + "'); "
                 + "CREATE TABLE hive." + schema + ".sales (id integer, item varchar, qty integer) WITH (format = "
@@ -323,10 +406,25 @@ class EmrTrinoNightlyIntegrationTest {
 
     // The same with coreNodes core nodes.
     private void startCluster(String configurations, String bootstrapActions, int coreNodes) {
+        startCluster(configurations, bootstrapActions, coreNodes, null);
+    }
+
+    // The same with the security configuration of that name, unless it is null.
+    private void startCluster(String configurations, String bootstrapActions, int coreNodes,
+                              String securityConfiguration) {
+        startCluster(configurations, bootstrapActions, coreNodes, "[{\"Name\":\"Trino\"}]", securityConfiguration);
+    }
+
+    // The same with applications in place of Trino alone.
+    private void startCluster(String configurations, String bootstrapActions, int coreNodes, String applications,
+                              String securityConfiguration) {
         ObjectNode request = JSON.createObjectNode().put("Name", "trino").put("ReleaseLabel", "emr-7.5.0")
                 .put("LogUri", s3Uri("logs/"));
+        if (securityConfiguration != null) {
+            request.put("SecurityConfiguration", securityConfiguration);
+        }
         try {
-            request.set("Applications", JSON.readTree("[{\"Name\":\"Trino\"}]"));
+            request.set("Applications", JSON.readTree(applications));
             request.set("Configurations", JSON.readTree(configurations));
             if (bootstrapActions != null) {
                 request.set("BootstrapActions", JSON.readTree(bootstrapActions));

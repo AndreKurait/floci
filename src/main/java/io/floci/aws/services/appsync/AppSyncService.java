@@ -196,11 +196,9 @@ public class AppSyncService {
 
         api.setUris(graphqlApiUris(apiId));
 
-        Map<String, Object> tags = castMap(request.get("tags"));
+        Map<String, String> tags = requestedTags(request);
         if (tags != null) {
-            Map<String, String> tagMap = new HashMap<>();
-            tags.forEach((k, v) -> tagMap.put(k, v != null ? String.valueOf(v) : ""));
-            api.setTags(tagMap);
+            api.setTags(tags);
         }
 
         apiStore.put(apiId, api);
@@ -863,9 +861,27 @@ public class AppSyncService {
 
     // ──────────────────────────── Tags ────────────────────────────
 
-    /** The tags of the GraphQL API or custom domain name {@code resourceArn} names. */
+    /** The {@code tags} of a create request; null when it has none. */
+    private Map<String, String> requestedTags(Map<String, Object> request) {
+        Map<String, Object> tags = castMap(request.get("tags"));
+        if (tags == null) {
+            return null;
+        }
+        Map<String, String> requested = new HashMap<>();
+        tags.forEach((key, value) -> requested.put(key, value != null ? String.valueOf(value) : ""));
+        return requested;
+    }
+
+    /** The tags of the GraphQL API, channel namespace or custom domain name {@code resourceArn} names. */
     public Map<String, String> getTags(String resourceArn) {
-        return isDomainName(resourceArn) ? taggedDomainName(resourceArn).getTags() : taggedApi(resourceArn).getTags();
+        if (isDomainName(resourceArn)) {
+            return taggedDomainName(resourceArn).getTags();
+        }
+        if (isChannelNamespace(resourceArn)) {
+            Map<String, String> tags = taggedChannelNamespace(resourceArn).getTags();
+            return tags == null ? Map.of() : tags;
+        }
+        return taggedApi(resourceArn).getTags();
     }
 
     public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
@@ -882,6 +898,12 @@ public class AppSyncService {
             Map<String, String> previous = domain.getTags();
             domain.setTags(change.apply(previous));
             TagCommits.put(domainStore, domain.getDomainName(), domain, previous, domain::setTags);
+        } else if (isChannelNamespace(resourceArn)) {
+            ChannelNamespace namespace = taggedChannelNamespace(resourceArn);
+            Map<String, String> previous = namespace.getTags();
+            namespace.setTags(change.apply(previous));
+            TagCommits.put(channelNamespaceStore, apiKey(namespace.getApiId(), namespace.getName()), namespace, previous,
+                    namespace::setTags);
         } else {
             GraphqlApi api = taggedApi(resourceArn);
             Map<String, String> previous = api.getTags();
@@ -894,16 +916,21 @@ public class AppSyncService {
         return resourceArn != null && resourceArn.contains(":" + AppSyncResourceType.DOMAIN_NAME.segment());
     }
 
+    private static boolean isChannelNamespace(String resourceArn) {
+        return resourceArn != null && resourceArn.contains(AppSyncResourceType.CHANNEL_NAMESPACE.segment());
+    }
+
     /**
-     * The tags AppSync holds on the GraphQL API or the custom domain name {@code resourceArn} names, which an
-     * {@code aws:ResourceTag} condition reads; none for a resource it does not hold or keeps no tags on. Reads only.
+     * The tags AppSync holds on the GraphQL API, the channel namespace or the custom domain name {@code resourceArn}
+     * names, which an {@code aws:ResourceTag} condition reads; none for a resource it does not hold or keeps no tags
+     * on. Reads only.
      */
     synchronized Map<String, String> storedTags(String resourceArn) {
         try {
             Map<String, String> tags = getTags(resourceArn);
             return tags == null ? Map.of() : Map.copyOf(tags);
         } catch (AwsException expected) {
-            // The lookups refuse an ARN naming no API or domain name AppSync holds, which has no stored tags.
+            // The lookups refuse an ARN naming no resource AppSync holds, which has no stored tags.
             return Map.of();
         }
     }
@@ -916,6 +943,14 @@ public class AppSyncService {
             throw new AwsException("NotFoundException", "Domain name not found: " + resourceArn, 404);
         }
         return domainName;
+    }
+
+    /** The channel namespace {@code resourceArn} names, of the request's Region's API whose ARN it starts with. */
+    private ChannelNamespace taggedChannelNamespace(String resourceArn) {
+        String segment = AppSyncResourceType.CHANNEL_NAMESPACE.segment();
+        int end = resourceArn.indexOf(segment);
+        GraphqlApi api = taggedApi(resourceArn.substring(0, end));
+        return getChannelNamespace(api.getApiId(), resourceArn.substring(end + segment.length()));
     }
 
     /** The API {@code resourceArn} names: the request's Region's API whose ARN it is, partition, Region and account. */
@@ -1095,6 +1130,7 @@ public class AppSyncService {
         long createdSeconds = clock.instant().getEpochSecond();
         ns.setCreated(createdSeconds);
         ns.setLastModified(createdSeconds);
+        ns.setTags(requestedTags(request));
         channelNamespaceStore.put(nsKey, ns);
         return ns;
     }

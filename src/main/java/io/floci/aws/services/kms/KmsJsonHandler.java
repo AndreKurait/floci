@@ -1062,7 +1062,9 @@ public class KmsJsonHandler {
         KmsKey key = service.describeKey(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyId", key.getArn());
-        response.put("DeletionDate", key.getDeletionDate());
+        if (key.getDeletionDate() > 0) {
+            response.put("DeletionDate", key.getDeletionDate());
+        }
         response.put("KeyState", key.getKeyState());
         response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
@@ -1406,7 +1408,7 @@ public class KmsJsonHandler {
         keyMetadata.put("KeyId", k.getKeyId());
         keyMetadata.put("Arn", k.getArn());
         keyMetadata.put("CreationDate", k.getCreationDate());
-        keyMetadata.put("Enabled", k.isEnabled());
+        keyMetadata.put("Enabled", k.isEnabled() && !KmsService.isPendingDeletion(k));
         keyMetadata.put("Description", k.getDescription() == null ? "" : k.getDescription());
         keyMetadata.put("KeyUsage", k.getKeyUsage().name());
         keyMetadata.put("KeyState", k.getKeyState());
@@ -1427,6 +1429,9 @@ public class KmsJsonHandler {
         addAlgorithms(k, keyMetadata);
         if (k.getDeletionDate() > 0) {
             keyMetadata.put("DeletionDate", k.getDeletionDate());
+        }
+        if (k.getPendingDeletionWindowInDays() != null) {
+            keyMetadata.put("PendingDeletionWindowInDays", k.getPendingDeletionWindowInDays());
         }
         return keyMetadata;
     }

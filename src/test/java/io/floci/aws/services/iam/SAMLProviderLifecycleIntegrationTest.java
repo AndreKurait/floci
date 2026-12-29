@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.testing.SamlMetadata;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
@@ -167,6 +168,67 @@ class SAMLProviderLifecycleIntegrationTest {
         .when().post("/").then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+    }
+
+    /** The provider's trusted identity propagation, by the rules of the API reference of UpdateSAMLProvider. */
+    @Test
+    void aSamlProviderKeepsItsContextProviderAndIdentityCenterInstance() {
+        String name = "context-saml-" + System.nanoTime();
+        String arn = "arn:aws:iam::000000000000:saml-provider/" + name;
+        String metadata = metadataFor("https://idp.example.test/context", "Y29udGV4dA==");
+        String first = "arn:aws:sso:::instance/ssoins-1111111111111111";
+        String second = "arn:aws:sso:::instance/ssoins-2222222222222222";
+        iam("CreateSAMLProvider").formParam("Name", name).formParam("SAMLMetadataDocument", metadata)
+            .formParam("IdentityCenterInstanceArn", first)
+        .when().post("/").then().statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+        iam("CreateSAMLProvider").formParam("Name", name).formParam("SAMLMetadataDocument", metadata)
+            .formParam("IdentityCenterInstanceArn", first)
+            .formParam("ContextProvider.SubjectSourceKey", "NameID")
+            .formParam("ContextProvider.KeyDefinitionList.member.1.SourceKey", "mail")
+            .formParam("ContextProvider.KeyDefinitionList.member.1.TargetKey", "email")
+        .when().post("/").then().statusCode(200);
+        String result = "GetSAMLProviderResponse.GetSAMLProviderResult.";
+        iam("GetSAMLProvider").formParam("SAMLProviderArn", arn).when().post("/").then().statusCode(200)
+            .body(result + "IdentityCenterInstanceArn", equalTo(first))
+            .body(result + "ContextProvider.SubjectSourceKey", equalTo("NameID"))
+            .body(result + "ContextProvider.KeyDefinitionList.member.SourceKey", equalTo("mail"))
+            .body(result + "ContextProvider.KeyDefinitionList.member.TargetKey", equalTo("email"));
+
+        // One request changes the context provider or the metadata, and the instance is of the metadata.
+        assertUpdateRefused(arn, "ContextProvider.SubjectSourceKey", "sub", "SAMLMetadataDocument", metadata);
+        assertUpdateRefused(arn, "ContextProvider.SubjectSourceKey", "sub", "IdentityCenterInstanceArn", second);
+        assertUpdateRefused(arn, "ContextProvider.SubjectSourceKey", "sub", "RemoveContextProvider", "true");
+        assertUpdateRefused(arn, "IdentityCenterInstanceArn", second, "RemoveIdentityCenterInstance", "true");
+        // The instance needs the context provider.
+        assertUpdateRefused(arn, "RemoveContextProvider", "true");
+
+        update(arn, "ContextProvider.SubjectSourceKey", "sub").statusCode(200);
+        update(arn, "IdentityCenterInstanceArn", second, "SAMLMetadataDocument",
+                metadataFor("https://idp.example.test/later", "bGF0ZXI=")).statusCode(200);
+        iam("GetSAMLProvider").formParam("SAMLProviderArn", arn).when().post("/").then().statusCode(200)
+            .body(result + "IdentityCenterInstanceArn", equalTo(second))
+            .body(result + "ContextProvider.SubjectSourceKey", equalTo("sub"))
+            .body(result + "SAMLKeyHashes.member.IssuerURL", equalTo("https://idp.example.test/later"))
+            .body(not(containsString("KeyDefinitionList")));
+
+        update(arn, "RemoveIdentityCenterInstance", "true").statusCode(200);
+        update(arn, "RemoveContextProvider", "true").statusCode(200);
+        iam("GetSAMLProvider").formParam("SAMLProviderArn", arn).when().post("/").then().statusCode(200)
+            .body(containsString("https://idp.example.test/later"))
+            .body(not(containsString("ContextProvider"))).body(not(containsString("IdentityCenterInstanceArn")));
+        assertUpdateRefused(arn, "IdentityCenterInstanceArn", first);
+    }
+
+    private static ValidatableResponse update(String arn, String... parameters) {
+        RequestSpecification request = iam("UpdateSAMLProvider").formParam("SAMLProviderArn", arn);
+        for (int i = 0; i < parameters.length; i += 2) {
+            request = request.formParam(parameters[i], parameters[i + 1]);
+        }
+        return request.when().post("/").then();
+    }
+
+    private static void assertUpdateRefused(String arn, String... parameters) {
+        update(arn, parameters).statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
     }
 
     @Test

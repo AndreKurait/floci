@@ -379,9 +379,9 @@ target input.
 `CreatePipe` and `UpdatePipe` take `KmsKeyIdentifier` and `LogConfiguration`. Floci validates and stores them and
 `DescribePipe` returns them. It neither encrypts a pipe's data nor writes the logs the configuration describes.
 
-- `KmsKeyIdentifier` is at most 2,048 characters of letters, digits, `_`, `-`, `/` and `:`. Floci does not look the
-  key up or check the caller's permissions on it. `UpdatePipe` with an empty `KmsKeyIdentifier` puts a pipe back on
-  the AWS owned key, so `DescribePipe` then omits it. One that is not given leaves the key as it was.
+- `KmsKeyIdentifier` is at most 2,048 characters of letters, digits, `_`, `-`, `/` and `:`, and names a key the pipe's
+  role can use: see [Customer managed keys](#kms-keys). `UpdatePipe` with an empty `KmsKeyIdentifier` puts a pipe back
+  on the AWS owned key, so `DescribePipe` then omits it. One that is not given leaves the key as it was.
 - `LogConfiguration` needs a `Level` of `OFF`, `ERROR`, `INFO` or `TRACE`. `IncludeExecutionData` holds `ALL` only.
   `CloudwatchLogsLogDestination` needs a `LogGroupArn` that is a log group ARN, `FirehoseLogDestination` a
   `DeliveryStreamArn` that is a delivery stream ARN, and `S3LogDestination` a `BucketName` of 3 to 63 characters and a
@@ -395,3 +395,28 @@ target input.
 - An `AWS::Pipes::Pipe` that drops `KmsKeyIdentifier` from its template on a stack update sends the empty value that
   returns the pipe to the AWS owned key. One that drops `LogConfiguration` leaves the pipe's as it is, since no AWS
   page says how to remove it.
+
+### Customer managed keys {#kms-keys}
+
+`CreatePipe` and `UpdatePipe`, sent directly or by a stack, look up the key a `KmsKeyIdentifier` names, by its ID, its
+ARN or an alias. One that does not exist in the pipe's Region is refused with AWS's
+`ValidationException` (400): "The provided KMS Key does not exist." So is one that is not a symmetric encryption key:
+"[EventBridge supports the use of a symmetric customer managed
+key](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-at-rest-key-options.html)". With IAM
+enforcement on, one that is disabled or pending deletion is refused too, as AWS KMS refuses the requests below for it.
+With enforcement off it is taken, since no AWS source gives an answer for it. The code and message for all but a missing
+key are Floci's choice, the message being that of AWS KMS.
+
+With IAM enforcement on, the pipe's execution role is asked for `kms:DescribeKey`, `kms:GenerateDataKey` and
+`kms:Decrypt` on the key, which the EventBridge user guide gives as "the required permissions for a pipe" in a key
+policy that allows them to that role
+([Encrypting pipes](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-pipes-cmkey.html)). Pipes has
+to be able to assume the role for the pipe. The last two carry the encryption context of that key policy, `aws:pipe:arn`
+with the pipe's ARN, so a policy may name the pipe. The guide's text writes the context as `aws:pipes:arn`; Floci
+follows its key policy. The guide does not say what a request sends for `kms:ViaService` and the other condition keys of
+AWS KMS, so an `Allow` conditioned on one of them does not give the permission. A role that may not use the key is
+refused with `ValidationException` (400) and the reason, also Floci's choice.
+
+The role is checked when a pipe is created with a key, and when an update names a key or gives a pipe that has one
+another role. The guide names no permission of whoever creates or updates the pipe, so Floci asks for none of them. A
+pipe that has its key keeps running when the key or the role's permissions change afterwards.

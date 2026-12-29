@@ -2667,7 +2667,8 @@ class AppSyncIntegrationTest {
             .body("""
                 {
                   "name": "my-channels",
-                  "description": "Test channel namespace"
+                  "description": "Test channel namespace",
+                  "tags": {"team": "red"}
                 }
                 """)
         .when()
@@ -2676,19 +2677,31 @@ class AppSyncIntegrationTest {
             .statusCode(200)
             .body("channelNamespace.name", equalTo("my-channels"))
             .body("channelNamespace.description", equalTo("Test channel namespace"))
+            .body("channelNamespace.tags", equalTo(Map.of("team", "red")))
             .extract().path("channelNamespace.name");
     }
 
     @Test
     @Order(401)
     void getChannelNamespace() {
-        given()
+        String arn = given()
             .header("Authorization", AUTH)
         .when()
             .get("/v2/apis/" + apiId + "/channelNamespaces/" + channelNsName)
         .then()
             .statusCode(200)
-            .body("channelNamespace.name", equalTo("my-channels"));
+            .body("channelNamespace.name", equalTo("my-channels"))
+            .body("channelNamespace.tags", equalTo(Map.of("team", "red")))
+            .extract().path("channelNamespace.channelNamespaceArn");
+
+        given()
+            .header("Authorization", AUTH)
+            .urlEncodingEnabled(false)
+        .when()
+            .get(tagsPath(arn))
+        .then()
+            .statusCode(200)
+            .body("tags", equalTo(Map.of("team", "red")));
     }
 
     @Test

@@ -21,6 +21,10 @@ explicit `StopDeployment` rollback; a failed rollback does not start another
 rollback. Alarm-triggered rollback and request-stop-triggered automatic rollback
 are not implemented.
 
+Every operation reads a member sent as `null` as one left out, in nested structures too: `UpdateDeploymentGroup` with a
+null `newDeploymentGroupName` or `serviceRoleArn` keeps the name and the role. An empty list still replaces the one a group
+has, and a null in a list stays.
+
 ### Applications
 
 | Operation | Notes |

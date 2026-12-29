@@ -247,6 +247,34 @@ class MarketplaceRequestResourceIamIntegrationTest {
         tagged(caller, "team-xyz", product).statusCode(403);
     }
 
+    /** The tags a job gives a deployment configuration need the tagging action on it, beside the job's own action. */
+    @Test
+    void theTagsOfADeploymentConfigurationNeedTheTaggingActionOnIt() {
+        String user = uniqueName("marketplace-deploy");
+        String caller = user(user);
+        String product = uniqueName("prod");
+        String configuration = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":DeploymentConfiguration:catalogs/"
+                + "AWSMarketplace/products/" + product + "/delivery-options/data-as-a-service";
+        String start = statement("Allow", "aws-marketplace:StartDeploymentConfigurationJob", configuration);
+        String tags = ",\"tags\":{\"product-team\":\"team-xyz\"}";
+
+        policy(user, start);
+        publish(caller, product, tags).statusCode(403).body(containsString("aws-marketplace:TagResource"));
+        policy(user, start + "," + statement("Allow", "aws-marketplace:TagResource",
+                configuration.replace(product, "prod-other")));
+        publish(caller, product, tags).statusCode(403).body(containsString("aws-marketplace:TagResource"));
+        policy(user, start + "," + statement("Allow", "aws-marketplace:TagResource", configuration));
+        publish(caller, product, tags).statusCode(200);
+        policy(user, start);
+        publish(caller, product, "").statusCode(200);
+    }
+
+    private ValidatableResponse publish(String principal, String product, String members) {
+        String configuration = "{\"configuration\":{\"dataAsAService\":{\"fulfillmentUrl\":\"https://example.com/a\"}}";
+        return as(principal).body(configuration + members + "}").post("/catalogs/AWSMarketplace/products/" + product
+                + "/delivery-options/data-as-a-service/deployment-configuration/jobs").then();
+    }
+
     private static String tagged(String change, String team) {
         return change.substring(0, change.length() - 1) + ",\"EntityTags\":[{\"Key\":\"product-team\",\"Value\":\"" + team
                 + "\"}]}";

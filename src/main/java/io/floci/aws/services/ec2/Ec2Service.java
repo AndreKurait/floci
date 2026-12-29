@@ -2120,6 +2120,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (containerManager != null) {
             containerManager.setPersister(persister);
             containerManager.setGuestShutdownHandler(this::applyGuestShutdown);
+            containerManager.setVpcDomainName(this::vpcDomainName);
             instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
                     () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
             containerManager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
@@ -8980,27 +8981,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!securityGroupEnforcementEnabled() || config.services().ec2().mock()) {
             return;
         }
-        containerManager.refreshSecurityGroups(callerAccountId(), region, () -> {
-            List<SecurityGroup> current = securityGroups.scan(k -> k.startsWith(region + "::"));
-            return new SecurityGroupFirewallManager.Rules(current.stream()
-                    .collect(Collectors.toMap(SecurityGroup::getGroupId, Function.identity())),
-                    policyPrefixLists(region, current));
-        });
+        containerManager.refreshSecurityGroups(callerAccountId(), region, () -> currentRules(region));
+    }
+
+    private SecurityGroupFirewallManager.Rules currentRules(String region) {
+        List<SecurityGroup> current = securityGroups.scan(k -> k.startsWith(region + "::"));
+        return new SecurityGroupFirewallManager.Rules(current.stream()
+                .collect(Collectors.toMap(SecurityGroup::getGroupId, Function.identity())),
+                policyPrefixLists(region, current));
     }
 
     /**
-     * {@link #reconcileFirewallPolicies(String)} once rules of {@code groupIds} changed. A group no protected interface
-     * holds, as every group is until something launches into it, changes no policy, and is answered without waiting for
-     * a policy pass, which writes every protected namespace of the emulator. A group of an Interface endpoint for an
-     * AWS service is in the policies of its VPC.
+     * {@link #reconcileFirewallPolicies(String)} once rules of {@code groupIds} changed, which only the policies of the
+     * interfaces that hold such a group name. A group no protected interface holds, as every group is until something
+     * launches into it, changes no policy, and is answered without waiting for a policy pass. A group of an Interface
+     * endpoint for an AWS service is in the policies of its VPC.
      */
     private void reconcileFirewallPolicies(String region, Set<String> groupIds) {
         if (!securityGroupEnforcementEnabled() || config.services().ec2().mock()) {
             return;
         }
         if (containerManager.enforcesSecurityGroups(callerAccountId(), region, groupIds)) {
-            reconcileFirewallPolicies(region);
-            return;
+            containerManager.refreshSecurityGroupRules(callerAccountId(), region, groupIds, () -> currentRules(region));
         }
         vpcEndpoints.scan(key -> key.startsWith(region + "::")).stream()
                 .filter(endpoint -> endpointPrivateDnsName(endpoint) != null)
@@ -13487,6 +13489,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             associateDhcpOptions(region, dhcpOptionsId, vpcId);
             return true;
         }
+    }
+
+    /**
+     * The {@code domain-name} of the DHCP options of the instance's VPC, which may be another account's shared one;
+     * null for a VPC without options or for options without the name, where EC2 gives the instance none either.
+     */
+    String vpcDomainName(Instance instance) {
+        String region = instance.getRegion();
+        String owner = findVpcOwnerAccount(region, instance.getVpcId()).orElse(instance.getOwnerId());
+        return AccountAwareStorageBackend.getInAccount(vpcs, owner, key(region, instance.getVpcId()))
+                .map(Vpc::getDhcpOptionsId)
+                .flatMap(id -> AccountAwareStorageBackend.getInAccount(dhcpOptions, owner, key(region, id)))
+                .flatMap(options -> options.getConfigurations().stream()
+                        .filter(configuration -> "domain-name".equals(configuration.getKey())).findFirst())
+                .map(configuration -> String.join(" ", configuration.getValues()))
+                .orElse(null);
     }
 
     private DhcpOptions getRequiredDhcpOptions(String region, String dhcpOptionsId) {

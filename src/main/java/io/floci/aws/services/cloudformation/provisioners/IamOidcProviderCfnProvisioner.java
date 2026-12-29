@@ -188,7 +188,7 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
         IamRequestShapes.check("CreateOpenIDConnectProvider", request);
     }
 
-    private static boolean isGiven(JsonNode props, String property, ProvisionContext ctx) {
+    static boolean isGiven(JsonNode props, String property, ProvisionContext ctx) {
         return props.has(property) && !ctx.engine().omitNoValue(props.get(property)).isMissingNode();
     }
 
@@ -196,7 +196,8 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
         return values.stream().distinct().toList();
     }
 
-    private static ContextProvider context(JsonNode written, ProvisionContext ctx) {
+    /** The context provider that the property of an OIDC or SAML provider gives. */
+    static ContextProvider context(JsonNode written, ProvisionContext ctx) {
         List<ContextProviderKeyDefinition> definitions = new ArrayList<>();
         for (JsonNode definition : ctx.engine().resolvePropertyShape(written.path("KeyDefinitionList"))) {
             definitions.add(new ContextProviderKeyDefinition(ctx.resolveOptional(definition, "SourceKey"),

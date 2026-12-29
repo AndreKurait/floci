@@ -3,8 +3,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
@@ -31,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -53,7 +56,8 @@ class LambdaWebCfnProvisionerTest {
                     "UpdatedAt");
 
     private final LambdaWebService service = mock(LambdaWebService.class);
-    private final LambdaWebCfnProvisioner provisioner = new LambdaWebCfnProvisioner(service);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final LambdaWebCfnProvisioner provisioner = new LambdaWebCfnProvisioner(service, operationCaller);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
 
@@ -224,7 +228,7 @@ class LambdaWebCfnProvisionerTest {
 
     @Test
     void integerPropertiesGivenAsTextArriveAsNumbers() {
-        when(service.createRevision(eq(REGION), eq("app"), any())).thenReturn(revision("rev-aaaaa"));
+        when(service.createRevision(eq(REGION), eq("app"), any(), any())).thenReturn(revision("rev-aaaaa"));
         when(service.createEndpoint(eq(REGION), eq("app"), any()))
                 .thenReturn(endpoint("prod", "HomeRegion", List.of("us-east-1")));
         ObjectNode revisionProps = revisionProps();
@@ -238,7 +242,7 @@ class LambdaWebCfnProvisionerTest {
         provisioner.provision(resource(LambdaWebCfnProvisioner.ENDPOINT), endpointProps, ctx(null));
 
         ArgumentCaptor<JsonNode> revision = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).createRevision(eq(REGION), eq("app"), revision.capture());
+        verify(service).createRevision(eq(REGION), eq("app"), revision.capture(), any());
         assertTrue(revision.getValue().path("serviceConfig").path("timeoutSeconds").isIntegralNumber());
         assertEquals(45, revision.getValue().path("serviceConfig").path("timeoutSeconds").intValue());
         assertEquals(8, revision.getValue().path("serviceConfig").path("maxConcurrencyPerEnvironment").intValue());
@@ -252,7 +256,7 @@ class LambdaWebCfnProvisionerTest {
 
     @Test
     void revisionPropertiesReachTheServiceInCamelCase() {
-        when(service.createRevision(eq(REGION), eq("app"), any())).thenReturn(revision("rev-aaaaa"));
+        when(service.createRevision(eq(REGION), eq("app"), any(), any())).thenReturn(revision("rev-aaaaa"));
         StackResource r = resource(LambdaWebCfnProvisioner.REVISION);
         ObjectNode props = revisionProps();
 
@@ -260,7 +264,7 @@ class LambdaWebCfnProvisionerTest {
 
         verify(engine).resolveNodeOmittingNoValue(props);
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).createRevision(eq(REGION), eq("app"), request.capture());
+        verify(service).createRevision(eq(REGION), eq("app"), request.capture(), any());
         JsonNode sent = request.getValue();
         assertEquals("code", sent.path("buildConfig").path("codeConfig").path("s3Object").path("bucket").asString());
         assertEquals("nodejs24.x", sent.path("buildConfig").path("runtimeConfig").path("runtime").asString());
@@ -278,11 +282,23 @@ class LambdaWebCfnProvisionerTest {
         assertEquals("The revision is active.", r.getAttributes().get("StateReason"));
     }
 
+    // Catches: a revision's key checked for nobody, or for someone else than whom the stack acts as.
+    @Test
+    void aRevisionIsCreatedAsWhomTheStackActsAs() {
+        Caller caller = Caller.role("arn:aws:iam::000000000000:role/deploy");
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        when(service.createRevision(eq(REGION), eq("app"), any(), any())).thenReturn(revision("rev-aaaaa"));
+
+        provisioner.provision(resource(LambdaWebCfnProvisioner.REVISION), revisionProps(), ctx(null));
+
+        verify(service).createRevision(eq(REGION), eq("app"), any(), same(caller));
+    }
+
     @Test
     void aFailedRevisionFailsTheResourceAndIsDeleted() {
         WebFunctionRevision failed = revision("rev-aaaaa");
         failed.failureReason = "Failed to read zip file: zip: not a valid zip file";
-        when(service.createRevision(eq(REGION), eq("app"), any())).thenReturn(failed);
+        when(service.createRevision(eq(REGION), eq("app"), any(), any())).thenReturn(failed);
         StackResource r = resource(LambdaWebCfnProvisioner.REVISION);
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, revisionProps(), ctx(null)));
@@ -304,7 +320,7 @@ class LambdaWebCfnProvisionerTest {
         StackResource r = ProvisionContexts.provisionUpdate(provisioner, prior, revisionProps(),
                 ctx(existing.revisionArn));
 
-        verify(service, never()).createRevision(anyString(), anyString(), any());
+        verify(service, never()).createRevision(anyString(), anyString(), any(), any());
         assertEquals(existing.revisionArn, r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
@@ -315,7 +331,7 @@ class LambdaWebCfnProvisionerTest {
         when(service.getFunction(REGION, "app")).thenReturn(function(FN_ARN));
         when(service.getRevision(REGION, FN_ARN, existing.revisionArn)).thenReturn(existing);
         when(service.revisionMatches(eq(existing), any())).thenReturn(false);
-        when(service.createRevision(eq(REGION), eq("app"), any())).thenReturn(revision("rev-bbbbb"));
+        when(service.createRevision(eq(REGION), eq("app"), any(), any())).thenReturn(revision("rev-bbbbb"));
         StackResource prior = resource(LambdaWebCfnProvisioner.REVISION);
         prior.setPhysicalId(existing.revisionArn);
         prior.getAttributes().put("RevisionId", "rev-aaaaa");
@@ -334,14 +350,14 @@ class LambdaWebCfnProvisionerTest {
         when(service.getFunction(REGION, "other")).thenReturn(function(OTHER_FN_ARN));
         when(service.getRevision(REGION, FN_ARN, existing.revisionArn)).thenReturn(existing);
         when(service.revisionMatches(eq(existing), any())).thenReturn(true);
-        when(service.createRevision(eq(REGION), eq("other"), any())).thenReturn(revision("rev-bbbbb"));
+        when(service.createRevision(eq(REGION), eq("other"), any(), any())).thenReturn(revision("rev-bbbbb"));
         StackResource r = resource(LambdaWebCfnProvisioner.REVISION);
         r.setPhysicalId(existing.revisionArn);
 
         r = ProvisionContexts.provisionUpdate(provisioner, r,
                 revisionProps().put("FunctionName", "other"), ctx(existing.revisionArn));
 
-        verify(service).createRevision(eq(REGION), eq("other"), any());
+        verify(service).createRevision(eq(REGION), eq("other"), any(), any());
         assertTrue(provisioner.hasReplacementUpdate(r));
     }
 

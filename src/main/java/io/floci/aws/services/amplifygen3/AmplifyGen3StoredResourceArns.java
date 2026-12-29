@@ -9,7 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** Resolves the stored tags of apps, environments and deployments for IAM {@code aws:ResourceTag} conditions. */
+/**
+ * Resolves the stored tags of apps, environments, deployments and domains for IAM {@code aws:ResourceTag} conditions.
+ */
 @ApplicationScoped
 public class AmplifyGen3StoredResourceArns implements StoredResourceArns {
 
