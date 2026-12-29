@@ -64,13 +64,16 @@ class S3BucketDefaultStorageClassIntegrationTest {
 
         for (String body : new String[] {
             document("STANDARD_IA"), document("standard"), document(""), document("GLACIER"),
-            "<DefaultStorageClassConfiguration/>", "not xml", "",
+            "<DefaultStorageClassConfiguration/>", "not xml",
         }) {
             given().queryParam("default-storage-class", "").contentType("application/xml").body(body)
                     .when().put("/" + bucket)
                     .then().statusCode(400)
                     .body("Error.Code", equalTo("MalformedXML"), "Error.Message", equalTo(MALFORMED));
         }
+        given().queryParam("default-storage-class", "").contentType("application/xml")
+                .when().put("/" + bucket)
+                .then().statusCode(400).body("Error.Code", equalTo("MissingRequestBodyError"));
         assertEquals("INTELLIGENT_TIERING", defaultClass());
     }
 
