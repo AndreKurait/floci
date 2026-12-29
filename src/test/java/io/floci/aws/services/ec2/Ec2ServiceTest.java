@@ -3158,22 +3158,28 @@ class Ec2ServiceTest {
     }
 
     /** An earlier version freed the one record alone: the other still names an instance that has the interface no more. */
-    @Test
-    void aRecordLeftAttachedHoldsTheInterfaceNoMore() {
+    @ParameterizedTest
+    @CsvSource({"111111111111, false", "111111111111, true", "222222222222, false"})
+    void aRecordLeftAttachedHoldsTheInterfaceNoMore(String account, boolean launch) {
         InterfaceStores stores = new InterfaceStores();
         Ec2Service service = stores.service;
         String both = stores.interfaceOfTwoRecords();
         stores.context.setAccountId("222222222222");
-        Instance first = stores.instanceWith(publicSubnet(service, "us-east-1", "10.246.0.0/24"), both);
+        stores.instanceWith(publicSubnet(service, "us-east-1", "10.246.0.0/24"), both);
         NetworkInterfaceAttachment left = stores.record("111111111111", both).getAttachment().copy();
         service.detachNetworkInterface("us-east-1", left.getAttachmentId(), false);
         NetworkInterface owners = stores.record("111111111111", both);
         owners.setAttachment(left);
         owners.setStatus("in-use");
         stores.interfaces.putForAccount("111111111111", "us-east-1::" + both, owners);
+        stores.context.setAccountId(account);
 
-        String again = service.attachNetworkInterface("us-east-1", both, first.getInstanceId(), 1).getAttachmentId();
+        Instance next = launch
+                ? service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(), null,
+                        null, List.of(), null, null, null, both, 0).getInstances().getFirst()
+                : stores.instanceWith(publicSubnet(service, "us-east-1", "10.247.0.0/24"), both);
 
+        String again = next.getNetworkInterfaces().getLast().getAttachmentId();
         assertNotEquals(left.getAttachmentId(), again);
         assertEquals(List.of("in-use " + again, "in-use " + again), stores.states(both));
     }

@@ -7978,7 +7978,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     // holdNetworkInterfaceForService could have landed on this interface in between.
                     NetworkInterface current = networkInterfaces
                             .get(key(region, suppliedEni.getNetworkInterfaceId())).orElse(suppliedEni);
-                    requireNotTaken(current);
+                    requireNotTaken(callerAccountId(), region, current);
                 }
                 if (finalSubnetId != null) {
                     requireSubnetOrShared(region, finalSubnetId);
@@ -35373,7 +35373,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** As {@link #requireNotTaken(NetworkInterface)}, by the record of {@code account} and by {@link #otherRecords}. */
     private void requireNotTaken(String account, String region, NetworkInterface ni) {
-        requireNotTaken(ni);
+        if (!isLeftAttached(region, new AccountAwareStorageBackend.AccountEntry<>(account,
+                key(region, ni.getNetworkInterfaceId()), ni))) {
+            requireNotTaken(ni);
+        }
         for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
                 : otherRecords(account, region, ni.getNetworkInterfaceId())) {
             if (!isLeftAttached(region, other)) {
@@ -35395,7 +35398,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 : List.of();
     }
 
-    /** Whether the instance a record names is there without the interface: another account's record was detached. */
+    /** Whether the instance a record names is there without the interface: a detach freed the other record alone. */
     private boolean isLeftAttached(String region, AccountAwareStorageBackend.AccountEntry<NetworkInterface> record) {
         NetworkInterface ni = record.value();
         if (ni.getAttachment() == null || ni.getAttachment().getInstanceId() == null) {
