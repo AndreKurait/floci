@@ -1351,7 +1351,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                                pg_get_function_arguments(p.oid) AS signature,
                                pg_get_function_identity_arguments(p.oid) AS identity,
                                pg_get_function_result(p.oid) AS result,
-                               p.proacl AS acl
+                               coalesce(p.proacl, acldefault('f', p.proowner)) AS acl
                             FROM pg_proc p
                             WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12) s
                         WHERE s.base = ANY (ARRAY['pg_create_physical_replication_slot',
@@ -1411,20 +1411,19 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                                     || ' UNION ALL SELECT * FROM %I(%s) WHERE NOT floci_slot_native()',
                                 'floci_call_' || builtin.base, arguments,
                                 'floci_member_' || builtin.base, arguments));
-                        -- A wrapper made before keeps the grants it has; a new function takes the built-in's.
+                        -- A wrapper made before keeps the grants it has; a new function takes the built-in's,
+                        -- whatever ALTER DEFAULT PRIVILEGES gives new functions in this database.
                         FOREACH secured IN ARRAY CASE WHEN builtin.proname = builtin.base
                                 THEN ARRAY[builtin.wrapper, builtin.caller] ELSE ARRAY[builtin.caller] END LOOP
-                            IF builtin.acl IS NOT NULL THEN
-                                EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', secured);
-                                FOR grantee, grantable IN
-                                    SELECT a.grantee, a.is_grantable FROM aclexplode(builtin.acl) a
-                                    WHERE a.privilege_type = 'EXECUTE'
-                                LOOP
-                                    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', secured,
-                                        CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE grantee::regrole::text END,
-                                        CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
-                                END LOOP;
-                            END IF;
+                            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', secured);
+                            FOR grantee, grantable IN
+                                SELECT a.grantee, a.is_grantable FROM aclexplode(builtin.acl) a
+                                WHERE a.privilege_type = 'EXECUTE'
+                            LOOP
+                                EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', secured,
+                                    CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE grantee::regrole::text END,
+                                    CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+                            END LOOP;
                         END LOOP;
                     END LOOP;
                 END
