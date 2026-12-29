@@ -20,6 +20,7 @@ import static io.floci.aws.services.ec2.Ec2QueryCalls.params;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The describe actions answer in pages of {@code MaxResults}, go on with {@code NextToken}, and refuse a page size
@@ -116,15 +117,208 @@ class Ec2DescribePageIntegrationTest {
         List<String> all = listed(ec2(account, "DescribePrefixLists"), "DescribePrefixLists", ids);
         assertFalse(all.size() < 2, "there is more than one: " + all);
 
-        List<String> paged = new ArrayList<>();
-        String token = "";
-        do {
-            XmlPath page = ec2(account, "DescribePrefixLists", "MaxResults", "1", "NextToken", token);
-            assertEquals(1, listed(page, "DescribePrefixLists", ids).size());
-            paged.addAll(listed(page, "DescribePrefixLists", ids));
-            token = token(page, "DescribePrefixLists");
-        } while (!token.isEmpty());
-        assertEquals(all.stream().sorted().toList(), paged);
+        assertEquals(all.stream().sorted().toList(), paged("DescribePrefixLists", ids, 1));
+    }
+
+    @Test
+    void theInstanceTypesComeInPages() {
+        String action = "DescribeInstanceTypes";
+        String ids = "instanceTypeSet.item.instanceType";
+        List<String> all = listed(ec2(account, action), action, ids);
+        List<String> inOrder = all.stream().sorted().toList();
+        assertTrue(all.size() > 105, "more than two pages: " + all.size());
+        assertEquals(inOrder, paged(action, ids, 100));
+
+        XmlPath first = ec2(account, action, "MaxResults", "5");
+        assertEquals(inOrder.subList(0, 5), listed(first, action, ids));
+        // AWS goes on in its largest page when the size isn't given again.
+        XmlPath next = ec2(account, action, "NextToken", token(first, action));
+        assertEquals(inOrder.subList(5, 105), listed(next, action, ids));
+        assertFalse(token(next, action).isEmpty());
+    }
+
+    @Test
+    void theVersionsOfALaunchTemplateComeInPagesNewestFirst() {
+        String template = make("DescribeLaunchTemplates").getFirst();
+        IntStream.rangeClosed(2, 11).forEach(version -> ec2(account, "CreateLaunchTemplateVersion",
+                "LaunchTemplateId", template, "LaunchTemplateData.InstanceType", "t3.small"));
+        String action = "DescribeLaunchTemplateVersions";
+        String ids = "launchTemplateVersionSet.item.versionNumber";
+        assertEquals(numbers(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11),
+                listed(ec2(account, action, "LaunchTemplateId", template), action, ids));
+
+        XmlPath first = ec2(account, action, "LaunchTemplateId", template, "MaxResults", "4");
+        assertEquals(numbers(11, 10, 9, 8), listed(first, action, ids));
+        // A version made in between is newer than the ones left.
+        ec2(account, "CreateLaunchTemplateVersion", "LaunchTemplateId", template, "LaunchTemplateData.InstanceType",
+                "t3.small");
+        XmlPath rest = ec2(account, action, "LaunchTemplateId", template, "NextToken", token(first, action));
+        assertEquals(numbers(7, 6, 5, 4, 3, 2, 1), listed(rest, action, ids));
+        assertEquals("", token(rest, action));
+    }
+
+    @Test
+    void theEntriesOfAPrefixListComeInPages() {
+        List<String> cidrs = cidrs(16);
+        List<String> params = new ArrayList<>(List.of("PrefixListName", "paged", "AddressFamily", "IPv4",
+                "MaxEntries", Integer.toString(MADE)));
+        for (int i = 0; i < MADE; i++) {
+            params.addAll(List.of("Entry." + (i + 1) + ".Cidr", cidrs.get(i)));
+        }
+        String list = ec2(account, "CreateManagedPrefixList", params.toArray(String[]::new))
+                .getString("CreateManagedPrefixListResponse.prefixList.prefixListId");
+        assertPages("GetManagedPrefixListEntries", "entrySet.item.cidr", cidrs, "PrefixListId", list);
+    }
+
+    @Test
+    void theSecurityGroupsForAVpcComeInPages() {
+        String vpc = vpc();
+        IntStream.range(1, MADE).forEach(i -> ec2(account, "CreateSecurityGroup", "VpcId", vpc, "GroupName",
+                "paged-" + i, "GroupDescription", "paged"));
+        String action = "GetSecurityGroupsForVpc";
+        String ids = "securityGroupForVpcSet.item.groupId";
+        // With the default group these are six.
+        assertPages(action, ids, listed(ec2(account, action, "VpcId", vpc), action, ids), "VpcId", vpc);
+    }
+
+    @Test
+    void theRulesAndRoutesOfAClientVpnEndpointComeInPages() {
+        String subnet = ec2(account, "CreateSubnet", "VpcId", vpc(), "CidrBlock", "10.0.0.0/24")
+                .getString("CreateSubnetResponse.subnet.subnetId");
+        String endpoint = ec2(account, "CreateClientVpnEndpoint", clientVpn(0)).getString(
+                "CreateClientVpnEndpointResponse.clientVpnEndpointId");
+        ec2(account, "AssociateClientVpnTargetNetwork", "ClientVpnEndpointId", endpoint, "SubnetId", subnet);
+        List<String> cidrs = cidrs(24);
+        for (String cidr : cidrs) {
+            ec2(account, "AuthorizeClientVpnIngress", "ClientVpnEndpointId", endpoint, "TargetNetworkCidr", cidr,
+                    "AuthorizeAllGroups", "true");
+            ec2(account, "CreateClientVpnRoute", "ClientVpnEndpointId", endpoint, "DestinationCidrBlock", cidr,
+                    "TargetVpcSubnetId", subnet);
+        }
+        assertPages("DescribeClientVpnAuthorizationRules", "authorizationRule.item.destinationCidr", cidrs,
+                "ClientVpnEndpointId", endpoint);
+        // The filter leaves out the route the association made.
+        assertPages("DescribeClientVpnRoutes", "routes.item.destinationCidr", cidrs, "ClientVpnEndpointId", endpoint,
+                "Filter.1.Name", "origin", "Filter.1.Value.1", "add-route");
+        for (String action : List.of("DescribeClientVpnAuthorizationRules", "DescribeClientVpnRoutes")) {
+            assertRefused(action, "MaxResults=4&ClientVpnEndpointId=" + endpoint, "InvalidParameterValue",
+                    "Value (4) for parameter MaxResults is invalid.");
+        }
+    }
+
+    @Test
+    void theCidrsOfAnIpamPoolComeInPages() {
+        String pool = make("DescribeIpamPools").getFirst();
+        List<String> cidrs = cidrs(16);
+        cidrs.forEach(cidr -> ec2(account, "ProvisionIpamPoolCidr", "IpamPoolId", pool, "Cidr", cidr));
+        assertPages("GetIpamPoolCidrs", "ipamPoolCidrSet.item.cidr", cidrs, "IpamPoolId", pool);
+        assertRefused("GetIpamPoolCidrs", "MaxResults=1001&IpamPoolId=" + pool, "InvalidMaxResults",
+                "The number of requested max results must be between 1 and 1000.");
+    }
+
+    /** A page of these has at least a thousand items. */
+    @Test
+    void theAllocationsOfAnIpamPoolComeInPages() {
+        String pool = make("DescribeIpamPools").getFirst();
+        ec2(account, "ProvisionIpamPoolCidr", "IpamPoolId", pool, "Cidr", "10.0.0.0/16");
+        List<String> made = IntStream.rangeClosed(0, 1000).mapToObj(i -> ec2(account, "AllocateIpamPoolCidr",
+                        "IpamPoolId", pool, "Cidr", "10.0." + i / 16 + "." + i % 16 * 16 + "/28")
+                .getString("AllocateIpamPoolCidrResponse.ipamPoolAllocation.ipamPoolAllocationId")).sorted().toList();
+        String action = "GetIpamPoolAllocations";
+        String ids = "ipamPoolAllocationSet.item.ipamPoolAllocationId";
+        XmlPath first = ec2(account, action, "IpamPoolId", pool, "MaxResults", "1000");
+        assertEquals(made.subList(0, 1000), listed(first, action, ids));
+        XmlPath last = ec2(account, action, "IpamPoolId", pool, "MaxResults", "1000", "NextToken",
+                token(first, action));
+        assertEquals(made.subList(1000, 1001), listed(last, action, ids));
+        assertEquals("", token(last, action));
+
+        String range = "The number of requested max results must be between 1000 and 100000.";
+        assertRefused(action, "MaxResults=999&IpamPoolId=" + pool, "InvalidMaxResults", range);
+        assertRefused(action, "MaxResults=100001&IpamPoolId=" + pool, "InvalidMaxResults", range);
+    }
+
+    /** AWS looks the pool up before it checks the page size. */
+    @ParameterizedTest
+    @ValueSource(strings = {"GetIpamPoolAllocations", "GetIpamPoolCidrs"})
+    void anUnknownIpamPoolIsReportedBeforeThePageSize(String action) {
+        QueryRequests.request(account, "ec2", action).formParam("IpamPoolId", "ipam-pool-0123456789abcdef0")
+                .formParam("MaxResults", "100001").post("/").then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidIpamPoolId.NotFound"));
+    }
+
+    /** One ASN can be associated with several CIDRs, so a page can end between two of the same ASN. */
+    @Test
+    void theAsnsOfAnIpamComeInPages() {
+        List<String> asns = IntStream.range(0, MADE).mapToObj(i -> Integer.toString(65000 + i / 2)).toList();
+        List<String> cidrs = cidrs(24);
+        IntStream.range(0, MADE).forEach(i -> ec2(account, "AssociateIpamByoasn", "Asn", asns.get(i), "Cidr",
+                cidrs.get(i)));
+        assertPages("DescribeIpamByoasn", "byoasnSet.item.asn", asns);
+        assertRefused("DescribeIpamByoasn", "MaxResults=101", "InvalidMaxResults",
+                "The number of requested max results must be between 1 and 100.");
+    }
+
+    @Test
+    void theConnectionsOfAnEndpointServiceComeInPages() {
+        String vpc = vpc();
+        String subnet = ec2(account, "CreateSubnet", "VpcId", vpc, "CidrBlock", "10.0.0.0/24")
+                .getString("CreateSubnetResponse.subnet.subnetId");
+        String loadBalancer = QueryRequests.request(account, "elasticloadbalancing", "CreateLoadBalancer")
+                .formParams(params("Version=2015-12-01&Name=paged&Type=network&Scheme=internal&Subnets.member.1="
+                        + subnet)).post("/").then().statusCode(200).extract().xmlPath()
+                .getString("CreateLoadBalancerResponse.CreateLoadBalancerResult.LoadBalancers.member.LoadBalancerArn");
+        String service = ec2(account, "CreateVpcEndpointServiceConfiguration", "NetworkLoadBalancerArn.1", loadBalancer)
+                .getString("CreateVpcEndpointServiceConfigurationResponse.serviceConfiguration.serviceName");
+        List<String> endpoints = six("CreateVpcEndpoint", "vpcEndpoint.vpcEndpointId", i -> new String[] {"VpcId", vpc,
+                "SubnetId.1", subnet, "ServiceName", service, "VpcEndpointType", "Interface"});
+        assertPages("DescribeVpcEndpointConnections", "vpcEndpointConnectionSet.item.vpcEndpointId", endpoints);
+    }
+
+    @Test
+    void theEndpointServicesComeInPages() {
+        String action = "DescribeVpcEndpointServices";
+        String details = "serviceDetailSet.item.serviceName";
+        List<String> all = listed(ec2(account, action), action, details);
+        assertTrue(all.size() > 3, "more than one page: " + all);
+        assertEquals(all.stream().sorted().toList(), paged(action, details, 3));
+        assertEquals(all.stream().sorted().toList(), paged(action, "serviceNameSet.item", 3));
+    }
+
+    @Test
+    void whatATransitGatewayRouteTableHoldsComesInPages() {
+        String gateway = ec2(account, "CreateTransitGateway")
+                .getString("CreateTransitGatewayResponse.transitGateway.transitGatewayId");
+        String table = ec2(account, "DescribeTransitGateways", "TransitGatewayIds.1", gateway).getString(
+                "DescribeTransitGatewaysResponse.transitGatewaySet.item.options.associationDefaultRouteTableId");
+        List<String> attachments = attachments(gateway);
+        assertPages("GetTransitGatewayRouteTableAssociations", "associations.item.transitGatewayAttachmentId",
+                attachments, "TransitGatewayRouteTableId", table);
+        assertPages("GetTransitGatewayRouteTablePropagations",
+                "transitGatewayRouteTablePropagations.item.transitGatewayAttachmentId", attachments,
+                "TransitGatewayRouteTableId", table);
+
+        List<String> cidrs = cidrs(24);
+        cidrs.forEach(cidr -> ec2(account, "CreateTransitGatewayRoute", "TransitGatewayRouteTableId", table,
+                "DestinationCidrBlock", cidr, "Blackhole", "true"));
+        String action = "SearchTransitGatewayRoutes";
+        String[] ofTheTable = {"TransitGatewayRouteTableId", table, "Filter.1.Name", "type", "Filter.1.Value.1",
+                "static"};
+        assertPages(action, "routeSet.item.destinationCidrBlock", cidrs, ofTheTable);
+        // The attached VPCs have the same CIDR, so a page can end between two routes to it.
+        assertPages(action, "routeSet.item.transitGatewayAttachments.item.transitGatewayAttachmentId", attachments,
+                "TransitGatewayRouteTableId", table, "Filter.1.Name", "type", "Filter.1.Value.1", "propagated");
+        String more = action + "Response.additionalRoutesAvailable";
+        assertEquals("false", ec2(account, action, ofTheTable).getString(more));
+        assertEquals("true", ec2(account, action, with(ofTheTable, "MaxResults", "5")).getString(more));
+        assertEquals("false", ec2(account, action, with(ofTheTable, "MaxResults", "6")).getString(more));
+
+        for (String listing : List.of("GetTransitGatewayRouteTableAssociations",
+                "GetTransitGatewayRouteTablePropagations", action)) {
+            assertRefused(listing, "MaxResults=1001&Filter.1.Name=resource-type&Filter.1.Value.1=vpc"
+                            + "&TransitGatewayRouteTableId=" + table, "InvalidParameterValue",
+                    "Value (1001) for parameter MaxResults is invalid.");
+        }
     }
 
     @Test
@@ -185,6 +379,12 @@ class Ec2DescribePageIntegrationTest {
                     + "limit (100).",
             "DescribeTransitGatewayAttachments|1001|InvalidParameterValue|Value (1001) for parameter MaxResults is "
                     + "invalid.",
+            "DescribeInstanceTypes|4|InvalidMaxResults|Value ( 4 ) for parameter maxResults is invalid. "
+                    + "Expecting a value from ( 5 ) to  ( 100 ).",
+            "DescribeInstanceTypes|101|InvalidMaxResults|Value ( 101 ) for parameter maxResults is invalid. "
+                    + "Expecting a value from ( 5 ) to  ( 100 ).",
+            "DescribeLaunchTemplateVersions|201|InvalidParameterValue|Maximum results allowed are between 1 and 200",
+            "DescribeInstanceTypes|abc|InvalidParameterValue|Invalid integer value abc",
             "DescribeHosts|abc|InvalidParameterValue|Invalid integer value abc",
             "DescribeVpcs|abc|InvalidParameterValue|Invalid integer value abc"
     }, quoteCharacter = '"')
@@ -196,7 +396,8 @@ class Ec2DescribePageIntegrationTest {
     @ParameterizedTest
     @CsvSource({"DescribeInstanceStatus,4", "DescribeSnapshots,4", "DescribeNetworkAcls,4", "DescribeNetworkAcls,1001",
             "DescribeCapacityReservations,1001", "DescribeClientVpnEndpoints,4", "DescribeHosts,501",
-            "DescribeSpotInstanceRequests,4", "DescribeTransitGatewayConnects,1001"})
+            "DescribeSpotInstanceRequests,4", "DescribeTransitGatewayConnects,1001",
+            "DescribeVpcEndpointConnections,4"})
     void aDocumentedLimitIsKept(String action, String size) {
         QueryRequests.request(account, "ec2", action).formParam("MaxResults", size).post("/").then().statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"));
@@ -213,7 +414,8 @@ class Ec2DescribePageIntegrationTest {
     @CsvSource({"DescribeImages,1001", "DescribeInstanceStatus,1001", "DescribeSnapshots,1001",
             "DescribeVpcEndpoints,1001", "DescribeVpcEndpoints,1", "DescribeImages,0", "DescribeVpcEndpoints,0",
             "DescribeIamInstanceProfileAssociations,4", "DescribeIamInstanceProfileAssociations,1001",
-            "DescribePrefixLists,1000", "DescribeTransitGatewayAttachments,4", "DescribeVolumesModifications,501"})
+            "DescribePrefixLists,1000", "DescribeTransitGatewayAttachments,4", "DescribeVolumesModifications,501",
+            "DescribeVpcEndpointConnections,1001", "DescribeVpcEndpointServices,1", "DescribeVpcEndpointServices,1001"})
     void aPageSizeWithoutAKnownLimitIsTaken(String action, String size) {
         ec2(account, action, "MaxResults", size);
     }
@@ -293,8 +495,23 @@ class Ec2DescribePageIntegrationTest {
 
     @Test
     void aLaunchTemplateTokenThatWasNotIssuedIsRefused() {
-        assertRefused("DescribeLaunchTemplates", "MaxResults=2&NextToken=garbage", "InvalidPaginationToken",
-                "Invalid pagination token specified in the request.");
+        String message = "Invalid pagination token specified in the request.";
+        assertRefused("DescribeLaunchTemplates", "MaxResults=2&NextToken=garbage", "InvalidPaginationToken", message);
+        String template = make("DescribeLaunchTemplates").getFirst();
+        assertRefused("DescribeLaunchTemplateVersions", "NextToken=garbage&LaunchTemplateId=" + template,
+                "InvalidPaginationToken", message);
+    }
+
+    @Test
+    void theEntriesOfAPrefixListAndTheGroupsForAVpcHaveTheirOwnLimits() {
+        String list = make("DescribeManagedPrefixLists").getFirst();
+        assertRefused("GetManagedPrefixListEntries", "MaxResults=1001&PrefixListId=" + list, "InvalidMaxResults",
+                "The requested max results (1001) is larger than limit (1000).");
+        String vpc = vpc();
+        assertRefused("GetSecurityGroupsForVpc", "MaxResults=4&VpcId=" + vpc, "InvalidParameterValue",
+                "Value ( 4 ) for parameter maxResults is invalid. Expecting a value greater than or equal to 5.");
+        assertRefused("GetSecurityGroupsForVpc", "MaxResults=1001&VpcId=" + vpc, "InvalidParameterValue",
+                "Value ( 1001 ) for parameter maxResults is invalid. Expecting a value less than or equal to 1000.");
     }
 
     /** A dry run is answered for a page size outside the range, not for one that isn't an integer. */
@@ -305,6 +522,20 @@ class Ec2DescribePageIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
         Ec2QueryCalls.dryRun(account, action, "MaxResults=abc").then().statusCode(400)
                 .body("Response.Errors.Error.Message", equalTo("Invalid integer value abc"));
+    }
+
+    /** What {@code action} lists under {@code ids} in pages of {@code size}. */
+    private List<String> paged(String action, String ids, int size) {
+        List<String> paged = new ArrayList<>();
+        String token = "";
+        do {
+            XmlPath page = ec2(account, action, "MaxResults", Integer.toString(size), "NextToken", token);
+            List<String> items = listed(page, action, ids);
+            token = token(page, action);
+            assertTrue(token.isEmpty() ? items.size() <= size : items.size() == size, "a page of " + items.size());
+            paged.addAll(items);
+        } while (!token.isEmpty());
+        return paged;
     }
 
     private void assertPages(String action, String ids, List<String> made, String... filter) {
@@ -423,16 +654,8 @@ class Ec2DescribePageIntegrationTest {
                             "LaunchSpecification.InstanceType", "t2.micro"});
             case "DescribeSubnets" -> inVpc("CreateSubnet", "subnet.subnetId",
                     i -> new String[] {"CidrBlock", "10.0." + i + ".0/24"});
-            case "DescribeTransitGatewayAttachments", "DescribeTransitGatewayVpcAttachments" -> {
-                String gateway = make("DescribeTransitGateways").getFirst();
-                yield six("CreateTransitGatewayVpcAttachment",
-                        "transitGatewayVpcAttachment.transitGatewayAttachmentId", i -> {
-                            String vpc = vpc();
-                            String subnet = ec2(account, "CreateSubnet", "VpcId", vpc, "CidrBlock", "10.0.1.0/24")
-                                    .getString("CreateSubnetResponse.subnet.subnetId");
-                            return new String[] {"TransitGatewayId", gateway, "VpcId", vpc, "SubnetIds.1", subnet};
-                        });
-            }
+            case "DescribeTransitGatewayAttachments", "DescribeTransitGatewayVpcAttachments" ->
+                    attachments(make("DescribeTransitGateways").getFirst());
             case "DescribeTransitGatewayPeeringAttachments" -> {
                 List<String> peers = make("DescribeTransitGateways");
                 String gateway = ec2(account, "CreateTransitGateway")
@@ -467,6 +690,25 @@ class Ec2DescribePageIntegrationTest {
                     i -> new String[] {"CidrBlock", "10." + i + ".0.0/16"});
             default -> throw new IllegalArgumentException(describe);
         };
+    }
+
+    private List<String> attachments(String gateway) {
+        return six("CreateTransitGatewayVpcAttachment", "transitGatewayVpcAttachment.transitGatewayAttachmentId", i -> {
+            String vpc = vpc();
+            String subnet = ec2(account, "CreateSubnet", "VpcId", vpc, "CidrBlock", "10.0.1.0/24")
+                    .getString("CreateSubnetResponse.subnet.subnetId");
+            return new String[] {"TransitGatewayId", gateway, "VpcId", vpc, "SubnetIds.1", subnet};
+        });
+    }
+
+    /** Six networks beside each other. */
+    private static List<String> cidrs(int prefixLength) {
+        return IntStream.range(0, MADE).mapToObj(i -> prefixLength == 16 ? "10." + i + ".0.0/16"
+                : "192.168." + i + ".0/24").toList();
+    }
+
+    private static List<String> numbers(Integer... numbers) {
+        return Stream.of(numbers).map(String::valueOf).toList();
     }
 
     private static String[] clientVpn(int number) {

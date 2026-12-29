@@ -1468,7 +1468,9 @@ naming different VPCs find nothing.
 ### Paging
 
 These actions answer in pages of `MaxResults`, in the order of the IDs, and go on with `NextToken`, which the last page
-doesn't have. Without either, or with `NextToken` alone, everything that is left comes in one answer.
+doesn't have. Without either, or with `NextToken` alone, everything that is left comes in one answer;
+DescribeInstanceTypes goes on in pages of 100, as AWS does. The versions of a launch template come newest first in
+pages.
 
 | Action | `MaxResults` | A list of IDs with `MaxResults` |
 |---|---|---|
@@ -1487,11 +1489,35 @@ doesn't have. Without either, or with `NextToken` alone, everything that is left
 | DescribeIpams, DescribeIpamScopes, DescribeIpamPools | 1 to 1000, otherwise `InvalidMaxResults` | answered |
 | DescribeManagedPrefixLists, DescribeAddressesAttribute | 1 to 100, otherwise `InvalidMaxResults` | answered |
 | DescribeLaunchTemplates | 1 to 200 | answered |
+| DescribeLaunchTemplateVersions | 1 to 200 | |
+| DescribeInstanceTypes | 5 to 100, otherwise `InvalidMaxResults` | |
+| GetManagedPrefixListEntries | 1 to 1000, otherwise `InvalidMaxResults` | |
+| GetSecurityGroupsForVpc, DescribeClientVpnAuthorizationRules, DescribeClientVpnRoutes | 5 to 1000 | |
+| GetIpamPoolAllocations | 1000 to 100000, otherwise `InvalidMaxResults` | |
+| GetIpamPoolCidrs | 1 to 1000, otherwise `InvalidMaxResults` | |
+| DescribeIpamByoasn | 1 to 100, otherwise `InvalidMaxResults` | |
+| DescribeVpcEndpointServices | a page has at most 1000 | |
+| DescribeVpcEndpointConnections | 5 or more, a page has at most 1000 | |
+| GetTransitGatewayRouteTableAssociations, GetTransitGatewayRouteTablePropagations, SearchTransitGatewayRoutes | up to 1000 | |
 
+The actions with an empty last column have no list of IDs, or answer names and version numbers with `MaxResults`.
 A page size outside the range is `InvalidParameterValue` where the table names no other code. So is a token the action
-didn't issue, which DescribeLaunchTemplates refuses with `InvalidPaginationToken` and DescribeFlowLogs with
-`InvalidParameter`. A `MaxResults` that isn't an integer
-is refused before `DryRun` is answered, one outside the range after it.
+didn't issue, which DescribeLaunchTemplates and DescribeLaunchTemplateVersions refuse with `InvalidPaginationToken` and
+DescribeFlowLogs with `InvalidParameter`. A `MaxResults` that isn't an integer is refused before `DryRun` is answered,
+one outside the range after it. `SearchTransitGatewayRoutes` reports `additionalRoutesAvailable` while there is a next
+page.
+
+Where the limits of the actions with an empty last column come from:
+
+- AWS's own answers, recorded in its [evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276):
+  DescribeInstanceTypes, DescribeLaunchTemplateVersions, GetSecurityGroupsForVpc, GetIpamPoolAllocations and
+  GetManagedPrefixListEntries, which takes up to 1000 although its reference page says 100.
+- The EC2 API Reference alone: DescribeClientVpnAuthorizationRules, DescribeClientVpnRoutes, DescribeIpamByoasn,
+  GetIpamPoolCidrs, DescribeVpcEndpointConnections and DescribeVpcEndpointServices. The message of a refusal is worded
+  as that of a related action.
+- GetTransitGatewayRouteTableAssociations, GetTransitGatewayRouteTablePropagations and SearchTransitGatewayRoutes are
+  documented as 5 to 1000. A size below 5 is answered here, as AWS answers it for DescribeTransitGatewayAttachments,
+  which is documented the same way.
 
 The [EC2 API Reference](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/Query-Requests.html) says that a list of
 IDs with `MaxResults` fails for every describe action. AWS answers some of them all the same, DescribeLaunchTemplates,
@@ -3042,7 +3068,7 @@ For a specified template, `DescribeLaunchTemplateVersions` returns all stored ve
 ascending numeric order by default. `LaunchTemplateVersion.N` selects explicit version numbers,
 `$Latest`, or `$Default`; the legacy `Versions.N` spelling is also accepted. Without an explicit
 version list, `MinVersion` is exclusive and `MaxVersion` inclusive. Explicit versions take
-precedence over the range. Filtering, pagination, and listing across all templates are unchanged.
+precedence over the range. In [pages](#paging) the newest version comes first.
 
 `CreateLaunchTemplateVersion` accepts two members outside `LaunchTemplateData` itself:
 
