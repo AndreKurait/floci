@@ -136,10 +136,11 @@ class EcsCredentialsProxyDockerNightlyIntegrationTest {
                 .post("/").then().statusCode(200);
         String roleArn = "arn:aws:iam::" + account + ":role/" + role;
 
-        int port = FreePorts.anyInterfacePort();
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        int port = ports[0];
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().taskRoleCredentials().port()).thenReturn(port);
-        when(config.services().ecs().taskRoleCredentials().proxiedPort()).thenReturn(FreePorts.anyInterfacePort());
+        when(config.services().ecs().taskRoleCredentials().proxiedPort()).thenReturn(ports[1]);
         when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(21600L);
         when(config.services().ecs().taskRoleCredentials().proxyImage()).thenReturn("floci/network-helper:local");
 
