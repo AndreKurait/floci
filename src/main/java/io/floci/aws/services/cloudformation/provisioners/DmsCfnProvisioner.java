@@ -77,7 +77,7 @@ public class DmsCfnProvisioner extends InPlaceCfnLifecycle {
         ObjectNode request = take(values, "ReplicationSubnetGroupDescription", "SubnetIds");
         if (creates) {
             String name = text(values, "ReplicationSubnetGroupIdentifier");
-            String identifier = name != null ? name : ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, true);
+            String identifier = name != null ? name : generated(r, NAME_MAX, true, ctx);
             request.put("ReplicationSubnetGroupIdentifier", identifier).set("Tags", list(tags));
             create(SUBNET_GROUP, identifier, "ResourceAlreadyExistsFault", () -> r.setPhysicalId(
                     dms.createReplicationSubnetGroup(request, ctx.region()).getReplicationSubnetGroupIdentifier()));
@@ -202,10 +202,15 @@ public class DmsCfnProvisioner extends InPlaceCfnLifecycle {
     private void make(StackResource r, ObjectNode request, String nameMember, String arnMember, int nameMax,
                       ProvisionContext ctx, BiFunction<JsonNode, String, DmsResource> operation) {
         if (!request.has(nameMember)) {
-            request.put(nameMember, ctx.generatePhysicalName(r.getLogicalId(), nameMax, false));
+            request.put(nameMember, generated(r, nameMax, false, ctx));
         }
         create(r.getResourceType(), text(request, nameMember), "ResourceAlreadyExistsFault", () -> r.setPhysicalId(
                 text(operation.apply(request, ctx.region()).getAttributes(), arnMember)));
+    }
+
+    /** An identifier takes no two hyphens in a row, which a stack's name and a shortened one may have. */
+    private static String generated(StackResource r, int nameMax, boolean lowercase, ProvisionContext ctx) {
+        return ctx.generatePhysicalName(r.getLogicalId(), nameMax, lowercase).replaceAll("-{2,}", "-");
     }
 
     /** DMS refuses to change what runs, so {@code operation} is only called where {@code request} changes something. */

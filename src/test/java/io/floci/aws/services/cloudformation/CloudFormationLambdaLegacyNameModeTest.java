@@ -97,7 +97,7 @@ class CloudFormationLambdaLegacyNameModeTest {
         // At Lambda's 64-character limit, truncation is actually reachable (unlike LogGroup's
         // 512), so a legacy truncated generated name must still be correctly recognized as
         // generated rather than misclassified as explicit and needlessly replaced. This name is
-        // exactly what generatePhysicalName("test-stack", logicalId, 64, false) produces: the
+        // what generatePhysicalName("test-stack", logicalId, 64, false) produced at that time: the
         // 61-character "test-stack-<logicalId>" base truncated to the 51 characters that leave
         // room for "-" plus a 12-character suffix, giving exactly 64 characters total.
         String logicalId = "MyVeryLongLambdaFunctionLogicalIdForTruncationTest";
@@ -110,6 +110,25 @@ class CloudFormationLambdaLegacyNameModeTest {
 
         assertEquals("CREATE_COMPLETE", result.getStatus());
         assertEquals(legacyGeneratedName, result.getPhysicalId());
+        verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
+        verify(lambdaService, never()).deleteFunction(anyString(), anyString());
+    }
+
+    /**
+     * A create that fails after it made the function, and that may not delete it, records no mode either. A stack kept
+     * with {@code DisableRollback} still has that function, which its next update must not make a second time.
+     */
+    @Test
+    void aFunctionWhoseCreateFailedKeepsItsShortenedName() {
+        String stackName = "a-stack-name-long-enough-to-force-truncation";
+        String shortened = "a-stack-name-long-enough--OrdersFunctionOfTheWholeF-abc123def456";
+        when(lambdaService.getFunction(REGION, shortened)).thenReturn(lambdaFunction(shortened));
+
+        StackResource result = provisioner.provision("OrdersFunctionOfTheWholeFleet", "AWS::Lambda::Function",
+                props("{}"), engine(), REGION, ACCOUNT_ID, stackName, shortened, Map.of());
+
+        assertEquals("CREATE_COMPLETE", result.getStatus());
+        assertEquals(shortened, result.getPhysicalId());
         verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
         verify(lambdaService, never()).deleteFunction(anyString(), anyString());
     }
