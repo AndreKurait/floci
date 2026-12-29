@@ -1265,7 +1265,7 @@ public class CloudFormationService implements ResourceProvider {
                                       boolean enableTerminationProtection, boolean disableValidation,
                                       String stackPolicy, ChangeSetOptions options) {
         String resolvedTemplate = resolveTemplate(templateBody, templateUrl, region);
-        JsonNode submitted = requireValidTemplate(resolvedTemplate);
+        JsonNode submitted = readTemplateWithoutNulls(resolvedTemplate);
         boolean isCreateType = "CREATE".equalsIgnoreCase(changeSetType);
         boolean isImportType = "IMPORT".equalsIgnoreCase(changeSetType);
         // The change sets of CreateStack and UpdateStack are validated as they run.
@@ -1286,6 +1286,12 @@ public class CloudFormationService implements ResourceProvider {
         // or cannot be updated, a create over a name in use) gets that refusal instead: there is no
         // deployed value for its UsePreviousValue to keep.
         Stack named = isCreateType ? stacks.get(stackKey(accountId, stackName, region)) : live;
+        // The template of a stack set was checked with the set. One that the stack has already is not refused again.
+        boolean isTemplateKept = fromPreviousTemplate || options.isOfStackSet()
+                || live != null && resolvedTemplate.equals(previousTemplateOf(live));
+        if (!isTemplateKept) {
+            CloudFormationTemplateRules.require(submitted);
+        }
         String namedStatus = named == null ? null : reportedStackStatus(named);
         boolean refusedForItsStack = isCreateType
                 ? named != null && !(explicitChangeSet && "REVIEW_IN_PROGRESS".equals(namedStatus))
@@ -1325,6 +1331,9 @@ public class CloudFormationService implements ResourceProvider {
         if (includes.failureReason() == null) {
             validateGetStackOutputPlacement(previewBody, parameters, preflightStackName, preflightStackId,
                     region, accountId);
+        }
+        if (!isTemplateKept) {
+            CloudFormationTemplateRules.requireDeployable(submitted);
         }
         validateResourceDependencies(resolvedTemplate, parameters, preflightStackName, preflightStackId,
                 region, accountId);
@@ -4286,7 +4295,14 @@ public class CloudFormationService implements ResourceProvider {
         } else {
             resolvedBody = resolveTemplateBody(templateBody, templateUrl, region);
         }
-        return buildTemplateSummary(readTemplate(resolvedBody));
+        boolean isDeployed = stackName != null && !stackName.isBlank();
+        return isDeployed ? keptTemplateSummary(resolvedBody)
+                : buildTemplateSummary(requireValidTemplate(resolvedBody));
+    }
+
+    /** The summary of a template that a stack or a stack set has, which is not held to the rules for a given one. */
+    TemplateSummary keptTemplateSummary(String templateBody) {
+        return buildTemplateSummary(readTemplate(templateBody));
     }
 
     /**
@@ -9144,19 +9160,10 @@ public class CloudFormationService implements ResourceProvider {
                 .filter(name -> !dependencies.containsKey(name)).forEach(missing::add));
         if (!missing.isEmpty()) {
             throw new AwsException("ValidationError",
-                    "Unresolved condition dependencies [" + String.join(", ", missing)
+                    "Template format error: Unresolved condition dependencies [" + String.join(", ", missing)
                             + "] in the Conditions block of the template", 400);
         }
-        Set<String> circular = new LinkedHashSet<>();
-        for (List<String> component : componentsDependenciesFirst(dependencies.keySet(), Set.of(), dependencies)) {
-            if (component.size() > 1 || dependencies.get(component.getFirst()).contains(component.getFirst())) {
-                circular.addAll(component);
-            }
-        }
-        if (!circular.isEmpty()) {
-            throw new AwsException("ValidationError",
-                    "Circular dependency between Conditions: [" + String.join(", ", circular) + "]", 400);
-        }
+        CloudFormationTemplateRules.requireNoConditionCycle(template);
     }
 
     private static Map<String, Set<String>> conditionDependencies(JsonNode conditions) {
@@ -9607,9 +9614,12 @@ public class CloudFormationService implements ResourceProvider {
                 CfnStackTags.require(childTags);
             }
             if (goesBack(parentStack)) {
-                // Rolled back to values that it ran with, also when they were given before they were checked.
+                // Rolled back to what it ran with, also when that was deployed before it was checked.
                 requireParameterValues(childTemplate, childParams);
             } else {
+                if (childCreate || !childTemplate.equals(previousTemplateOf(childStack))) {
+                    CloudFormationTemplateRules.requireDeployable(requireValidTemplate(childTemplate));
+                }
                 requireParameters(childTemplate, childParams, childCreate ? null : childStack);
             }
             validateGetStackOutputPlacement(childTemplate, childParams, childStackName,
@@ -10095,9 +10105,17 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * The checks ValidateTemplate, CreateStack, UpdateStack, CreateChangeSet, CreateStackSet and
      * UpdateStackSet make of a template before anything is created or kept: a body that is no
-     * template ({@link #readTemplate}), then its null values ({@link #requireNoNullValues}).
+     * template ({@link #readTemplate}), then its null values ({@link #requireNoNullValues}), then its
+     * shape ({@link CloudFormationTemplateRules}).
      */
     JsonNode requireValidTemplate(String templateBody) {
+        JsonNode template = readTemplateWithoutNulls(templateBody);
+        CloudFormationTemplateRules.require(template);
+        return template;
+    }
+
+    /** A template that a stack has already is not held to rules that may not have been checked when it was deployed. */
+    private JsonNode readTemplateWithoutNulls(String templateBody) {
         JsonNode template = readTemplate(templateBody);
         requireNoNullValues(template);
         return template;

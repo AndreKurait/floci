@@ -26,7 +26,7 @@ class CloudFormationNestedStackTagsIntegrationTest {
         String stackName = "cfn-nested-tags-" + suffix;
         String bucket = "cfn-nested-tags-templates-" + suffix;
         String grandchildTemplate = """
-                {"Description":"grandchild","Resources":{}}
+                {"Description":"grandchild","Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}}}
                 """;
         String childTemplate = childTemplate("child", bucket);
         String parentTemplate = parentTemplate(bucket);
@@ -124,7 +124,8 @@ class CloudFormationNestedStackTagsIntegrationTest {
         String stackName = "cfn-nested-refused-" + suffix;
         given().when().put("/" + bucket).then().statusCode(200);
         try {
-            uploadTemplate(bucket, "child.json", "{\"Description\":\"child\",\"Resources\":{}}");
+            uploadTemplate(bucket, "child.json", "{\"Description\":\"child\",\"Resources\":"
+                    + "{\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}}}");
             withTags(cfn("CreateStack", stackName).formParam("TemplateBody", parentTemplate(bucket)), "blue", "a")
                     .when().post("/").then().statusCode(200);
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());

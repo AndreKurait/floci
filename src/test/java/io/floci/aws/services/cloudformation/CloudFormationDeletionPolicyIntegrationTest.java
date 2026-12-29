@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 /**
  * Verifies the resource-level {@code DeletionPolicy} attribute (issue #1555): {@code Retain} keeps a
  * resource on every stack operation, {@code RetainExceptOnCreate} keeps it everywhere except the
- * rollback of the create that made it, and any other value falls through to the default delete.
+ * rollback of the create that made it, and {@code Delete} is the default.
  *
  * <p>Exercised through S3 buckets — the case the attribute is most used for, and one whose survival
  * is directly observable without Docker.
@@ -38,6 +38,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 @QuarkusTest
 class CloudFormationDeletionPolicyIntegrationTest {
 
+    private static final String WITHOUT_BUCKETS =
+            "{\"Resources\":{\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}}}";
     private static final Duration NESTED_ROLLBACK_TIMEOUT = Duration.ofSeconds(15);
     private static final String CUSTOM_AUTH =
             "AWS4-HMAC-SHA256 Credential=111122223333/20260205/eu-west-1/cloudformation/aws4_request";
@@ -55,7 +57,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
         given().when().put("/nested-stack-templates").then().statusCode(200);
         given()
                 .contentType("application/json")
-                .body("{\"Resources\":{}}")
+                .body(WITHOUT_BUCKETS)
         .when()
                 .put("/nested-stack-templates/" + childTemplateKey)
         .then()
@@ -213,7 +215,6 @@ class CloudFormationDeletionPolicyIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String defaulted = "cfn-policy-default-bucket-" + suffix;
         String explicitDelete = "cfn-policy-delete-bucket-" + suffix;
-        String unrecognized = "cfn-policy-unknown-bucket-" + suffix;
         String stackName = "cfn-policy-delete-stack-" + suffix;
 
         String template = """
@@ -227,15 +228,10 @@ class CloudFormationDeletionPolicyIntegrationTest {
                   "Type": "AWS::S3::Bucket",
                   "DeletionPolicy": "Delete",
                   "Properties": { "BucketName": "%s" }
-                },
-                "Unrecognized": {
-                  "Type": "AWS::S3::Bucket",
-                  "DeletionPolicy": "Keep",
-                  "Properties": { "BucketName": "%s" }
                 }
               }
             }
-            """.formatted(defaulted, explicitDelete, unrecognized);
+            """.formatted(defaulted, explicitDelete);
 
         String stackId = createStack(stackName, template);
         CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
@@ -243,7 +239,6 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         assertBucketDeleted(defaulted);
         assertBucketDeleted(explicitDelete);
-        assertBucketDeleted(unrecognized);
     }
 
     @Test
@@ -274,12 +269,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
         cleanup.register(() -> deleteStack(stackName));
         CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
 
-        String template2 = """
-            {
-              "Resources": {
-              }
-            }
-            """;
+        String template2 = WITHOUT_BUCKETS;
 
         updateStack(stackName, template2);
         CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE");
@@ -322,12 +312,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
         try {
             CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
 
-            String template2 = """
-                {
-                  "Resources": {
-                  }
-                }
-                """;
+            String template2 = WITHOUT_BUCKETS;
 
             updateStack(stackName, template2);
             CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE");
@@ -381,7 +366,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
             assertThat(nestedStackId, containsString("111122223333"));
             assertThat(nestedStackId, containsString("eu-west-1"));
 
-            String template2 = "{\"Resources\": {}}";
+            String template2 = WITHOUT_BUCKETS;
             updateStack(stackName, template2, CUSTOM_AUTH);
             CfnStackWaits.awaitStatus(parentStackId, "UPDATE_COMPLETE", CUSTOM_AUTH);
 
@@ -416,7 +401,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
             CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE");
             nestedStackId = getNestedStackId(parentStackId, "ChildStack", null);
 
-            String template2 = "{\"Resources\": {}}";
+            String template2 = WITHOUT_BUCKETS;
             updateStack(stackName, template2, null);
             CfnStackWaits.awaitStatus(parentStackId, "UPDATE_COMPLETE");
 
@@ -577,7 +562,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
             // Put an object in the nested bucket so nested stack deletion will fail
             given().contentType("text/plain").body("keep").when().put("/" + bucketName + "/object.txt").then().statusCode(200);
 
-            String template2 = "{\"Resources\": {}}";
+            String template2 = WITHOUT_BUCKETS;
             updateStack(stackName, template2);
             CfnStackWaits.awaitStatus(parentStackId, "UPDATE_COMPLETE");
             assertThat(describeStacks(parentStackId), containsString("could not be deleted during update cleanup"));
@@ -1218,7 +1203,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
             String grandchildStackId = getNestedStackId(childStackId, "GrandchildStack", null);
             assertBucketExists(bucketName);
 
-            String updatedRootTemplate = "{\"Resources\": {}}";
+            String updatedRootTemplate = WITHOUT_BUCKETS;
             updateStack(rootStackName, updatedRootTemplate);
             CfnStackWaits.awaitStatus(rootStackId, "UPDATE_COMPLETE");
 
@@ -1281,7 +1266,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
             // Put blocker object into grandchild's bucket
             given().contentType("text/plain").body("keep").when().put("/" + bucketName + "/blocker.txt").then().statusCode(200);
 
-            String updatedRootTemplate = "{\"Resources\": {}}";
+            String updatedRootTemplate = WITHOUT_BUCKETS;
             updateStack(rootStackName, updatedRootTemplate);
             CfnStackWaits.awaitStatus(rootStackId, "UPDATE_COMPLETE");
             assertThat(describeStacks(rootStackId), containsString("could not be deleted during update cleanup"));

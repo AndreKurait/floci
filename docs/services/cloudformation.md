@@ -3442,6 +3442,33 @@ the [permissions of a document in S3](#permissions-for-a-stacks-resources); with
 `ValidationError` `S3 error: Access Denied`. A presigned URL is read the same way: Floci takes only the bucket and key
 from it, so it does not lend its signer's permissions.
 
+## Template shape
+
+`ValidateTemplate`, `GetTemplateSummary`, `CreateStack`, `UpdateStack`, `CreateChangeSet`, `CreateStackSet`,
+`UpdateStackSet` and a nested stack's resource refuse a template of another shape than AWS takes, with
+`ValidationError` and AWS's text, before anything is created or changed:
+
+- a [section](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-anatomy.html) or a resource
+  attribute that there is not, no resource, a resource without a `Type`, an output without a `Value`, a logical name
+  with other characters than letters and digits;
+- more than 500 resources, or more than 200 parameters, mappings, attributes of a mapping's key or outputs, and a
+  `Description` of more than 1,024 characters
+  ([quotas](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cloudformation-limits.html));
+- a parameter type, a `DeletionPolicy` or an `UpdateReplacePolicy` that there is not;
+- an intrinsic function with other arguments than it takes, such as `Fn::Cidr` with two;
+- a `Condition` that the template does not define, a condition that refers to a resource, and an export or import
+  whose name depends on one.
+
+What `ValidateTemplate` leaves to the operation that deploys is refused there: a condition that is no comparison or
+combination of conditions, conditions that read each other, an `Fn::If` by an undefined condition, and an export name
+that is given twice, is longer than 256 characters or has other characters than letters, digits, colons and hyphens.
+
+Of a template with a macro, such as a SAM template, only the format version, the description and the parameters are
+checked this way. A template that a stack or a stack set has already stays usable: an update that gives
+`UsePreviousTemplate` or the same template, a rollback, a new instance of the stack set and `GetTemplateSummary` do not
+check it again. Known differences: `Unrecognized resource types` is not
+reported by these checks, and `Fn::FindInMap` takes a `DefaultValue` without `AWS::LanguageExtensions`.
+
 ## Template Parameters
 
 Parameters passed to `CreateStack` / `UpdateStack` (and echoed back by `DescribeStacks`) are resolved

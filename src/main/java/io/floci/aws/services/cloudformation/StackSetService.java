@@ -606,8 +606,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
         // Checked against the template and parameters the update leaves the stack set with, before
         // either is changed or an operation is recorded.
-        String keptTemplate = templateBody != null && !templateBody.isBlank() ? templateBody : ss.getTemplateBody();
-        requireValidTemplate(keptTemplate);
+        boolean isTemplateGiven = templateBody != null && !templateBody.isBlank();
+        String keptTemplate = isTemplateGiven ? templateBody : ss.getTemplateBody();
+        if (isTemplateGiven && !templateBody.equals(ss.getTemplateBody())) {
+            requireValidTemplate(templateBody);
+        }
         Map<String, String> updatedParameters = replaceSettings
                 ? (parameters == null ? Map.of() : parameters)
                 : (parameters != null && !parameters.isEmpty() ? parameters : ss.getParameters());

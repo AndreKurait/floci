@@ -6,17 +6,12 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
-import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.w3c.dom.Element;
-import org.xml.sax.InputSource;
 import tools.jackson.databind.JsonNode;
 
-import javax.xml.parsers.DocumentBuilderFactory;
-import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
@@ -250,29 +245,18 @@ class ParameterConstraintsTest {
     }
 
     private void create(String template, String... parameters) throws Exception {
-        assertEquals(200, call("CreateStack", template, parameters).getStatus());
+        call(service, "CreateStack", request("CreateStack", template, parameters));
         awaitStatus(service, STACK, "CREATE_COMPLETE");
     }
 
     private void assertRefused(String message, String action, String template, String... parameters) throws Exception {
-        String code;
-        String told;
-        try {
-            Response answer = call(action, template, parameters);
-            assertEquals(400, answer.getStatus(), answer.getEntity().toString());
-            Element root = DocumentBuilderFactory.newInstance().newDocumentBuilder()
-                    .parse(new InputSource(new StringReader(answer.getEntity().toString()))).getDocumentElement();
-            code = root.getElementsByTagName("Code").item(0).getTextContent();
-            told = root.getElementsByTagName("Message").item(0).getTextContent();
-        } catch (AwsException e) {
-            code = e.getErrorCode();
-            told = e.getMessage();
-        }
-        assertEquals(message, told);
-        assertEquals("ValidationError", code);
+        AwsException refused = CloudFormationServiceFixture.refusal(service, action,
+                request(action, template, parameters), REGION);
+        assertEquals(message, refused.getMessage());
+        assertEquals("ValidationError", refused.getErrorCode());
     }
 
-    private Response call(String action, String template, String... parameters) {
+    private static Map<String, String> request(String action, String template, String... parameters) {
         Map<String, String> request = new HashMap<>(Map.of("StackName", STACK, "TemplateBody", template));
         if ("CreateChangeSet".equals(action)) {
             request.putAll(Map.of("ChangeSetName", "change", "ChangeSetType", "CREATE"));
@@ -282,7 +266,7 @@ class ParameterConstraintsTest {
             request.put(member + ".ParameterKey", parameters[i]);
             request.put(member + ".ParameterValue", parameters[i + 1]);
         }
-        return CloudFormationServiceFixture.query(service, action, request, REGION);
+        return request;
     }
 
     private static final class TestResources implements CfnResourceProvisioner {

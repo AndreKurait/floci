@@ -5892,6 +5892,7 @@ class CloudFormationIntegrationTest {
     void crossStackReference_updateRemovesOldExportName() {
         String oldTemplate = """
             {
+              "Resources": { "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" } },
               "Outputs": {
                 "SharedValue": {
                   "Value": "old-value",
@@ -5914,6 +5915,7 @@ class CloudFormationIntegrationTest {
 
         String newTemplate = """
             {
+              "Resources": { "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" } },
               "Outputs": {
                 "SharedValue": {
                   "Value": "new-value",
@@ -5952,6 +5954,7 @@ class CloudFormationIntegrationTest {
     void crossStackReference_duplicateExportNameFailsSecondStack() {
         String firstTemplate = """
             {
+              "Resources": { "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" } },
               "Outputs": {
                 "SharedValue": {
                   "Value": "first-value",
@@ -5974,6 +5977,7 @@ class CloudFormationIntegrationTest {
 
         String secondTemplate = """
             {
+              "Resources": { "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" } },
               "Outputs": {
                 "SharedValue": {
                   "Value": "second-value",
