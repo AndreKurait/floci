@@ -360,6 +360,7 @@ public class SecretsManagerJsonHandler {
         }
         Secret secret = service.describeSecret(secretId, region);
         SecretsManagerService.throwIfPendingDeletion(secret);
+        SecretsManagerService.throwIfServiceManaged(secret);
 
         // AWS: "You must include SecretBinary or SecretString, but not both." The service allows
         // neither, because that is how a rotation stages an empty AWSPENDING placeholder
@@ -659,6 +660,9 @@ public class SecretsManagerJsonHandler {
 
         Secret secret;
         try {
+            if (forceDelete && recoveryWindowInDays == null) {
+                SecretsManagerService.throwIfOwnedByAService(service.describeSecret(secretId, region));
+            }
             secret = service.deleteSecret(secretId, recoveryWindowInDays, forceDelete, region);
         } catch (AwsException missing) {
             if (!forceDelete || !"ResourceNotFoundException".equals(missing.getErrorCode())) {

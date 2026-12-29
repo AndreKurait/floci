@@ -3501,8 +3501,22 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      */
     public static void throwIfServiceManaged(Secret secret) {
         if (secret.getOwningService() != null) {
+            throw new AwsException("InvalidRequestException", "rds".equals(secret.getOwningService())
+                    ? "This secret is managed by Amazon RDS (service ID: rds), and you must use that service to update "
+                    + "it. For more information, see "
+                    + "https://docs.aws.amazon.com/secretsmanager/latest/userguide/service-linked-secrets.html."
+                    : "The secret is managed by another service, and you must use that service to update it.", 400);
+        }
+    }
+
+    /**
+     * Refuses to delete a secret another service owns without a recovery window, as the backend may have no other copy
+     * of its credential. With one, Secrets Manager deletes it for a caller too.
+     */
+    static void throwIfOwnedByAService(Secret secret) {
+        if (secret.getOwningService() != null) {
             throw new AwsException("InvalidRequestException",
-                    "The secret is managed by another service, and you must use that service to update it.", 400);
+                    "Operation is not allowed on secret owned by " + secret.getOwningService(), 400);
         }
     }
 

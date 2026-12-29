@@ -337,6 +337,9 @@ aws secretsmanager validate-resource-policy \
 
 - **Rotation schedules fire.** A background sweep (see the config table) rotates any secret whose
   `NextRotationDate` has passed. `AutomaticallyAfterDays`, `rate()` and `cron()` are all honoured.
+- **A secret another service owns is changed by that service.** `UpdateSecret`, `PutSecretValue` and
+  `CancelRotateSecret` answer `InvalidRequestException` for one, and so does `DeleteSecret` with
+  `ForceDeleteWithoutRecovery`. With a recovery window it is deleted, as on AWS. The owner deletes it with its resource.
 - **Redshift-owned master secrets rotate with their cluster.** `RotateSecret` and scheduled
   rotation change the provisioned Redshift cluster password, then publish the matching secret
   version. The cluster must be available, and a rotation Lambda is not used.
