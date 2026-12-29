@@ -1,7 +1,7 @@
 package io.floci.aws.services.codebuild;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.LinkSigner;
+import io.floci.aws.core.common.GitHubSignature;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.codebuild.CodeBuildService.WebhookProject;
 import io.floci.aws.services.codebuild.model.Build;
@@ -38,7 +38,6 @@ public class CodeBuildWebhookController {
     static final String PATH = "/_floci/codebuild/webhooks";
 
     private static final Logger LOG = Logger.getLogger(CodeBuildWebhookController.class);
-    private static final String SIGNATURE_PREFIX = "sha256=";
     private static final String NOT_JSON =
             "The payload is not JSON: set the webhook's content type to application/json";
     private static final Set<String> GITHUB_SOURCES = Set.of("GITHUB", "GITHUB_ENTERPRISE");
@@ -66,7 +65,7 @@ public class CodeBuildWebhookController {
             return answer(400, "Only deliveries of GitHub and GitHub Enterprise Server are received");
         }
         String text = body == null ? "" : new String(body, StandardCharsets.UTF_8);
-        if (!isSigned(signature, target.secret(), text)) {
+        if (!GitHubSignature.verifies(signature, target.secret(), text)) {
             return answer(403, "The X-Hub-Signature-256 header does not match the webhook's secret");
         }
         JsonNode payload;
@@ -84,12 +83,6 @@ public class CodeBuildWebhookController {
         String refusal = event.isEmpty() ? "the event starts none"
                 : refusal(target.project().getWebhook(), event.get());
         return refusal == null ? start(target, event.get(), sender) : answer(200, "No build started: " + refusal);
-    }
-
-    private static boolean isSigned(String signature, String secret, String body) {
-        return signature != null && signature.startsWith(SIGNATURE_PREFIX)
-                && new LinkSigner(secret.getBytes(StandardCharsets.UTF_8))
-                        .verifies(signature.substring(SIGNATURE_PREFIX.length()), body);
     }
 
     /** Why the webhook starts no build on the event; null when it starts one. */

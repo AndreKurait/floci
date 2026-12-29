@@ -323,6 +323,27 @@ class AmplifyGen3EnforcementIntegrationTest {
                 .statusCode(400);
     }
 
+    /** A Git provider has no AWS credentials, so its delivery gets as far as the check of the webhook's secret. */
+    @Test
+    void aDeliveryIsUnsignedAndAcceptingAForkNeedsTheRightOnItsEnvironment() {
+        given().port(endpoint.getPort()).contentType("application/json").body("{}").when()
+                .post("/_floci/amplifygen3/git-webhooks?t=none").then().statusCode(404)
+                .body("message", equalTo("Webhook not found"));
+
+        String app = app("dev");
+        String key = user();
+        String path = "/apps/" + app + "/fork-pr-authorizations";
+        String commit = "{\"EnvironmentName\":\"preview\",\"CommitSha\":\"" + "a".repeat(40) + "\"}";
+        String action = "amplifygen3:AcceptForkPullRequestDeployment";
+
+        policy(statement("Allow", action, ARNS + app + "/environment/production"));
+        refused(gen3(key).body(commit).when().post(path).then());
+
+        policy(statement("Allow", action, ARNS + app + "/environment/preview"));
+        gen3(key).body(commit).when().post(path).then().statusCode(404)
+                .header("x-amzn-errortype", startsWith("ResourceNotFoundException"));
+    }
+
     private String user() {
         iam = auth(ACCOUNT, "iam");
         user = uniqueName("gen3-user");
