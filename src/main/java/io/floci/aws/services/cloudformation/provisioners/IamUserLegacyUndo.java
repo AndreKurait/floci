@@ -75,7 +75,7 @@ final class IamUserLegacyUndo {
             boolean boundaryBack = boundary == null || CfnRollback.attemptIamCleanup(failure,
                     "restore permissions boundary of user " + userName, () -> {
                         if (!boundary.equals(current.getPermissionsBoundaryArn())) {
-                            iam.putUserPermissionsBoundary(userName, boundary, userId);
+                            iam.restoreUserPermissionsBoundary(userName, boundary, userId);
                         }
                     });
             boolean addedBoundaryOff = boundary != null || current.getPermissionsBoundaryArn() == null

@@ -814,7 +814,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         // The tags the user had come back before the groups and policies: none returns under those of the update.
         if (!removalsDone
                 || !undo.restoreBoundary(liveBoundary, snapshot.path("boundaryIds"),
-                        boundary -> applyPermissionsBoundary(userName, boundary, userId))
+                        boundary -> restorePermissionsBoundary(userName, boundary, userId))
                 || !restoreTags(undo, snapshot, liveTags, true, replaced -> iam.tagUser(userName, replaced))) {
             return false;
         }
@@ -905,6 +905,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             iam.deleteUserPermissionsBoundary(userName, userId);
         } else {
             iam.putUserPermissionsBoundary(userName, boundaryArn, userId);
+        }
+    }
+
+    private void restorePermissionsBoundary(String userName, String boundaryArn, String userId) {
+        if (boundaryArn == null) {
+            iam.deleteUserPermissionsBoundary(userName, userId);
+        } else {
+            iam.restoreUserPermissionsBoundary(userName, boundaryArn, userId);
         }
     }
 
