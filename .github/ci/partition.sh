@@ -20,11 +20,13 @@ not force minutes of Docker work onto the same shard.
 Deterministic: sorted inputs, greedy least-loaded bin-packing, no RNG/timestamps.
 Exit 2 on bad arguments or an unreadable input file.
 """
+import importlib.util
 import json
 import math
 from pathlib import Path
 import os
 import re
+import statistics
 import sys
 
 AUGMENTATION_WEIGHT = 10  # one augmentation ~ 5.4s ~ 10 average test classes
@@ -36,6 +38,15 @@ AUGMENTATION_WEIGHT = 10  # one augmentation ~ 5.4s ~ 10 average test classes
 SLOW_CLASSES = json.loads(os.environ.get('PARTITION_SLOW_CLASSES', '{}'))
 SECONDS_PER_CLASS = 1.2  # the suite's mean: 4212s over 3451 classes on 2026-11-09
 SPLIT_GROUP_SECONDS = 420  # less than half of a shard's part of the suite, 8118s over 8 on 2026-12-25
+# Plain classes run four at a time in a Surefire pass of their own; Quarkus classes run one after another. So a
+# plain class's seconds cost the shard less wall time: the plain pass ran 2.25 and 2.38 plain seconds per wall
+# second, the means over the eight shards of two full runs. A class with no timing takes the median of its lane.
+PLAIN_SECONDS_PER_WALL_SECOND = 2.3
+# split-concurrent.py decides the lane of a class: the same rule as ci.yml's Quarkus and plain passes.
+_SPLIT_SPEC = importlib.util.spec_from_file_location('split_concurrent',
+                                                    Path(__file__).with_name('split-concurrent.py'))
+SPLIT = importlib.util.module_from_spec(_SPLIT_SPEC)
+_SPLIT_SPEC.loader.exec_module(SPLIT)
 
 def durations():
     path = Path(__file__).with_name('test-durations.json')
@@ -48,6 +59,20 @@ def durations():
     ):
         raise ValueError('test durations must map class paths to positive finite seconds')
     return seconds
+
+
+def lane_seconds(classes, seconds):
+    """The seconds each class is weighed by: a plain class's share of wall time, and its lane's median when untimed."""
+    src_by_name = SPLIT.sources('src/test/java')
+    def quarkus(cls):
+        return SPLIT.is_quarkus(cls.rsplit('/', 1)[-1], src_by_name)
+    lane = {c: quarkus(c) for c in set(classes) | set(seconds)}
+    median = {q: statistics.median([v for c, v in seconds.items() if lane[c] == q] or [1]) for q in (True, False)}
+    weighed = {}
+    for cls in set(classes):
+        sec = seconds.get(cls, median[lane[cls]])
+        weighed[cls] = sec if lane[cls] else sec / PLAIN_SECONDS_PER_WALL_SECOND
+    return weighed
 
 
 def weight(cls, seconds):
@@ -113,6 +138,7 @@ def main():
         sys.exit(f'partition.sh: shard index {index} outside 1..{total}')
 
     warn_of_stale_slow_classes(classes)
+    seconds = lane_seconds(classes, seconds)
     prof = profile_groups('src/test/java')
     groups = {}
     plain = []

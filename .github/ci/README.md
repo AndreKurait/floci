@@ -7,8 +7,10 @@ Groups and ordinary classes are placed in the least loaded shard, with long
 suites placed first.
 
 `test-durations.json` records rounded-up seconds for suites taking more than
-five seconds in the cited CI run. Faster, new and unmeasured classes have a
-one-second weight. These are scheduling estimates, not test deadlines or a list
+five seconds in the cited CI run. A class without a timing takes the median of its
+lane, Quarkus or plain. A plain class weighs its seconds over 2.3, because the plain
+pass runs four classes at a time while the Quarkus pass runs one. These are scheduling
+estimates, not test deadlines or a list
 of tests to include. Stale timing entries cannot introduce a class into a shard.
 
 Refresh the estimates from uploaded `TEST-*.xml` reports when CI becomes
@@ -41,7 +43,7 @@ aggregation do not take these slots.
 
 The JVM suite uses eight shards, with four ordinary shards running concurrently.
 The partitioner keeps a test profile together, or divides one that is too long for a shard, and balances recorded suite
-seconds from `test-durations.json`; new classes receive a nonzero default weight.
+seconds from `test-durations.json`; new classes take the median of their lane.
 Those historical weights are scheduling estimates, not current runtime guarantees.
 
 Dev image qualification calls the same eight-shard suite with
