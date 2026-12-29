@@ -1814,6 +1814,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("false")
         boolean updateAwaitsInstances();
+
+        /**
+         * Names SuspendProcesses and ResumeProcesses take beside the nine scaling processes, for a client that sends
+         * names of its own. Such a process is only recorded and described.
+         */
+        Optional<List<String>> additionalScalingProcesses();
     }
 
     interface ApplicationAutoScalingServiceConfig {

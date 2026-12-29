@@ -161,7 +161,7 @@ described below.
 | `TerminateInstanceInAutoScalingGroup` | Terminates a specific instance; optionally decrements desired capacity, refused with `ValidationError` for a group at its minimum size |
 | `EnterStandby` | Moves `InService` instances to `EnteringStandby` and returns one `InProgress` activity (progress 50) per instance; the reconciler deregisters them from the group's target groups and Classic Load Balancers and sets `Standby` within 10 s. `ShouldDecrementDesiredCapacity=true` lowers desired capacity by the number of instances, refused with `ValidationError` below `MinSize`; `false` keeps it, so the group launches replacements |
 | `ExitStandby` | Moves `Standby` instances to `Pending`, raises desired capacity by the number of instances (refused with `ValidationError` above `MaxSize`) and returns one `PreInService` activity (progress 30) per instance; the reconciler registers them with the group's load balancers and sets `InService` within 10 s |
-| `SuspendProcesses` | Records suspended scaling processes (empty list suspends all); reported back by `DescribeAutoScalingGroups`. A name that is no process is refused with `ValidationError`, also by `ResumeProcesses` |
+| `SuspendProcesses` | Records suspended scaling processes (empty list suspends all); reported back by `DescribeAutoScalingGroups`. A name that is no process is refused with `ValidationError`, also by `ResumeProcesses`. `FLOCI_SERVICES_AUTOSCALING_ADDITIONAL_SCALING_PROCESSES` names more to take, which are recorded only |
 | `ResumeProcesses` | Clears suspended processes (empty list resumes all) |
 
 Standby transitions complete asynchronously through the reconciler. Entering standby
