@@ -97,12 +97,12 @@ public class SesServiceAccess {
      * ... If you use the Amazon Web Services managed key, you don't need to perform any extra steps to give Amazon SES
      * permission to use the key"), and any other key's policy must allow SES each of {@code actions} ("ensure that
      * you add a statement to your key's policy to give Amazon SES permission to use it"), another service's AWS
-     * managed key included.
+     * managed key and another account's included.
      */
     public boolean mayStoreWithKey(String keyIdOrArn, String account, String region, List<String> actions,
                                    String sourceArn, String sourceAccount) {
         Optional<String> keyArn = kmsService.findKeyArnOfAccount(keyIdOrArn, account, region);
-        if (keyArn.isPresent() && kmsService.isAwsManagedKeyOf(keyArn.get(), SES)) {
+        if (keyArn.isPresent() && kmsService.isAwsManagedKeyOf(keyArn.get(), SES, account)) {
             return true;
         }
         return mayUseKey(keyIdOrArn, account, region, actions, sourceArn, sourceAccount);
