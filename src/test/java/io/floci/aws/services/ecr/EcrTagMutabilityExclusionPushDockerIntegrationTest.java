@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -8,6 +9,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.RequestOptions;
@@ -176,13 +178,13 @@ class EcrTagMutabilityExclusionPushDockerIntegrationTest {
                 .setMethod(HttpMethod.PUT)
                 .setURI("/v2/" + repo + "/manifests/" + tag);
         return client.request(options)
-                .compose(request -> request.putHeader("Content-Type", DOCKER_MANIFEST).send(manifest))
-                .compose(response -> response.body().map(body -> {
-                    if (response.statusCode() == 400) {
-                        assertTrue(body.toString().contains("TAG_INVALID"), body.toString());
-                    }
-                    return response.statusCode();
-                }))
+                .compose(request -> ClientAnswers.answer(request.putHeader("Content-Type", DOCKER_MANIFEST),
+                        Buffer.buffer(manifest), response -> response.body().map(body -> {
+                            if (response.statusCode() == 400) {
+                                assertTrue(body.toString().contains("TAG_INVALID"), body.toString());
+                            }
+                            return response.statusCode();
+                        })))
                 .onComplete(ignored -> client.close())
                 .toCompletionStage().toCompletableFuture().get(30, TimeUnit.SECONDS);
     }
