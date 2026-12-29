@@ -1883,11 +1883,14 @@ def test_an_exception_to_a_default_that_the_request_cannot_give_is_refused():
             m.default_exception(*read, unless)
 
 
-def test_account_region_conditions_match_all_three_named_operations_only():
+def test_account_conditions_match_the_operations_on_a_region_and_on_an_alternate_contact_only():
     document = json.loads(OUTPUT.read_text())
     regions = {"account:" + operation: {"account:TargetRegion": ["RegionName"]}
                for operation in ("EnableRegion", "DisableRegion", "GetRegionOptStatus")}
-    expected = regions | {"account:PutMpaConfiguration": {"account:MpaApprovalTeamArn": ["MpaApprovalTeamArn"]}}
+    contacts = {"account:" + operation: {"account:AlternateContactTypes": ["AlternateContactType"]}
+                for operation in ("DeleteAlternateContact", "GetAlternateContact", "PutAlternateContact")}
+    expected = regions | contacts | {
+        "account:PutMpaConfiguration": {"account:MpaApprovalTeamArn": ["MpaApprovalTeamArn"]}}
     assert {action: keys for action, keys in document["actions"].items()
             if action.startswith("account:")} == {action: list(keys) for action, keys in expected.items()}
     assert {action: keys for action, keys in document["members"].items()
@@ -1924,7 +1927,7 @@ def test_account_condition_member_cannot_silently_drift_to_a_different_field():
              "operations": {"EnableRegion": {"input": {"shape": "Input"}}},
              "shapes": {"Input": {"members": {"OtherRegion": {"shape": "String"}}},
                         "String": {"type": "string"}}}
-    with pytest.raises(ValueError, match="no RegionName member"):
+    with pytest.raises(ValueError, match="account:TargetRegion from RegionName, which its request does not have"):
         request_members("account", model, {"account:EnableRegion": ["account:TargetRegion"]})
 
 

@@ -23650,6 +23650,9 @@
             "members": {
               "RoleName": "RoleName"
             },
+            "conditions": {
+              "MaxSigninSessionDuration": "MaxSigninSessionDuration"
+            },
             "requestTags": true
           }
         ],
@@ -23659,6 +23662,9 @@
             "call": "iam:UpdateRole",
             "members": {
               "RoleName": "RoleName"
+            },
+            "changed": {
+              "MaxSigninSessionDuration": "MaxSigninSessionDuration"
             }
           },
           {
@@ -40683,6 +40689,9 @@
             "call": "wafv2:PutLoggingConfiguration",
             "members": {
               "LoggingConfiguration.ResourceArn": "ResourceArn"
+            },
+            "conditions": {
+              "LoggingConfiguration.LogDestinationConfigs[]": "LogDestinationConfigs"
             }
           }
         ],
@@ -40692,6 +40701,9 @@
             "call": "wafv2:PutLoggingConfiguration",
             "members": {
               "LoggingConfiguration.ResourceArn": "ResourceArn"
+            },
+            "changed": {
+              "LoggingConfiguration.LogDestinationConfigs[]": "LogDestinationConfigs"
             }
           }
         ],

@@ -19,11 +19,12 @@ def model(fetcher: f.Fetcher, words: dict[str, str] | None = None, without: str 
     for key, reading in f.READINGS[fetcher.namespace].items():
         for operation, path in reading.request.items():
             operations[operation] = {"input": {"shape": operation}}
-            shape, (*outer, name) = operation, path.split(".*.")
+            shape, (*outer, name) = operation, path.replace(".*.", "*.").split(".")
             for step in outer:
                 members = shapes.setdefault(shape, {"type": "structure", "members": {}})["members"]
-                members[step] = {"shape": f"{step}List"}
-                shapes[f"{step}List"], shape = {"type": "list", "member": {"shape": step}}, step
+                shape = step.removesuffix("*")
+                members[shape] = {"shape": f"{shape}List" if step.endswith("*") else shape}
+                shapes[f"{shape}List"] = {"type": "list", "member": {"shape": shape}}
             members = shapes.setdefault(shape, {"type": "structure", "members": {}})["members"]
             if path != without:
                 members[name] = {"shape": "Text", "documentation": f"<p>{(words or {}).get(key, reading.words)}</p>"}

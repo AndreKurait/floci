@@ -1234,10 +1234,18 @@ class IamConditionContextResolverTest {
 
     @Test
     void accountListAndNonTextualTargetsDoNotInventTargetRegionConditions() throws Exception {
-        for (String action : List.of("ListRegions", "GetAlternateContact", "PutAlternateContact", "DeleteAlternateContact")) {
+        for (String action : List.of("ListRegions", "GetContactInformation", "PutContactInformation")) {
             ContainerRequestContext request = mock(ContainerRequestContext.class);
             when(request.getEntityStream()).thenThrow(new AssertionError("Unrelated action must not read the body"));
             assertNull(resolver.resolve("account", "account:" + action, request));
+        }
+        for (String action : List.of("GetAlternateContact", "PutAlternateContact", "DeleteAlternateContact")) {
+            ContainerRequestContext request = mock(ContainerRequestContext.class);
+            when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(
+                    "{\"RegionName\":\"us-east-1\",\"AlternateContactType\":\"BILLING\"}"
+                            .getBytes(StandardCharsets.UTF_8)));
+            assertEquals(Map.of("account:AlternateContactTypes", List.of("BILLING")),
+                    resolver.resolve("account", "account:" + action, request));
         }
         for (String body : List.of("{}", "{\"RegionName\":4}", "{\"RegionName\":null}")) {
             ContainerRequestContext request = mock(ContainerRequestContext.class);

@@ -1885,8 +1885,15 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_autoscaling_traffic_conditions.py \
 	tools/aws/sources/autoscaling-group-condition-keys.json tools/aws/fetch_autoscaling_group_conditions.py \
 	tools/aws/test_fetch_autoscaling_group_conditions.py \
+	tools/aws/sources/account-request-condition-keys.json \
 	tools/aws/sources/cloudformation-request-condition-keys.json \
-	tools/aws/sources/transfer-request-condition-keys.json tools/aws/fetch_named_member_conditions.py \
+	tools/aws/sources/ecr-request-condition-keys.json \
+	tools/aws/sources/iam-request-condition-keys.json \
+	tools/aws/sources/logs-request-condition-keys.json \
+	tools/aws/sources/servicequotas-request-condition-keys.json \
+	tools/aws/sources/transfer-request-condition-keys.json \
+	tools/aws/sources/wafv2-request-condition-keys.json \
+	tools/aws/sources/xray-request-condition-keys.json tools/aws/fetch_named_member_conditions.py \
 	tools/aws/test_fetch_named_member_conditions.py \
 	tools/aws/sources/autoscaling-subnet-condition-keys.json tools/aws/fetch_autoscaling_subnet_conditions.py \
 	tools/aws/test_fetch_autoscaling_subnet_conditions.py \

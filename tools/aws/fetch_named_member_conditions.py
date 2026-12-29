@@ -19,6 +19,16 @@ gives it for each namespace, with the words botocore's documentation of that mem
 - `cloudformation`: `cloudformation:TargetRegion` is the `Regions` a CreateStackInstances, UpdateStackInstances,
   DeleteStackInstances or UpdateStackSet request names, and `cloudformation:ImportResourceTypes` the `ResourceType` of
   each of a CreateChangeSet request's `ResourcesToImport`.
+- `account`: `account:AlternateContactTypes` is the `AlternateContactType` of a request on an alternate contact and
+  `account:TargetRegion` the `RegionName` of one that enables, disables or describes a Region.
+- `ecr`: `ecr:AccountSetting` is the `name` of the setting a GetAccountSetting or PutAccountSetting request is on.
+- `iam`: `iam:RequestSigninSessionDuration` is the `MaxSigninSessionDuration` a request sets on a role or a login
+  profile, and `iam:RequestIdentityCenterInstanceArn` the `IdentityCenterInstanceArn` one gives an identity provider.
+- `logs`: `logs:DeliveryDestinationResourceArn` is the `destinationResourceArn` of a PutDeliveryDestination request and
+  `logs:LogGeneratingResourceArns` the `resourceArn` of a PutDeliverySource request.
+- `servicequotas`: `servicequotas:service` is the `ServiceCode` a request names.
+- `wafv2`: `wafv2:LogDestinationResource` is each of the `LogDestinationConfigs` of a PutLoggingConfiguration request.
+- `xray`: `xray:ResourcePolicyName` is the `PolicyName` of a PutResourcePolicy or DeleteResourcePolicy request.
 
 A page saying any of it in other words, or listing other actions for a key, or a member botocore does not have, fails
 the run. Nothing in the output is written by hand; regen_request_condition_keys.py reads it.
@@ -65,7 +75,19 @@ class Unread(NamedTuple):
     listed: list[str]
 
 
+PROVIDERS = ("CreateOpenIDConnectProvider", "CreateSAMLProvider", "UpdateOpenIDConnectProvider", "UpdateSAMLProvider")
 READINGS: dict[str, dict[str, Reading]] = {
+    "account": {
+        "account:AlternateContactTypes": Reading(
+            "Filters access by alternate contact types",
+            dict.fromkeys(("DeleteAlternateContact", "GetAlternateContact", "PutAlternateContact"),
+                          "AlternateContactType"),
+            "alternate contact"),
+        "account:TargetRegion": Reading(
+            "Filters access by a list of Regions. Enables or disables all the Regions specified here",
+            dict.fromkeys(("DisableRegion", "EnableRegion", "GetRegionOptStatus"), "RegionName"),
+            "Specifies the Region-code for a given Region name"),
+    },
     "cloudformation": {
         "cloudformation:ImportResourceTypes": Reading(
             "Filters access by the template resource types, such as AWS::EC2::Instance. Use to control which resource "
@@ -78,6 +100,42 @@ READINGS: dict[str, dict[str, Reading]] = {
             dict.fromkeys(("CreateStackInstances", "DeleteStackInstances", "UpdateStackInstances", "UpdateStackSet"),
                           "Regions"),
             "Amazon Web Services Regions"),
+    },
+    "ecr": {
+        "ecr:AccountSetting": Reading(
+            "Filters access by the ECR account setting name",
+            dict.fromkeys(("GetAccountSetting", "PutAccountSetting"), "name"),
+            "The name of the account setting"),
+    },
+    "iam": {
+        "iam:RequestIdentityCenterInstanceArn": Reading(
+            "Filters access by the ARN of the IAM Identity Center instance in the request",
+            dict.fromkeys(PROVIDERS, "IdentityCenterInstanceArn"),
+            "The Amazon Resource Name (ARN) of the IAM Identity Center instance to associate with the"),
+        "iam:RequestSigninSessionDuration": Reading(
+            "Filters access by the maximum sign-in session duration, in seconds, that the request sets on a role or login "
+            "profile",
+            dict.fromkeys(("CreateLoginProfile", "CreateRole", "UpdateLoginProfile", "UpdateRole"),
+                          "MaxSigninSessionDuration"),
+            "duration (in seconds)"),
+    },
+    "logs": {
+        "logs:DeliveryDestinationResourceArn": Reading(
+            "Filters access by the Log Destination ARN passed in the request",
+            {"PutDeliveryDestination": "deliveryDestinationConfiguration.destinationResourceArn"},
+            "The ARN of the Amazon Web Services destination that this delivery destination represents."),
+        "logs:LogGeneratingResourceArns": Reading(
+            "Filters access by the Log Generating Resource ARNs passed in the request",
+            {"PutDeliverySource": "resourceArn"},
+            "The ARN of the Amazon Web Services resource that is generating and sending logs."),
+    },
+    "servicequotas": {
+        "servicequotas:service": Reading(
+            "Filters access by the specified AWS service",
+            dict.fromkeys(("GetServiceQuota", "GetServiceQuotaIncreaseRequestFromTemplate",
+                           "ListRequestedServiceQuotaChangeHistoryByQuota",
+                           "PutServiceQuotaIncreaseRequestIntoTemplate", "RequestServiceQuotaIncrease"), "ServiceCode"),
+            "Specifies the service identifier."),
     },
     "transfer": {
         "transfer:RequestSecurityPolicyName": Reading(
@@ -97,6 +155,18 @@ READINGS: dict[str, dict[str, Reading]] = {
             dict.fromkeys(("CreateServer", "UpdateServer"), "Protocols"),
             "Specifies the file transfer protocol or protocols over which your file transfer protocol client can connect "
             "to your server's endpoint."),
+    },
+    "wafv2": {
+        "wafv2:LogDestinationResource": Reading(
+            "Filters access by log destination ARN for PutLoggingConfiguration API",
+            {"PutLoggingConfiguration": "LoggingConfiguration.LogDestinationConfigs"},
+            "The logging destination configuration that you want to associate with the web ACL."),
+    },
+    "xray": {
+        "xray:ResourcePolicyName": Reading(
+            "Filters access by PolicyName in the request",
+            dict.fromkeys(("DeleteResourcePolicy", "PutResourcePolicy"), "PolicyName"),
+            "The name of the resource policy"),
     },
 }
 UNREAD: dict[str, dict[str, Unread]] = {
@@ -161,7 +231,10 @@ class Fetcher:
 
 
 TRANSFER = Fetcher("transfer", "awstransferfamily")
-FETCHERS = (Fetcher("cloudformation", "awscloudformation"), TRANSFER)
+FETCHERS = (Fetcher("account", "awsaccountmanagement"), Fetcher("cloudformation", "awscloudformation"),
+            Fetcher("ecr", "amazonelasticcontainerregistry"), Fetcher("iam", "awsidentityandaccessmanagementiam"),
+            Fetcher("logs", "amazoncloudwatchlogs"), Fetcher("servicequotas", "servicequotas", "service-quotas"),
+            TRANSFER, Fetcher("wafv2", "awswafv2"), Fetcher("xray", "awsx-ray"))
 
 
 def main(argv: list[str] | None = None, fetch: Callable[[str], str] = vendored_sources.fetch_url) -> int:
