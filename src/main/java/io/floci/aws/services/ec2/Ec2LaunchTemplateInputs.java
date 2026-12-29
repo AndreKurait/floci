@@ -174,6 +174,20 @@ public final class Ec2LaunchTemplateInputs {
         return subnetId != null ? subnetId : request.getFirst("NetworkInterface.1.SubnetId");
     }
 
+    /**
+     * Whether a launch request asks for a public address: on its primary interface, as Terraform's
+     * {@code associate_public_ip_address} does, else in the parameter of its own. AWS refuses both at once, so the
+     * interface's wins. Null where it says nothing, which leaves it to its launch template and then to its subnet's
+     * {@code MapPublicIpOnLaunch}.
+     */
+    static Boolean requestPublicAddress(MultivaluedMap<String, String> request) {
+        String asked = request.getFirst("NetworkInterface.1.AssociatePublicIpAddress");
+        if (asked == null) {
+            asked = request.getFirst("AssociatePublicIpAddress");
+        }
+        return asked == null ? null : Boolean.valueOf(Boolean.parseBoolean(asked));
+    }
+
     private static final String INTERFACES = "NetworkInterface";
 
     /**
@@ -196,7 +210,7 @@ public final class Ec2LaunchTemplateInputs {
 
     /**
      * The interfaces a launch request, its primary one first ({@link #primaryFirst}), sends beside that, as far as they
-     * place one: its subnet, its security groups and the interface it names.
+     * place one: its subnet, its security groups, whether it takes a public address and the interface it names.
      */
     static List<LaunchTemplateData.NetworkInterface> furtherInterfaces(MultivaluedMap<String, String> request) {
         return furtherPrefixes(request).map(prefix -> placement(request, prefix, "SecurityGroupId"))
@@ -235,6 +249,7 @@ public final class Ec2LaunchTemplateInputs {
         networkInterface.setNetworkInterfaceId(p.getFirst(base + ".NetworkInterfaceId"));
         networkInterface.setSubnetId(p.getFirst(base + ".SubnetId"));
         networkInterface.setInterfaceType(p.getFirst(base + ".InterfaceType"));
+        networkInterface.setAssociatePublicIpAddress(boolParam(p, base + ".AssociatePublicIpAddress"));
         networkInterface.setGroups(getList(p, Arrays.stream(groups).map(list -> base + "." + list)
                 .toArray(String[]::new)));
         return networkInterface;
@@ -243,7 +258,6 @@ public final class Ec2LaunchTemplateInputs {
     private static LaunchTemplateData.NetworkInterface networkInterface(MultivaluedMap<String, String> p, String base,
                                                                         String... groups) {
         LaunchTemplateData.NetworkInterface networkInterface = placement(p, base, groups);
-        networkInterface.setAssociatePublicIpAddress(boolParam(p, base + ".AssociatePublicIpAddress"));
         networkInterface.setAssociateCarrierIpAddress(boolParam(p, base + ".AssociateCarrierIpAddress"));
         networkInterface.setDeleteOnTermination(boolParam(p, base + ".DeleteOnTermination"));
         networkInterface.setDescription(p.getFirst(base + ".Description"));
