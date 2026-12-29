@@ -672,7 +672,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     /**
      * AWS answers {@code /aws/reference/secretsmanager/<secret-id>[:<version-id-or-label>]} with the
      * secret's value. The order of the checks and the error texts are what AWS sends, including the
-     * missing slash and the "null" it prints for a name without a selector.
+     * missing slash and, for a secret that isn't there, Secrets Manager's own sentence at the end.
      */
     private Parameter secretReference(String name, boolean withDecryption, String region) {
         SecretReferenceName reference = SecretReferenceName.of(name);
@@ -686,7 +686,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
             throw new AwsException("ValidationException",
                     "WithDecryption flag must be True for retrieving a Secret Manager secret.", 400);
         }
-        Secret secret;
+        Secret secret = null;
         SecretVersion version;
         try {
             secret = secretsManager.describeSecret(secretId, region);
@@ -699,8 +699,8 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         } catch (AwsException e) {
             if ("ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw new AwsException("ParameterNotFound", "An error occurred (ParameterNotFound) when referencing "
-                        + "Secrets Manager: Secret " + name.substring(1) + (selector == null ? "null" : "")
-                        + " not found.", 400);
+                        + "Secrets Manager: Secret " + name.substring(1) + " not found."
+                        + (secret == null ? " " + e.getMessage() : ""), 400);
             }
             throw new AwsException("ValidationException", "Invalid Request to Secrets Manager", 400);
         }
