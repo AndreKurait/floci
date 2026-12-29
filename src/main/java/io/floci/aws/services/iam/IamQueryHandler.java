@@ -1813,9 +1813,12 @@ public class IamQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("GetAccountSummary", AwsNamespaces.IAM, xml.build())).build();
     }
 
+    /** The account's properties. AWS answers role manager's switch as off in an account that never set it. */
     private Response handleGetAccountProperties(MultivaluedMap<String, String> params) {
+        Map<String, String> properties = new LinkedHashMap<>(iamService.getAccountProperties());
+        properties.putIfAbsent("RoleManager/Enabled", "false");
         XmlBuilder xml = new XmlBuilder().start("Properties");
-        for (Map.Entry<String, String> entry : iamService.getAccountProperties().entrySet()) {
+        for (Map.Entry<String, String> entry : properties.entrySet()) {
             xml.start("entry").elem("key", entry.getKey())
                     .elem("value", entry.getValue()).end("entry");
         }
@@ -3029,10 +3032,9 @@ public class IamQueryHandler {
     }
 
     /**
-     * AWS lists a service the entity could reach even when it was never used, leaving
-     * {@code LastAuthenticated} and {@code TotalAuthenticatedEntities} null in that case rather
-     * than omitting the service. Floci records no access, so every entry here is that "no attempt"
-     * shape, over the service list captured when the job ran.
+     * AWS lists a service the entity could reach even when it was never used, without {@code LastAuthenticated} and
+     * with no authenticated entities, as its evaluation suite records it. Floci records no access, so every entry
+     * here is that "no attempt" shape, over the service list captured when the job ran.
      */
     private Response handleGetServiceLastAccessedDetails(MultivaluedMap<String, String> params) {
         String jobId = requireParam(params, "JobId");
@@ -3052,6 +3054,7 @@ public class IamQueryHandler {
             xml.start("member")
                .elem("ServiceName", namespace)
                .elem("ServiceNamespace", namespace)
+               .elem("TotalAuthenticatedEntities", 0)
                .end("member");
         }
         xml.end("ServicesLastAccessed");

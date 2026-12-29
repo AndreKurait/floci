@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.IamSimulationRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
@@ -62,6 +63,13 @@ class AccountPropertiesIntegrationTest {
             .body(containsString(enabled))
             .body(containsString(mode))
             .body(containsString("strict"));
+    }
+
+    @Test
+    void roleManagerIsOffInAnAccountThatNeverSetIt() {
+        IamSimulationRequests.iam("626262626262", "GetAccountProperties").when().post("/").then().statusCode(200)
+            .body(PROPERTIES + "entry.key", equalTo("RoleManager/Enabled"))
+            .body(PROPERTIES + "entry.value", equalTo("false"));
     }
 
     /**

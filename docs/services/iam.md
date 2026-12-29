@@ -1838,8 +1838,8 @@ rather than written by hand, so a recording either way moves it in the generated
 Floci does not record service access. Nothing populates a principal's usage history (an access key's
 last use, which `GetAccessKeyLastUsed` answers, is not one), so these actions reproduce what AWS
 answers for an entity with no recorded access: AWS lists every service an entity could reach through
-its permissions policies, and for a service with no access attempt it leaves `LastAuthenticated` and
-`TotalAuthenticatedEntities` null rather than dropping the service. So
+its permissions policies, and for a service with no access attempt it leaves `LastAuthenticated` out and answers a
+`TotalAuthenticatedEntities` of 0, as its evaluation suite records it. So
 `GetServiceLastAccessedDetails` returns a real, policy-derived `ServicesLastAccessed` list in which
 every entry is that "no attempt" shape. The missing piece is the usage timestamps, not the list.
 
@@ -2212,7 +2212,7 @@ message the model leaves unstated can be worded the same way by mistake.
 
 | Action | Description |
 |--------|-------------|
-| GetAccountProperties | Returns the account's properties as a `Namespace/PropertyName` to value map. |
+| GetAccountProperties | Returns the account's properties as a `Namespace/PropertyName` to value map, `RoleManager/Enabled` as `false` until it is set. |
 | PutAccountProperties | Sets account properties, all of which must share one namespace. |
 | SetSecurityTokenServicePreferences | Sets the account's global endpoint token version, `v1Token` or `v2Token`. |
 | EnableOutboundWebIdentityFederation | Turns on outbound web identity federation and returns the account's issuer URL. |
