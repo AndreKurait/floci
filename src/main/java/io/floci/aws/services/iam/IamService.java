@@ -6226,7 +6226,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             // Codes are checked last, so a request that would be rejected for the device's state
             // does not depend on the caller having got the codes right.
-            requireConsecutiveCodes(device, code1, code2, ENABLE_DRIFT_STEPS);
+            spendConsecutiveCodes(device, code1, code2, ENABLE_DRIFT_STEPS);
             device.setUserName(userName);
             device.setEnableDate(Instant.now());
             virtualMfaDevices.put(serialNumber, device);
@@ -6259,7 +6259,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Re-synchronizes an assigned device. This is the same pair-of-codes check as
      * {@link #enableMfaDevice}, over a wider drift window: a device needing resync is by
      * definition one whose clock has wandered, so accepting only the current window would reject
-     * exactly the case the operation exists to fix.
+     * exactly the case the operation exists to fix. The pair is spent as well, so of several calls
+     * with the same one a single call succeeds, as AWS records it.
      */
     public void resyncMfaDevice(String userName, String serialNumber, String code1, String code2) {
         validateIamResourceName(userName, "UserName");
@@ -6271,7 +6272,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         "Device with serial number " + serialNumber + " is not assigned to user "
                                 + userName + ".", 404);
             }
-            requireConsecutiveCodes(device, code1, code2, RESYNC_DRIFT_STEPS);
+            spendConsecutiveCodes(device, code1, code2, RESYNC_DRIFT_STEPS);
+            virtualMfaDevices.put(serialNumber, device);
         }
     }
 
@@ -6321,16 +6323,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Rejects the request unless the two codes are consecutive outputs of the device's seed,
-     * allowing the counter to start anywhere within {@code driftSteps} of the current window.
+     * Rejects the request unless the two codes are consecutive outputs of the device's seed that it was not used
+     * with before, allowing the counter to start anywhere within {@code driftSteps} of the current window, and
+     * marks them as used on the device, which the caller stores.
      */
-    private void requireConsecutiveCodes(VirtualMfaDevice device, String code1, String code2, int driftSteps) {
-        if (!VirtualMfaCodes.matchesConsecutiveCodes(device.getBase32Seed(), code1, code2,
-                driftSteps, Instant.now())) {
+    private void spendConsecutiveCodes(VirtualMfaDevice device, String code1, String code2, int driftSteps) {
+        OptionalLong step = VirtualMfaCodes.stepOfConsecutiveCodes(device.getBase32Seed(), code1, code2,
+                driftSteps, Instant.now(), device.getLastUsedTotpStep());
+        if (step.isEmpty()) {
             // Recorded on EnableMFADevice and ResyncMFADevice, 2026-11-05, wholly fixed text.
             throw new AwsException("InvalidAuthenticationCode",
                     "Authentication code for device is not valid.", 403);
         }
+        device.setLastUsedTotpStep(step.getAsLong());
     }
 
     /**

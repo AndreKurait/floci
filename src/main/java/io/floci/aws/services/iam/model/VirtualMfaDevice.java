@@ -31,10 +31,10 @@ public class VirtualMfaDevice {
     private Instant createDate = Instant.now();
     private Map<String, String> tags = new ConcurrentHashMap<>();
     /**
-     * The last TOTP step this device authenticated an STS call with, or null while it has
-     * authenticated none. RFC 6238 says a verifier "MUST NOT accept the second attempt of the OTP
-     * generated for the same time step", so a step at or before this one is refused and one code
-     * cannot mint a second session inside its window.
+     * The last TOTP step this device was enabled or resynchronized with or authenticated an STS call
+     * with, or null while no code of it was used. RFC 6238 says a verifier "MUST NOT accept the
+     * second attempt of the OTP" generated for the same time step, so a step at or before this one
+     * is refused and one code is used once, whichever of the operations takes it.
      */
     private Long lastUsedTotpStep;
 

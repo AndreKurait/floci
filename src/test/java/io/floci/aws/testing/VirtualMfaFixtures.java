@@ -53,6 +53,14 @@ public final class VirtualMfaFixtures {
     }
 
     /**
+     * The code an authenticator shows after the pair of {@link #twoConsecutiveCodes}, which a device enabled with
+     * that pair can still be used with once: STS takes a code of the next step as it takes one of the last.
+     */
+    public static String nextCode(String seed) {
+        return Totp.codeAt(seed, Totp.stepAt(Instant.now()) + 1);
+    }
+
+    /**
      * A six-digit code the device cannot produce for any step the operation would accept, with a
      * step of margin either side in case the window moves while the request is in flight.
      *

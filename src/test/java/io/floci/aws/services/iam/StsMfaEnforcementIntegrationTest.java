@@ -136,10 +136,10 @@ class StsMfaEnforcementIntegrationTest {
                 .body(CODE, equalTo("AccessDenied"));
         // A device with no code proves nothing, and a code naming no device names nothing.
         getSessionToken(user, device.serialNumber(), null).statusCode(403);
-        getSessionToken(user, null, device.codeNow()).statusCode(403);
+        getSessionToken(user, null, device.nextCode()).statusCode(403);
         // A device enabled for somebody else is not this caller's to present.
         MfaDevice other = enabledDeviceFor(unique("mfa-other"));
-        getSessionToken(user, other.serialNumber(), other.codeNow()).statusCode(403);
+        getSessionToken(user, other.serialNumber(), other.nextCode()).statusCode(403);
     }
 
     /** The account root acts through a key IAM does not hold, and has no device Floci keeps. */
@@ -156,9 +156,9 @@ class StsMfaEnforcementIntegrationTest {
                 + " serial number is valid and associated with this user.";
 
         for (String serialNumber : List.of("arn:aws:iam::" + ACCOUNT + ":mfa/absent", device.serialNumber())) {
-            getSessionToken(root, serialNumber, device.codeNow()).statusCode(403)
+            getSessionToken(root, serialNumber, device.nextCode()).statusCode(403)
                     .body(CODE, equalTo("AccessDenied")).body(MESSAGE, equalTo(refusal));
-            assumeRole(root, roleName, serialNumber, device.codeNow()).statusCode(403)
+            assumeRole(root, roleName, serialNumber, device.nextCode()).statusCode(403)
                     .body(CODE, equalTo("AccessDenied"));
         }
         assumeRole(root, roleName, null, null).statusCode(403);
@@ -177,7 +177,7 @@ class StsMfaEnforcementIntegrationTest {
         // "If the caller does not include valid MFA information, the request to assume the role is
         // denied", and a long-term key on its own carries none.
         assumeRole(user, roleName, null, null).statusCode(403);
-        assumeRole(user, roleName, device.serialNumber(), device.codeNow()).statusCode(200);
+        assumeRole(user, roleName, device.serialNumber(), device.nextCode()).statusCode(200);
     }
 
     @Test
@@ -201,7 +201,7 @@ class StsMfaEnforcementIntegrationTest {
         String userName = unique("mfa-replay");
         S3RequestSigner user = userWithPolicy(userName, LIST_WITH_MFA);
         MfaDevice device = enabledDeviceFor(userName);
-        String code = device.codeNow();
+        String code = device.nextCode();
 
         getSessionToken(user, device.serialNumber(), code).statusCode(200);
         // The code is still inside the window it was generated for, and spent: RFC 6238 has a
@@ -224,7 +224,7 @@ class StsMfaEnforcementIntegrationTest {
         // request when "users have not been MFA authenticated", and allows it on the device the
         // call carries. The trust policy names the account rather than the user: one naming the
         // user would grant the call on its own, needing "no additional identity-based policy".
-        assumeRole(user, roleName, device.serialNumber(), device.codeNow()).statusCode(200);
+        assumeRole(user, roleName, device.serialNumber(), device.nextCode()).statusCode(200);
         assumeRole(user, roleName, null, null).statusCode(403);
     }
 
@@ -314,7 +314,7 @@ class StsMfaEnforcementIntegrationTest {
     private static S3RequestSigner sessionWith(S3RequestSigner caller, MfaDevice device) {
         ExtractableResponse<Response> issued = (device == null
                 ? getSessionToken(caller, null, null)
-                : getSessionToken(caller, device.serialNumber(), device.codeNow()))
+                : getSessionToken(caller, device.serialNumber(), device.nextCode()))
                 .statusCode(200).extract();
         String base = "GetSessionTokenResponse.GetSessionTokenResult.Credentials.";
         return S3RequestSigner.signedAs(issued.path(base + "AccessKeyId"),
@@ -337,7 +337,7 @@ class StsMfaEnforcementIntegrationTest {
 
     private static S3RequestSigner assumedSession(S3RequestSigner caller, String roleName, MfaDevice device) {
         ExtractableResponse<Response> issued =
-                assumeRole(caller, roleName, device.serialNumber(), device.codeNow())
+                assumeRole(caller, roleName, device.serialNumber(), device.nextCode())
                         .statusCode(200).extract();
         String base = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
         return S3RequestSigner.signedAs(issued.path(base + "AccessKeyId"),

@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.core.common.Totp;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.floci.aws.testing.VirtualMfaFixtures;
 import io.floci.aws.testing.VirtualMfaFixtures.Device;
@@ -12,7 +11,6 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -214,7 +212,7 @@ class StsMfaRefusalWordingIntegrationTest {
         Device device = enableDevice(user);
         Response minted = request(user, "sts", "GetSessionToken",
                 Map.of("SerialNumber", device.serialNumber(),
-                        "TokenCode", Totp.codeAt(device.seed(), Totp.stepAt(Instant.now()))));
+                        "TokenCode", VirtualMfaFixtures.nextCode(device.seed())));
         minted.then().statusCode(200);
     }
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.VirtualMfaFixtures;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -123,7 +124,7 @@ class SessionMfaContextIntegrationTest {
                         .authenticationCode2(Totp.codeAt(seed, step)));
                 enabled = true;
                 Credentials issued = sts.getSessionToken(b -> b.serialNumber(device.serialNumber())
-                        .tokenCode(Totp.codeAt(seed, Totp.stepAt(Instant.now())))).credentials();
+                        .tokenCode(VirtualMfaFixtures.nextCode(seed))).credentials();
                 try (SsmClient ssm = SsmClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                         .credentialsProvider(StaticCredentialsProvider.create(AwsSessionCredentials.create(
                                 issued.accessKeyId(), issued.secretAccessKey(), issued.sessionToken()))).build()) {
@@ -185,7 +186,7 @@ class SessionMfaContextIntegrationTest {
                     request.tokenCode(switch (scenario) {
                         case "malformed-code" -> "not-a-code";
                         case "wrong-code" -> invalidCode(seed);
-                        default -> Totp.codeAt(seed, Totp.stepAt(Instant.now()));
+                        default -> VirtualMfaFixtures.nextCode(seed);
                     });
                 }
                 AtomicReference<Credentials> unexpected = new AtomicReference<>();

@@ -4,7 +4,9 @@ import io.floci.aws.core.common.Totp;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.OptionalLong;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,9 +23,26 @@ class VirtualMfaCodesTest {
 
     private static boolean matchesPair(long firstOffset, int driftSteps) {
         long step = Totp.stepAt(NOW);
-        return VirtualMfaCodes.matchesConsecutiveCodes(SEED,
-                Totp.codeAt(SEED, step + firstOffset),
-                Totp.codeAt(SEED, step + firstOffset + 1), driftSteps, NOW);
+        return matches(Totp.codeAt(SEED, step + firstOffset), Totp.codeAt(SEED, step + firstOffset + 1), driftSteps);
+    }
+
+    private static boolean matches(String code1, String code2, int driftSteps) {
+        return VirtualMfaCodes.stepOfConsecutiveCodes(SEED, code1, code2, driftSteps, NOW, null).isPresent();
+    }
+
+    /** A pair is good for once: neither of its codes may be of the step the device was last used with. */
+    @Test
+    void acceptsOnlyCodesAfterTheLastOneUsed() {
+        long step = Totp.stepAt(NOW);
+        String code1 = Totp.codeAt(SEED, step - 1);
+        String code2 = Totp.codeAt(SEED, step);
+        assertEquals(OptionalLong.of(step), VirtualMfaCodes.stepOfConsecutiveCodes(SEED, code1, code2, 1, NOW, null));
+        assertEquals(OptionalLong.of(step),
+                VirtualMfaCodes.stepOfConsecutiveCodes(SEED, code1, code2, 1, NOW, step - 2));
+        for (long spent = step - 1; spent <= step + 1; spent++) {
+            assertEquals(OptionalLong.empty(),
+                    VirtualMfaCodes.stepOfConsecutiveCodes(SEED, code1, code2, 1, NOW, spent));
+        }
     }
 
     @Test
@@ -35,37 +54,34 @@ class VirtualMfaCodesTest {
     @Test
     void rejectsTheSameCodeSubmittedTwice() {
         String code = Totp.codeAt(SEED, Totp.stepAt(NOW));
-        assertFalse(VirtualMfaCodes.matchesConsecutiveCodes(SEED, code, code, 1, NOW));
+        assertFalse(matches(code, code, 1));
     }
 
     @Test
     void rejectsTwoValidCodesThatAreNotConsecutive() {
         long step = Totp.stepAt(NOW);
-        assertFalse(VirtualMfaCodes.matchesConsecutiveCodes(SEED,
-                Totp.codeAt(SEED, step - 5), Totp.codeAt(SEED, step), 1, NOW));
+        assertFalse(matches(Totp.codeAt(SEED, step - 5), Totp.codeAt(SEED, step), 1));
     }
 
     /** A correctly ordered pair must not pass when reversed. */
     @Test
     void rejectsAConsecutivePairInTheWrongOrder() {
         long step = Totp.stepAt(NOW);
-        assertFalse(VirtualMfaCodes.matchesConsecutiveCodes(SEED,
-                Totp.codeAt(SEED, step), Totp.codeAt(SEED, step - 1), 1, NOW));
+        assertFalse(matches(Totp.codeAt(SEED, step), Totp.codeAt(SEED, step - 1), 1));
     }
 
     @Test
     void rejectsCodesFromADifferentSeed() {
         String otherSeed = Totp.newSecret();
         long step = Totp.stepAt(NOW);
-        assertFalse(VirtualMfaCodes.matchesConsecutiveCodes(SEED,
-                Totp.codeAt(otherSeed, step - 1), Totp.codeAt(otherSeed, step), 1, NOW));
+        assertFalse(matches(Totp.codeAt(otherSeed, step - 1), Totp.codeAt(otherSeed, step), 1));
     }
 
     @Test
     void rejectsAnythingThatIsNotSixDigits() {
-        assertFalse(VirtualMfaCodes.matchesConsecutiveCodes(SEED, null, "123456", 1, NOW));
-        assertFalse(VirtualMfaCodes.matchesConsecutiveCodes(SEED, "123456", null, 1, NOW));
-        assertFalse(VirtualMfaCodes.matchesConsecutiveCodes(SEED, "12345", "123456", 1, NOW));
+        assertFalse(matches(null, "123456", 1));
+        assertFalse(matches("123456", null, 1));
+        assertFalse(matches("12345", "123456", 1));
     }
 
     /**

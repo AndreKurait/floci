@@ -562,7 +562,7 @@ class PrincipalTagEnforcementIntegrationTest {
     private Credentials sessionBehindADevice(StsClient sts, String userName) {
         MfaDevice device = EnforcementFixtures.enableMfaDevice(baseUri.getPort(), auth(ACCOUNT, "iam"), userName);
         return sts.getSessionToken(r -> r.serialNumber(device.serialNumber())
-                .tokenCode(device.codeNow())).credentials();
+                .tokenCode(device.nextCode())).credentials();
     }
 
     private S3Client federatedClient(Credentials session) {

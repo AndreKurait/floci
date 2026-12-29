@@ -7,6 +7,7 @@ import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.VirtualMfaFixtures;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -145,7 +146,7 @@ class AssumeRoleMfaIntegrationTest {
                         request.tokenCode(switch (scenario) {
                             case "malformed-code" -> "not-a-code";
                             case "wrong-code" -> invalidCode(seed);
-                            default -> Totp.codeAt(seed, Totp.stepAt(Instant.now()));
+                            default -> VirtualMfaFixtures.nextCode(seed);
                         });
                     }
                 }

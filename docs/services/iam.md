@@ -2062,6 +2062,13 @@ subsequent authentication code"), so the same code sent twice is rejected. `Enab
 allows one 30-second step of drift either side; `ResyncMFADevice` allows ten, since a device
 needing resync is by definition one whose clock has wandered.
 
+A code is used once, whichever operation takes it: `EnableMFADevice`, `ResyncMFADevice`, `GetSessionToken` and
+`AssumeRole` refuse a code of the step the device was last used with, and of any step before it. So a session right
+after `EnableMFADevice` needs the code the device shows next, not the second of the two it was enabled with, and of
+several `ResyncMFADevice` calls with the same two codes one succeeds. AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/iam/check_concurrent_resync_mfa_device_race_rejected.py)
+records the latter, and that codes `EnableMFADevice` took are refused afterwards.
+
 `SerialNumber` is the device ARN, `arn:aws:iam::<account>:mfa/<name>`, so `Path` and
 `VirtualMFADeviceName` together identify a device. A device survives `DeactivateMFADevice` with its
 seed intact, so re-enabling it needs no re-provisioning. `DeleteUser` returns `DeleteConflict` while
