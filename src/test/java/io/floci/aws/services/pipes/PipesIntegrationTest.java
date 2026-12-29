@@ -1,7 +1,13 @@
 package io.floci.aws.services.pipes;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.*;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeySpec;
+import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.util.List;
 
@@ -422,15 +428,39 @@ class PipesIntegrationTest {
     @Test
     @Order(21)
     void aPipeCannotHaveAKeyThatDoesNotExist() {
-        String pipe = """
-                {"Source": "arn:aws:sqs:us-east-1:000000000000:source-queue",
-                 "Target": "arn:aws:sqs:us-east-1:000000000000:target-queue",
-                 "RoleArn": "arn:aws:iam::000000000000:role/pipe-role", "DesiredState": "STOPPED",
-                 "KmsKeyIdentifier": "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555"}""";
-        given().contentType("application/json").body(pipe).post("/v1/pipes/keyless-pipe").then()
+        createKeyed("keyless-pipe", "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555")
                 .statusCode(400)
                 .header("X-Amzn-ErrorType", startsWith("ValidationException"))
                 .body("message", equalTo("The provided KMS Key does not exist."));
         given().get("/v1/pipes/keyless-pipe").then().statusCode(404);
+    }
+
+    // Catches: an answer AWS doesn't document for a key that is not enabled, and an asymmetric key taken.
+    @Test
+    @Order(22)
+    void anAsymmetricKeyIsRefusedAndOneThatIsNotEnabledIsTaken() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            createKeyed("asymmetric-pipe", kms.createKey(create -> create.keyUsage(KeyUsageType.ENCRYPT_DECRYPT)
+                    .keySpec(KeySpec.RSA_2048)).keyMetadata().arn()).statusCode(400)
+                    .header("X-Amzn-ErrorType", startsWith("ValidationException"));
+
+            String disabled = kms.createKey().keyMetadata().arn();
+            kms.disableKey(disable -> disable.keyId(disabled));
+            String deleted = kms.createKey().keyMetadata().arn();
+            kms.scheduleKeyDeletion(schedule -> schedule.keyId(deleted));
+            for (String key : List.of(disabled, deleted)) {
+                createKeyed("disabled-key-pipe", key).statusCode(200);
+                given().get("/v1/pipes/disabled-key-pipe").then().body("KmsKeyIdentifier", equalTo(key));
+                given().delete("/v1/pipes/disabled-key-pipe").then().statusCode(200);
+            }
+        }
+    }
+
+    private static ValidatableResponse createKeyed(String name, String key) {
+        return given().contentType("application/json").body("""
+                {"Source": "arn:aws:sqs:us-east-1:000000000000:source-queue",
+                 "Target": "arn:aws:sqs:us-east-1:000000000000:target-queue",
+                 "RoleArn": "arn:aws:iam::000000000000:role/pipe-role", "DesiredState": "STOPPED",
+                 "KmsKeyIdentifier": "%s"}""".formatted(key)).post("/v1/pipes/" + name).then();
     }
 }

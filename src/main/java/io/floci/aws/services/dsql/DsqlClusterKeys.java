@@ -31,11 +31,12 @@ public class DsqlClusterKeys {
      * @param operation the request's operation, {@code CreateCluster} or {@code UpdateCluster}
      * @return the ARN of the key itself
      * @throws AwsException {@code AccessDeniedException} where the caller may not use the key, and
-     *         {@code ValidationException} for one AWS KMS does not hold in the cluster's Region or cannot use
+     *         {@code ValidationException} for one AWS KMS does not hold in the cluster's Region or cannot use, which
+     *         with enforcement off a key that is not enabled is no longer, as AWS's answer for it is not known
      */
     String use(String operation, Caller caller, String named, String clusterArn) {
         try {
-            return requests.requireDataKey("dsql:" + operation, caller, named, clusterArn);
+            return requests.requireKey("dsql:" + operation, caller, named, clusterArn);
         } catch (AwsException refusal) {
             throw switch (refusal.getErrorCode()) {
                 case "AccessDeniedException" -> refusal;

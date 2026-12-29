@@ -400,9 +400,12 @@ target input.
 
 `CreatePipe` and `UpdatePipe`, sent directly or by a stack, look up the key a `KmsKeyIdentifier` names, by its ID, its
 ARN or an alias. One that does not exist in the pipe's Region is refused with AWS's
-`ValidationException` (400): "The provided KMS Key does not exist." A key that is disabled, pending deletion or not a
-symmetric encryption key is refused with that code too, and the message AWS KMS gives. AWS's answer for those is not
-recorded, so this is Floci's choice.
+`ValidationException` (400): "The provided KMS Key does not exist." So is one that is not a symmetric encryption key:
+"[EventBridge supports the use of a symmetric customer managed
+key](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-at-rest-key-options.html)". With IAM
+enforcement on, one that is disabled or pending deletion is refused too, as AWS KMS refuses the requests below for it.
+With enforcement off it is taken, since no AWS source gives an answer for it. The code and message for all but a missing
+key are Floci's choice, the message being that of AWS KMS.
 
 With IAM enforcement on, the pipe's execution role is asked for `kms:DescribeKey`, `kms:GenerateDataKey` and
 `kms:Decrypt` on the key, which the EventBridge user guide gives as "the required permissions for a pipe" in a key

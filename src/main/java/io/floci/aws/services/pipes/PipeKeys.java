@@ -31,14 +31,15 @@ public class PipeKeys {
      * role {@code roleArn}.
      *
      * @throws AwsException {@code ValidationException} for a key AWS KMS does not hold in the pipe's Region or cannot
-     *         encrypt with, and where Pipes may not assume the role or the role may not use the key
+     *         encrypt with, and where Pipes may not assume the role or the role may not use the key. With enforcement
+     *         off a key that is not enabled is taken, as AWS's answer for it is not known
      */
     void requireUsable(String key, String roleArn, String pipeArn) {
         executionRole.assumeRefusal(roleArn, pipeArn).ifPresent(reason -> {
             throw refused(reason);
         });
         try {
-            requests.requireDataKey(IamAuthorizedActions.roleKey("pipes:" + PipesResourceType.PIPE.stem()),
+            requests.requireKey(IamAuthorizedActions.roleKey("pipes:" + PipesResourceType.PIPE.stem()),
                     Caller.role(roleArn), key, pipeArn);
         } catch (AwsException refusal) {
             // Recorded by AWS's evaluation suite for the ARN of a key that is not there.

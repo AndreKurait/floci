@@ -1,5 +1,6 @@
 package io.floci.aws.services.dsql;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -7,6 +8,10 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeySpec;
+import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -215,6 +220,28 @@ class DsqlIntegrationTest {
                 .body("deletionProtectionEnabled", equalTo(false))
                 .body("encryptionDetails.encryptionType", equalTo("AWS_OWNED_KMS_KEY"));
         dsql().delete("/cluster/" + identifier).then().statusCode(200);
+    }
+
+    // Catches: an answer AWS doesn't document for a key that is not enabled, and an asymmetric key taken.
+    @Test
+    void anAsymmetricKeyIsRefusedAndOneThatIsNotEnabledIsTaken() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.EU_WEST_1)) {
+            String asymmetric = kms.createKey(create -> create.keyUsage(KeyUsageType.ENCRYPT_DECRYPT)
+                    .keySpec(KeySpec.RSA_2048)).keyMetadata().arn();
+            dsql().body(Map.of("kmsEncryptionKey", asymmetric)).post("/cluster").then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+
+            String disabled = kms.createKey().keyMetadata().arn();
+            kms.disableKey(disable -> disable.keyId(disabled));
+            String deleted = kms.createKey().keyMetadata().arn();
+            kms.scheduleKeyDeletion(schedule -> schedule.keyId(deleted));
+            for (String key : List.of(disabled, deleted)) {
+                String identifier = dsql().body(Map.of("deletionProtectionEnabled", false, "kmsEncryptionKey", key))
+                        .post("/cluster").then().statusCode(200)
+                        .body("encryptionDetails.kmsKeyArn", equalTo(key)).extract().path("identifier");
+                dsql().delete("/cluster/" + identifier).then().statusCode(200);
+            }
+        }
     }
 
     /** Measured (eu-west-1, 2026-10-20): the next page carries on after its first cluster is deleted. */

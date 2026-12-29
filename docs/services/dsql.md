@@ -44,10 +44,12 @@ key ID, a key ARN, an alias or an alias ARN. The ARN of the key it names at the 
 returned, and stays when an alias moves. `AWS_OWNED_KMS_KEY`, the default, is AWS's own key.
 
 A key that does not exist in the cluster's Region is refused with `ValidationException` (400), with the
-message AWS gives. So is one that is not enabled, or is asymmetric: "[Aurora DSQL
-supports only symmetric KMS keys](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/data-encryption.html)".
-For these two the message is that of AWS KMS, which is Floci's choice. A refused request makes no
-cluster and changes nothing.
+message AWS gives. So is one that is asymmetric: "[Aurora DSQL supports only symmetric KMS
+keys](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/data-encryption.html)". With IAM
+enforcement on, one that is disabled or pending deletion is refused too, as AWS KMS refuses the requests
+below for it. With enforcement off it is taken, since no AWS source gives an answer for it. For all but a
+missing key the message is that of AWS KMS, which is Floci's choice. A refused request makes no cluster
+and changes nothing.
 
 Aurora DSQL uses the key "on behalf of the principal who makes the selection", and "[that principal, a
 user or role, must have the permissions on the AWS KMS key that Aurora DSQL
