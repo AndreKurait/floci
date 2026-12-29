@@ -270,6 +270,7 @@
     "AWS::RDS::ClusterSnapshot": "AWS::RDS::ClusterSnapshot",
     "AWS::RDS::DBSnapshot": "AWS::RDS::DBSnapshot",
     "AWS::RUM::AppMonitor": "AWS::RUM::AppMonitor",
+    "AWS::Redshift::Integration": "AWS::Redshift::Integration",
     "AWS::Redshift::ScheduledAction": "AWS::Redshift::ScheduledAction",
     "AWS::Redshift::Snapshot": "AWS::Redshift::Snapshot",
     "AWS::Redshift::SnapshotCopyGrant": "AWS::Redshift::SnapshotCopyGrant",
@@ -31972,6 +31973,63 @@
       "minLength": 1,
       "maxLength": 1260,
       "pattern": "https?:\\/\\/(www\\.)?[-a-zA-Z0-9@:%._\\+~#=]{1,256}\\.[a-zA-Z0-9()]{1,6}\\b([-a-zA-Z0-9()@:%_\\+.~#?&//=]*)"
+    },
+    "AWS::Redshift::Integration": {
+      "type": "structure",
+      "members": {
+        "IntegrationArn": "String",
+        "IntegrationName": "AWS::Redshift::Integration.IntegrationName",
+        "SourceArn": "String",
+        "TargetArn": "String",
+        "Tags": "AWS::Redshift::Integration.Tags",
+        "CreateTime": "String",
+        "KMSKeyId": "String",
+        "AdditionalEncryptionContext": "AWS::Redshift::Integration/EncryptionContextMap"
+      },
+      "required": [
+        "SourceArn",
+        "TargetArn"
+      ]
+    },
+    "AWS::Redshift::Integration.IntegrationName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Redshift::Integration.Tags": {
+      "type": "list",
+      "member": "AWS::Redshift::Integration/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::Redshift::Integration/EncryptionContextMap": {
+      "type": "map",
+      "value": "AWS::Redshift::Integration/EncryptionContextMap.*"
+    },
+    "AWS::Redshift::Integration/EncryptionContextMap.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 131072
+    },
+    "AWS::Redshift::Integration/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Redshift::Integration/Tag.Key",
+        "Value": "AWS::Redshift::Integration/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::Redshift::Integration/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Redshift::Integration/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::Redshift::ScheduledAction": {
       "type": "structure",

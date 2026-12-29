@@ -230,6 +230,17 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The AWS Backup developer guide's permissions table gives CreateBackupVault backup-storage:MountCapsule beside its
+     * own action, and nothing of the kind for a logically air-gapped vault.
+     */
+    @Test
+    void aBackupVaultNeedsTheActionOfItsStorageOnAnyResource() {
+        assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequestAnywhere("backup-storage:MountCapsule",
+                Map.of())), IamAuthorizedActions.companions("backup:CreateBackupVault"));
+        assertEquals(List.of(), IamAuthorizedActions.companions("backup:CreateLogicallyAirGappedBackupVault"));
+    }
+
+    /**
      * The Data Exports user guide says "To create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD
      * table resources in Data Exports, IAM users must also have permissions for the respective cur action in IAM", and
      * its table gives CreateExport alone cur:PutReportDefinition. An UpdateExport needs it by the sentence after that
@@ -1890,6 +1901,28 @@ class IamAuthorizedActionsTest {
                 Map.of("aws:lambda:EventSourceArn", "arn:aws:sqs:us-west-2:111122223333:q")));
         assertEquals(Set.of("aws:lambda:EventSourceArn"), context.given());
         assertThrows(IllegalStateException.class, () -> context.request(function));
+    }
+
+    /** AWS Backup's: a policy of AWS's names the key of the grant's context, and no page what it holds. */
+    @Test
+    void aPairWhoseValueNoPageGivesIsSentWithItsKeyAloneAndLeavesTheConditionsOnItUnknown() throws IOException {
+        String table = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"backup": {"CreateBackupVault": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "backup",
+                   "context": {"member": "EncryptionContext", "pairs": {"aws:backup:backup-vault": "undocumented"}},
+                   "undocumented": ["%s"]}]}}}
+                """;
+        IamAuthorizedActions.Forwarded use = IamAuthorizedActions.parse(json(
+                table.formatted("kms:EncryptionContext:*"))).forwarded().get("backup:CreateBackupVault").getFirst();
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("EncryptionContext").put("aws:backup:backup-vault", "");
+        assertEquals(expected, use.request("arn:aws:backup:us-west-2:111122223333:backup-vault:v", Map.of()));
+        assertEquals(Set.of("kms:EncryptionContext:*"), use.unknown());
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.parse(json(table.formatted("kms:EncryptionContextKeys"))));
     }
 
     /** A service's principal is given only where AWS documents that {@code aws:CalledVia} names it. */

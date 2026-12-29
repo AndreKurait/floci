@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
@@ -462,6 +463,9 @@ public final class CfnRollback {
      */
     static final String STABLE_BUCKET_POLICY_ATTR = "__FlociStableBucketPolicy";
 
+    /** The same for each queue, topic or principal of a policy with several targets ({@link CfnStablePolicies}). */
+    static final String STABLE_POLICIES_ATTR = "__FlociStablePolicies";
+
     /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
      * create or update that completed, or a Cloud Control create that succeeded. A delete after
@@ -472,10 +476,18 @@ public final class CfnRollback {
                 && resource.getAttributes().remove(CREATE_UNDO_SNAPSHOT_ATTR) != null;
     }
 
-    /** Drops {@link #STABLE_BUCKET_POLICY_ATTR} once the stack is stable again. Answers whether there was one. */
+    /**
+     * Drops what the resource kept of the last stable state once the stack is stable again. Answers whether there was
+     * anything.
+     */
     public static boolean forgetStableState(StackResource resource) {
-        return resource != null && resource.getAttributes() != null
-                && resource.getAttributes().remove(STABLE_BUCKET_POLICY_ATTR) != null;
+        return resource != null && resource.getAttributes() != null && resource.getAttributes().keySet()
+                .removeAll(Set.of(STABLE_BUCKET_POLICY_ATTR, STABLE_POLICIES_ATTR));
+    }
+
+    static boolean keepsStableState(StackResource resource) {
+        return resource.getAttributes().containsKey(STABLE_BUCKET_POLICY_ATTR)
+                || resource.getAttributes().containsKey(STABLE_POLICIES_ATTR);
     }
 
     /**

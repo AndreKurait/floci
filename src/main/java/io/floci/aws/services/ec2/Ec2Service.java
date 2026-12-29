@@ -3023,6 +3023,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         correctOwners(transitGateways, TransitGateway::getOwnerId, TransitGateway::setOwnerId);
         correctOwners(transitGatewayVpcAttachments, TransitGatewayVpcAttachment::getVpcOwnerId,
                 TransitGatewayVpcAttachment::setVpcOwnerId);
+        // A peering is in the store of the account that asked for it.
+        correctOwners(transitGatewayPeeringAttachments, peering -> peering.getRequesterTgwInfo().getOwnerId(),
+                (peering, account) -> peering.getRequesterTgwInfo().setOwnerId(account));
+        // Its other gateway can be that account's as well, named as the gateway itself was.
+        for (AccountAwareStorageBackend.AccountEntry<TransitGatewayPeeringAttachment> entry
+                : entriesOfEveryAccount(transitGatewayPeeringAttachments)) {
+            TransitGatewayPeeringAttachment.TgwInfo accepter = entry.value().getAccepterTgwInfo();
+            if (isMisnamed(transitGateways, entry.accountId(), accepter.getOwnerId(),
+                    key(accepter.getRegion(), accepter.getTransitGatewayId()))) {
+                accepter.setOwnerId(entry.accountId());
+                putForOwner(transitGatewayPeeringAttachments, entry, entry.value());
+            }
+        }
         for (AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry
                 : entriesOfEveryAccount(transitGatewayVpcAttachments)) {
             TransitGatewayVpcAttachment attachment = entry.value();
@@ -8161,6 +8174,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 suppliedEni.setStatus("in-use");
                                 suppliedEni.setPrimaryIpv6(eni.isPrimaryIpv6());
                                 persistLaunchResource(networkInterfaces, key(region, suppliedEni.getNetworkInterfaceId()), suppliedEni, attempt);
+                                attachOtherRecords(callerAccountId(), region, suppliedEni);
                                 // An Elastic IP the interface kept from an earlier instance is this one's
                                 // public address; with a container, the launch re-points it once it runs.
                                 Address carried = primaryElasticAddress(region, inst);
@@ -34260,7 +34274,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     requireAttachableNetworkInterface(region, networkInterfaceId);
             requireNoServiceNetworkInterfaceCleanup(held.account(), region, networkInterfaceId);
             NetworkInterface ni = held.value();
-            requireNotTaken(ni);
+            requireNotTaken(held.account(), region, ni);
             Instance inst = getRequiredInstance(region, instanceId);
             if (!List.of("running", "stopped").contains(inst.getState().getName())) {
                 throw new AwsException("IncorrectInstanceState",
@@ -34284,7 +34298,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex,
                     networkCardIndex, false);
             storeInstance(region, inst);
-            instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
+            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             // IMDS lists the interface under network/interfaces/macs/ from now on, as EC2 does.
             if (containerManager != null) {
                 containerManager.refreshInstanceMetadata(inst);
@@ -34321,13 +34335,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setAttachment(attachment);
         ni.setStatus("in-use");
         putNetworkInterface(account, region, ni);
+        attachOtherRecords(account, region, ni);
 
         InstanceNetworkInterface attached = new InstanceNetworkInterface();
         attached.setNetworkInterfaceId(ni.getNetworkInterfaceId());
         attached.setSubnetId(ni.getSubnetId());
         attached.setVpcId(ni.getVpcId());
         attached.setDescription(ni.getDescription());
-        attached.setOwnerId(ni.getOwnerId());
+        attached.setOwnerId(account);
         attached.setStatus("in-use");
         attached.setMacAddress(ni.getMacAddress());
         attached.setPrivateIpAddress(ni.getPrivateIpAddress());
@@ -34541,10 +34556,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The interface holding {@code attachmentId} in this Region, with its owning account: one of the caller's, or
-     * another account's attached to an instance of the caller's, which the instance owner may detach as AWS lets it
-     * under the {@code INSTANCE-ATTACH} permission that attached it. The one answer for the detach and for the
-     * resources IAM checks it on, so the two cannot disagree.
+     * The interface holding {@code attachmentId} in this Region: one of the caller's, or another account's attached to
+     * an instance of the caller's, which the instance owner may detach as AWS lets it under the
+     * {@code INSTANCE-ATTACH} permission that attached it. The account is the one that has the record, as a record of an
+     * earlier version may name another as the owner, and one as the instance's that does not have it. The one answer
+     * for the detach and for the resources IAM checks it on, so the two cannot disagree.
      */
     private Optional<AccountAwareStorageBackend.OwnedEntry<NetworkInterface>> attachmentHolder(String region,
                                                                                               String attachmentId) {
@@ -34559,14 +34575,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(caller, own.get()));
         }
         if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
-            for (Map.Entry<String, NetworkInterface> entry : aware.scanAllAccountsWithRawKeys().entrySet()) {
-                NetworkInterface candidate = entry.getValue();
-                NetworkInterfaceAttachment attachment = candidate.getAttachment();
+            for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                    : aware.scanAllAccountEntries(k -> k.startsWith(region + "::"))) {
+                NetworkInterfaceAttachment attachment = entry.value().getAttachment();
                 if (attachment != null && attachmentId.equals(attachment.getAttachmentId())
-                        && entry.getKey().contains("/" + region + "::")
                         && caller.equals(attachment.getInstanceOwnerId())
-                        && candidate.getOwnerId() != null && !caller.equals(candidate.getOwnerId())) {
-                    return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(candidate.getOwnerId(), candidate));
+                        && getForOwner(instances, caller, key(region, attachment.getInstanceId())).isPresent()) {
+                    return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(entry.accountId(), entry.value()));
                 }
             }
         }
@@ -34599,7 +34614,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             markReleased(ni);
             putNetworkInterface(held.account(), region, ni);
             detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
-            instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
+            releaseOtherRecords(held.account(), region, ni.getNetworkInterfaceId());
+            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             unpluggedInstance = holder;
             unpluggedInterface = device;
             result = detached;
@@ -35333,7 +35349,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
             NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-            requireNotTaken(ni);
+            requireNotTaken(callerAccountId(), region, ni);
             return ni;
         }
     }
@@ -35353,6 +35369,63 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static boolean isTaken(NetworkInterface ni) {
         return ni.getAttachment() != null || "in-use".equals(ni.getStatus());
+    }
+
+    /** As {@link #requireNotTaken(NetworkInterface)}, by the record of {@code account} and by {@link #otherRecords}. */
+    private void requireNotTaken(String account, String region, NetworkInterface ni) {
+        requireNotTaken(ni);
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, ni.getNetworkInterfaceId())) {
+            if (!isLeftAttached(region, other)) {
+                releaseIfHostIsGone(other.accountId(), region, other.value()).ifPresent(Ec2Service::requireNotTaken);
+            }
+        }
+    }
+
+    /**
+     * The records other accounts than {@code account} have of its interface. An earlier version made a second one in
+     * the account an interface was lent to, and the start keeps both where it can't tell whose the interface is
+     * ({@link #dropSecondInterfaceRecords}). It is one interface, so an attach and a detach write them all.
+     */
+    private List<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> otherRecords(String account, String region,
+                                                                                         String networkInterfaceId) {
+        return networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware
+                ? aware.findAllAccountEntries(key(region, networkInterfaceId)).stream()
+                        .filter(entry -> !account.equals(entry.accountId())).toList()
+                : List.of();
+    }
+
+    /** Whether the instance a record names is there without the interface: another account's record was detached. */
+    private boolean isLeftAttached(String region, AccountAwareStorageBackend.AccountEntry<NetworkInterface> record) {
+        NetworkInterface ni = record.value();
+        if (ni.getAttachment() == null || ni.getAttachment().getInstanceId() == null) {
+            return false;
+        }
+        Instance host = host(record.accountId(), region, ni.getAttachment());
+        return !isMissingOrTerminated(host) && host.getNetworkInterfaces().stream()
+                .noneMatch(eni -> ni.getNetworkInterfaceId().equals(eni.getNetworkInterfaceId()));
+    }
+
+    /** Only the record of {@code account} can go with the instance: the other may be the owner's, and is freed then. */
+    private void attachOtherRecords(String account, String region, NetworkInterface attached) {
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, attached.getNetworkInterfaceId())) {
+            NetworkInterfaceAttachment attachment = attached.getAttachment().copy();
+            attachment.setDeleteOnTermination(false);
+            other.value().setAttachment(attachment);
+            other.value().setStatus("in-use");
+            putNetworkInterface(other.accountId(), region, other.value());
+        }
+    }
+
+    private void releaseOtherRecords(String account, String region, String networkInterfaceId) {
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, networkInterfaceId)) {
+            if (isLeftAttached(region, other)) {
+                markReleased(other.value());
+                putNetworkInterface(other.accountId(), region, other.value());
+            }
+        }
     }
 
     // ─── Pagination token encoding / decoding ──────────────────────────────────

@@ -16,6 +16,46 @@
 | `ListBackupVaults` | `GET` | `/backup-vaults/` | List all backup vaults; honours the `vaultType` filter |
 | `CreateLogicallyAirGappedBackupVault` | `PUT` | `/logically-air-gapped-backup-vaults/{backupVaultName}` | Create a logically air-gapped vault, `AVAILABLE` at once; `DescribeBackupVault` reports its `VaultType`, `VaultState`, retention and a compliance lock whose `LockDate` is the creation date |
 
+With IAM enforcement on, `CreateBackupVault` needs `backup-storage:MountCapsule` on `*` beside its own action, whatever
+the vault's key, as the developer guide's
+[table of permissions](https://docs.aws.amazon.com/aws-backup/latest/devguide/access-control.html#backup-api-permissions-ref)
+lists it. The guide names no such action for a logically air-gapped vault, so none is asked there.
+
+#### KMS keys {#kms-keys}
+
+A vault is encrypted with the key its `EncryptionKeyArn` names: a key ARN, a key ID, an alias or an alias ARN. The ARN
+of the key it names at the time is stored and returned, and stays when an alias moves. `CreateBackupVault` without one
+takes the AWS managed key `aws/backup`, and reports its ARN. A logically air-gapped vault without one reports no key.
+Floci stores no backup data to encrypt, so a key disabled later stops no vault.
+
+A key that is disabled or asymmetric is refused with `InvalidParameterValueException` (400) and the message AWS gives,
+`Invalid Key provided by the user.` and the reason. One that does not exist in the vault's Region is refused the same
+way, with the message of AWS KMS as the reason, which is Floci's choice.
+
+With IAM enforcement on, who creates a vault also needs the permissions the developer guide lists on a customer managed
+key. The AWS managed key needs none of them.
+
+| Request | Permissions on the key | Source |
+|---|---|---|
+| `CreateBackupVault` | `kms:CreateGrant`, `kms:GenerateDataKey`, `kms:Decrypt`, `kms:DescribeKey` | [Backup API permissions](https://docs.aws.amazon.com/aws-backup/latest/devguide/access-control.html#backup-api-permissions-ref) |
+| `CreateLogicallyAirGappedBackupVault` | `kms:CreateGrant`, `kms:DescribeKey` | [Key policy for a logically air-gapped vault](https://docs.aws.amazon.com/aws-backup/latest/devguide/logicallyairgappedvault.html#key-policy-lag-vault-creation) |
+
+Each carries `kms:ViaService` as `backup.<region>.amazonaws.com`. The one for the grant has `aws:backup:backup-vault` in
+`kms:EncryptionContextKeys`, as the guide's [example key policy](https://docs.aws.amazon.com/aws-backup/latest/devguide/encryption.html#backup-permissions-grants-deny-statements)
+and the AWS managed policy `AWSBackupFullAccess` require of it. AWS documents nothing else of the requests, so a policy
+that limits one of them by another key of AWS KMS, such as `kms:GranteePrincipal` or what an encryption context holds,
+refuses it.
+
+The guide lists `kms:RetireGrant` for `CreateBackupVault` too. Floci creates no grant on the key and so retires none,
+and does not ask for it. `AWSBackupFullAccess` does not allow `kms:Decrypt`, so `CreateBackupVault` with a customer
+managed key needs that from another policy or from the key's.
+
+One who lacks a permission is answered `AccessDeniedException` (403) with `Insufficient privileges to perform this
+action.`, the message AWS Backup gives for other refusals; that it is used for the key too is Floci's choice. A vault of
+a stack needs the permissions of whoever the stack acts as.
+
+A vault stored by an earlier Floci version keeps its key as the request gave it, and one without a key reports none.
+
 ### Backup Vault Access Policy
 
 | Action | Method | Path | Description |

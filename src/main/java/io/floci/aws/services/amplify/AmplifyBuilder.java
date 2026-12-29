@@ -308,7 +308,7 @@ public class AmplifyBuilder implements AccountPurgeable {
         variables.putAll(spec.variables());
         variables.put("AWS_APP_ID", job.appId());
         variables.put("AWS_BRANCH", job.branchName());
-        variables.put("AWS_BRANCH_ARN", job.jobArn().substring(0, job.jobArn().lastIndexOf("/jobs/")));
+        variables.put("AWS_BRANCH_ARN", job.branchArn());
         variables.put("AWS_CLONE_URL", request.repository());
         variables.put("AWS_COMMIT_ID", Job.RETRY.equals(job.build().type()) ? "HEAD" : commit.id());
         variables.put("AWS_JOB_ID", job.paddedNumber());

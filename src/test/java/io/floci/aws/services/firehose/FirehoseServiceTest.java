@@ -252,6 +252,27 @@ class FirehoseServiceTest {
                 "legacy entries from another region must not be adopted");
     }
 
+    // Catches: a name in an ARN taken as the key of another stream, which is then moved from under its own name.
+    @Test
+    void aNameThatReadsAsTheKeyOfAnotherStreamNamesNone() {
+        AccountAwareStorageBackend<DeliveryStreamDescription> streams =
+                (AccountAwareStorageBackend<DeliveryStreamDescription>) backends.get("firehose/streams.json");
+        String arn = "arn:aws:firehose:us-east-1:111111111111:deliverystream/";
+        for (String name : List.of("orders", "a/b")) {
+            DeliveryStreamDescription stream = new DeliveryStreamDescription(name, arn + name, null, null);
+            stream.setAccountId("111111111111");
+            streams.putForAccount("111111111111", "orders".equals(name) ? "us-east-1/orders" : name, stream);
+        }
+
+        assertFalse(firehoseService.streamExists(arn + "us-east-1/orders"));
+        assertThrows(AwsException.class,
+                () -> firehoseService.describeDeliveryStream("111111111111", "us-east-1", "us-east-1/orders"));
+
+        assertTrue(firehoseService.streamExists(arn + "orders"));
+        assertEquals("a/b", firehoseService.describeDeliveryStream("111111111111", "us-east-1", "a/b")
+                .getDeliveryStreamName());
+    }
+
     /**
      * IAM's tag lookup reads the tags of the delivery stream whose ARN it is given, as tag calls leave them, and those
      * of one stored under the account's key from before the key named the Region, in place, without migrating it;

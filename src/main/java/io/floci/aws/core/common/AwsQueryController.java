@@ -714,6 +714,7 @@ public class AwsQueryController {
             Map.entry("CreateIntegration", "redshift"),
             Map.entry("DeleteIntegration", "redshift"),
             Map.entry("DescribeIntegrations", "redshift"),
+            Map.entry("ModifyIntegration", "redshift"),
             // Elastic Load Balancing v2 defines it too, but Floci's ELB does not serve it.
             Map.entry("GetResourcePolicy", "redshift"));
 

@@ -3197,6 +3197,11 @@ owner detaches it as any attachment of its interface, and terminating the instan
 interface from another account's instance: the request is checked on that instance in the instance's
 account, which grants the owner nothing.
 
+An earlier Floci could store such an interface in both accounts. Where the start can't tell whose it is, it keeps both
+entries and logs a warning ("Kept the records that accounts ..."). It is one interface all the same: whichever account
+attaches or detaches it, both show it `in-use` or `available`, and while an instance of either has it, attaching it or
+launching with it is `InvalidNetworkInterface.InUse`.
+
 
 ### Volumes
 

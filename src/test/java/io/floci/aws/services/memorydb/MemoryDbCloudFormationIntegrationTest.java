@@ -180,6 +180,27 @@ class MemoryDbCloudFormationIntegrationTest {
         assertEquals("on ~* +get", user().getAccessString());
     }
 
+    @Test
+    void aStackMakesAndDeletesAnAclOfItsOwnRegionOnly() {
+        String other = "eu-west-1";
+        Acl elsewhere = new Acl();
+        elsewhere.setName(stack.name());
+        elsewhere.setUserNames(List.of());
+        String arn = memoryDb.createAcl(elsewhere, other).getArn();
+        String name = other + ":" + stack.name();
+        try {
+            assertEquals(name, output(stack.create("""
+                    {"Resources": {"Acl": {"Type": "AWS::MemoryDB::ACL", "Properties": {"ACLName": "%s"}}},
+                     "Outputs": {"Acl": {"Value": {"Ref": "Acl"}}}}""".formatted(name)), "Acl"));
+            CfnStackWaits.deleteStack(stack.name());
+
+            assertThrows(AwsException.class, () -> memoryDb.describeAcls(name, REGION));
+            assertEquals(arn, memoryDb.describeAcls(stack.name(), other).iterator().next().getArn());
+        } finally {
+            memoryDb.deleteAcl(stack.name(), other);
+        }
+    }
+
     private void assertHas(Stack current, String step) {
         boolean first = "one".equals(step);
         String name = stack.name();

@@ -39,6 +39,11 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
         deploy("CreateStack", root, template("AWS::RUM::AppMonitor", properties, "a", ""), "CREATE_COMPLETE");
         assertUpdateRefused(caller(STACKS_ONLY, allow("rum:PutResourcePolicy", "rum:DeleteResourcePolicy")),
                 template("AWS::RUM::AppMonitor", properties, "b", ""), "rum:UpdateAppMonitor");
+        String policy = ", \"ResourcePolicy\": {\"PolicyDocument\": \"{\\\"Statement\\\":[]}\"}";
+        assertUpdateRefused(caller(STACKS_ONLY, allow("rum:UpdateAppMonitor")),
+                template("AWS::RUM::AppMonitor", properties, "a", policy), "rum:PutResourcePolicy");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("rum:PutResourcePolicy")),
+                template("AWS::RUM::AppMonitor", properties, "a", policy), "UPDATE_COMPLETE");
         deleteStack(root);
     }
 

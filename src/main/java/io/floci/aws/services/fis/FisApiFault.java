@@ -35,14 +35,21 @@ record FisApiFault(Kind kind, String service, Set<String> operations, int percen
 
     /** The error an {@code aws:fis:inject-api-*} action injects, named by the suffix of its action ID. */
     enum Kind {
-        INTERNAL("internal-error"),
-        THROTTLE("throttle-error"),
-        UNAVAILABLE("unavailable-error");
+        INTERNAL("internal-error", "fis:InjectApiInternalError"),
+        THROTTLE("throttle-error", "fis:InjectApiThrottleError"),
+        UNAVAILABLE("unavailable-error", "fis:InjectApiUnavailableError");
 
         private final String suffix;
+        private final String permission;
 
-        Kind(String suffix) {
+        Kind(String suffix, String permission) {
             this.suffix = suffix;
+            this.permission = permission;
+        }
+
+        /** The IAM action the experiment's role needs to inject the error. */
+        String permission() {
+            return permission;
         }
 
         static Kind of(String actionId) {

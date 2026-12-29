@@ -742,6 +742,7 @@ public class CloudFormationQueryHandler {
                    .elem("PhysicalResourceId", cfnService.publicPhysicalId(r.getResourceType(), r.getPhysicalId()))
                    .elem("ResourceType", r.getResourceType())
                    .elem("ResourceStatus", r.getStatus())
+                   .elem("ResourceStatusReason", r.getStatusReason())
                    .elem("LastUpdatedTimestamp", ISO.format(r.getTimestamp()))
                    .end("member");
             }
@@ -1159,6 +1160,7 @@ public class CloudFormationQueryHandler {
                .elem("PhysicalResourceId", cfnService.publicPhysicalId(r.getResourceType(), r.getPhysicalId()))
                .elem("ResourceType", r.getResourceType())
                .elem("ResourceStatus", r.getStatus())
+               .elem("ResourceStatusReason", r.getStatusReason())
                .elem("Timestamp", ISO.format(r.getTimestamp()))
                .end("member");
         }

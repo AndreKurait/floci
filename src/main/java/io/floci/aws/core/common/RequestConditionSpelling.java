@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -35,12 +36,23 @@ public interface RequestConditionSpelling {
     }
 
     /**
-     * What the service takes for {@code member} of a request for {@code action} whose own {@code values}, by member,
-     * give none, where it makes a resource with a value the request does not name: a load balancer's listener without a
-     * {@code Protocol} is an HTTP one, so it is checked as one. Empty where the service takes none either.
+     * What the service takes for {@code member} where a request for {@code action} with the {@code values}, by member,
+     * leaves it out, beside what it gives, where it makes a resource with a value the request does not name: a load
+     * balancer's listener without a {@code Protocol} is an HTTP one, so it is checked as one, and of several launch
+     * templates each named without a {@code Version} is taken in its default one. Empty where the request leaves none
+     * out, or the service takes none either.
      */
     default List<String> omitted(String action, String member, Function<String, List<String>> values) {
         return List.of();
+    }
+
+    /**
+     * The keys a request for {@code action} with {@code body} holds of what the service makes from the whole of it,
+     * where no member holds their value: AWS Private CA's describe the certificate it is asked to sign, which its
+     * template and its validity decide on besides the signing request. A key a member gives keeps that value.
+     */
+    default Map<String, List<String>> made(String action, JsonNode body, String partition) {
+        return Map.of();
     }
 
     /**

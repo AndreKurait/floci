@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.Ec2Ipv6Fixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,9 +73,9 @@ class ElbV2SetSubnetsIpSettingsIntegrationTest {
         return subnet;
     }
 
-    /** The /64 with this number in the VPC's /56. */
+    /** A /64 of the VPC's /56, another one for each number. */
     private String block(int number) {
-        return vpcBlock.replaceFirst("00::/56$", "0" + number + "::/64");
+        return Ec2Ipv6Fixtures.subnetBlock(vpcBlock, number + 1);
     }
 
     @Test

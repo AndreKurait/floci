@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acmpca.PrivateCaCertificateKeys;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupTagTarget;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -1198,7 +1199,8 @@ class IamConditionContextResolverTest {
         when(storedResources.isUnsatisfied()).thenReturn(true);
         resolver = new IamConditionContextResolver(
                 dynamoDbFacadeInstance, ec2ServiceInstance, s3ServiceInstance, iamServiceInstance,
-                lambdaWebServiceInstance, spellings(new ShapeNamingSpelling()), storedResources,
+                lambdaWebServiceInstance, spellings(new ShapeNamingSpelling(), new PrivateCaCertificateKeys()),
+                storedResources,
                 requestContext, new RegionResolver("us-east-1", "123456789012"), config,
                 null, serviceCatalog);
         try {

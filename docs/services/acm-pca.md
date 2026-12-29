@@ -105,7 +105,14 @@ with partition-correct ARNs. `ListCertificateAuthorities` supports `SELF` owners
 and scoped pagination. Create and issue idempotency tokens last five minutes.
 IAM checks support action and CA-ARN resource grants and denies. Issuance supplies
 the `acm-pca:TemplateArn` condition key, including the default end-entity template
-when the request omits it.
+when the request omits it, and the
+[X.509 certificate condition keys](https://docs.aws.amazon.com/privateca/latest/userguide/certguard-condition-keys.html)
+(`acm-pca:x509*`), which describe the certificate the request asks for: its subject,
+subject alternative names, public key, signature, validity, key usage, extended key
+usage and basic constraints. `acm-pca:x509Key/curve` and `acm-pca:x509Key/namedCurve`
+never have a value, as only RSA keys are certified. A subject alternative name that
+is blank, holds a control character or is not in ASCII, or an IP address of neither 4
+nor 16 bytes, is refused with `MalformedCSRException`, as AWS refuses it.
 Durable storage preserves signing keys and certificate state across restarts.
 Signing keys are stored in the emulator's local storage file; this is not an HSM
 or a production certificate authority.

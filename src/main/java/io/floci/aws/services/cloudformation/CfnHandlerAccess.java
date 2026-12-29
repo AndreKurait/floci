@@ -79,6 +79,8 @@ public final class CfnHandlerAccess {
     private static final List<String> ANY_TAGS = List.of(REQUEST_TAG + "*", TAG_KEYS);
     /** The properties of an API with its OpenAPI definition. */
     private static final List<String> API_DOCUMENT = List.of("Body", "BodyS3Location");
+    /** The properties of an Auto Scaling group that name a launch template. */
+    private static final List<String> LAUNCH_TEMPLATES = List.of("LaunchTemplate", "MixedInstancesPolicy");
 
     private final CfnResourceAccess access;
     private final Predicate<String> asksItself;
@@ -128,6 +130,7 @@ public final class CfnHandlerAccess {
                 mayHave(need, open, given)), bodiesOfNew(need, given, region), region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
+        refuse(besideRefusal(call, bodies(create, given), region));
         for (String property : CfnHandlerRequests.granting(resourceType)) {
             JsonNode value = given.apply(CfnPropertyValues.property(property));
             JsonNode whole = value == null ? CfnHandlerRequests.missing(resourceType, property) : value;
@@ -152,6 +155,19 @@ public final class CfnHandlerAccess {
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
                 new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(), known,
                         open), bodies(create, given), region)));
+    }
+
+    /**
+     * Why an action that every request for {@code call} needs on any resource beside its own is not allowed
+     * ({@link IamAuthorizedActions.Companion#always}), as it is of the request made directly: making a backup vault
+     * needs {@code backup-storage:MountCapsule}.
+     */
+    private Optional<String> besideRefusal(String call, List<ObjectNode> bodies, String region) {
+        return call == null ? Optional.empty() : IamAuthorizedActions.companions(call).stream()
+                .filter(companion -> companion.always() && companion.anyResource() && companion.actingOn().isEmpty())
+                .flatMap(companion -> bodies.stream().flatMap(body ->
+                        access.actionRefusal(companion.action(), call, body, region).stream()))
+                .findFirst();
     }
 
     /**
@@ -221,6 +237,17 @@ public final class CfnHandlerAccess {
                 .anyMatch(CfnHandlerAccess::gives)) {
             // The API is imported then, and its OpenAPI definition may say what the properties do not.
             open.add("apigateway:Request/DisableExecuteApiEndpoint");
+        }
+        if ("autoscaling:CreateAutoScalingGroup".equals(need.call())
+                && LAUNCH_TEMPLATES.stream().map(given).noneMatch(CfnHandlerAccess::gives)) {
+            // A group of a launch configuration names no template: "attempt to use a launch configuration instead, the
+            // action fails", under a policy on the template's version.
+            open.add(IamPolicyEvaluator.NOT_OPEN + "autoscaling:LaunchTemplateVersionSpecified");
+        }
+        if ("transfer:CreateServer".equals(need.call()) && !gives(given.apply("Domain"))) {
+            // AWS's handler sends a default for the protocols, the endpoint type and the security policy of a template
+            // without them, which the provisioner asks for, and none for the domain.
+            open.add(IamPolicyEvaluator.NOT_OPEN + "transfer:RequestServerDomain");
         }
         return open;
     }
@@ -441,9 +468,17 @@ public final class CfnHandlerAccess {
                 .findFirst();
     }
 
-    /** The keys the request of an update may have beside those it is known to. */
+    /**
+     * The keys the request of an update or a deletion may have beside those it is known to. No AWS page says whether
+     * the handler of an Auto Scaling group deletes it by force.
+     */
     private static List<String> leftOpen(Need need, CfnUpdatedValues updated) {
-        return Stream.concat(ANY_TAGS.stream(), updated.unchangedDefaults(need).stream()).toList();
+        List<String> open = new ArrayList<>(ANY_TAGS);
+        open.addAll(updated.unchangedDefaults(need));
+        if ("autoscaling:DeleteAutoScalingGroup".equals(need.call())) {
+            open.add("autoscaling:ForceDelete");
+        }
+        return open;
     }
 
     private Optional<String> refusal(Needed needed, Stream<CfnUpdatedValues.Request> requests, String region) {

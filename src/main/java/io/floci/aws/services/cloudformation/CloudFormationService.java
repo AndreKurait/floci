@@ -125,8 +125,13 @@ public class CloudFormationService implements ResourceProvider {
     private static final int MAX_CHANGE_SET_CREATION_ATTEMPTS = 3;
     private static final String STACK_TYPE = "AWS::CloudFormation::Stack";
     private static final String LAMBDA_RESOURCE_POLICY_TYPE = "AWS::Lambda::ResourcePolicy";
-    private static final String BUCKET_TYPE = "AWS::S3::Bucket";
-    private static final String BUCKET_POLICY_TYPE = "AWS::S3::BucketPolicy";
+    /** The policies of which a stack can have several for one target: the properties that name it, and its type. */
+    private static final Map<String, Map<String, String>> POLICY_TARGETS = Map.of(
+            "AWS::S3::BucketPolicy", Map.of("Bucket", "AWS::S3::Bucket"),
+            "AWS::SQS::QueuePolicy", Map.of("Queues", "AWS::SQS::Queue"),
+            "AWS::SNS::TopicPolicy", Map.of("Topics", "AWS::SNS::Topic"),
+            "AWS::IAM::Policy", Map.of("Roles", "AWS::IAM::Role", "Users", "AWS::IAM::User",
+                    "Groups", "AWS::IAM::Group"));
     private static final String CONFIGURATION_RECORDER_TYPE = "AWS::Config::ConfigurationRecorder";
     private static final String DELIVERY_CHANNEL_TYPE = "AWS::Config::DeliveryChannel";
     /** The reason of a resource that was still being created when another failed, or its stack was deleted. */
@@ -5143,8 +5148,8 @@ public class CloudFormationService implements ResourceProvider {
                             ? resource.path("Properties").path("ServiceToken").toString() : null;
                 };
                 ResourceCreation<StackResource> creation = new ResourceCreation<StackResource>(sortedLogicalIds,
-                        creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
-                        customFunction,
+                        creationDependencies(resources, sortedLogicalIds, conditions, previous),
+                        maxConcurrentResources(), customFunction,
                         () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
                                 || waitConditionSignals.isCancelled(stack.getStackId())),
                         () -> waitConditionSignals.cancel(stack.getStackId()),
@@ -8106,7 +8111,7 @@ public class CloudFormationService implements ResourceProvider {
                 dispatcher.requireDelete(resource, region);
             }
             if (!undoesCreate
-                    || !dispatcher.putBackStableState(resource, dispatcher.claimingPeers(resource, stack))) {
+                    || !dispatcher.putBackStableState(resource, region, dispatcher.claimingPeers(resource, stack))) {
                 deleteResourcePhysically(stack, resource, region, ownerAccount(stack), undoesCreate);
             }
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
@@ -8693,14 +8698,11 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
-    /** Whether another resource names the same entity as {@code resource} and is still to go with the stack. */
+    /** Whether other resources have a policy for the targets of {@code resource} and are still to go with the stack. */
     private boolean isSharedWithLaterDelete(Stack stack, StackResource resource, List<String> retainResources,
                                             boolean createRollback) {
-        return dispatcher.claimingPeers(resource, stack).stream()
-                .anyMatch(peer -> peer.getResourceType().equals(resource.getResourceType())
-                        && resource.getPhysicalId().equals(peer.getPhysicalId())
-                        && !retainResources.contains(peer.getLogicalId())
-                        && isDeletableOnStackDelete(peer) && !retainsResource(peer, createRollback));
+        return dispatcher.goesWithPeers(resource, stack, peer -> !retainResources.contains(peer.getLogicalId())
+                && isDeletableOnStackDelete(peer) && !retainsResource(peer, createRollback));
     }
 
     /**
@@ -9930,7 +9932,8 @@ public class CloudFormationService implements ResourceProvider {
 
     /** What each resource of {@code order}, a creation order, waits for before it starts. */
     private Map<String, Set<String>> creationDependencies(JsonNode resources, List<String> order,
-                                                          Map<String, Boolean> conditions) {
+                                                          Map<String, Boolean> conditions,
+                                                          PreviousDeployment previous) {
         Set<String> ids = new LinkedHashSet<>(order);
         Map<String, Set<String>> dependencies = new HashMap<>();
         Set<String> earlier = new LinkedHashSet<>();
@@ -9945,18 +9948,24 @@ public class CloudFormationService implements ResourceProvider {
             earlier.add(id);
         }
         addImpliedDependencies(resources, dependencies);
+        awaitPoliciesOfPreviousTargets(resources, order, previous, dependencies);
         return dependencies;
     }
 
     /**
-     * Has the bucket policies that may be for one bucket written one after another. Each then knows what the others
+     * Has the policies of a type that may be for one target written one after another. Each then knows what the others
      * wrote, and a rollback, which goes the other way, puts back what was there before each.
      */
-    private static void awaitBucketPolicies(JsonNode resources, Map<String, Set<String>> dependencies) {
-        List<String> earlier = new ArrayList<>();
+    private static void awaitPoliciesOfOneTarget(JsonNode resources, Map<String, Set<String>> dependencies) {
+        Map<String, List<String>> earlierOfType = new HashMap<>();
         for (String policy : resources.propertyNames()) {
-            if (dependencies.containsKey(policy) && isType(resources, policy, BUCKET_POLICY_TYPE)) {
-                earlier.stream().filter(other -> mayBeForOneBucket(resources, other, policy))
+            String type = JsonNodes.asText(resources.path(policy).path("Type"), "");
+            if (dependencies.containsKey(policy) && POLICY_TARGETS.containsKey(type)) {
+                List<String> earlier = earlierOfType.computeIfAbsent(type, none -> new ArrayList<>());
+                JsonNode properties = resources.path(policy).path("Properties");
+                earlier.stream()
+                        .filter(other -> mayBeForOneTarget(resources, type, resources.path(other).path("Properties"),
+                                properties))
                         .filter(other -> !dependsOn(dependencies, other, policy))
                         .forEach(dependencies.get(policy)::add);
                 earlier.add(policy);
@@ -9964,26 +9973,82 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
-    /** False when the template itself shows two buckets: two names, or two of its own. */
-    private static boolean mayBeForOneBucket(JsonNode resources, String policy, String other) {
-        JsonNode one = resources.path(policy).path("Properties").path("Bucket");
-        JsonNode two = resources.path(other).path("Properties").path("Bucket");
+    /**
+     * Has a policy wait for each one before it in {@code order} with which it may share a target by what either had
+     * before the update. A policy that leaves a target looks whether another has it, and must not take off what that
+     * one is writing.
+     */
+    private static void awaitPoliciesOfPreviousTargets(JsonNode resources, List<String> order,
+                                                       PreviousDeployment previous,
+                                                       Map<String, Set<String>> dependencies) {
+        Map<String, Map<String, List<JsonNode>>> earlierOfType = new HashMap<>();
+        for (String policy : order) {
+            String type = JsonNodes.asText(resources.path(policy).path("Type"), "");
+            if (!POLICY_TARGETS.containsKey(type)) {
+                continue;
+            }
+            List<JsonNode> properties = new ArrayList<>(List.of(resources.path(policy).path("Properties")));
+            JsonNode before = previous.resources().path(policy);
+            if (type.equals(JsonNodes.asText(before.path("Type"), ""))) {
+                properties.add(before.path("Properties"));
+            }
+            JsonNode left = previous.left().path(policy);
+            if (!left.isMissingNode()) {
+                properties.add(left);
+            }
+            Map<String, List<JsonNode>> earlier = earlierOfType.computeIfAbsent(type, none -> new LinkedHashMap<>());
+            earlier.forEach((other, others) -> {
+                if (properties.stream().anyMatch(one -> others.stream()
+                        .anyMatch(two -> mayBeForOneTarget(resources, type, one, two)))) {
+                    dependencies.get(policy).add(other);
+                }
+            });
+            earlier.put(policy, properties);
+        }
+    }
+
+    /**
+     * False when the properties of two policies show that they have no target in common, or policies of two names there.
+     */
+    private static boolean mayBeForOneTarget(JsonNode resources, String type, JsonNode one, JsonNode two) {
+        JsonNode name = one.path("PolicyName");
+        JsonNode otherName = two.path("PolicyName");
+        if (!name.equals(otherName) && isPlainName(name) && isPlainName(otherName)) {
+            return false;
+        }
+        Map<String, String> targets = POLICY_TARGETS.get(type);
+        if (targets.keySet().stream().noneMatch(one::has) || targets.keySet().stream().noneMatch(two::has)) {
+            // An intrinsic gives the properties.
+            return true;
+        }
+        return targets.entrySet().stream().anyMatch(target -> values(one.path(target.getKey()))
+                .anyMatch(value -> values(two.path(target.getKey()))
+                        .anyMatch(another -> mayBeOneTarget(resources, target.getValue(), value, another))));
+    }
+
+    /** The entries of a list, or the one value: a target, or what gives the whole list. */
+    private static Stream<JsonNode> values(JsonNode value) {
+        return value.isArray() ? value.valueStream() : value.isMissingNode() ? Stream.of() : Stream.of(value);
+    }
+
+    /** False for two names, and for two resources of the template that are of the target's type. */
+    private static boolean mayBeOneTarget(JsonNode resources, String targetType, JsonNode one, JsonNode two) {
         return one.equals(two) || !(isPlainName(one) && isPlainName(two))
-                && !(isRefToBucket(resources, one) && isRefToBucket(resources, two));
+                && !(isRefTo(resources, one, targetType) && isRefTo(resources, two, targetType));
     }
 
     private static boolean isPlainName(JsonNode value) {
         return value.isString() && !value.asString().contains("{{resolve:");
     }
 
-    private static boolean isRefToBucket(JsonNode resources, JsonNode value) {
-        return isType(resources, JsonNodes.asText(value.path("Ref"), ""), BUCKET_TYPE);
+    private static boolean isRefTo(JsonNode resources, JsonNode value, String type) {
+        return isType(resources, JsonNodes.asText(value.path("Ref"), ""), type);
     }
 
     private static void addImpliedDependencies(JsonNode resources, Map<String, Set<String>> dependencies) {
         awaitInternetGateways(resources, dependencies);
         awaitConfigurationRecorders(resources, dependencies);
-        awaitBucketPolicies(resources, dependencies);
+        awaitPoliciesOfOneTarget(resources, dependencies);
     }
 
     /**

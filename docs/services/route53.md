@@ -216,7 +216,7 @@ are refused; the resolver never infers ownership from an emulator suffix.
 A valid ALB `AAAA` alias returns NOERROR without addresses because the listener has no IPv6 address. A single simple ALB alias accepts either `EvaluateTargetHealth` setting.
 See [ELB v2](elb.md#route-53-aliases).
 
-Public `A` and `AAAA` aliases can also lead to another record of the same hosted zone, simple or weighted, and that record can be an alias itself. `HostedZoneId` is then the zone's own ID. The answer has the values and the TTL of the record at the end. It is NOERROR without data when no record of the alias's type is there, and REFUSED when the aliases lead back or over more than eight names. An alias to a record of another hosted zone is REFUSED: AWS does not allow one.
+Public `A` and `AAAA` aliases can also lead to another record of the same hosted zone, simple or weighted, and that record can be an alias itself. `HostedZoneId` is then the zone's own ID. The answer has the values and the TTL of the record at the end. It is NOERROR without data when no record of the alias's type is there, and REFUSED when the aliases lead back or over more than eight names. An alias to a record of another hosted zone is REFUSED: AWS does not allow one. With `FLOCI_SERVICES_ROUTE53_ALIASES_ACROSS_ZONES=true` it is followed if `HostedZoneId` is the ID of the one public zone that answers for the target's name, whichever account has it. The setting is about DNS answers: a [shared listener port](elb.md) looks for the load balancer of a host name over the same aliases, also over at most eight names, and follows one into another hosted zone with or without it.
 
 Weighted public records select one record set per DNS response, in proportion to its `Weight`. A zero-weight record is excluded when another record in the group has positive weight; if every weight is zero, each record set has an equal chance. Selection preserves all values and the TTL of the chosen record set, including the target TTL and validated transport of supported aliases. Each weighted record requires a distinct `SetIdentifier` and a weight from 0 through 255. Simple and weighted records cannot be mixed in the same name/type group.
 
@@ -363,6 +363,7 @@ that is signing already. Nothing in it refers to the key, so give it a `DependsO
 | `FLOCI_SERVICES_ROUTE53_DEFAULT_NAMESERVER3` | unset | Exact override for the third assigned nameserver |
 | `FLOCI_SERVICES_ROUTE53_DEFAULT_NAMESERVER4` | unset | Exact override for the fourth assigned nameserver |
 | `FLOCI_SERVICES_ROUTE53_VPC_ASSOCIATION_CONTROL_PLANE_DELAY_MS` | `0` | Optional VPC association/auth processing window used to reproduce documented retryable overlap errors |
+| `FLOCI_SERVICES_ROUTE53_ALIASES_ACROSS_ZONES` | `false` | Let an alias of a public zone lead to a record of another public hosted zone, also of another account. It has to give the ID of the one public zone that answers for the target's name. [AWS allows](https://docs.aws.amazon.com/Route53/latest/APIReference/API_AliasTarget.html) only the alias's own zone |
 
 ## CLI Examples
 

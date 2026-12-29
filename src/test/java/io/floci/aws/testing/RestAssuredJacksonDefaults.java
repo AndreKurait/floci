@@ -16,9 +16,10 @@ import tools.jackson.databind.ObjectMapper;
  * Jackson 2 the body was escaped ASCII. This gives RestAssured Floci's mapper with Jackson 2's defaults (and
  * the parameter-name detection its Jackson 2 mapper found), so the tests send the bytes they always sent.
  *
- * <p>It also applies {@link RestAssuredJsonUtils#configureAwsContentTypes()}, so a response of content type
- * {@code application/x-amz-json-1.1} parses whichever class runs first in the JVM: a class that never calls it
- * itself (or sends through a helper that does not) used to fail when no other class had run before it.
+ * <p>It also applies {@link RestAssuredJsonUtils#configureAwsContentTypes()}, so a test class that sends or reads
+ * {@code application/x-amz-json-1.0} or {@code 1.1} without calling it does not depend on one that ran before it.
+ * RestAssured then reports such a response as {@code application/json} in every test. A test of the raw
+ * {@code Content-Type} header calls {@code given().noFilters()}, which leaves the header as it was sent.
  *
  * <p>Registered like {@link AwaitilityDefaults}, for plain test classes and for each Quarkus test application.
  */

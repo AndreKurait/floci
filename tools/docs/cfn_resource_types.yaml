@@ -158,7 +158,7 @@ type_order:
   AWS::ElastiCache:
     [CacheCluster, ReplicationGroup, SubnetGroup, User, UserGroup, ServerlessCache]
   AWS::Redshift:
-    [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription, ScheduledAction]
+    [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription, Integration, ScheduledAction]
   AWS::RedshiftServerless:
     [Namespace, Workgroup]
   AWS::EC2:
@@ -338,6 +338,7 @@ notes:
   AWS::CE::AnomalyMonitor: '`Ref` returns the ARN; an account has one monitor for its services; no anomalies are found'
   AWS::CE::AnomalySubscription: '`Ref` returns the ARN; `Threshold` or `ThresholdExpression` is needed; no alerts are sent'
   AWS::CE::CostCategory: '`Ref` returns the ARN; an update is in effect from the start of the month, and deleting it keeps the months before'
+  AWS::Organizations::Policy: 'a dropped `Description` becomes empty'
   AWS::RAM::PrincipalAssociation: '`Ref` returns `<share ARN>|<principal>`; a principal that the share has already fails, and one outside the organization has to accept the invitation, or fails when the share allows no external principals'
   AWS::RAM::ResourceAssociation: '`Ref` returns `<share ARN>|<resource ARN>`; a resource that the share has already fails'
   AWS::RAM::ResourceShare: '`Ref` returns the ARN; `AllowExternalPrincipals` is true when the template leaves it out; an update takes away the principals and resources that the template no longer lists; a permission of an account fails the share, and managed permissions are not looked at'
@@ -523,7 +524,7 @@ notes:
   AWS::BCMDataExports::Export: '`Ref` returns the ARN; an update sends the whole definition'
   AWS::CUR::ReportDefinition: 'an update sends the whole definition'
   AWS::EMRContainers::JobTemplate: '`Ref` returns the ARN; every change makes another template'
-  AWS::RUM::AppMonitor: 'a dropped setting stays; `ResourcePolicy` and the `MetricDestinations` of `AppMonitorConfiguration` are ignored'
+  AWS::RUM::AppMonitor: 'a dropped setting stays, and a dropped `ResourcePolicy` is deleted; the `MetricDestinations` of `AppMonitorConfiguration` are ignored'
   AWS::Rekognition::Collection: 'only its tags update in place'
   AWS::Batch::ComputeEnvironment: 'see [Batch](batch.md#cloudformation) for what replaces it'
   AWS::Batch::ConsumableResource: '`Ref` returns the ARN; an update of the tags alone leaves the quantity that jobs have used up'
@@ -621,6 +622,7 @@ notes:
   AWS::ElastiCache::Snapshot: 'of a replication group with cluster mode disabled and a running container; `Ref` returns the ARN; only the tags change in place'
   AWS::RDS::ClusterSnapshot: 'holds the cluster''s data, of PostgreSQL engines; `Ref` returns the ARN; only the tags change in place'
   AWS::RDS::DBSnapshot: 'holds the instance''s data; `Ref` returns the ARN; only the tags change in place'
+  AWS::Redshift::Integration: 'DynamoDB zero-ETL and S3 event integrations; `IntegrationName` and `Tags` update in place, any other change replaces it'
   AWS::Redshift::ScheduledAction: '`PauseCluster` and `ResumeCluster` targets; a new `ScheduledActionName` replaces it, every other property updates in place and keeps its value when the template drops it'
   AWS::Redshift::Snapshot: 'dumps the cluster; `Ref` returns the ARN; a dropped `ManualSnapshotRetentionPeriod` stays'
   AWS::Redshift::SnapshotCopyGrant: '`Ref` returns the ARN; only the tags change in place'

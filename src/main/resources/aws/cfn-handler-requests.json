@@ -4643,10 +4643,16 @@
               "LifecycleHookSpecificationList[].NotificationTargetARN": "LifecycleHookSpecificationList[]/NotificationTargetARN"
             },
             "conditions": {
+              "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds[]": "CapacityReservationSpecification/CapacityReservationTarget/CapacityReservationIds",
+              "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns[]": "CapacityReservationSpecification/CapacityReservationTarget/CapacityReservationResourceGroupArns",
               "LaunchConfigurationName": "LaunchConfigurationName",
+              "LaunchTemplate.LaunchTemplateId": "LaunchTemplate/LaunchTemplateId",
+              "LaunchTemplate.LaunchTemplateName": "LaunchTemplate/LaunchTemplateName",
+              "LaunchTemplate.Version": "LaunchTemplate/Version",
               "LoadBalancerNames[]": "LoadBalancerNames",
               "MaxSize": "MaxSize",
               "MinSize": "MinSize",
+              "MixedInstancesPolicy": "MixedInstancesPolicy",
               "TargetGroupARNs[]": "TargetGroupARNs",
               "TrafficSources": "TrafficSources",
               "VPCZoneIdentifier": "VPCZoneIdentifier"
@@ -4662,9 +4668,13 @@
               "AutoScalingGroupName": "AutoScalingGroupName"
             },
             "changed": {
+              "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds[]": "CapacityReservationSpecification/CapacityReservationTarget/CapacityReservationIds",
+              "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns[]": "CapacityReservationSpecification/CapacityReservationTarget/CapacityReservationResourceGroupArns",
               "LaunchConfigurationName": "LaunchConfigurationName",
+              "LaunchTemplate": "LaunchTemplate",
               "MaxSize": "MaxSize",
               "MinSize": "MinSize",
+              "MixedInstancesPolicy": "MixedInstancesPolicy",
               "VPCZoneIdentifier": "VPCZoneIdentifier"
             }
           },
@@ -32594,6 +32604,61 @@
         ]
       }
     },
+    "AWS::Redshift::Integration": {
+      "identifier": [
+        "IntegrationArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "redshift:CreateIntegration",
+            "call": "redshift:CreateIntegration",
+            "members": {
+              "SourceArn": "SourceArn",
+              "TargetArn": "TargetArn",
+              "IntegrationName": "IntegrationName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "redshift:ModifyIntegration",
+            "call": "redshift:ModifyIntegration",
+            "members": {
+              "IntegrationArn": "IntegrationArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "redshift:DeleteIntegration",
+            "call": "redshift:DeleteIntegration",
+            "members": {
+              "IntegrationArn": "IntegrationArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "redshift:CreateTags",
+            "call": "redshift:CreateTags",
+            "members": {
+              "ResourceName": "IntegrationArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "redshift:DeleteTags",
+            "call": "redshift:DeleteTags",
+            "members": {
+              "ResourceName": "IntegrationArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Redshift::ScheduledAction": {
       "identifier": [
         "ScheduledActionName"
@@ -40070,6 +40135,12 @@
           {
             "action": "transfer:CreateServer",
             "call": "transfer:CreateServer",
+            "conditions": {
+              "Domain": "Domain",
+              "EndpointType": "EndpointType",
+              "Protocols[]": "Protocols",
+              "SecurityPolicyName": "SecurityPolicyName"
+            },
             "requestTags": true
           }
         ],
@@ -40093,6 +40164,11 @@
             "call": "transfer:UpdateServer",
             "members": {
               "ServerId": "Arn"
+            },
+            "changed": {
+              "EndpointType": "EndpointType",
+              "Protocols[]": "Protocols",
+              "SecurityPolicyName": "SecurityPolicyName"
             }
           }
         ],

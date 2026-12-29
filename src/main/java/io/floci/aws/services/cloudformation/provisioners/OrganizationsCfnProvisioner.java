@@ -533,7 +533,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     private void provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = ctx.resolveOptional(props, "Name");
         String type = ctx.resolveOptional(props, "Type");
-        String description = ctx.resolveOptional(props, "Description");
+        // As AWS's handler does it: a template without a description gives the policy an empty one.
+        String description = Objects.requireNonNullElse(ctx.resolveOptional(props, "Description"), "");
         String content = resolveContent(props, ctx);
         Map<String, String> tags = resolveTags(props, ctx);
         Set<String> desiredTargets = new LinkedHashSet<>(ctx.resolveStringList(props, "TargetIds"));
@@ -553,10 +554,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             requireTargets(r, change, ctx);
             Map<String, String> wantedTags = wantedTags(r, tags, changes, ctx);
             ObjectNode snapshot = snapshot(r, ctx, id, wantedTags).put("name", policy.getName())
-                    .put("content", policy.getContent());
-            if (description != null) {
-                snapshot.put("description", Objects.requireNonNullElse(policy.getDescription(), ""));
-            }
+                    .put("content", policy.getContent())
+                    .put("description", Objects.requireNonNullElse(policy.getDescription(), ""));
             change.attached().forEach(snapshot.putArray("attached")::add);
             change.detached().forEach(snapshot.putArray("detached")::add);
             snapshot.set("templateTargets", recordedTargets(r).get(id));
@@ -564,7 +563,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             updateInPlace(r, ctx, snapshot, () -> {
                 // What the update leaves is not written again: it may have been changed outside the stack since.
                 organizationsService.updatePolicy(caller, id, ctx.resolveOptional(written, "Name"),
-                        ctx.resolveOptional(written, "Description"), resolveContent(written, ctx));
+                        ctx.leaves(POLICY, props, "Description") ? null : description, resolveContent(written, ctx));
                 replaceTags(r, ctx, id, wantedTags);
                 changeTargets(caller, id, change);
             });

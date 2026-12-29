@@ -10,6 +10,7 @@ import io.floci.aws.services.efs.model.DestinationToCreate;
 import io.floci.aws.services.efs.model.ReplicationDestination;
 import io.floci.aws.services.efs.model.ReplicationOverwriteProtection;
 import io.floci.aws.services.efs.model.UpdateFileSystemProtectionRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -57,8 +58,11 @@ final class EfsCfnReplication {
         }
     }
 
-    /** A replication the template never declared is left alone, and so is one that already is what it declares. */
-    void reconcile(String region, String fileSystemId, Declared declared) {
+    /**
+     * A replication the template never declared is left alone, and so is one that already is what it declares.
+     * {@code caller} uses the key of a new destination.
+     */
+    void reconcile(String region, String fileSystemId, Declared declared, Caller caller) {
         ReplicationDestination current = efs.replicationDestination(region, fileSystemId).orElse(null);
         if (declared.now() == null) {
             if (current != null && declared.before() != null) {
@@ -75,7 +79,7 @@ final class EfsCfnReplication {
                 setOverwritable(current.getRegion(), current.getFileSystemId());
             }
         }
-        efs.createReplicationConfiguration(region, fileSystemId, declared.now());
+        efs.createReplicationConfiguration(region, fileSystemId, declared.now(), caller);
     }
 
     /** The state {@link #restore} goes back to, taken before the update. */

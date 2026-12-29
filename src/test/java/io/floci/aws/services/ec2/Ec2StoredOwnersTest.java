@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.CapacityReservation;
@@ -12,6 +13,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.Snapshot;
 import io.floci.aws.services.ec2.model.TransitGateway;
+import io.floci.aws.services.ec2.model.TransitGatewayPeeringAttachment;
 import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.testing.Ec2ServiceFixtures;
@@ -27,6 +29,7 @@ import static io.floci.aws.testing.Ec2ServiceFixtures.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -212,6 +215,49 @@ class Ec2StoredOwnersTest {
                 "ec2-transit-gateway-vpc-attachments.json").get(REGION + "::"
                 + attachment.getTransitGatewayAttachmentId()).orElseThrow();
         assertEquals(List.of(OWNER, OWNER), List.of(stored.getVpcOwnerId(), stored.getTransitGatewayOwnerId()));
+    }
+
+    @Test
+    void aTransitGatewayPeeringIsTheAccountsThatAskedForIt() {
+        context.setAccountId(OWNER);
+        String gateway = service.createTransitGateway(REGION, "own", null, List.of()).getTransitGatewayId();
+        String peering = service.createTransitGatewayPeeringAttachment(REGION, gateway, "tgw-0123456789abcdef0",
+                "333333333333", REGION, null, List.of()).getTransitGatewayAttachmentId();
+        nameTheDefaultAccount("ec2-transit-gateway-peering-attachments.json",
+                (TransitGatewayPeeringAttachment stored, String account) ->
+                        stored.getRequesterTgwInfo().setOwnerId(account));
+
+        service.correctOwners();
+
+        context.setAccountId(ACCOUNT);
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> service.deleteTransitGatewayPeeringAttachment(REGION, peering)).getErrorCode());
+        context.setAccountId(OWNER);
+        assertDoesNotThrow(() -> service.deleteTransitGatewayPeeringAttachment(REGION, peering));
+    }
+
+    @Test
+    void aPeeringOfTwoGatewaysOfOneAccountIsAcceptedByIt() {
+        String peerRegion = "eu-west-1";
+        context.setAccountId(ACCOUNT);
+        String defaultAccounts = service.createTransitGateway(peerRegion, "theirs", null, List.of())
+                .getTransitGatewayId();
+        context.setAccountId(OWNER);
+        String gateway = service.createTransitGateway(REGION, "own", null, List.of()).getTransitGatewayId();
+        String peer = service.createTransitGateway(peerRegion, "peer", null, List.of()).getTransitGatewayId();
+        String own = service.createTransitGatewayPeeringAttachment(REGION, gateway, peer, ACCOUNT, peerRegion, null,
+                List.of()).getTransitGatewayAttachmentId();
+        String withDefaultAccount = service.createTransitGatewayPeeringAttachment(REGION, gateway, defaultAccounts,
+                ACCOUNT, peerRegion, null, List.of()).getTransitGatewayAttachmentId();
+
+        service.correctOwners();
+
+        assertEquals("available", service.acceptTransitGatewayPeeringAttachment(peerRegion, own).getState());
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> service.acceptTransitGatewayPeeringAttachment(peerRegion, withDefaultAccount)).getErrorCode());
+        context.setAccountId(ACCOUNT);
+        assertEquals("available",
+                service.acceptTransitGatewayPeeringAttachment(peerRegion, withDefaultAccount).getState());
     }
 
     @Test

@@ -855,7 +855,7 @@ public class CfnResourceDispatcher {
      * back also where the failed updates left the resource itself as it was then.
      */
     public boolean keepsStableState(StackResource resource) {
-        return resource.getAttributes().containsKey(CfnRollback.STABLE_BUCKET_POLICY_ATTR);
+        return CfnRollback.keepsStableState(resource);
     }
 
     /**
@@ -879,6 +879,14 @@ public class CfnResourceDispatcher {
      */
     public List<StackResource> claimingPeers(StackResource resource, Stack stack) {
         return stack.readResources(resources -> CfnWrittenPolicy.claimingPeers(resource, resources));
+    }
+
+    /**
+     * Whether the policy of each target that {@code resource} shares with one of its {@link #claimingPeers} goes with
+     * another one of these, that {@code goes} later.
+     */
+    public boolean goesWithPeers(StackResource resource, Stack stack, Predicate<StackResource> goes) {
+        return CfnWrittenPolicy.goesWithPeers(resource, claimingPeers(resource, stack), goes);
     }
 
     /**
@@ -924,9 +932,9 @@ public class CfnResourceDispatcher {
     }
 
     /** As above, for what the stack had when it was last stable ({@link CfnResourceProvisioner#putBackStableState}). */
-    public boolean putBackStableState(StackResource resource, Collection<StackResource> peers) {
+    public boolean putBackStableState(StackResource resource, String region, Collection<StackResource> peers) {
         return registry.forType(resource.getResourceType())
-                .filter(owner -> owner.putBackStableState(resource, peers)).isPresent();
+                .filter(owner -> owner.putBackStableState(resource, region, peers)).isPresent();
     }
 
     /** Whether the create of the resource wrote over what was there, which is not back yet. */

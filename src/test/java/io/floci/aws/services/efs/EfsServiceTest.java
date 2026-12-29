@@ -32,7 +32,7 @@ class EfsServiceTest {
     @BeforeEach
     void setUp() {
         service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
-                EfsTestSubnets.ec2WithEverySubnet(REGION));
+                EfsTestSubnets.ec2WithEverySubnet(REGION), Mockito.mock(EfsFileSystemKeys.class));
         fileSystemId = service.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
     }
 
@@ -58,7 +58,8 @@ class EfsServiceTest {
         for (Subnet subnet : subnets) {
             Mockito.when(ec2.requireSubnet(REGION, subnet.getSubnetId())).thenReturn(subnet);
         }
-        return new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), ec2);
+        return new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                ec2, Mockito.mock(EfsFileSystemKeys.class));
     }
 
     private static CreateMountTargetRequest mountTargetIn(String fileSystemId, String subnetId) {
@@ -136,7 +137,8 @@ class EfsServiceTest {
         Ec2Service ec2 = Mockito.mock(Ec2Service.class);
         Mockito.when(ec2.requireSubnet(Mockito.anyString(), Mockito.anyString()))
                 .thenThrow(new AwsException("InvalidSubnetID.NotFound", "no such subnet", 400));
-        EfsService efs = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), ec2);
+        EfsService efs = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                ec2, Mockito.mock(EfsFileSystemKeys.class));
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> efs.createMountTarget(mountTargetIn("fs-0123456789abcdef0", "subnet-unknown"), REGION));
@@ -153,7 +155,8 @@ class EfsServiceTest {
         subnet.setAvailabilityZoneId("use1-az2");
         Ec2Service ec2 = Mockito.mock(Ec2Service.class);
         Mockito.when(ec2.requireSubnet(REGION, "subnet-b")).thenReturn(subnet);
-        EfsService withEc2 = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), ec2);
+        EfsService withEc2 = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                ec2, Mockito.mock(EfsFileSystemKeys.class));
         CreateMountTargetRequest request = new CreateMountTargetRequest();
         request.setFileSystemId(withEc2.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId());
         request.setSubnetId("subnet-b");
@@ -170,7 +173,8 @@ class EfsServiceTest {
         Ec2Service ec2 = Mockito.mock(Ec2Service.class);
         Mockito.when(ec2.requireSubnet(REGION, "subnet-unknown"))
                 .thenThrow(new AwsException("InvalidSubnetID.NotFound", "The subnet ID 'subnet-unknown' does not exist", 400));
-        EfsService withEc2 = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), ec2);
+        EfsService withEc2 = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                ec2, Mockito.mock(EfsFileSystemKeys.class));
         CreateMountTargetRequest request = new CreateMountTargetRequest();
         request.setFileSystemId(withEc2.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId());
         request.setSubnetId("subnet-unknown");

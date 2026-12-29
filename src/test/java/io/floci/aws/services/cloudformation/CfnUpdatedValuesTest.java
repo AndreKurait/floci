@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
@@ -91,6 +92,8 @@ class CfnUpdatedValuesTest {
         String form = switch (member) {
             case "SubnetMappings" -> "[{\"SubnetId\": \"%s\"}]";
             case "TrafficSources" -> "[{\"Identifier\": \"%s\", \"Type\": \"elb\"}]";
+            case "LaunchTemplate" -> "{\"LaunchTemplateId\": \"lt-1\", \"Version\": \"%s\"}";
+            case "MixedInstancesPolicy" -> "{\"LaunchTemplate\": {\"Overrides\": [{\"InstanceType\": \"%s\"}]}}";
             case "Listeners" -> "[{\"Protocol\": \"%s\"}]";
             case "Targets" -> "[{\"Arn\": \"arn:aws:sqs:us-east-1:000000000000:%s\"}]";
             case "EventPattern#" -> "{\"source\": [\"%s\"]}";
@@ -135,6 +138,30 @@ class CfnUpdatedValuesTest {
                 Grant.GIVE, name -> null, after));
         assertDoesNotThrow(() -> update(deny.formatted(key, other), "AWS::ApiGateway::" + type, property,
                 Grant.GIVE, name -> null, after));
+    }
+
+    /** A request names the launch template whole, so the version that stays comes with the template that changes. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            LaunchTemplate | {"LaunchTemplateId": "%s", "Version": "%s"}
+            MixedInstancesPolicy | {"LaunchTemplate": {"LaunchTemplateSpecification": {"LaunchTemplateId": "%s", \
+                "Version": "%s"}}}
+            """)
+    void aGroupsNextLaunchTemplateIsCheckedWithItsVersion(String property, String value) {
+        String numbered = """
+                {"Effect": "Allow", "Action": "autoscaling:*", "Resource": "*",
+                 "Condition": {"Bool": {"autoscaling:LaunchTemplateVersionSpecified": "true"}}}""";
+        String type = "AWS::AutoScaling::AutoScalingGroup";
+        for (String version : List.of("3", "$Latest", "$Default")) {
+            Executable change = () -> update(numbered, type, property, Grant.GIVE,
+                    only(property, tree(value.formatted("lt-1", version))),
+                    only(property, tree(value.formatted("lt-2", version))));
+            if ("3".equals(version)) {
+                assertDoesNotThrow(change);
+            } else {
+                assertThrows(AwsException.class, change);
+            }
+        }
     }
 
     /** A request takes one attribute of an instance, so what may give it one may not give it another in one update. */

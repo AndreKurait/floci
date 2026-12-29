@@ -34,8 +34,8 @@ record DataProtectionPolicyDocument(Set<String> identifiers, List<SensitiveDataP
     private static final String MANAGED = "data-identifier/";
     private static final Pattern CUSTOM_NAME = Pattern.compile("[a-zA-Z0-9_-]{1,128}");
     /**
-     * "The following characters are supported", of which RE2 has every expression, and the colon, which that list
-     * leaves out and CloudWatch Logs takes.
+     * "The following characters are supported", of which RE2 has every expression, and the colon: that list leaves it
+     * out, but stacks with one are reported to deploy on AWS.
      */
     private static final Pattern CUSTOM_REGEX = Pattern.compile("[a-zA-Z0-9_#=@/:;,\\- '\"^$?\\[\\]{}|\\\\*+.]{1,200}");
     private static final ObjectMapper MAPPER = JsonMapper.builder(JsonFactory.builder()

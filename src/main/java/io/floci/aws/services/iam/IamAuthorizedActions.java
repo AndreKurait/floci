@@ -89,14 +89,17 @@ public final class IamAuthorizedActions {
     /** What the pair holds the ARN of where the service has one for each resource: the resource itself. */
     private static final String RESOURCE_CONTEXT_ARN = "resource";
     /**
-     * What each of a context's {@code pairs} holds: the resource's ARN, the name or the account in it, or a value the
-     * service gives with each request, which may be none for some of them.
+     * What each of a context's {@code pairs} holds: the resource's ARN, the name or the account in it, a value the
+     * service gives with each request, which may be none for some of them, or one no AWS page gives.
      */
     private static final String CONTEXT_ARN = "arn";
     private static final String CONTEXT_NAME = "name";
     private static final String CONTEXT_ACCOUNT = "account";
     private static final String CONTEXT_GIVEN = "given";
     private static final String CONTEXT_GIVEN_OR_NONE = "givenOrNone";
+    private static final String CONTEXT_UNDOCUMENTED = "undocumented";
+    /** The condition keys on what a pair of an encryption context holds, whatever the pair's key. */
+    private static final String KMS_CONTEXT_PAIRS = "kms:EncryptionContext:*";
     private static final String CREATE_GRANT = "kms:CreateGrant";
 
     /** The member naming who a grant is for: one principal, or null in the file where AWS's pages do not say. */
@@ -925,7 +928,9 @@ public final class IamAuthorizedActions {
      * request ({@code given}), which no resource's ARN holds. DynamoDB sends two, "The value is the name of the table"
      * and "The value is the account ID", Amazon EBS one, "the volume ID", and Secrets Manager the secret's ARN and
      * "the version ID". A service that sends a pair for some requests alone ({@code givenOrNone}) gives an empty value
-     * for the others: a Lambda event source mapping to a self-managed Kafka cluster has no event source ARN.
+     * for the others: a Lambda event source mapping to a self-managed Kafka cluster has no event source ARN. A pair
+     * whose value no page gives ({@code undocumented}) is sent with an empty one, and the request's
+     * {@link Forwarded#unknown} names the condition keys on it, so that only its key is decided on.
      * {@code key} and {@code arn} are then null.
      *
      * <p>A context of the {@code provided} pairs alone has neither: EMR Serverless sends the one a job run's
@@ -990,6 +995,7 @@ public final class IamAuthorizedActions {
                     case CONTEXT_ARN -> arn;
                     case CONTEXT_ACCOUNT -> resource.accountId();
                     case CONTEXT_NAME -> resource.resourceAfterType();
+                    case CONTEXT_UNDOCUMENTED -> "";
                     default -> Optional.ofNullable(values.get(name)).filter(value -> !value.isBlank()).orElseThrow(
                             () -> new IllegalStateException("The request gives no value of the encryption context's "
                                     + name));
@@ -4025,11 +4031,11 @@ public final class IamAuthorizedActions {
             context.path("pairs").properties().forEach(pair ->
                     pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
             if (member == null || pairs.isEmpty() || context.size() != 2
-                    || !Set.of(CONTEXT_ARN, CONTEXT_NAME, CONTEXT_ACCOUNT, CONTEXT_GIVEN, CONTEXT_GIVEN_OR_NONE)
-                            .containsAll(pairs.values())) {
+                    || !Set.of(CONTEXT_ARN, CONTEXT_NAME, CONTEXT_ACCOUNT, CONTEXT_GIVEN, CONTEXT_GIVEN_OR_NONE,
+                            CONTEXT_UNDOCUMENTED).containsAll(pairs.values())) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives a forwarded request a context " + context
-                        + " that is not a member and pairs each holding the resource's ARN, its name, its account or"
-                        + " a value given with the request");
+                        + " that is not a member and pairs each holding the resource's ARN, its name, its account, a"
+                        + " value given with the request or one AWS documents nothing of");
             }
             return new ForwardedContext(member, null, null, null, false, Collections.unmodifiableMap(pairs));
         }
@@ -4184,6 +4190,9 @@ public final class IamAuthorizedActions {
         Set<String> unknown = new HashSet<>();
         use.path("undocumented").forEach(key -> unknown.add(JsonNodes.asText(key, "")));
         String prefix = action.substring(0, action.indexOf(':') + 1);
+        ForwardedContext context = forwardedContext(use.path("context"));
+        boolean contextHolds = context == null || !context.pairs().containsValue(CONTEXT_UNDOCUMENTED)
+                || unknown.contains(KMS_CONTEXT_PAIRS);
         boolean undocumentedHolds = !use.has("undocumented")
                 || (viaService == null) == unknown.contains(prefix + "ViaService") && !unknown.isEmpty()
                 && unknown.stream().allMatch(key -> key.startsWith(prefix) && key.length() > prefix.length());
@@ -4201,7 +4210,7 @@ public final class IamAuthorizedActions {
         });
         int colon = action.indexOf(':');
         if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace + ":")
-                || type == null || endpoint == null || !undocumentedHolds
+                || type == null || endpoint == null || !undocumentedHolds || !contextHolds
                 || calledVia != null && !calledVia.equals(ServicePrincipals.of(calledVia))
                 || members.values().stream().anyMatch(values -> values.isEmpty() || values.contains(""))
                 || CREATE_GRANT.equals(action) && !(lists.contains(OPERATIONS) && !lists.contains(GRANTEE)
@@ -4220,7 +4229,7 @@ public final class IamAuthorizedActions {
         }
         return new Forwarded(action, type, viaService, endpoint,
                 JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
-                forwardedWhen(use.path("when")), forwardedContext(use.path("context")), calledVia,
+                forwardedWhen(use.path("when")), context, calledVia,
                 Collections.unmodifiableMap(members), Set.copyOf(lists), Set.copyOf(unknown));
     }
 

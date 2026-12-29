@@ -64,6 +64,28 @@ class CloudFormationAcmPcaCertificateIamIntegrationTest extends CloudFormationEn
         deleteStack(caller(STACKS_ONLY));
     }
 
+    /** With the template the service takes where the stack names none. */
+    @Test
+    void aCertificateIsAskedForWithWhatItCertifies() {
+        String issue = "acm-pca:IssueCertificate";
+        String certificate = "\"CertificateAuthorityArn\": \"" + authority + "\", \"CertificateSigningRequest\": \""
+                + escaped(csr) + "\", \"SigningAlgorithm\": \"SHA256WITHRSA\", "
+                + "\"Validity\": {\"Type\": \"YEARS\", \"Value\": 5}";
+        String selfSigned = resource("AWS::ACMPCA::Certificate",
+                "\"TemplateArn\": \"" + ROOT_TEMPLATE + "\", " + certificate);
+
+        assertCreateRefused(caller(STACKS_ONLY, allow("acm-pca:*"), denied("NumericGreaterThan",
+                "acm-pca:x509Validity/durationDays", "365")), selfSigned, issue, authority);
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, allow("acm-pca:*"), denied("ArnEquals", "acm-pca:TemplateArn",
+                "arn:aws:acm-pca:::template/EndEntityCertificate/V1")),
+                resource("AWS::ACMPCA::Certificate", certificate), issue, authority);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("acm-pca:*"), denied("ForAnyValue:StringNotEquals",
+                "acm-pca:x509Subject/CN", "Example Root")), selfSigned, "CREATE_COMPLETE");
+        deleteStack(caller(STACKS_ONLY));
+    }
+
     @Test
     void anActivationIsAskedForOnItsAuthority() {
         String importing = "acm-pca:ImportCertificateAuthorityCertificate";
@@ -106,6 +128,11 @@ class CloudFormationAcmPcaCertificateIamIntegrationTest extends CloudFormationEn
     private String issuing(String template) {
         return "{\"Effect\": \"Allow\", \"Action\": \"acm-pca:IssueCertificate\", \"Resource\": \"" + authority
                 + "\", \"Condition\": {\"StringEquals\": {\"acm-pca:TemplateArn\": \"" + template + "\"}}}";
+    }
+
+    private static String denied(String operator, String key, String value) {
+        return "{\"Effect\": \"Deny\", \"Action\": \"acm-pca:IssueCertificate\", \"Resource\": \"*\", "
+                + "\"Condition\": {\"" + operator + "\": {\"" + key + "\": \"" + value + "\"}}}";
     }
 
     private String activation(String certificate, String status) {

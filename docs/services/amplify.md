@@ -92,6 +92,15 @@ runs the builds of connected apps and the deployments of manually deployed ones.
 - The files are unpacked and stored for real. A job that cannot read them ends as `FAILED`, with the reason in its step.
 - A source bucket has to belong to the calling account, and a source URL must not lead to a link-local or metadata
   address.
+- With IAM enforcement on, a source bucket is read as Amplify reads it, as `amplify.amazonaws.com`: the bucket's policy
+  has to allow that principal `s3:GetObject`, for a prefix `s3:ListBucket` too, and the policy of the KMS key of an
+  SSE-KMS file `kms:Decrypt`. A policy can name the account as `aws:SourceAccount`, the percent-encoded ARN of the
+  branch as `aws:SourceArn` and the prefix as `s3:prefix`, as in
+  [Creating a bucket policy to deploy a static website from S3 using the AWS SDKs](https://docs.aws.amazon.com/amplify/hosting/userguide/deploy-with-sdks.html).
+  `s3:ListBucket` has to be allowed on the bucket itself, since S3 has no such action on `<bucket>/<prefix>/*`, which
+  that page's example names. `StartDeployment` is refused with `UnauthorizedException` when Amplify may not read the zip
+  or `index.html`; a job that may not list the prefix, or read another file of it, ends as `FAILED`. With enforcement
+  off, which is the default, every bucket of the account is read.
 - Every `CreateDeployment` spends a job number, even one refused because the last job is not finished.
 - `totalNumberOfJobs` stays `0` for a branch that is deployed this way, as AWS reports it.
 - The files of all jobs are in the bucket `floci-<account>-<region>-amplify`.
@@ -245,7 +254,6 @@ ARN of each.
 - In a build: credentials of the app's service role, and a repository that is cloned over SSH with a key.
 - `totalNumberOfJobs` stays `0` for a connected app too.
 - The screenshots and artifact of a job's `VERIFY` step.
-- The bucket policy that lets Amplify read an S3 source is not checked.
 - The MD5 hashes of a `fileMap` are not compared with the uploaded files.
 - For a custom domain: the `autoSubDomainIAMRole`. Its `cloudfront.net` name leads nowhere.
 - A web ACL on an app filters no request, and does not get the resource policy that Amplify adds to it on AWS.

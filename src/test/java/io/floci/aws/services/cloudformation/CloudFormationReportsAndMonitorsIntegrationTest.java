@@ -11,6 +11,7 @@ import io.floci.aws.services.cur.CurService;
 import io.floci.aws.services.cur.model.ReportDefinition;
 import io.floci.aws.services.emrcontainers.EmrContainersService;
 import io.floci.aws.services.rekognition.RekognitionCollectionService;
+import io.floci.aws.services.rum.RumDataService;
 import io.floci.aws.services.rum.RumService;
 import io.floci.aws.services.rum.model.AppMonitor;
 import io.floci.aws.testing.AwsTestClients;
@@ -46,6 +47,8 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
     @Inject
     RumService rum;
     @Inject
+    RumDataService rumData;
+    @Inject
     CurService cur;
     @Inject
     BcmDataExportsService exports;
@@ -64,6 +67,7 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
                 "Name": "%s", "Domain": "a.example.com", "CwLogEnabled": false,
                 "AppMonitorConfiguration": {"SessionSampleRate": 0.5, "MetricDestinations": [
                   {"Destination": "CloudWatch", "MetricDefinitions": [{"Name": "JsErrorCount"}]}]},
+                "ResourcePolicy": {"PolicyDocument": "{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[]}"},
                 "Tags": [{"Key": "step", "Value": "one"}, {"Key": "dropped", "Value": "x"}]""".formatted(stack);
         String second = """
                 "Name": "%s", "DomainList": ["b.example.com"], "CwLogEnabled": true,
@@ -74,6 +78,7 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
             assertEquals(stack, output(created, "Ref"));
             assertEquals(held.getId(), output(created, "Att"));
             boolean one = "one".equals(step);
+            assertEquals(one, callIn(() -> rumData.heldResourcePolicy(REGION, stack)) != null);
             assertEquals(one ? "a.example.com" : null, held.getDomain());
             assertEquals(one ? null : List.of("b.example.com"), held.getDomainList());
             assertEquals(one ? 0.5 : 1.0, held.getAppMonitorConfiguration().path("SessionSampleRate").doubleValue());

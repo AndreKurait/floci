@@ -75,6 +75,7 @@ import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsClientAccess;
+import io.floci.aws.services.efs.EfsFileSystemKeys;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreationInfo;
@@ -2053,7 +2054,8 @@ class ContainerLauncherTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         accessPoints.putForAccount(owner, "us-west-2::" + accessPointId, accessPoint);
         EfsService storedEfs = new EfsService(new InMemoryStorageFactory("000000000000")
-                .withStore("efs-accesspoints.json", accessPoints), regionResolver, mock(Ec2Service.class));
+                .withStore("efs-accesspoints.json", accessPoints), regionResolver, mock(Ec2Service.class),
+                mock(EfsFileSystemKeys.class));
         when(efsService.findAccessPointByArn(accessPointArn))
                 .thenAnswer(call -> storedEfs.findAccessPointByArn(call.getArgument(0)));
 
@@ -3511,6 +3513,7 @@ class ContainerLauncherTest {
         assertNotNull(codeMount, "large code: /var/task should be a named-volume mount");
         assertEquals(MountType.VOLUME, codeMount.getType(), "/var/task should be a volume mount");
         assertTrue(Boolean.TRUE.equals(codeMount.getReadOnly()), "/var/task volume should be read-only");
+        assertTrue(Boolean.TRUE.equals(codeMount.getVolumeOptions().getNoCopy()), "the code is in the volume already");
         assertTrue(spec.binds().isEmpty(), "large code: real container should have NO bind mounts");
 
         // ...and /var/task is populated ONCE via a helper container that never starts, not copied onto the

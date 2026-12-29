@@ -51,7 +51,7 @@ class BackupVaultTagLockTest {
         when(storage.create(eq("backup"), anyString(), any())).thenAnswer(call ->
                 "backup-vaults.json".equals(call.getArgument(1)) ? vaultStore : AccountAwareStorageBackend.inMemory(ACCOUNT));
         service = new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(),
-                mock(SnsService.class), allowing(BackupTopicAccess.class));
+                mock(SnsService.class), allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class));
     }
 
     @AfterEach

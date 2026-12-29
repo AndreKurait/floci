@@ -41,7 +41,12 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final Set<String> USER_SUPPORTED_PROPERTIES = Set.of("ServerId", "UserName", "Role",
             "HomeDirectory", "HomeDirectoryType", "HomeDirectoryMappings", "SshPublicKeys", "Tags", "Policy",
             "PosixProfile");
-    private static final String SECURITY_POLICY_DEFAULT = "TransferSecurityPolicy-2020-06";
+    /**
+     * "If you create a Transfer Family server using CloudFormation and accept the default security policy, the server is
+     * assigned TransferSecurityPolicy-2018-11"
+     * (https://docs.aws.amazon.com/transfer/latest/userguide/security-policies.html).
+     */
+    private static final String SECURITY_POLICY_DEFAULT = "TransferSecurityPolicy-2018-11";
     private static final Set<String> SUPPORTED_PROPERTIES = Set.of("Domain", "Protocols", "EndpointType",
             "EndpointDetails", "IdentityProviderType", "IdentityProviderDetails", "LoggingRole",
             "SecurityPolicyName", "Tags", "Certificate", "IpAddressType", "PostAuthenticationLoginBanner",
@@ -51,6 +56,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final String UPDATE_SNAPSHOT = "__FlociTransferServerUpdateSnapshot";
     private static final String TEMPLATE_TAG_KEYS = "__FlociTransferServerTemplateTagKeys";
     private static final String USER_UPDATE_SNAPSHOT = "__FlociTransferUserUpdateSnapshot";
+    private static final String UPDATE_SERVER = "transfer:UpdateServer";
     private static final String IMPORT_KEY = "transfer:ImportSshPublicKey";
     private static final String DELETE_KEY = "transfer:DeleteSshPublicKey";
     static final String TEMPLATE_SSH_KEYS = "__FlociTransferUserTemplateSshKeys";
@@ -96,10 +102,13 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         if (loggingRole != null && loggingRole.isBlank()) {
             loggingRole = null;
         }
-        String securityPolicyName = ctx.resolveOrDefault(props, "SecurityPolicyName", SECURITY_POLICY_DEFAULT);
+        String givenSecurityPolicy = ctx.resolveOptional(props, "SecurityPolicyName");
+        boolean givesSecurityPolicy = givenSecurityPolicy != null && !givenSecurityPolicy.isBlank();
+        String securityPolicyName = givesSecurityPolicy ? givenSecurityPolicy : SECURITY_POLICY_DEFAULT;
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         JsonNode resolvedProps = props != null ? ctx.engine().resolveNode(props) : MAPPER.createObjectNode();
         ServerSettings settings = ServerSettings.of(resolvedProps);
+        ServerSettings.requireServed(domain, protocols, endpointType);
 
         Server server;
         Server existing = ctx.isUpdate() && !ctx.changes(TYPE, props).requiresReplacement()
@@ -115,6 +124,21 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     existing.getSecurityPolicyName(), previousTags, new ArrayList<>(tags.keySet()),
                     previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()),
                     existing.getSettings());
+            // AWS's handler sends neither for a template that no longer has it, so the server keeps it.
+            if (!givesSecurityPolicy && existing.getSecurityPolicyName() != null) {
+                securityPolicyName = existing.getSecurityPolicyName();
+            }
+            if (identityProviderDetails == null && identityProviderType.equals(existing.getIdentityProviderType())) {
+                identityProviderDetails = existing.getIdentityProviderDetails();
+            }
+            if (!ctx.changesTagsAlone(resource)) {
+                boolean keepsPolicy = securityPolicyName.equals(existing.getSecurityPolicyName());
+                ctx.requireUpdateCall(resource, UPDATE_SERVER, update(existing, protocols, endpointType,
+                        givesSecurityPolicy ? securityPolicyName : null));
+                ctx.undoneBy(resource, UPDATE_SERVER, update(existing, existing.getProtocols(),
+                        existing.getEndpointType(), keepsPolicy && !givesSecurityPolicy ? null
+                                : existing.getSecurityPolicyName()));
+            }
             ObjectNode snapshot = MAPPER.valueToTree(previous);
             CfnRollback.noteTagsAlone(snapshot, resource, ctx);
             resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot.toString());
@@ -122,7 +146,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 server = ctx.changesTagsAlone(resource) ? existing
                         : transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
                                 endpointDetails, identityProviderType, identityProviderDetails, loggingRole,
-                                securityPolicyName, existing.getSettings().mergedWith(settings));
+                                securityPolicyName, existing.getSettings().updatedByTemplate(settings));
                 if (!ctx.leavesTags(resource)) {
                     reconcileTags(server.getArn(), MovedTags.dropped(managedTagKeys(previousTemplateTagKeys), tags),
                             ctx.givenTags(resource, tags));
@@ -144,6 +168,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             ctx.requireCreate(resource, props, existing != null);
+            ctx.requireCreateAs(resource, asCreated(resolvedProps, protocols, endpointType, securityPolicyName));
             server = transferService.createServer(ctx.region(), domain, protocols, endpointType, endpointDetails,
                     identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags, settings);
         }
@@ -216,6 +241,30 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         resource.getAttributes().remove(UPDATE_SNAPSHOT);
         return true;
+    }
+
+    /**
+     * What decides who may send the UpdateServer request of {@code server}: AWS's handler always sends its protocols
+     * and its endpoint type, the default ones for a template without them, and a security policy only where it has one.
+     */
+    private static ObjectNode update(Server server, List<String> protocols, String endpointType,
+                                     String securityPolicyName) {
+        ObjectNode request = MAPPER.createObjectNode().put("ServerId", server.getServerId())
+                .put("EndpointType", endpointType);
+        request.set("Protocols", MAPPER.valueToTree(protocols));
+        if (securityPolicyName != null) {
+            request.put("SecurityPolicyName", securityPolicyName);
+        }
+        return request;
+    }
+
+    /** The properties the server is created from, with the defaults AWS's handler sends for those left out. */
+    private static ObjectNode asCreated(JsonNode properties, List<String> protocols, String endpointType,
+                                        String securityPolicyName) {
+        ObjectNode created = MAPPER.createObjectNode();
+        properties.properties().forEach(property -> created.set(property.getKey(), property.getValue()));
+        created.set("Protocols", MAPPER.valueToTree(protocols));
+        return created.put("EndpointType", endpointType).put("SecurityPolicyName", securityPolicyName);
     }
 
     private static void recordServer(StackResource resource, Server server) {

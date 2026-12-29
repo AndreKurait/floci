@@ -2113,17 +2113,18 @@ class SnsCfnProvisionerTest {
         assertEquals("", held.get(TOPIC_ARN));
     }
 
-    /** The topic moved to a replacement, and then somebody edited what the replacement wrote: nothing owns it. */
+    // Catches: a topic that loses a policy edited by hand while the stack still has one for it.
     @Test
-    void deletingATopicPolicyResetsAMovedTopicThatWasEditedSinceTheReplacementWroteIt() {
+    void deletingATopicPolicyLeavesATopicThatWasEditedSinceWhileAPeerHasOneForIt() {
         Map<String, String> held = topicPolicyStore();
         StackResource old = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
         StackResource replacement = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "DenyPublish", "Deny"));
-        held.put(TOPIC_ARN, held.get(TOPIC_ARN).replace("DenyPublish", "DenyPublish-and-another-statement"));
+        String edited = held.get(TOPIC_ARN).replace("DenyPublish", "DenyPublish-and-another-statement");
+        held.put(TOPIC_ARN, edited);
 
         provisioner.delete(old, REGION, List.of(replacement));
 
-        assertEquals("", held.get(TOPIC_ARN));
+        assertEquals(edited, held.get(TOPIC_ARN));
     }
 
     @Test
@@ -2178,19 +2179,20 @@ class SnsCfnProvisionerTest {
     }
 
     @Test
-    void aTopicLeavingAPolicyIsResetWhenItWasEditedSinceTheOtherResourceWroteIt() {
+    void aTopicLeavingAPolicyKeepsAnEditedPolicyWhileAnotherResourceHasOneForIt() {
         String a = "arn:aws:sns:us-east-1:000000000000:a";
         String b = "arn:aws:sns:us-east-1:000000000000:b";
         Map<String, String> held = topicPolicyStore();
         StackResource first = provision("AWS::SNS::TopicPolicy", topicPolicy(a, "AllowPublish", "Allow"));
         StackResource second = provision("AWS::SNS::TopicPolicy", topicPolicy(a, "DenyPublish", "Deny"));
-        held.put(a, held.get(a).replace("DenyPublish", "DenyPublish-and-another-statement"));
+        String edited = held.get(a).replace("DenyPublish", "DenyPublish-and-another-statement");
+        held.put(a, edited);
         when(engine.attributesOfOtherResources(anyString())).thenReturn(List.of(second.getAttributes()));
 
         provisioner.provision(first, props(topicPolicy(b, "AllowPublish", "Allow")),
                 new ProvisionContext(engine, REGION, "000000000000", "my-stack", first.getPhysicalId()));
 
-        assertEquals("", held.get(a));
+        assertEquals(edited, held.get(a));
     }
 
     /** A rolled-back update puts back the policy it had written, so what the resource wrote is that policy again. */
@@ -2266,6 +2268,32 @@ class SnsCfnProvisionerTest {
         // Catches: an undo that puts the old policy back over the one a third resource of the stack wrote to the
         // topic after the create, as the create is no longer what the topic holds.
         assertTrue(held.get(TOPIC_ARN).contains("LaterPublish"), held.get(TOPIC_ARN));
+    }
+
+    /** A second policy resource of the stack for two topics, whose create fails at the second topic. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Id\":\"by hand\"}", ""})
+    void aFailedTopicPolicyCreateLeavesATopicWhatNoResourceWroteWhileThereIsAnotherForIt(String had) {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:000000000000:b";
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = topicPolicyResource("OldPolicy");
+        StackResource added = topicPolicyResource("NewPolicy");
+        createTopicPolicyBesides(old, topicPolicyOn("DenyPublish", "Deny", a, b));
+        held.put(a, had);
+        held.put(b, had);
+        String before = sns.getTopicAttributes(a, REGION).get("Policy");
+        doThrow(new AwsException("AccessDenied", "nope", 403))
+                .when(sns).setTopicAttributes(eq(b), eq("Policy"), contains("AllowPublish"), eq(REGION));
+
+        assertThrows(AwsException.class, () ->
+                createTopicPolicyBesides(added, topicPolicyOn("AllowPublish", "Allow", a, b), old));
+        assertTrue(held.get(a).contains("AllowPublish"), held.get(a));
+        UndoneCreates.undo(provisioner, added, old);
+
+        // Catches: the policy of the failed create left on the topic, as the old resource has one for it.
+        assertEquals(before, held.get(a));
+        assertEquals(had, held.get(b));
     }
 
     @Test

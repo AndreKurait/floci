@@ -2,6 +2,7 @@ package io.floci.aws.services.backup;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -23,6 +24,7 @@ import io.floci.aws.services.backup.model.RecoveryPoint;
 import io.floci.aws.services.backup.model.ReportDeliveryChannel;
 import io.floci.aws.services.backup.model.ReportPlan;
 import io.floci.aws.services.backup.model.ReportSetting;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -38,6 +40,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -78,11 +81,17 @@ public class BackupController {
         this.objectMapper = objectMapper;
     }
 
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+    }
+
     // ── Vault ──────────────────────────────────────────────────────────────────
 
     @PUT
     @Path("/backup-vaults/{backupVaultName}")
-    public Response createBackupVault(@Context HttpHeaders headers,
+    public Response createBackupVault(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                        @PathParam("backupVaultName") String vaultName,
                                        String body) throws IOException {
         String region = regionResolver.resolveRegion(headers);
@@ -91,7 +100,8 @@ public class BackupController {
         String creatorRequestId  = textOrNull(req, "CreatorRequestId");
         Map<String, String> tags = readStringMap(req, "BackupVaultTags");
 
-        BackupVault vault = service.createBackupVault(vaultName, encryptionKeyArn, creatorRequestId, tags, region);
+        BackupVault vault = service.createBackupVault(vaultName, encryptionKeyArn, creatorRequestId, tags, region,
+                caller(headers, uriInfo));
 
         ObjectNode out = objectMapper.createObjectNode();
         out.put("BackupVaultName", vault.getBackupVaultName());
@@ -102,7 +112,7 @@ public class BackupController {
 
     @PUT
     @Path("/logically-air-gapped-backup-vaults/{backupVaultName}")
-    public Response createLogicallyAirGappedBackupVault(@Context HttpHeaders headers,
+    public Response createLogicallyAirGappedBackupVault(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                                          @PathParam("backupVaultName") String vaultName,
                                                          String body) throws IOException {
         String region = regionResolver.resolveRegion(headers);
@@ -113,7 +123,7 @@ public class BackupController {
                 readStringMap(req, "BackupVaultTags"),
                 longOrNull(req, "MinRetentionDays"),
                 longOrNull(req, "MaxRetentionDays"),
-                region);
+                region, caller(headers, uriInfo));
 
         ObjectNode out = objectMapper.createObjectNode();
         out.put("BackupVaultName", vault.getBackupVaultName());

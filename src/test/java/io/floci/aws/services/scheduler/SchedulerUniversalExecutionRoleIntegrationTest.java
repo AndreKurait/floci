@@ -27,6 +27,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.kms.KmsClient;
@@ -131,6 +132,36 @@ class SchedulerUniversalExecutionRoleIntegrationTest extends SchedulerExecutionR
             } finally {
                 dynamoDb.deleteTable(r -> r.tableName(table));
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void actionCalledThroughAForm_isDecidedByTheRolesPolicy(boolean allowed) {
+        String name = uniqueName("sched-uni-form");
+        String dlqName = uniqueName("sched-uni-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+        String calls = allowed ? "\"sns:CreateTopic\",\"ec2:CreatePlacementGroup\"," : "";
+        Role role = role(trust(SCHEDULER, null),
+                "{\"Effect\":\"Allow\",\"Action\":[" + calls + "\"sqs:SendMessage\"],\"Resource\":\"*\"}");
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.of(REGION))) {
+            harness.fireOnce(UNIVERSAL_PREFIX + "sns:createTopic", role.arn(), "{\"Name\":\"" + name + "\"}", dlqName);
+            harness.fireOnce(UNIVERSAL_PREFIX + "ec2:createPlacementGroup", role.arn(),
+                    "{\"GroupName\":\"" + name + "\",\"Strategy\":\"cluster\"}", dlqName);
+
+            List<String> topics = snsService.listTopics(REGION).stream().map(Topic::getTopicArn)
+                    .filter(arn -> arn.endsWith(":" + name)).toList();
+            topics.forEach(arn -> snsService.deleteTopic(arn, REGION));
+            int groups = ec2.describePlacementGroups(r -> r.filters(f -> f.name("group-name").values(name)))
+                    .placementGroups().size();
+            if (groups > 0) {
+                ec2.deletePlacementGroup(r -> r.groupName(name));
+            }
+            assertEquals(allowed ? 1 : 0, topics.size());
+            assertEquals(allowed ? 1 : 0, groups);
+            assertEquals(allowed ? List.of() : List.of("AuthorizationError", "UnauthorizedOperation"),
+                    sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).stream()
+                            .map(message -> attribute(message, "ERROR_CODE")).sorted().toList());
         }
     }
 

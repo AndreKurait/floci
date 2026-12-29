@@ -300,6 +300,7 @@ import io.floci.aws.services.cloudformation.provisioners.RdsOptionGroupCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.RdsSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RedshiftIntegrationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftScheduledActionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessSnapshotCfnProvisioner;
@@ -501,6 +502,7 @@ import io.floci.aws.services.rds.RdsExpressClusters;
 import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
+import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftScheduledActionService;
 import io.floci.aws.services.redshift.RedshiftService;
@@ -1086,7 +1088,8 @@ final class CfnProvisionerFixture {
                         objectMapper, Mockito.mock(HostVolumePolicy.class))));
             }
             if (efsService != null) {
-                discovered.add(new EfsCfnProvisioner(efsService, mock(EfsFileSystemPolicies.class)));
+                discovered.add(new EfsCfnProvisioner(efsService, mock(EfsFileSystemPolicies.class),
+                        mock(CfnOperationCaller.class)));
             }
             if (apiGatewayService != null) {
                 discovered.add(new ApiGatewayAccountCfnProvisioner(apiGatewayService));
@@ -1190,8 +1193,9 @@ final class CfnProvisionerFixture {
                 discovered.add(new SqsCfnProvisioner(sqsService));
             }
             if (backupService != null) {
-                discovered.add(new BackupVaultCfnProvisioner(backupService));
-                discovered.add(new BackupAirGappedVaultCfnProvisioner(backupService));
+                discovered.add(new BackupVaultCfnProvisioner(backupService, mock(CfnOperationCaller.class)));
+                discovered.add(new BackupAirGappedVaultCfnProvisioner(backupService,
+                        mock(CfnOperationCaller.class)));
                 discovered.add(new BackupPlanCfnProvisioner(backupService, mock(BackupAuditService.class)));
                 discovered.add(new BackupRestoreTestingCfnProvisioner(mock(BackupRestoreTestingService.class)));
             }
@@ -1343,6 +1347,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
                         mock(RedshiftResourcePolicies.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
+                discovered.add(new RedshiftIntegrationCfnProvisioner(redshiftService,
+                        mock(RedshiftDynamoDbZeroEtlConsumer.class)));
                 discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService));
             }
             if (redshiftScheduledActionService != null) {

@@ -70,6 +70,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
             "ns-3.awsdns-03.com", "ns-4.awsdns-04.co.uk");
     private static final List<String> NAME_SERVER_TLDS = List.of("org", "net", "com", "co.uk");
     private static final long DEFAULT_SOA_TTL = 900;
+    private static final int MAX_ALIAS_NAMES = 8;
     private static final int MAX_HEALTH_CHECK_ID_LENGTH = 64;
     private static final int MAX_VPC_ASSOCIATIONS_PER_ZONE = 300;
     private static final int MAX_VPC_ASSOCIATION_AUTHORIZATIONS = 1000;
@@ -1631,7 +1632,8 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         Set<String> visited = new HashSet<>();
         String targetZoneId = null;
         boolean followed = false;
-        for (int depth = 0; depth < 8; depth++) {
+        // One more than the names whose records are followed: the last can lead to a load balancer.
+        for (int depth = 0; depth <= MAX_ALIAS_NAMES; depth++) {
             if (!visited.add(current)) {
                 break;
             }

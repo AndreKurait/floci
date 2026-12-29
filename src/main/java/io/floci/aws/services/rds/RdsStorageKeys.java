@@ -1,17 +1,11 @@
 package io.floci.aws.services.rds;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.kms.CallerKeyRequests;
-import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-
-import java.util.List;
-import java.util.Optional;
 
 /**
  * The AWS KMS key an RDS request names for the storage of what it creates: "When RDS uses a customer managed key in
@@ -30,12 +24,10 @@ public class RdsStorageKeys {
     static final String NEPTUNE = "neptune";
 
     private final CallerKeyRequests requests;
-    private final KmsService kms;
 
     @Inject
-    public RdsStorageKeys(CallerKeyRequests requests, KmsService kms) {
+    public RdsStorageKeys(CallerKeyRequests requests) {
         this.requests = requests;
-        this.kms = kms;
     }
 
     /**
@@ -49,15 +41,6 @@ public class RdsStorageKeys {
      * @throws AwsException AWS KMS's, where the caller may not, or the key cannot encrypt it
      */
     String require(String service, String operation, Caller caller, String named, String resourceArn) {
-        AwsArnUtils.Arn resource = AwsArnUtils.parse(resourceArn);
-        Optional<String> managed = kms.findKeyArnOfAccount(named, resource.accountId(), resource.region())
-                .filter(arn -> kms.isAwsManagedKeyOf(arn, RDS, resource.accountId()));
-        List<Forwarded> uses = IamAuthorizedActions.forwarded(service + ":" + operation);
-        if (uses.isEmpty()) {
-            throw new IllegalStateException("The generated IAM table gives " + operation + " of " + service
-                    + " no request to AWS KMS");
-        }
-        return requests.requireDataKey(managed.isPresent() ? List.of() : uses, caller, managed.orElse(named),
-                resourceArn);
+        return requests.requireDataKey(service + ":" + operation, RDS, caller, named, resourceArn);
     }
 }

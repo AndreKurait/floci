@@ -834,8 +834,35 @@ class OrganizationsCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        verify(organizations).createPolicy(ACCOUNT, "{\"Version\":\"2012-10-17\"}", null,
+        verify(organizations).createPolicy(ACCOUNT, "{\"Version\":\"2012-10-17\"}", "",
                 "DenyEc2", "SERVICE_CONTROL_POLICY", null);
+    }
+
+    // Catches: a description that stays on the policy once the template no longer has it, one that an update of the
+    // name takes off, and a rollback that leaves the policy without the one it had.
+    @Test
+    void policyUpdateEmptiesADroppedDescriptionAndLeavesOneItDoesNotName() throws Exception {
+        String described = policyProperties("DenyEc2", "Deny EC2");
+        String plain = policyProperties("DenyEc2", null);
+        StackResource r = resource("AWS::Organizations::Policy", "Scp");
+        r.setPhysicalId("p-abcd1234");
+        OrganizationPolicy held = policy();
+        held.setDescription("Deny EC2");
+        held.setContent("{}");
+        when(organizations.describePolicy(ACCOUNT, "p-abcd1234")).thenReturn(held);
+
+        provisioner.provision(r, mapper.readTree(plain), update("p-abcd1234", described));
+        verify(organizations).updatePolicy(ACCOUNT, "p-abcd1234", null, "", null);
+        provisioner.rollbackUpdate(r);
+        verify(organizations).updatePolicy(ACCOUNT, "p-abcd1234", "DenyEc2", "Deny EC2", "{}");
+
+        provisioner.provision(r, mapper.readTree(policyProperties("Renamed", null)), update("p-abcd1234", plain));
+        verify(organizations).updatePolicy(ACCOUNT, "p-abcd1234", "Renamed", null, null);
+    }
+
+    private static String policyProperties(String name, String description) {
+        return "{\"Name\": \"" + name + "\", \"Type\": \"SERVICE_CONTROL_POLICY\", \"Content\": {}"
+                + (description == null ? "}" : ", \"Description\": \"" + description + "\"}");
     }
 
     @Test

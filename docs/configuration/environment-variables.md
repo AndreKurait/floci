@@ -479,13 +479,14 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_EVENTS_PER_QUERY` | `10000` | Maximum log events returned by a single `FilterLogEvents` or `GetLogEvents` call, and the upper bound for a Logs Insights `limit` |
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_STORED_EVENTS` | `20000` | Maximum log events retained per account across all groups; oldest events are evicted first |
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_QUERY_COMPLETION_DELAY_MS` | `0` | Artificial Logs Insights query delay. With `0` a query completes immediately; a positive value emulates the asynchronous `Running` → `Complete` lifecycle |
+| `FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Logs` metrics `IncomingLogEvents` and `IncomingBytes` of the log groups that took in events to CloudWatch once a minute. While on, every datapoint in `AWS/Logs` older than 15 days is deleted, including those a client put there |
 
 ### CloudWatch Metrics
 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_ENABLED` | `true` | Enable the CloudWatch Metrics service |
-| `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` | `100000` | Maximum entries of the [metric store](../services/cloudwatch.md#metric-storage) per account in each namespace Floci publishes itself (`AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`, `AWS/MWAA` and `AWS/Prometheus`) and in each that [log events declare metrics for](../services/cloudwatch.md#embedded-metric-format). An entry is a datapoint, or after five minutes the datapoints of a metric in an hour. The oldest are dropped first, and `0` keeps them all. Other namespaces are not affected |
+| `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` | `100000` | Maximum entries of the [metric store](../services/cloudwatch.md#metric-storage) per account in each of these namespaces Floci publishes itself (`AWS/ApiGateway`, `AWS/ApplicationELB`, `AWS/DynamoDB`, `AWS/EBS`, `AWS/EC2`, `AWS/ECS`, `AWS/ElasticMapReduce`, `AWS/Events`, `AWS/GatewayELB`, `AWS/Lambda`, `AWS/Logs`, `AWS/MWAA`, `AWS/NetworkELB`, `AWS/Prometheus`, `AWS/Redshift`, `AWS/S3`, `AWS/SQS`, `AWS/States` and `AmazonMWAA`) and in each that [log events declare metrics for](../services/cloudwatch.md#embedded-metric-format). An entry is a datapoint, or after five minutes the datapoints of a metric in an hour. The oldest are dropped first, and `0` keeps them all. Other namespaces are not affected |
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_PACK_WEIGHTED_VALUES` | `true` | Store a datapoint that a client sends with several `Values` as one entry. With `false`, each value is an entry of its own, which takes many times the memory. The answers are the same |
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_METRIC_CONDITION_KEY_PREFIX` | _(none)_ | Prefix of the IAM condition keys that say which metric a request is about. See [Condition keys of a metric](../services/cloudwatch.md#condition-keys-of-a-metric) |
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_INSIGHT_RULES` | `100` | Contributor Insights rules an account can have in a Region. AWS raises its quota of 100 on request |
@@ -831,6 +832,7 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_TRANSFER_ENABLED` | `true` | Enable the Transfer Family service |
 | `FLOCI_SERVICES_ROUTE53_ENABLED` | `true` | Enable the Route 53 service |
 | `FLOCI_SERVICES_ROUTE53_VPC_ASSOCIATION_CONTROL_PLANE_DELAY_MS` | `0` | Simulated processing window for Route 53 VPC association/auth mutations; positive values make documented overlap errors (`PriorRequestNotComplete` / `ConcurrentModification`) reproducible for retry tests |
+| `FLOCI_SERVICES_ROUTE53_ALIASES_ACROSS_ZONES` | `false` | Let an alias of a public hosted zone lead to a record of another public hosted zone, also of another account |
 | `FLOCI_SERVICES_ELBV2_ENABLED` | `true` | Enable the ELBv2 (ALB/NLB) service |
 | `FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE` | `aws` | ALB minimum-zone policy: `aws` requires two distinct ordinary Availability Zones in every region; `allow-single-zone` explicitly permits one. Per-region YAML overrides take precedence. |
 | `FLOCI_SERVICES_ELBV2_MOCK` | `false` | When `true`, load balancers are registered but no containers are spawned |

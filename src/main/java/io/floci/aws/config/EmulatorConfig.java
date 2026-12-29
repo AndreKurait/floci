@@ -1753,6 +1753,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("0")
         long vpcAssociationControlPlaneDelayMs();
+
+        /**
+         * Whether an alias of a public zone may lead to a record of another public hosted zone, also one of another
+         * account. The Route 53 API Reference allows only the alias's own zone, so this is off by default.
+         */
+        @WithDefault("false")
+        boolean aliasesAcrossZones();
     }
 
     interface ConfigServiceConfig {
@@ -3720,6 +3727,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("0")
         long queryCompletionDelayMs();
+
+        /**
+         * Publishes what the log groups take in under AWS/Logs to CloudWatch once a minute. When off, nothing is counted.
+         * Env: FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     interface CloudWatchMetricsServiceConfig {

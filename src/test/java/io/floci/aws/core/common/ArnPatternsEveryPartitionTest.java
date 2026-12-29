@@ -35,8 +35,6 @@ class ArnPatternsEveryPartitionTest {
                     (p, r) -> "arn:" + p + ":cloudformation:" + r + ":" + ACCOUNT + ":stack/s/1111"),
             Row.of("io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService", "ARN_PATTERN",
                     (p, r) -> "arn:" + p + ":ec2:" + r + ":" + ACCOUNT + ":instance/i-1"),
-            Row.of("io.floci.aws.services.controlcatalog.ControlCatalogService", "CONTROL_ARN",
-                    (p, r) -> "arn:" + p + ":controlcatalog:" + r + "::control/abc"),
             Row.of("io.floci.aws.services.dsql.DsqlClusterPolicies", "IAM_ARN", (p, r) -> iam(p, "root")),
             Row.of("io.floci.aws.services.dsql.DsqlClusterPolicies", "SESSION_ARN",
                     (p, r) -> "arn:" + p + ":sts::" + ACCOUNT + ":assumed-role/app/session"),

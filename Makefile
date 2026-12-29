@@ -618,7 +618,7 @@ MEMORYDB_PARAMETERS_PATHS := src/main/resources/aws/memorydb-parameters.json \
 	tools/aws/fetch_memorydb_parameters.py tools/aws/test_fetch_memorydb_parameters.py \
 	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/vendored_sources.py
 
-control-catalog-fetch: ## Read the domains, objectives and common controls of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
+control-catalog-fetch: ## Read the domains, objectives, controls and control mappings of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_control_catalog.py
 
 control-catalog-verify: ## Fail when the recorded answers src/main/resources/aws/control-catalog.json vendors no longer say what the file does (network)
@@ -1616,6 +1616,10 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_rds_kms_permissions.py \
 	tools/aws/sources/neptune-kms-permissions.json tools/aws/fetch_neptune_kms_permissions.py \
 	tools/aws/test_fetch_neptune_kms_permissions.py \
+	tools/aws/sources/efs-kms-permissions.json tools/aws/fetch_efs_kms_permissions.py \
+	tools/aws/test_fetch_efs_kms_permissions.py \
+	tools/aws/sources/backup-kms-permissions.json tools/aws/fetch_backup_kms_permissions.py \
+	tools/aws/test_fetch_backup_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \
 	tools/aws/test_fetch_emr_serverless_kms_permissions.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
@@ -1864,6 +1868,10 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_autoscaling_conditions.py \
 	tools/aws/sources/autoscaling-traffic-condition-keys.json tools/aws/fetch_autoscaling_traffic_conditions.py \
 	tools/aws/test_fetch_autoscaling_traffic_conditions.py \
+	tools/aws/sources/autoscaling-group-condition-keys.json tools/aws/fetch_autoscaling_group_conditions.py \
+	tools/aws/test_fetch_autoscaling_group_conditions.py \
+	tools/aws/sources/transfer-request-condition-keys.json tools/aws/fetch_named_member_conditions.py \
+	tools/aws/test_fetch_named_member_conditions.py \
 	tools/aws/sources/autoscaling-subnet-condition-keys.json tools/aws/fetch_autoscaling_subnet_conditions.py \
 	tools/aws/test_fetch_autoscaling_subnet_conditions.py \
 	tools/aws/sources/sagemaker-condition-keys.json tools/aws/fetch_sagemaker_conditions.py \
@@ -1874,7 +1882,7 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_batch_conditions.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
-	tools/aws/sources/ram-condition-keys.json tools/aws/fetch_ram_conditions.py tools/aws/test_fetch_ram_conditions.py \
+	tools/aws/sources/ram-request-condition-keys.json tools/aws/fetch_ram_request_conditions.py tools/aws/test_fetch_ram_request_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/memorydb-condition-keys.json tools/aws/fetch_memorydb_conditions.py \
 	tools/aws/test_fetch_memorydb_conditions.py \
@@ -1951,6 +1959,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ec2_request_samples.py \
 	tools/aws/sources/ec2-condition-keys.json tools/aws/fetch_ec2_conditions.py \
 	tools/aws/test_fetch_ec2_conditions.py \
+	tools/aws/sources/ram-condition-keys.json tools/aws/fetch_ram_conditions.py \
+	tools/aws/test_fetch_ram_conditions.py \
 	tools/aws/sources/ssm-session-permissions.json tools/aws/fetch_ssm_session_permissions.py \
 	tools/aws/test_fetch_ssm_session_permissions.py \
 	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \
@@ -2294,7 +2304,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check lambda-source-refusals-verify "$(LAMBDA_SOURCE_REFUSALS_PATHS)" "the refusals of a Lambda event source AWS's evaluation suite records"; \
 	check resource-policy-requirements-verify "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; \
 	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
-	check control-catalog-verify "$(CONTROL_CATALOG_PATHS)" "the domains, objectives and common controls of AWS Control Catalog"; \
+	check control-catalog-verify "$(CONTROL_CATALOG_PATHS)" "the domains, objectives, controls and control mappings of AWS Control Catalog"; \
 	check amazonmq-configurations-verify "$(AMAZONMQ_CONFIGURATIONS_PATHS)" "what an Amazon MQ broker configuration can hold"; \
 	check memorydb-parameters-verify "$(MEMORYDB_PARAMETERS_PATHS)" "MemoryDB's engine versions and parameters"; \
 	check kinesisanalytics-maintenance-windows-verify "$(KINESISANALYTICS_MAINTENANCE_WINDOWS_PATHS)" "the maintenance windows of Managed Service for Apache Flink"; \

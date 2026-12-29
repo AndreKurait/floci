@@ -190,6 +190,10 @@ it. Two readings say which, and where:
   read from the one `AVAILABLE_KEY_MEMBERS` gives it (`apigateway:Request/ApiName`, CreateRestApi's `name`), and a v1
   update from the value its patch operations leave at that member's path (`patchOperations[path=/name].value`).
 
+- `transfer`: a CreateServer or UpdateServer request is checked with its `SecurityPolicyName`, `EndpointType` and
+  `Protocols` as `transfer:RequestSecurityPolicyName`, `transfer:RequestServerEndpointType` and
+  `transfer:RequestServerProtocols`, and a CreateServer one with its `Domain` as `transfer:RequestServerDomain`, each
+  "passed in the request": a member left out gives its key no value.
 - `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
 
 The table comes from two sources:
@@ -299,6 +303,7 @@ from typing import NamedTuple
 import fetch_acm_conditions
 import fetch_apigateway_conditions
 import fetch_autoscaling_conditions
+import fetch_autoscaling_group_conditions
 import fetch_autoscaling_subnet_conditions
 import fetch_autoscaling_traffic_conditions
 import fetch_batch_conditions
@@ -323,8 +328,9 @@ import fetch_lambda_permissions
 import fetch_lambda_vpc_conditions
 import fetch_memorydb_conditions
 import fetch_mwaa_airflow_access
+import fetch_named_member_conditions
 import fetch_payment_cryptography_conditions
-import fetch_ram_conditions
+import fetch_ram_request_conditions
 import fetch_rds_conditions
 import fetch_route53_conditions
 import fetch_s3_conditions
@@ -456,7 +462,7 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # request includes the allowExternalPrincipals parameter and whether its argument matches", and
 # `ram:RequestedPrincipals`, `ram:RequestedResourceArns` and `ram:RequestedPermissionArns` as the principals, resources
 # and permissions "in the request", and the API reference gives the operations that take the parameter;
-# tools/aws/fetch_ram_conditions.py vendors them and `vendored_service` reads them. And granted for
+# tools/aws/fetch_ram_request_conditions.py vendors them and `vendored_service` reads them. And granted for
 # ECS: the Service Authorization Reference's table of the keys ECS defines gives `ecs:namespace` as "the ARN of AWS
 # Cloud Map namespace", its list of services gives "AWS Cloud Map (servicediscovery)", and that service's table of
 # resource types gives `namespace` its ARN; the same table names `enableECSManagedTags` in the row of
@@ -604,7 +610,9 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                      "fetcher": fetch_autoscaling_traffic_conditions},
                     {"model": "autoscaling",
                      "source": REPO_ROOT / "tools/aws/sources/autoscaling-subnet-condition-keys.json",
-                     "fetcher": fetch_autoscaling_subnet_conditions}],
+                     "fetcher": fetch_autoscaling_subnet_conditions},
+                    {"model": "autoscaling", "source": fetch_autoscaling_group_conditions.OUTPUT,
+                     "fetcher": fetch_autoscaling_group_conditions}],
     "elasticache": [{"model": "elasticache", "source": fetch_elasticache_conditions.OUTPUT,
                      "fetcher": fetch_elasticache_conditions}],
     "memorydb": [{"model": "memorydb", "source": fetch_memorydb_conditions.OUTPUT,
@@ -617,8 +625,10 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "emr-containers": [{"model": "emr-containers",
                         "source": REPO_ROOT / "tools/aws/sources/emr-containers-condition-keys.json",
                         "fetcher": fetch_emr_containers_conditions}],
-    "ram": [{"model": "ram", "source": REPO_ROOT / "tools/aws/sources/ram-condition-keys.json",
-             "fetcher": fetch_ram_conditions}],
+    **{fetcher.namespace: [{"model": fetcher.model, "source": fetcher.OUTPUT, "fetcher": fetcher}]
+       for fetcher in fetch_named_member_conditions.FETCHERS},
+    "ram": [{"model": "ram", "source": REPO_ROOT / "tools/aws/sources/ram-request-condition-keys.json",
+             "fetcher": fetch_ram_request_conditions}],
     "states": [{"model": "stepfunctions",
                 "source": REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json",
                 "fetcher": fetch_stepfunctions_version_permissions}],

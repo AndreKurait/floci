@@ -210,7 +210,7 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook, AccountPurgeab
     /** Drops the entries that wait for a delivery to a bucket of the account's load balancers. */
     @Override
     public void purgeAccount(String accountId) {
-        buffer.discard(log -> accountId.equals(log.accountId()));
+        buffer.clear(log -> accountId.equals(log.accountId()));
     }
 
     private boolean writeTestFile(Log log, String key) {

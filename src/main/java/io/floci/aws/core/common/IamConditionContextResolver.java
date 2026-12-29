@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamGlobalConditionKeys.EndpointValue;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
-import io.floci.aws.services.acmpca.AcmPcaResourceType;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.apigateway.ApiGatewayDocumentationIamConditions;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
@@ -1905,15 +1904,12 @@ public class IamConditionContextResolver {
                     .forEach((key, value) -> conditions.put(RESOURCE_TAG_PREFIX + key, List.of(value)));
         }
         if ("acm-pca:IssueCertificate".equals(action)) {
-            JsonNode template = body.path("TemplateArn");
-            if (template.isMissingNode() || template.isNull() || template.isString()) {
+            RequestConditionSpelling certificates = requestConditionSpelling("acm-pca");
+            if (certificates != null) {
                 String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
-                String value = template.isString() ? template.stringValue()
-                        : AwsArnUtils.Arn.global(AwsPartitions.forRegion(region).map(AwsPartition::id)
-                                .orElseGet(() -> RegionResolver.effectivePartition(
-                                        config.defaultRegion(), config.partitions().id())), "acm-pca", "",
-                                AcmPcaResourceType.TEMPLATE.resource("EndEntityCertificate/V1")).toString();
-                conditions.put("acm-pca:TemplateArn", List.of(value));
+                conditions.putAll(certificates.made(action, body, AwsPartitions.forRegion(region).map(AwsPartition::id)
+                        .orElseGet(() -> RegionResolver.effectivePartition(
+                                config.defaultRegion(), config.partitions().id()))));
             }
         }
         return conditions.isEmpty() ? null : conditions;
@@ -2108,14 +2104,23 @@ public class IamConditionContextResolver {
     /**
      * The generated condition keys of an SDK input, including members carried outside the wire body. A key holding the
      * ARN of a resource the input gives by its ID or its name ({@link RequestConditionKeys#placedResource}) holds the
-     * one of that resource in {@code region} of {@code accountId}, those of the request.
+     * one of that resource in {@code region} of {@code accountId}, those of the request. With the keys of what its
+     * service makes from the whole of it ({@link RequestConditionSpelling#made}).
      */
     public static Map<String, List<String>> requestConditionsOfBody(String operation, JsonNode body,
                                                                     RequestConditionSpelling spelling,
                                                                     String partition, String region,
                                                                     String accountId) {
-        return requestConditionsOfBody(operation, body, spelling, new ValueArns(FINDING_NOTHING.found(),
-                idArns(partition, region, accountId)));
+        Map<String, List<String>> given = requestConditionsOfBody(operation, body, spelling,
+                new ValueArns(FINDING_NOTHING.found(), idArns(partition, region, accountId)));
+        Map<String, List<String>> made = spelling == null || body == null ? Map.of()
+                : spelling.made(requestAction(operation), body, partition);
+        if (made.isEmpty()) {
+            return given;
+        }
+        Map<String, List<String>> conditions = new LinkedHashMap<>(made);
+        conditions.putAll(given);
+        return Map.copyOf(conditions);
     }
 
     private static Map<String, List<String>> requestConditionsOfBody(String operation, JsonNode body,
@@ -3221,7 +3226,7 @@ public class IamConditionContextResolver {
      * RequestConditionSpelling)}, a member being carried where {@code carried} says the request holds a value of it, one
      * its service refuses included: the Service Authorization Reference gives {@code memorydb:TLSEnabled} true "if
      * parameter is not present", so a CreateCluster whose {@code TLSEnabled} is a number, which MemoryDB refuses, holds
-     * none. A member the request gives no value of holds what its service takes in its place
+     * none. A member the request leaves out holds what its service takes in its place
      * ({@link RequestConditionSpelling#omitted}).
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> sent,
@@ -3235,8 +3240,8 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         Function<String, List<String>> values = spelling == null ? sent : member -> {
             List<String> given = sent.apply(member);
-            List<String> taken = holdsValue(given) ? List.of() : spelling.omitted(action, member, sent);
-            return taken.isEmpty() ? given : taken;
+            List<String> taken = spelling.omitted(action, member, sent);
+            return taken.isEmpty() ? given : Stream.concat(given.stream(), taken.stream()).toList();
         };
         Predicate<String> carried = spelling == null ? sends
                 : member -> sends.test(member) || !spelling.omitted(action, member, sent).isEmpty();

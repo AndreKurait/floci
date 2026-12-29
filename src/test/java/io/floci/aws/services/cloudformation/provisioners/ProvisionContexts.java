@@ -13,7 +13,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -168,6 +170,15 @@ public final class ProvisionContexts {
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
         assertTrue(ReplacementCleanup.owedPhysicalIds(r).contains(physicalId));
+    }
+
+    /** Tags in the order given, as key and value pairs: {@code tags("team", "data", "stage", "prod")}. */
+    public static Map<String, String> tags(String... keysAndValues) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            tags.put(keysAndValues[i], keysAndValues[i + 1]);
+        }
+        return tags;
     }
 
     /** {@code text} parsed as JSON, for template properties written into a test. */

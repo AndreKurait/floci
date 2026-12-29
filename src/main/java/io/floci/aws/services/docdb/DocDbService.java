@@ -132,7 +132,8 @@ public class DocDbService implements Resettable, AccountPurgeable {
      *
      * <p>Such a record was created when every ARN came from the configured default region, so that
      * is the region it belongs to — the same assumption the ARN backfill makes. It is moved under
-     * its regional key on first read, so the unscoped key is not consulted again.
+     * its regional key on first read, so the unscoped key is not consulted again. An identifier with a separator can
+     * read as another record's regional key, so the record has to have the identifier asked for.
      */
     private Optional<DocDbCluster> findCluster(String region, String id) {
         Optional<DocDbCluster> scoped = clusters.get(key(region, id));
@@ -144,7 +145,8 @@ public class DocDbService implements Resettable, AccountPurgeable {
         // back under its new key. Monitors are reentrant, so callers already holding this one —
         // delete among them — pass straight through.
         synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
-            Optional<DocDbCluster> legacy = clusters.get(id);
+            Optional<DocDbCluster> legacy = clusters.get(id)
+                    .filter(cluster -> isNamed(id, cluster.getDbClusterIdentifier()));
             legacy.ifPresent(cluster -> {
                 clusters.put(key(region, id), cluster);
                 clusters.delete(id);
@@ -154,13 +156,18 @@ public class DocDbService implements Resettable, AccountPurgeable {
         }
     }
 
+    private static boolean isNamed(String id, String recorded) {
+        return !id.contains("::") || id.equals(recorded);
+    }
+
     private Optional<DocDbInstance> findInstance(String region, String id) {
         Optional<DocDbInstance> scoped = instances.get(key(region, id));
         if (scoped.isPresent() || !region.equals(regionResolver.getDefaultRegion())) {
             return scoped;
         }
         synchronized (lockFor("instance:" + key(region, id))) {
-            Optional<DocDbInstance> legacy = instances.get(id);
+            Optional<DocDbInstance> legacy = instances.get(id)
+                    .filter(instance -> isNamed(id, instance.getDbInstanceIdentifier()));
             legacy.ifPresent(instance -> {
                 instances.put(key(region, id), instance);
                 instances.delete(id);

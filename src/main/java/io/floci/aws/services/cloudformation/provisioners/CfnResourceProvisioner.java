@@ -340,9 +340,9 @@ public interface CfnResourceProvisioner {
     /**
      * Puts back what the stack had in the place of {@code resource} when it was last stable, as RollbackStack undoes
      * the updates since then, one of which added the resource: what its create found can be from another one of them.
-     * True when that is back, so there is nothing to delete. The default knows of nothing to put back.
+     * True when that is back and there is nothing to delete. The default knows of nothing to put back.
      */
-    default boolean putBackStableState(StackResource resource, Collection<StackResource> peers) {
+    default boolean putBackStableState(StackResource resource, String region, Collection<StackResource> peers) {
         return false;
     }
 
