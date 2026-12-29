@@ -11,6 +11,7 @@ import io.floci.aws.services.fis.model.IdempotencyRecord;
 import io.floci.aws.services.fis.model.ResolvedTarget;
 import io.floci.aws.services.fis.model.SafetyLever;
 import io.floci.aws.services.fis.model.TargetAccountConfiguration;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
@@ -180,7 +181,8 @@ class FisServicePersistenceTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RegionResolver regionResolver = new RegionResolver(REGION, accountId);
         FisCatalog catalog = new FisCatalog(mapper, regionResolver);
-        return new FisService(stores, mapper, regionResolver, catalog);
+        return new FisService(stores, mapper, regionResolver, catalog,
+                AllowingAuthorizers.allowing(FisExperimentRole.class));
     }
 
     private ObjectNode templateRequest(ObjectMapper mapper, String accountId, String description)

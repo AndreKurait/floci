@@ -42,6 +42,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Random;
@@ -98,6 +99,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     private final RandomGenerator random;
     private final BooleanSupplier injectApiAnyService;
     private final Clock clock;
+    private final FisExperimentRole experimentRole;
     /**
      * The accounts and Regions, by {@link #apiFaultKey}, where an experiment holding a fault action runs. Only
      * these are looked into for faults, so a request from any other account, whatever account ID it names, is answered
@@ -110,23 +112,25 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     @Inject
     public FisService(StorageFactory storageFactory, ObjectMapper mapper,
-                      RegionResolver regionResolver, FisCatalog catalog, EmulatorConfig config) {
+                      RegionResolver regionResolver, FisCatalog catalog, EmulatorConfig config,
+                      FisExperimentRole experimentRole) {
         this(new FisStores(storageFactory), mapper, regionResolver, catalog, new Random(),
-                () -> config.services().fis().injectApiAnyService(), Clock.systemUTC());
+                () -> config.services().fis().injectApiAnyService(), Clock.systemUTC(), experimentRole);
     }
 
     FisService(FisStores stores, ObjectMapper mapper,
-               RegionResolver regionResolver, FisCatalog catalog) {
-        this(stores, mapper, regionResolver, catalog, new Random());
-    }
-
-    FisService(FisStores stores, ObjectMapper mapper,
-               RegionResolver regionResolver, FisCatalog catalog, RandomGenerator random) {
-        this(stores, mapper, regionResolver, catalog, random, () -> false, Clock.systemUTC());
+               RegionResolver regionResolver, FisCatalog catalog, FisExperimentRole experimentRole) {
+        this(stores, mapper, regionResolver, catalog, new Random(), experimentRole);
     }
 
     FisService(FisStores stores, ObjectMapper mapper, RegionResolver regionResolver, FisCatalog catalog,
-               RandomGenerator random, BooleanSupplier injectApiAnyService, Clock clock) {
+               RandomGenerator random, FisExperimentRole experimentRole) {
+        this(stores, mapper, regionResolver, catalog, random, () -> false, Clock.systemUTC(), experimentRole);
+    }
+
+    FisService(FisStores stores, ObjectMapper mapper, RegionResolver regionResolver, FisCatalog catalog,
+               RandomGenerator random, BooleanSupplier injectApiAnyService, Clock clock,
+               FisExperimentRole experimentRole) {
         this.stores = stores;
         this.mapper = mapper;
         this.regionResolver = regionResolver;
@@ -134,6 +138,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         this.random = random;
         this.injectApiAnyService = injectApiAnyService;
         this.clock = clock;
+        this.experimentRole = Objects.requireNonNull(experimentRole, "experimentRole");
     }
 
     public synchronized ObjectNode createExperimentTemplate(String region, JsonNode request) {
@@ -455,6 +460,13 @@ public class FisService implements TagHandler, StoredResourceArns {
         } else {
             experiment.set("state", state("running", "The experiment is running in safe emulation mode."));
             experiment.put("startTime", timestamp);
+            for (Map.Entry<String, JsonNode> entry : experimentActions.properties()) {
+                if (entry.getValue() instanceof ObjectNode action
+                        && "running".equals(JsonNodes.asText(action.path("state").path("status")))
+                        && failedToStart(region, experiment, entry.getKey(), action, timestamp)) {
+                    break;
+                }
+            }
         }
 
         putExperiment(region, id, experiment);
@@ -1365,7 +1377,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     }
 
     /** A fault action's {@code percentage}, or 0 when it is not a whole number. */
-    private static int percentage(JsonNode parameters) {
+    static int percentage(JsonNode parameters) {
         try {
             return Integer.parseInt(JsonNodes.asText(parameters.path("percentage")));
         } catch (NumberFormatException e) {
@@ -1374,7 +1386,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     }
 
     /** The operations an inject-api action names, or none when an entry between its commas is empty. */
-    private static Set<String> operations(JsonNode parameters) {
+    static Set<String> operations(JsonNode parameters) {
         String[] names = JsonNodes.asText(parameters.path("operations")).split(",", -1);
         Set<String> operations = new HashSet<>();
         for (String name : names) {
@@ -1542,7 +1554,7 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     /** The experiment as it stands now, stored again when time has moved it on. */
     private ObjectNode progressed(String region, ObjectNode experiment) {
-        if (advance(experiment)) {
+        if (advance(region, experiment)) {
             putExperiment(region, JsonNodes.asText(experiment.path("id")), experiment);
         }
         return experiment;
@@ -1552,41 +1564,31 @@ public class FisService implements TagHandler, StoredResourceArns {
      * Moves a running experiment on to now: a fault action completes once its duration has run out, a pending
      * action starts when the last of the actions it starts after completes, and the experiment completes once every
      * action has completed or been skipped. Nothing runs on a timer, so each read works out what has happened since
-     * the last one, at the times it happened. The other actions run until the experiment is stopped, as before.
+     * the last one, in the order and at the times it happened. The other actions run until the experiment is stopped,
+     * as before. An action that may not start fails the experiment ({@link #failedToStart}).
      *
      * @return whether anything changed
      */
-    private boolean advance(ObjectNode experiment) {
+    private boolean advance(String region, ObjectNode experiment) {
         if (!"running".equals(JsonNodes.asText(experiment.path("state").path("status")))
                 || !(experiment.path("actions") instanceof ObjectNode actions)) {
             return false;
         }
         double now = now();
         boolean changed = false;
-        boolean moved = true;
-        while (moved) {
-            moved = false;
-            for (JsonNode node : actions) {
-                ObjectNode action = (ObjectNode) node;
-                String status = JsonNodes.asText(action.path("state").path("status"));
-                if ("pending".equals(status)) {
-                    OptionalDouble start = dependenciesCompleted(actions, action);
-                    if (start.isPresent() && start.getAsDouble() <= now) {
-                        action.set("state", state("running", ACTION_RUNNING));
-                        action.put("startTime", start.getAsDouble());
-                        moved = true;
-                    }
-                } else if ("running".equals(status)
-                        && isFaultAction(JsonNodes.asText(action.path("actionId")))) {
-                    double end = JsonNodes.asDouble(action.path("startTime"), 0.0) + durationSeconds(action.path("parameters"));
-                    if (end <= now) {
-                        action.set("state", state("completed", "The action completed."));
-                        action.put("endTime", end);
-                        moved = true;
-                    }
-                }
+        for (Step next = nextStep(actions); next != null && next.time() <= now; next = nextStep(actions)) {
+            changed = true;
+            ObjectNode action = next.action();
+            if (next.ends()) {
+                action.set("state", state("completed", "The action completed."));
+                action.put("endTime", next.time());
+                continue;
             }
-            changed |= moved;
+            action.set("state", state("running", ACTION_RUNNING));
+            action.put("startTime", next.time());
+            if (failedToStart(region, experiment, next.name(), action, next.time())) {
+                return true;
+            }
         }
         if (changed && allActionsFinished(actions)) {
             double end = 0;
@@ -1597,6 +1599,75 @@ public class FisService implements TagHandler, StoredResourceArns {
             experiment.put("endTime", end);
         }
         return changed;
+    }
+
+    /** An action of an experiment that ends or starts, and when. */
+    private record Step(String name, ObjectNode action, double time, boolean ends) {
+        private boolean before(Step other) {
+            return other == null || time < other.time || (time == other.time && ends && !other.ends);
+        }
+    }
+
+    /** What happens next in a running experiment, or null when nothing does by itself. */
+    private static Step nextStep(ObjectNode actions) {
+        Step next = null;
+        for (Map.Entry<String, JsonNode> entry : actions.properties()) {
+            ObjectNode action = (ObjectNode) entry.getValue();
+            String status = JsonNodes.asText(action.path("state").path("status"));
+            Step step = null;
+            if ("pending".equals(status)) {
+                OptionalDouble start = dependenciesCompleted(actions, action);
+                step = start.isEmpty() ? null : new Step(entry.getKey(), action, start.getAsDouble(), false);
+            } else if ("running".equals(status) && isFaultAction(JsonNodes.asText(action.path("actionId")))) {
+                step = new Step(entry.getKey(), action, JsonNodes.asDouble(action.path("startTime"), 0.0)
+                        + durationSeconds(action.path("parameters")), true);
+            }
+            if (step != null && step.before(next)) {
+                next = step;
+            }
+        }
+        return next;
+    }
+
+    /**
+     * Fails {@code experiment} when its role may not inject the fault of {@code action}, which starts at {@code time}:
+     * the action has failed, the others are stopped or cancelled, and the error is the one AWS FIS gives an experiment
+     * whose role lacks a permission (https://docs.aws.amazon.com/fis/latest/userguide/troubleshooting.html).
+     *
+     * @return whether it failed
+     */
+    private boolean failedToStart(String region, ObjectNode experiment, String name, ObjectNode action, double time) {
+        if (!isFaultAction(JsonNodes.asText(action.path("actionId")))) {
+            return false;
+        }
+        String account = AwsArnUtils.parse(JsonNodes.asText(experiment.path("arn"))).accountId();
+        String experimentId = JsonNodes.asText(experiment.path("id"));
+        Map<String, Set<String>> resolvedArns = resolvedArnsByTarget(region, experimentId);
+        Set<String> targetArns = new HashSet<>();
+        action.path("targets").forEach(target ->
+                targetArns.addAll(resolvedArns.getOrDefault(JsonNodes.asText(target), Set.of())));
+        String accountRole = null;
+        if ("multi-account".equals(JsonNodes.asText(experiment.path("experimentOptions").path("accountTargeting")))) {
+            // Floci injects faults in the experiment's own account alone, so no role of another account acts.
+            targetArns.removeIf(arn -> !account.equals(AwsArnUtils.accountOrDefault(arn, null)));
+            if (targetArns.isEmpty()) {
+                return false;
+            }
+            accountRole = stores.targetAccounts.get(experimentTargetAccountKey(region, experimentId, account))
+                    .map(TargetAccountConfiguration::getRoleArn).orElse(null);
+        }
+        Optional<String> refusal = experimentRole.refusal(experiment, action, targetArns, accountRole);
+        if (refusal.isEmpty()) {
+            return false;
+        }
+        action.set("state", state("failed", refusal.get()));
+        action.put("endTime", time);
+        endActions(experiment, "The experiment failed.", time);
+        ObjectNode failed = state("failed", refusal.get());
+        failed.putObject("error").put("accountId", account).put("code", "AuthorizationFailure").put("location", name);
+        experiment.set("state", failed);
+        experiment.put("endTime", time);
+        return true;
     }
 
     /** When the last of the actions {@code action} starts after completed, or empty while one has not. */
@@ -1631,6 +1702,11 @@ public class FisService implements TagHandler, StoredResourceArns {
         double timestamp = now();
         experiment.set("state", state("stopped", reason));
         experiment.put("endTime", timestamp);
+        endActions(experiment, reason, timestamp);
+    }
+
+    /** Stops the actions that run and cancels those still to start. */
+    private void endActions(ObjectNode experiment, String reason, double timestamp) {
         experiment.path("actions").forEach(actionNode -> {
             ObjectNode action = (ObjectNode) actionNode;
             String current = JsonNodes.asText(action.path("state").path("status"));
