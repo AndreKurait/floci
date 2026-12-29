@@ -88,6 +88,9 @@ import java.util.stream.Stream;
 public class IamQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(IamQueryHandler.class);
+    private static final Map<String, IamResourceType> NAMED = Map.of("UserName", IamResourceType.USER,
+            "GroupName", IamResourceType.GROUP, "RoleName", IamResourceType.ROLE,
+            "InstanceProfileName", IamResourceType.INSTANCE_PROFILE);
 
     /** {@code markerType}'s maximum, which every marker issued has to fit to be accepted back. */
     private static final int MARKER_MAX_LENGTH = 320;
@@ -167,24 +170,22 @@ public class IamQueryHandler {
 
     /**
      * The request with each user, group, role, instance profile and policy it names spelled as it is stored, which is
-     * how the enforcement check reads them too ({@link ResourceArnBuilder}). A create keeps the name it asks for.
+     * how the enforcement check reads them too ({@link IamStoredResourceArns}). A create keeps the name it asks for.
      */
     private MultivaluedMap<String, String> withStoredNames(String action, MultivaluedMap<String, String> params) {
-        if (ResourceArnBuilder.CREATE_PARAMETERS.containsKey(action)) {
+        if (Set.of("CreateUser", "CreateGroup", "CreateRole", "CreateInstanceProfile").contains(action)) {
             return params;
         }
         MultivaluedMap<String, String> named = new MultivaluedHashMap<>(params);
-        ResourceArnBuilder.NAME_PARAMETERS.forEach((stem, parameter) -> {
+        NAMED.forEach((parameter, type) -> {
             String name = params.getFirst(parameter);
             if (name != null) {
-                iamService.storedName(ArnResourcePrefix.forStem(IamResourceType.values(), stem), name)
-                        .ifPresent(stored -> named.putSingle(parameter, stored));
+                iamService.storedName(type, name).ifPresent(stored -> named.putSingle(parameter, stored));
             }
         });
-        String arnParameter = ResourceArnBuilder.IAM_ARN_PARAMETERS.get(action);
-        String arn = arnParameter == null ? null : params.getFirst(arnParameter);
-        if (arn != null && ResourceArnBuilder.POLICY_ARN.equals(arnParameter)) {
-            iamService.storedPolicyArn(arn).ifPresent(stored -> named.putSingle(arnParameter, stored));
+        String arn = params.getFirst("PolicyArn");
+        if (arn != null && !action.startsWith("Attach") && !action.startsWith("Detach")) {
+            iamService.storedPolicyArn(arn).ifPresent(stored -> named.putSingle("PolicyArn", stored));
         }
         return named;
     }

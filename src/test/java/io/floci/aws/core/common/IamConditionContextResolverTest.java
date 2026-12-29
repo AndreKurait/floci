@@ -4,8 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acmpca.PrivateCaCertificateKeys;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
-import io.floci.aws.services.cloudwatch.logs.LogGroupTagTarget;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess;
@@ -38,7 +36,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.kms.model.KmsAlias;
+import io.floci.aws.services.kms.KmsStoredResourceArns;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
 import io.floci.aws.services.s3.S3Service;
@@ -69,7 +67,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
-import java.lang.reflect.Field;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -91,6 +88,8 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.StoredResourceKeys.tagged;
+import static io.floci.aws.testing.StoredResourceKeys.unreadable;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -104,7 +103,6 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -530,14 +528,16 @@ class IamConditionContextResolverTest {
 
     private void assertPrivateCaTemplate(String region, String body, String partition) {
         requestContext.setRegion(region);
-        EmulatorConfig.PartitionsConfig partitions = mock(EmulatorConfig.PartitionsConfig.class);
-        when(config.partitions()).thenReturn(partitions);
-        when(partitions.id()).thenReturn(Optional.of("aws-us-gov"));
+        IamConditionContextResolver inGovCloud = new IamConditionContextResolver(mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class),
+                spellings(new PrivateCaCertificateKeys()), mock(Instance.class), mock(Instance.class), requestContext,
+                new RegionResolver("polygondwanaland-west-1", "123456789012", "aws-us-gov"), config, null,
+                serviceCatalog);
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(body));
         assertEquals(Map.of("acm-pca:TemplateArn", List.of("arn:" + partition
                         + ":acm-pca:::template/EndEntityCertificate/V1")),
-                resolver.resolve("acm-pca", "acm-pca:IssueCertificate", request));
+                inGovCloud.resolve("acm-pca", "acm-pca:IssueCertificate", request));
     }
 
     @Test
@@ -603,8 +603,8 @@ class IamConditionContextResolverTest {
         when(stored.iterator()).thenAnswer(invocation -> List.<StoredResourceArns>of().iterator());
         IamConditionContextResolver resolver = new IamConditionContextResolver(mock(Instance.class),
                 mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class), spellings(),
-                stored, requestContext, new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog,
-                Clock.systemUTC());
+                stored, mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"), config,
+                null, serviceCatalog, Clock.systemUTC());
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
                 {"cluster":"prod","taskDefinition":"web","enableExecuteCommand":true,"enableECSManagedTags":false}"""));
@@ -638,7 +638,7 @@ class IamConditionContextResolverTest {
         CountingDocuments documents = new CountingDocuments();
         IamConditionContextResolver reading = new IamConditionContextResolver(mock(Instance.class),
                 mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                spellings(documents), mock(Instance.class), requestContext,
+                spellings(documents), mock(Instance.class), mock(Instance.class), requestContext,
                 new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog);
         String request = "{\"Recipient\":{\"AttestationDocument\":\"%s\"}}";
 
@@ -660,7 +660,7 @@ class IamConditionContextResolverTest {
      * of a name.
      * A key holding no variable read from the same member takes every name itself, a blank one, one holding no value
      * and one holding a JSON null included, as KMS keeps each pair: {@code kms:EncryptionContextKeys}, the key of each
-     * pair. An Encrypt giving no algorithm uses {@code SYMMETRIC_DEFAULT}.
+     * pair. A blank name fills no key's variable. An Encrypt giving no algorithm uses {@code SYMMETRIC_DEFAULT}.
      */
     @Test
     void aPathKeyReadsItsMemberAndAVariableIsFilledByEachEntryOrElement() {
@@ -673,7 +673,6 @@ class IamConditionContextResolverTest {
                 "floci:kms:EncryptionContext:6170706e616d65", List.of("ExampleApp"),
                 "kms:EncryptionContext:Stage", List.of("prod"),
                 "floci:kms:EncryptionContext:7374616765", List.of("prod"),
-                "kms:EncryptionContext:", List.of("blank"),
                 "floci:kms:EncryptionContext:", List.of("blank"),
                 "kms:EncryptionContext:Owner", List.of(" "),
                 "floci:kms:EncryptionContext:6f776e6572", List.of(" "),
@@ -1231,13 +1230,6 @@ class IamConditionContextResolverTest {
         Instance<S3Service> s3ServiceInstance = mock(Instance.class);
         when(s3ServiceInstance.isResolvable()).thenReturn(true);
         when(s3ServiceInstance.get()).thenReturn(s3Service);
-        logsService = mock(CloudWatchLogsService.class);
-        Instance<CloudWatchLogsService> logsServiceInstance = mock(Instance.class);
-        when(logsServiceInstance.isResolvable()).thenReturn(true);
-        when(logsServiceInstance.get()).thenReturn(logsService);
-        when(logsService.resolveTagTarget(anyString(), anyString())).thenAnswer(call ->
-                LogGroupTagTarget.resolve(
-                        call.getArgument(0), call.getArgument(1), "123456789012", "aws"));
         iamService = mock(IamService.class);
         Instance<IamService> iamServiceInstance = mock(Instance.class);
         when(iamServiceInstance.isResolvable()).thenReturn(true);
@@ -1260,19 +1252,11 @@ class IamConditionContextResolverTest {
         when(serviceCatalog.matchTarget(any())).thenAnswer(call -> catalog.matchTarget(call.getArgument(0)));
         Instance<StoredResourceArns> storedResources = mock(Instance.class);
         when(storedResources.isUnsatisfied()).thenReturn(true);
-        resolver = new IamConditionContextResolver(
-                dynamoDbFacadeInstance, ec2ServiceInstance, s3ServiceInstance, iamServiceInstance,
-                lambdaWebServiceInstance, spellings(new ShapeNamingSpelling(), new PrivateCaCertificateKeys()),
-                storedResources,
-                requestContext, new RegionResolver("us-east-1", "123456789012"), config,
-                null, serviceCatalog);
-        try {
-            Field field = IamConditionContextResolver.class.getDeclaredField("logsService");
-            field.setAccessible(true);
-            field.set(resolver, logsServiceInstance);
-        } catch (ReflectiveOperationException failure) {
-            throw new AssertionError(failure);
-        }
+        resolver = new IamConditionContextResolver(dynamoDbFacadeInstance, ec2ServiceInstance, s3ServiceInstance,
+                iamServiceInstance, lambdaWebServiceInstance,
+                spellings(new ShapeNamingSpelling(), new PrivateCaCertificateKeys()), storedResources,
+                mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"), config, null,
+                serviceCatalog);
     }
 
     @Test
@@ -1310,11 +1294,16 @@ class IamConditionContextResolverTest {
             assertEquals(Map.of("account:AlternateContactTypes", List.of("BILLING")),
                     resolver.resolve("account", "account:" + action, request));
         }
-        for (String body : List.of("{}", "{\"RegionName\":4}", "{\"RegionName\":null}")) {
+        // A name that is no text is one the API refuses: the key holds it as it was sent.
+        Map<String, Map<String, List<String>>> named = new HashMap<>();
+        named.put("{}", null);
+        named.put("{\"RegionName\":null}", null);
+        named.put("{\"RegionName\":4}", Map.of("account:TargetRegion", List.of("4")));
+        named.forEach((body, keys) -> {
             ContainerRequestContext request = mock(ContainerRequestContext.class);
             when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
-            assertNull(resolver.resolve("account", "account:GetRegionOptStatus", request));
-        }
+            assertEquals(keys, resolver.resolve("account", "account:GetRegionOptStatus", request), body);
+        });
     }
 
     @Test
@@ -3169,8 +3158,8 @@ class IamConditionContextResolverTest {
         when(s3Service.findBucketRegion("bucket")).thenReturn(Optional.of("eu-west-1"));
         IamConditionContextResolver reading = new IamConditionContextResolver(mock(Instance.class),
                 mock(Instance.class), s3, mock(Instance.class), mock(Instance.class), spellings(), stored,
-                requestContext, new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog,
-                Clock.systemUTC());
+                mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"), config, null,
+                serviceCatalog, Clock.systemUTC());
         String sseKms = "s3:x-amz-server-side-encryption-aws-kms-key-id";
         ContainerRequestContext copy = s3Request("/bucket/object", "");
         when(copy.getHeaderString("x-amz-copy-source")).thenReturn("/source/object");
@@ -3621,10 +3610,9 @@ class IamConditionContextResolverTest {
     @SuppressWarnings("unchecked")
     private IamConditionContextResolver resolverAt(Instant now) {
         return new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), mock(Instance.class),
-                spellings(), mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"),
-                config, null,
-                serviceCatalog, Clock.fixed(now, ZoneOffset.UTC));
+                mock(Instance.class), mock(Instance.class), spellings(), mock(Instance.class), mock(Instance.class),
+                requestContext, new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog,
+                Clock.fixed(now, ZoneOffset.UTC));
     }
 
     private IamConditionContextResolver resolverReading(StoredResourceArns... stored) {
@@ -3640,9 +3628,8 @@ class IamConditionContextResolverTest {
         Instance<StoredResourceArns> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(invocation -> List.of(stored).iterator());
         return new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), mock(Instance.class),
-                spellings(), instance, requestContext, new RegionResolver("us-east-1", "123456789012"), config,
-                null, serviceCatalog, clock);
+                mock(Instance.class), mock(Instance.class), spellings(), instance, mock(Instance.class), requestContext,
+                new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog, clock);
     }
 
     /**
@@ -4188,9 +4175,9 @@ class IamConditionContextResolverTest {
         when(readers.iterator()).thenAnswer(call -> List.<StoredResourceArns>of(new Ec2StoredResourceArns(service,
                 new RegionResolver("us-east-1", "123456789012"))).iterator());
         return new IamConditionContextResolver(dynamoDbFacadeInstance, services, mock(Instance.class),
-                mock(Instance.class), mock(Instance.class), spellings(new ShapeNamingSpelling()),
-                readers, requestContext, new RegionResolver("us-east-1", "123456789012"),
-                config, null, serviceCatalog);
+                mock(Instance.class), mock(Instance.class), spellings(new ShapeNamingSpelling()), readers,
+                mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"), config, null,
+                serviceCatalog);
     }
 
     @Test
@@ -4292,8 +4279,7 @@ class IamConditionContextResolverTest {
      * A placement group a create makes is checked on the strategy and tags its request gives,
      * {@code ec2:PlacementGroupStrategy} being a key the Service Reference lists on CreatePlacementGroup's
      * placement-group: EC2 holds no group under the name yet, so the key the table reads from a held group's
-     * {@code Strategy} is not cleared for want of one. A delete keeps what the placement-group store gave it the same
-     * way.
+     * {@code Strategy} is not cleared for want of one. A delete is checked on those of the group that is held.
      */
     @Test
     void aPlacementGroupCreateIsCheckedOnTheStrategyItsRequestGives() {
@@ -4302,13 +4288,12 @@ class IamConditionContextResolverTest {
         assertFalse(RequestResourceMembers.table().unlistedResourceKeys()
                 .getOrDefault("ec2:CreatePlacementGroup", Map.of()).containsKey("placement-group"));
         String group = "arn:aws:ec2:us-east-1:123456789012:placement-group/pg-1";
-        Map<String, List<String>> requested = Map.of("ec2:PlacementGroupStrategy", List.of("cluster"),
-                "ec2:PlacementGroupName", List.of("pg-1"), "aws:RequestTag/team", List.of("hpc"));
-        for (String action : List.of("ec2:CreatePlacementGroup", "ec2:DeletePlacementGroup")) {
-            assertEquals(requested, resolver.withEc2ResourceContext("ec2", action, group, "us-east-1",
-                    "123456789012", Map.of("GroupName", "pg-1", "Strategy", "cluster"), requested), action);
-        }
-        // A stack's delete is no request that the strategy was read for, so its group gives it.
+        Map<String, List<String>> requested = Map.of("aws:RequestTag/team", List.of("hpc"));
+        assertEquals(Map.of("ec2:PlacementGroupStrategy", List.of("cluster"), "ec2:PlacementGroupName",
+                        List.of("pg-1"), "aws:RequestTag/team", List.of("hpc")),
+                resolverWithStoredEc2Tags(AccountAwareStorageBackend.inMemory("123456789012")).withEc2ResourceContext(
+                        "ec2", "ec2:CreatePlacementGroup", group, "us-east-1", "123456789012",
+                        Map.of("GroupName", "pg-1", "Strategy", "cluster"), requested));
         when(ec2Service.heldResources(anyString(), eq("placement-group"), eq(List.of("pg-1")))).thenReturn(Map.of(
                 "pg-1", JsonNodeFactory.instance.objectNode().put("GroupName", "pg-1").put("Strategy", "spread")));
         assertEquals(Map.of("ec2:PlacementGroupStrategy", List.of("spread"), "ec2:PlacementGroupName",
@@ -4331,6 +4316,11 @@ class IamConditionContextResolverTest {
         side.setOwnerId(ownerId);
         side.setRegion(region);
         return side;
+    }
+
+    /** A resolver that reads what EC2 holds in {@code region}. */
+    private IamConditionContextResolver ec2Reading(String region) {
+        return resolverReading(new Ec2StoredResourceArns(ec2Service, new RegionResolver(region, "123456789012")));
     }
 
     private Map<String, List<String>> ec2ResourceContext(IamConditionContextResolver reading, String scope,
@@ -5433,17 +5423,17 @@ class IamConditionContextResolverTest {
                   {"Effect":"Allow","Action":"%s","Resource":"*",
                    "Condition":{"StringEquals":{"aws:ResourceTag/Team":"payments"}}}
                 ]}""".formatted(action);
-        String body = "Action=" + action.substring("ec2:".length()) + "&GroupId=sg-target";
+        String group = "arn:aws:ec2:us-east-1:123456789012:security-group/sg-target";
 
         for (String value : List.of("payments", "engineering")) {
-            when(ec2Service.resourceTags("us-east-1", "sg-target")).thenReturn(List.of(new Tag("Team", value)));
-            assertEquals("payments".equals(value) ? Decision.ALLOW : Decision.DENY,
-                    evaluator.simulateCustomPolicy(List.of(policy), action, "*",
-                            resolver.resolve("ec2", action, formRequest(body))));
+            when(ec2Service.resourceTags("123456789012", "us-east-1", "sg-target"))
+                    .thenReturn(List.of(new Tag("Team", value)));
+            assertEquals("payments".equals(value) ? Decision.ALLOW : Decision.DENY, evaluator.simulateCustomPolicy(
+                    List.of(policy), action, group, ec2Reading("us-east-1").resourceTags(action, group)));
         }
-        when(ec2Service.resourceTags("us-east-1", "sg-target")).thenReturn(List.of());
-        assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), action, "*",
-                resolver.resolve("ec2", action, formRequest(body))));
+        when(ec2Service.resourceTags("123456789012", "us-east-1", "sg-target")).thenReturn(List.of());
+        assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), action, group,
+                ec2Reading("us-east-1").resourceTags(action, group)));
     }
 
     @ParameterizedTest
@@ -5456,13 +5446,18 @@ class IamConditionContextResolverTest {
     @Test
     void securityGroupTagsUseTheRequestRegionAndGroupWhenRuleIdsArePresent() {
         requestContext.setRegion("eu-west-1");
-        when(ec2Service.resourceTags("eu-west-1", "sg-target")).thenReturn(List.of(new Tag("Team", "payments")));
-        when(ec2Service.resourceTags("us-east-1", "sg-target")).thenReturn(List.of(new Tag("Team", "other")));
-        when(ec2Service.resourceTags("eu-west-1", "sgr-target")).thenReturn(List.of(new Tag("Team", "other")));
+        when(ec2Service.resourceTags("123456789012", "eu-west-1", "sg-target"))
+                .thenReturn(List.of(new Tag("Team", "payments")));
+        when(ec2Service.resourceTags("123456789012", "us-east-1", "sg-target"))
+                .thenReturn(List.of(new Tag("Team", "other")));
+        when(ec2Service.resourceTags("123456789012", "eu-west-1", "sgr-target"))
+                .thenReturn(List.of(new Tag("Team", "other")));
 
-        assertEquals(Map.of("aws:ResourceTag/Team", List.of("payments")),
-                resolver.resolve("ec2", "ec2:RevokeSecurityGroupIngress",
-                        formRequest("Action=RevokeSecurityGroupIngress&GroupId=sg-target&SecurityGroupRuleId.1=sgr-target")));
+        assertNull(resolver.resolve("ec2", "ec2:RevokeSecurityGroupIngress",
+                formRequest("Action=RevokeSecurityGroupIngress&GroupId=sg-target&SecurityGroupRuleId.1=sgr-target")));
+        assertEquals(Map.of("aws:ResourceTag/Team", List.of("payments"), "ec2:ResourceTag/Team", List.of("payments")),
+                ec2Reading("eu-west-1").resourceTags("ec2:RevokeSecurityGroupIngress",
+                        "arn:aws:ec2:eu-west-1:123456789012:security-group/sg-target"));
     }
 
     @Test
@@ -5822,29 +5817,16 @@ class IamConditionContextResolverTest {
                             "ForAnyValue:StringNotEquals":{"kms:GrantOperations":"Decrypt"}}}]}""";
     private static final String ALIASED_KEY = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
 
-    @SuppressWarnings("unchecked")
-    private KmsService kmsWithAliasedKey() {
+    /** The keys a request on the key is decided with: its own, and those of the key's record, which has its aliases. */
+    private Map<String, List<String>> aliasedKeyContext(String action, String body) {
         KmsService kms = mock(KmsService.class);
-        Instance<KmsService> kmsInstance = mock(Instance.class);
-        when(kmsInstance.isResolvable()).thenReturn(true);
-        when(kmsInstance.get()).thenReturn(kms);
-        // Injected as CDI does (a field), through reflection so the case compiles, and fails, without it.
-        try {
-            Field field = IamConditionContextResolver.class.getDeclaredField("kmsService");
-            field.setAccessible(true);
-            field.set(resolver, kmsInstance);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError("the resolver has no KMS service to read a key's aliases from", e);
-        }
-        KmsAlias alias = new KmsAlias("alias/example-app-key",
-                "arn:aws:kms:us-east-1:123456789012:alias/example-app-key", "1234abcd-12ab-34cd-56ef-1234567890ab");
-        for (String keyId : List.of("alias/example-app-key", "1234abcd-12ab-34cd-56ef-1234567890ab")) {
-            when(kms.listAliases(keyId, "us-east-1")).thenReturn(List.of(alias));
-        }
-        return kms;
+        when(kms.keyRecordValues(ALIASED_KEY)).thenReturn(Map.of("Aliases.AliasName", List.of("alias/example-app-key")));
+        IamConditionContextResolver reading = resolverReading(new KmsStoredResourceArns(kms,
+                new RegionResolver("us-east-1", "123456789012")));
+        return reading.withResourceContext(reading.resolve("kms", action, jsonBody(body)), action, ALIASED_KEY);
     }
 
-    private ContainerRequestContext kmsRequest(String body) {
+    private ContainerRequestContext jsonBody(String body) {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(body));
         return request;
@@ -5852,115 +5834,63 @@ class IamConditionContextResolverTest {
 
     @Test
     void aKmsPolicyScopedByAliasAllowsTheRequestsOnThatKey() {
-        // Red before KMS had a condition context: kms:ResourceAliases was never set, so a policy
-        // scoped to a key by its alias refused DescribeKey, Encrypt and CreateGrant.
-        kmsWithAliasedKey();
-        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(ALIAS_SCOPED_KMS_POLICY), "kms:DescribeKey",
-                ALIASED_KEY, resolver.resolve("kms", "kms:DescribeKey",
-                        kmsRequest("{\"KeyId\":\"alias/example-app-key\"}"))));
-        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(ALIAS_SCOPED_KMS_POLICY), "kms:Encrypt",
-                ALIASED_KEY, resolver.resolve("kms", "kms:Encrypt",
-                        kmsRequest("{\"KeyId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"Plaintext\":\"eA==\"}"))));
-        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(ALIAS_SCOPED_KMS_POLICY), "kms:CreateGrant",
-                ALIASED_KEY, resolver.resolve("kms", "kms:CreateGrant", kmsRequest(
-                        "{\"KeyId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"Operations\":[\"Decrypt\"]}"))));
+        Map.of("kms:DescribeKey", "{\"KeyId\":\"alias/example-app-key\"}",
+                "kms:Encrypt", "{\"KeyId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"Plaintext\":\"eA==\"}",
+                "kms:CreateGrant", "{\"KeyId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"Operations\":[\"Decrypt\"]}")
+                .forEach((action, body) -> assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(
+                        List.of(ALIAS_SCOPED_KMS_POLICY), action, ALIASED_KEY, aliasedKeyContext(action, body)), action));
     }
 
     @Test
     void aKmsGrantForAnotherOperationIsDeniedByTheGrantOperationsCondition() {
-        kmsWithAliasedKey();
-        Map<String, List<String>> context = resolver.resolve("kms", "kms:CreateGrant", kmsRequest(
-                "{\"KeyId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"Operations\":[\"Decrypt\",\"Encrypt\"]}"));
+        Map<String, List<String>> context = aliasedKeyContext("kms:CreateGrant",
+                "{\"KeyId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"Operations\":[\"Decrypt\",\"Encrypt\"]}");
         assertEquals(List.of("alias/example-app-key"), context.get("kms:ResourceAliases"));
         assertEquals(List.of("Decrypt", "Encrypt"), context.get("kms:GrantOperations"));
         assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(ALIAS_SCOPED_KMS_POLICY), "kms:CreateGrant",
                 ALIASED_KEY, context));
     }
 
+    /** The alias of the request is the one it names, whether or not a key has it; a key id or a key's ARN names none. */
     @Test
     void aKmsRequestNamingItsKeyByAliasCarriesThatAliasAsTheRequestAlias() {
-        kmsWithAliasedKey();
-        Map<String, List<String>> byName = resolver.resolve("kms", "kms:DescribeKey",
-                kmsRequest("{\"KeyId\":\"alias/example-app-key\"}"));
-        assertEquals(List.of("alias/example-app-key"), byName.get("kms:RequestAlias"));
-        assertEquals(List.of("alias/example-app-key"), resolver.resolve("kms", "kms:DescribeKey",
-                kmsRequest("{\"KeyId\":\"arn:aws:kms:us-east-1:123456789012:alias/example-app-key\"}"))
-                .get("kms:RequestAlias"));
-        Map<String, List<String>> byId = resolver.resolve("kms", "kms:Encrypt",
-                kmsRequest("{\"KeyId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\"}"));
-        assertFalse(byId.containsKey("kms:RequestAlias"));
-        Map<String, List<String>> byKeyArn = resolver.resolve("kms", "kms:DescribeKey",
-                kmsRequest("{\"KeyId\":\"" + ALIASED_KEY + "\"}"));
-        assertFalse(byKeyArn != null && byKeyArn.containsKey("kms:RequestAlias"));
+        for (String named : List.of("alias/example-app-key", "arn:aws:kms:us-east-1:123456789012:alias/example-app-key")) {
+            assertEquals(List.of("alias/example-app-key"),
+                    aliasedKeyContext("kms:DescribeKey", "{\"KeyId\":\"" + named + "\"}").get("kms:RequestAlias"));
+        }
+        for (String named : List.of("1234abcd-12ab-34cd-56ef-1234567890ab", ALIASED_KEY)) {
+            assertEquals(Map.of("kms:ResourceAliases", List.of("alias/example-app-key")),
+                    aliasedKeyContext("kms:DescribeKey", "{\"KeyId\":\"" + named + "\"}"));
+        }
+        assertEquals(Map.of("kms:RequestAlias", List.of("alias/none")),
+                resolver.resolve("kms", "kms:DescribeKey", jsonBody("{\"KeyId\":\"alias/none\"}")));
         String policy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:DescribeKey","Resource":"*",
                   "Condition":{"StringEquals":{"kms:RequestAlias":"alias/example-app-key"}}}]}""";
-        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "kms:DescribeKey", ALIASED_KEY, byName));
+        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "kms:DescribeKey", ALIASED_KEY,
+                aliasedKeyContext("kms:DescribeKey", "{\"KeyId\":\"alias/example-app-key\"}")));
         assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), "kms:DescribeKey", ALIASED_KEY,
-                resolver.resolve("kms", "kms:DescribeKey",
-                        kmsRequest("{\"KeyId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\"}"))));
+                aliasedKeyContext("kms:DescribeKey", "{\"KeyId\":\"" + ALIASED_KEY + "\"}")));
+    }
+
+    /** A log stream has no tags of its own, so what is put into it is checked with its log group's. */
+    @Test
+    void logStreamTagsUseRawParentNameAndRequestRegion() {
+        String group = "arn:aws:logs:eu-west-1:123456789012:log-group: group ";
+        String stream = group + ":log-stream:42";
+        IamConditionContextResolver reading = resolverReading(tagged("logs", group, Map.of("team", "blue")));
+        assertEquals(Map.of("aws:ResourceTag/team", List.of("blue")), reading.resourceTags("logs:PutLogEvents", stream));
+        assertNull(reading.resourceTags("logs:PutLogEvents", stream.replace("eu-west-1", "us-east-1")));
+        assertNull(reading.resourceTags("logs:PutLogEvents", stream.replace(" group ", "group")));
+        for (String action : List.of("logs:CreateLogStream", "logs:DeleteLogStream")) {
+            assertNull(reading.resourceTags(action, stream), action);
+        }
     }
 
     @Test
-    void aKmsKeyIdNamingNoKeyAddsNoAlias() {
-        KmsService kms = kmsWithAliasedKey();
-        when(kms.listAliases("alias/none", "us-east-1"))
-                .thenThrow(new AwsException("NotFoundException", "Alias alias/none is not found.", 400));
-        Map<String, List<String>> context = resolver.resolve("kms", "kms:DescribeKey",
-                kmsRequest("{\"KeyId\":\"alias/none\"}"));
-        // The request still names its alias; only the key's own aliases are unknown.
-        assertEquals(Map.of("kms:RequestAlias", List.of("alias/none")), context);
-    }
-
-    private CloudWatchLogsService logsService;
-
-    @Test
-    void logStreamTagsUseRawParentNameAndRequestRegion() throws Exception {
-        ContainerRequestContext request = mock(ContainerRequestContext.class);
-        when(request.getProperty("floci.bufferedJsonBody"))
-                .thenReturn(mapper.readTree("{\"logGroupName\":\" group \",\"logStreamName\":42}"));
-        when(logsService.listTagsLogGroup(" group ", "eu-west-1")).thenReturn(Map.of("team", "blue"));
-        requestContext.setRegion("eu-west-1");
-        assertEquals(Map.of("aws:ResourceTag/team", List.of("blue")),
-                resolver.resolve("logs", "logs:PutLogEvents", request));
-        requestContext.setRegion(null);
-        when(logsService.listTagsLogGroup(" group ", "us-east-1")).thenReturn(Map.of("team", "red"));
-        assertEquals(Map.of("aws:ResourceTag/team", List.of("red")),
-                resolver.resolve("logs", "logs:PutLogEvents", request));
-    }
-
-    @Test
-    void missingLogGroupTagsDoNotReplaceTheHandlersMissingResourceError() throws Exception {
-        ContainerRequestContext request = mock(ContainerRequestContext.class);
-        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(mapper.readTree("{\"logGroupName\":42}"));
-        when(logsService.listTagsLogGroup("42", "us-east-1"))
-                .thenThrow(new AwsException("ResourceNotFoundException", "missing", 400));
-        assertNull(resolver.resolve("logs", "logs:PutLogEvents", request));
-    }
-
-    @Test
-    void unexpectedLogGroupLookupFailuresCannotEraseTagDenies() throws Exception {
-        ContainerRequestContext request = mock(ContainerRequestContext.class);
-        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(mapper.readTree("{\"logGroupName\":\"group\"}"));
-        AwsException failure = new AwsException("InternalFailure", "storage unavailable", 500);
-        when(logsService.listTagsLogGroup("group", "us-east-1")).thenThrow(failure);
-        assertSame(failure, assertThrows(AwsException.class,
-                () -> resolver.resolve("logs", "logs:PutLogEvents", request)));
-        IllegalStateException unexpected = new IllegalStateException("unavailable");
-        doThrow(unexpected).when(logsService).listTagsLogGroup("group", "us-east-1");
-        assertSame(unexpected, assertThrows(IllegalStateException.class,
-                () -> resolver.resolve("logs", "logs:PutLogEvents", request)));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"logs:CreateLogStream", "logs:DeleteLogStream"})
-    void streamCreationAndDeletionDoNotInheritParentGroupTags(String action) throws Exception {
-        ContainerRequestContext request = mock(ContainerRequestContext.class);
-        when(request.getProperty("floci.bufferedJsonBody"))
-                .thenReturn(mapper.readTree("{\"logGroupName\":\"group\",\"logStreamName\":\"stream\"}"));
-        when(logsService.listTagsLogGroup("group", "us-east-1")).thenReturn(Map.of("team", "blue"));
-        assertNull(resolver.resolve("logs", action, request));
-        verify(logsService, never()).listTagsLogGroup(anyString(), anyString());
+    void unexpectedLogGroupLookupFailuresCannotEraseTagDenies() {
+        assertThrows(IllegalStateException.class, () -> resolverReading(unreadable("logs")).resourceTags(
+                "logs:PutLogEvents", "arn:aws:logs:us-east-1:123456789012:log-group:group:log-stream:one"));
     }
 
     private ContainerRequestContext webRequest(String path, String body) throws Exception {
@@ -5978,17 +5908,16 @@ class IamConditionContextResolverTest {
         when(ec2Service.resourceTags("111111111111", "eu-west-1", "vpce-0123456789"))
                 .thenReturn(List.of(new Tag("OpenSearchManaged", "true")));
 
-        assertEquals(Map.of("aws:ResourceTag/OpenSearchManaged", List.of("true")),
-                resolver.ec2ResourceTags("arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789")
-                        .orElseThrow());
+        assertEquals(Map.of("aws:ResourceTag/OpenSearchManaged", List.of("true"),
+                        "ec2:ResourceTag/OpenSearchManaged", List.of("true")),
+                ec2Tags("arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789"));
     }
 
     @Test
     void anUntaggedEc2ResourceLeavesEveryResourceTagKeyAbsent() {
         when(ec2Service.resourceTags("111111111111", "eu-west-1", "vpce-0123456789")).thenReturn(List.of());
 
-        assertEquals(Map.of(), resolver.ec2ResourceTags(
-                "arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789").orElseThrow());
+        assertNull(ec2Tags("arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789"));
     }
 
     @Test
@@ -5996,13 +5925,17 @@ class IamConditionContextResolverTest {
         when(ec2Service.resourceTags("123456789012", "us-east-1", "ami-0123456789"))
                 .thenReturn(List.of(new Tag("Team", "payments")));
 
-        assertEquals(List.of("payments"), resolver.ec2ResourceTags("arn:aws:ec2:us-east-1::image/ami-0123456789")
-                .orElseThrow().get("aws:ResourceTag/Team"));
+        assertEquals(List.of("payments"), ec2Tags("arn:aws:ec2:us-east-1::image/ami-0123456789")
+                .get("aws:ResourceTag/Team"));
         for (String notOne : List.of("*", "arn:aws:ec2:us-east-1:123456789012:vpc-endpoint/*",
                 "arn:aws:s3:::bucket", "arn:aws:ec2:us-east-1:123456789012:instance/i-*",
                 "arn:aws:ec2:us-east-1:123456789012:placement-group/web")) {
-            assertTrue(resolver.ec2ResourceTags(notOne).isEmpty(), notOne);
+            assertNull(ec2Tags(notOne), notOne);
         }
+    }
+
+    private Map<String, List<String>> ec2Tags(String resource) {
+        return ec2Reading("us-east-1").resourceTags("ec2:DeleteVpcEndpoints", resource);
     }
 
     @Test

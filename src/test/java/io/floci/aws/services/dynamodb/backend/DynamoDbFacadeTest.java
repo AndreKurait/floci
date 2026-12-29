@@ -171,13 +171,11 @@ class DynamoDbFacadeTest {
         when(dynamoDb.get()).thenReturn(facade);
         RequestContext requestContext = new RequestContext();
         requestContext.setRegion(OTHER_REGION);
-        IamConditionContextResolver resolver = new IamConditionContextResolver(dynamoDb,
-                mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), requestContext,
-                new RegionResolver(OTHER_REGION, "000000000000"),
-                mock(EmulatorConfig.class),
-                null, mock(io.floci.aws.core.common.ResolvedServiceCatalog.class));
+        IamConditionContextResolver resolver = new IamConditionContextResolver(dynamoDb, mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), requestContext,
+                new RegionResolver(OTHER_REGION, "000000000000"), mock(EmulatorConfig.class), null,
+                mock(io.floci.aws.core.common.ResolvedServiceCatalog.class));
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         JsonNode body = mapper.readTree("""
                 {"TableName": "recorded-table", "Key": {"id": {"S": "USER_alice"}}}

@@ -856,7 +856,7 @@ class IamEnforcementFilterTest {
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
         when(catalog.servicesOf(PromQlController.class)).thenReturn(List.of(descriptor("cloudwatch",
                 ServiceProtocol.QUERY, Set.of("cloudwatch"), PromQlController.class)));
-        when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any(), eq(containerRequest)))
+        when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any()))
                 .thenReturn("cloudwatch:GetMetricData");
         when(actionRegistry.matchedRouteOperation(eq("cloudwatch"), any())).thenReturn("cloudwatch:QueryMetrics");
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
@@ -3022,10 +3022,8 @@ class IamEnforcementFilterTest {
         when(conditionContextResolver.resolve("ssm", "ssm:SendCommand", containerRequest)).thenReturn(request);
         when(arnBuilder.buildResources("ssm", "ssm:SendCommand", containerRequest,
                 "us-east-1", "222233334444", "aws")).thenReturn(resources);
-        when(conditionContextResolver.ssmCommandResourceContext(resources.getFirst(), request,
-                "us-east-1", "222233334444")).thenReturn(document);
-        when(conditionContextResolver.ssmCommandResourceContext(resources.getLast(), request,
-                "us-east-1", "222233334444")).thenReturn(instance);
+        doReturn(document).when(conditionContextResolver).withResourceContext(request, "ssm:SendCommand", resources.getFirst());
+        doReturn(instance).when(conditionContextResolver).withResourceContext(request, "ssm:SendCommand", resources.getLast());
         when(evaluator.evaluateResolvedResourcePolicy(any(), eq(ResourcePolicyDecision.NEUTRAL),
                 eq(ResourceAccountRelationship.SAME_ACCOUNT), eq("ssm:SendCommand"), eq(resources.getFirst()),
                 sameContext(globalContext(document, resources.getFirst(), "222233334444"))))
@@ -3037,10 +3035,8 @@ class IamEnforcementFilterTest {
 
         newFilter().filter(containerRequest);
 
-        verify(conditionContextResolver).ssmCommandResourceContext(resources.getFirst(), request,
-                "us-east-1", "222233334444");
-        verify(conditionContextResolver).ssmCommandResourceContext(resources.getLast(), request,
-                "us-east-1", "222233334444");
+        verify(conditionContextResolver).withResourceContext(request, "ssm:SendCommand", resources.getFirst());
+        verify(conditionContextResolver).withResourceContext(request, "ssm:SendCommand", resources.getLast());
         verify(containerRequest).abortWith(any(Response.class));
     }
 

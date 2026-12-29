@@ -9,7 +9,6 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -31,7 +30,6 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -47,14 +45,8 @@ class AmazonMqConfigurationRoutingTest {
             "describeConfigurationRevision,DescribeConfigurationRevision",
             "listConfigurationRevisions,ListConfigurationRevisions", "listConfigurations,ListConfigurations"})
     void dispatchedControllerMethodDefinesActionAndExactResource(String methodName, String operation) {
-        ResourceInfo matched = mock(ResourceInfo.class);
         Method method = Arrays.stream(AmazonMqConfigurationController.class.getDeclaredMethods())
                 .filter(candidate -> candidate.getName().equals(methodName)).findFirst().orElseThrow();
-        doReturn(AmazonMqConfigurationController.class).when(matched).getResourceClass();
-        when(matched.getResourceMethod()).thenReturn(method);
-        IamActionRegistry registry = new IamActionRegistry();
-        assertEquals("mq:" + operation, registry.resolveMatchedRoute("mq", matched));
-        assertNull(registry.resolveMatchedRoute("kafka", matched));
         Path route = method.getAnnotation(Path.class);
         String requestPath = AmazonMqConfigurationController.class.getAnnotation(Path.class).value()
                 + (route == null ? "" : route.value());
@@ -64,6 +56,11 @@ class AmazonMqConfigurationRoutingTest {
                 .map(annotation -> annotation.annotationType().getAnnotation(HttpMethod.class))
                 .filter(Objects::nonNull).findFirst().orElseThrow().value();
         when(context.getMethod()).thenReturn(verb);
+        IamActionRegistry registry = new IamActionRegistry();
+        assertEquals("mq:" + operation, registry.resolveRoute("mq", context));
+        ContainerRequestContext kafka = context(requestPath, "kafka");
+        when(kafka.getMethod()).thenReturn(verb);
+        assertNull(registry.resolveRoute("kafka", kafka));
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
         if (route != null && route.value().contains("{configuration-id}")) {
             parameters.putSingle("configuration-id", ID);
@@ -142,7 +139,8 @@ class AmazonMqConfigurationRoutingTest {
         when(context.getMethod()).thenReturn("GET");
         when(context.getHeaders()).thenReturn(new MultivaluedHashMap<>());
         when(uri.getBaseUri()).thenReturn(URI.create("http://localhost/"));
-        if (path.startsWith(AmazonMqRouteFilter.INTERNAL_PREFIX)) {
+        // The route filter names the prefix of a request signed for mq alone, and refuses every other one under it.
+        if (path.startsWith(AmazonMqRouteFilter.INTERNAL_PREFIX) && scope.equals("mq")) {
             when(context.getProperty(SignedServiceRoute.INTERNAL_PREFIX_PROPERTY))
                     .thenReturn(AmazonMqRouteFilter.INTERNAL_PREFIX);
         }

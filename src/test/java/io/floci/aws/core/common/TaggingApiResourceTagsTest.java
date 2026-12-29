@@ -294,13 +294,12 @@ class TaggingApiResourceTagsTest {
         Instance<RequestConditionSpelling> spellings = mock(Instance.class);
         when(spellings.isUnsatisfied()).thenReturn(true);
         Instance<Ec2Service> ec2 = mock(Instance.class);
-        IamConditionContextResolver resolver = new IamConditionContextResolver(null, ec2, null, null, null, spellings,
-                stored, requestContext, new RegionResolver(REGION, ACCOUNT), mock(EmulatorConfig.class), null,
-                mock(ResolvedServiceCatalog.class));
-        resolver.taggingStore = mock(Instance.class);
-        when(resolver.taggingStore.isResolvable()).thenReturn(true);
-        when(resolver.taggingStore.get()).thenReturn((account, region, arn) ->
+        Instance<TaggingStoreTags> tagging = mock(Instance.class);
+        when(tagging.isResolvable()).thenReturn(true);
+        when(tagging.get()).thenReturn((account, region, arn) ->
                 store.getOrDefault(account + "/" + region + "/" + arn, Map.of()));
-        return resolver;
+        return new IamConditionContextResolver(null, ec2, null, null, null, spellings, stored, tagging, requestContext,
+                new RegionResolver(REGION, ACCOUNT), mock(EmulatorConfig.class), null,
+                mock(ResolvedServiceCatalog.class));
     }
 }

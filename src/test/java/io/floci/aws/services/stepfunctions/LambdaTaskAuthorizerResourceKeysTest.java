@@ -316,7 +316,7 @@ class LambdaTaskAuthorizerResourceKeysTest {
         Instance<RequestConditionSpelling> spellings = mock(Instance.class);
         when(spellings.isUnsatisfied()).thenReturn(true);
         when(spellings.iterator()).thenAnswer(call -> List.<RequestConditionSpelling>of().iterator());
-        return new IamConditionContextResolver(null, null, null, null, null, spellings, stored, requestContext,
+        return new IamConditionContextResolver(null, null, null, null, null, spellings, stored, null, requestContext,
                 new RegionResolver(REGION, ACCOUNT), config, null, mock(ResolvedServiceCatalog.class));
     }
 

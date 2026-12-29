@@ -238,7 +238,7 @@ public class RequestOperationResolver {
 
     private ResolvedOperation operationForRoute(String scope, ContainerRequestContext ctx,
                                                 ResourceInfo resourceInfo) {
-        String matched = actionRegistry.resolveMatchedRoute(scope, resourceInfo, ctx);
+        String matched = actionRegistry.resolveMatchedRoute(scope, resourceInfo);
         if (matched != null) {
             String operation = actionRegistry.matchedRouteOperation(scope, resourceInfo);
             return new ResolvedOperation(scope, matched, operation != null

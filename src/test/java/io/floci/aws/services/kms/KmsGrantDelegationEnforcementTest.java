@@ -248,7 +248,7 @@ class KmsGrantDelegationEnforcementTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.defaultRegion()).thenReturn(REGION);
         return new IamConditionContextResolver(null, null, null, null, null, spellings,
-                (Instance<StoredResourceArns>) mock(Instance.class), requestContext,
+                (Instance<StoredResourceArns>) mock(Instance.class), null, requestContext,
                 new RegionResolver(REGION, ACCOUNT), config, null, mock(ResolvedServiceCatalog.class));
     }
 }

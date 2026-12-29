@@ -140,7 +140,7 @@ class EksAccessEntryUpdateOwnershipTest {
         @SuppressWarnings("unchecked")
         Instance<EksService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(owner);
-        ResourceArnBuilder builder = new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, instance);
+        ResourceArnBuilder builder = new ResourceArnBuilder(JacksonConfig.jsonMapper(), instance, null, null, null);
         ContainerRequestContext context = mock(ContainerRequestContext.class);
         UriInfo uriInfo = mock(UriInfo.class);
         String path = "/clusters/" + entry.clusterName() + "/access-entries/" + entry.principalArn();
