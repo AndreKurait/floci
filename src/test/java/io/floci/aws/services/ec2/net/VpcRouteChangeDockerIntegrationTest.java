@@ -23,6 +23,7 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -137,6 +138,44 @@ class VpcRouteChangeDockerIntegrationTest {
                     execute(workload, "ip -4 route show table main proto 186").lines().map(String::strip).sorted()
                             .toList(), "round " + round);
         }
+    }
+
+    /**
+     * Catches: a long script that a child of the shell writes into a pipe loses a part when a signal meets that child
+     * while the pipe is full. Every child that is a shell gets the signal, those that write the lists for nft and ip too.
+     */
+    @Test
+    void aLongScriptArrivesWholeWhileItsChildrenGetSignals() {
+        execute(workload, """
+                (
+                  while :; do
+                    for shell in $(pgrep -f '^sh -c eval'); do
+                      for child in $(pgrep -x -P $shell sh); do
+                        kill -STOP $shell
+                        looks=0
+                        until grep -q '^State:.S' /proc/$child/status || [ $looks -gt 50 ]; do looks=$((looks + 1)); done
+                        kill -CHLD $child && echo >> /tmp/signals
+                        kill -CONT $shell
+                      done
+                    done
+                  done
+                ) > /dev/null 2>&1 &
+                """);
+        String way = " via " + address(peer) + " dev eth0 src " + address(workload);
+        for (int round = 0; round < 12; round++) {
+            int left = round % 3;
+            List<String> destinations = IntStream.range(0, 4500).filter(i -> i % 3 != left)
+                    .mapToObj(i -> "198.18." + i / 250 + "." + (i % 250 + 1)).toList();
+            String script = routesTo(destinations.toArray(String[]::new));
+            assertTrue(script.length() > 2 * VpcRoutingCommands.ARGUMENT_LENGTH, "the script is short");
+
+            execute(workload, script);
+
+            assertEquals(destinations.stream().map(destination -> destination + way).sorted().toList(),
+                    execute(workload, "ip -4 route show table main proto 186").lines().map(String::strip).sorted()
+                            .toList(), "round " + round);
+        }
+        assertNotEquals("0", execute(workload, "cat /tmp/signals 2>/dev/null | wc -l").strip(), "no child got a signal");
     }
 
     /** The neighbor's address needs no route of its own, so the new rules alone withdraw it. */

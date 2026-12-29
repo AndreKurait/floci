@@ -270,6 +270,19 @@ class VpcRouteChangeTest {
         assertEquals(List.of(RULES), result.commands());
     }
 
+    /** Catches: a child that writes the script into a pipe loses a part of it when a signal interrupts it. */
+    @Test
+    void aScriptOfManyArgumentsIsPutTogetherWithoutAChild() throws Exception {
+        String script = "set -eu\n: '" + "x".repeat(11 * VpcRoutingCommands.ARGUMENT_LENGTH) + "'\nnft -f - <<EOF\nrule\nEOF\n";
+        String[] command = VpcRoutingCommands.shell(script);
+
+        assertEquals("eval \"${1}${2}${3}${4}${5}${6}${7}${8}${9}${10}${11}${12}\"", command[2]);
+        assertEquals(script, String.join("", List.of(command).subList(4, command.length)));
+        Run result = run(script, "", null);
+        assertEquals(0, result.exit());
+        assertEquals(List.of(RULES), result.commands());
+    }
+
     /**
      * Runs {@code script} in a namespace that has {@code routes}, where {@code ip} refuses lines that begin with
      * {@code refused}, or {@code nft} everything. No program but these two starts: one that fails in front of a pipe
