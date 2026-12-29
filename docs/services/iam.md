@@ -3986,6 +3986,11 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   of the key, nor what the grant holds: see [KMS keys](dms.md#kms-keys).
   S3 Tables' for the key of a table bucket comes from the create and update handlers of `AWS::S3Tables::TableBucket`,
   for each operation with an `encryptionConfiguration` they call: see [KMS keys](s3tables.md#kms-keys).
+  Amazon Redshift's are what the handlers of `AWS::Redshift::Cluster` and `AWS::Redshift::Integration` need, for each
+  operation of theirs with a key and for a restore, with the encryption context the AWS KMS developer guide gives a
+  cluster's: see [KMS keys](redshift.md#kms-keys). A Redshift Serverless namespace takes a cluster's, as its own handlers
+  list every action on a key; nothing says which encryption context those requests have: see
+  [KMS keys](redshift-serverless.md#kms-keys).
   Amazon Bedrock's for a guardrail come from its user guide, which lists them for whoever creates and manages one and
   for whoever uses it. The handlers of `AWS::Bedrock::Guardrail` and `AWS::Bedrock::GuardrailVersion` say which of them
   a create, an update, a version and a read need: see [Guardrail KMS keys](bedrock.md#guardrail-kms-keys).

@@ -5586,8 +5586,10 @@ def test_a_pair_whose_value_no_page_gives_leaves_the_conditions_on_it_undecided(
         return [each for each in r._section_problems({"forwarded": {"backup": {"CreateBackupVault": [used]}}}, {})
                 if each.startswith("forwarded ")]
     assert not told({**use, "undocumented": ["kms:EncryptionContext:*"]})
+    assert not told({**use, "undocumented": ["kms:EncryptionContext:aws:backup:backup-vault"]})
     assert told(use)
     assert told({**use, "undocumented": ["kms:EncryptionContextKeys"]})
+    assert told({**use, "undocumented": ["kms:EncryptionContext:aws:backup:other"]})
 
 
 def test_a_grants_context_is_held_in_its_constraints():
@@ -11127,6 +11129,137 @@ def test_the_vendored_dms_key_source_is_required(tmp_path):
 def test_a_dms_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         dms_forwarded(**changed)
+
+
+REDSHIFT_KEY_REFERENCE = [
+    {"Name": "redshift", "Resources": [{"Name": "cluster", "ARNFormats": [
+        "arn:${Partition}:redshift:${Region}:${Account}:cluster:${ClusterName}"]}]},
+    {"Name": "redshift-serverless", "Operations": []},
+    {"Name": "kms", "Actions": [key_action("CreateGrant", "kms:GrantOperations"),
+                                key_action("Decrypt", "kms:EncryptionContext:${EncryptionContextKey}",
+                                           "kms:EncryptionContextKeys"),
+                                key_action("DescribeKey", "kms:RequestAlias")]}]
+REDSHIFT_KEY_ACTIONS = ["kms:CreateGrant", "kms:DescribeKey", "kms:Decrypt"]
+REDSHIFT_CONTEXT = {"aws:redshift:arn": "arn:aws:redshift:region:account_ID:cluster:cluster_name",
+                    "aws:redshift:createtime": "20150206T1832Z"}
+REDSHIFT_KEY_VIA = {"Amazon Redshift": "redshift.AWS_region.amazonaws.com",
+                    "Amazon Redshift Serverless": "redshift-serverless.AWS_region.amazonaws.com"}
+
+
+def redshift_models(endpoint="redshift", asked=("CreateCluster", "ModifyCluster", "CreateSnapshotCopyGrant"),
+                    joining=("CreateIntegration",), naming=("CreateNamespace", "UpdateNamespace"),
+                    serverless="redshift-serverless"):
+    shapes = {"Key": {"members": {"KmsKeyId": {"shape": "String"}}}, "Join": {"members": {"KMSKeyId": {
+        "shape": "String"}}}, "Name": {"members": {"kmsKeyId": {"shape": "String"}}}, "Other": {"members": {}},
+        "String": {}, "Context": {"members": {"EncryptionContext": {"shape": "String"}}}}
+
+    def model(names):
+        return {"metadata": {"endpointPrefix": endpoint},
+                "operations": {name: {"input": {"shape": shape}} for name, shape in names.items()}, "shapes": shapes}
+
+    return {"redshift": model({**dict.fromkeys(("CreateCluster", "ModifyCluster", "CreateIntegration",
+                                                "DescribeClusters"), "Other"), **dict.fromkeys(asked, "Key"),
+                               **dict.fromkeys(joining, "Join")}),
+            "redshift-serverless": {**model({**dict.fromkeys(("CreateNamespace", "GetNamespace"), "Other"),
+                                             **dict.fromkeys(naming, "Name")}),
+                                    "metadata": {"endpointPrefix": serverless}},
+            "kms": model({"Decrypt": "Context", "CreateGrant": "Other", "DescribeKey": "Other"})}.__getitem__
+
+
+def redshift_handlers(create=REDSHIFT_KEY_ACTIONS, update=REDSHIFT_KEY_ACTIONS, join=REDSHIFT_KEY_ACTIONS[:2],
+                      name=(*REDSHIFT_KEY_ACTIONS, "kms:ScheduleKeyDeletion")):
+    return {"AWS::Redshift::Cluster": {"handlers": {
+                "create": ["redshift:CreateCluster", "redshift:DescribeClusters", *create],
+                "update": ["redshift:ModifyCluster", "redshift:DescribeClusters", *update]}},
+            "AWS::Redshift::Integration": {"handlers": {"create": ["redshift:CreateIntegration", *join]}},
+            "AWS::RedshiftServerless::Namespace": {"handlers": {
+                "create": ["redshift-serverless:CreateNamespace", "redshift-serverless:GetNamespace", *name],
+                "update": ["redshift-serverless:UpdateNamespace", *name]}}}
+
+
+def redshift_forwarded(documents=REDSHIFT_KEY_REFERENCE, context=None, via=None, models=None, handlers=None):
+    return r.redshift_forwarded(documents, {"context": {"example": context or REDSHIFT_CONTEXT}},
+                                REDSHIFT_KEY_VIA if via is None else via, models or redshift_models(),
+                                handlers or redshift_handlers())
+
+
+def test_what_redshift_encrypts_needs_what_its_handlers_need_on_the_key():
+    found = redshift_forwarded()
+    grant = {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "redshift",
+             "request": dict.fromkeys([*r.UNDOCUMENTED_GRANT, "Operations"])}
+    describe = {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "redshift",
+                "undocumented": ["kms:RequestAlias"]}
+    decrypt = {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "redshift",
+               "context": {"member": "EncryptionContext", "pairs": {"aws:redshift:arn": "arn",
+                                                                    "aws:redshift:createtime": "undocumented"}},
+               "undocumented": ["kms:EncryptionContext:aws:redshift:createtime"]}
+    # CreateSnapshotCopyGrant names a key too, and no handler that needs anything of AWS KMS calls it.
+    assert found["redshift"] == {"CreateCluster": [grant, describe, decrypt], "CreateIntegration": [grant, describe],
+                                 "ModifyCluster": [grant, describe, decrypt]}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+
+
+def test_a_serverless_namespaces_requests_come_through_its_own_endpoint_with_no_context_a_page_gives():
+    found = redshift_forwarded()["redshift-serverless"]
+    assert set(found) == {"CreateNamespace", "UpdateNamespace"}
+    assert found["CreateNamespace"] == found["UpdateNamespace"]
+    assert {use["action"]: use.get("undocumented") for use in found["CreateNamespace"]} == {
+        "kms:CreateGrant": None, "kms:DescribeKey": ["kms:RequestAlias"],
+        "kms:Decrypt": ["kms:EncryptionContext:*", "kms:EncryptionContextKeys"]}
+    assert {(use["viaService"], use["endpoint"], "context" in use) for use in found["CreateNamespace"]} == {
+        ("kms:ViaService", "redshift-serverless", False)}
+    assert set(redshift_forwarded([REDSHIFT_KEY_REFERENCE[0], REDSHIFT_KEY_REFERENCE[2]])) == {"redshift"}
+    assert redshift_forwarded(REDSHIFT_KEY_REFERENCE[:2]) == redshift_forwarded(REDSHIFT_KEY_REFERENCE[1:]) == {}
+
+
+def test_a_context_whose_every_value_is_known_leaves_none_of_it_unknown():
+    decrypt = redshift_forwarded(context={"aws:redshift:arn": REDSHIFT_CONTEXT["aws:redshift:arn"]})[
+        "redshift"]["CreateCluster"][2]
+    assert decrypt["context"]["pairs"] == {"aws:redshift:arn": "arn"} and "undocumented" not in decrypt
+
+
+def test_the_vendored_table_holds_what_a_redshift_key_needs():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["forwarded"]
+    cluster = ["GenerateDataKey", "CreateGrant", "DescribeKey", "Encrypt", "Decrypt"]
+    assert {name: [use["action"].removeprefix("kms:") for use in uses]
+            for namespace in ("redshift", "redshift-serverless") for name, uses in vendored[namespace].items()} == {
+        "CreateCluster": cluster, "ModifyCluster": cluster, "RestoreFromClusterSnapshot": cluster,
+        "CreateIntegration": ["CreateGrant", "DescribeKey"], "CreateNamespace": cluster, "UpdateNamespace": cluster}
+    assert {namespace: {use["endpoint"] for uses in vendored[namespace].values() for use in uses}
+            for namespace in ("redshift", "redshift-serverless")} == {
+        "redshift": {"redshift"}, "redshift-serverless": {"redshift-serverless"}}
+
+
+def test_the_vendored_redshift_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_redshift_kms_permissions(tmp_path / "redshift-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {"Amazon Redshift": REDSHIFT_KEY_VIA["Amazon Redshift"]}},
+     "gives Amazon Redshift Serverless the ViaService value None"),
+    ({"models": redshift_models(endpoint="warehouse")}, "not the endpoint of its operations"),
+    ({"models": redshift_models(serverless="warehouse")}, "not the endpoint of its operations in the Region, warehouse"),
+    ({"context": {"aws:redshift:arn": "arn:aws:redshift:region:account_ID:snapshot:name"}},
+     "holds no ARN of a cluster"),
+    ({"context": {"aws:redshift:arn": "arn:aws:redshift:region:account_ID:cluster:name:more"}},
+     "holds no ARN of a cluster"),
+    ({"models": redshift_models(asked=())}, "AWS::Redshift::Cluster call names a KmsKeyId"),
+    ({"models": redshift_models(joining=())}, "AWS::Redshift::Integration call names a KMSKeyId"),
+    ({"models": redshift_models(naming=())}, "AWS::RedshiftServerless::Namespace call names a kmsKeyId"),
+    ({"handlers": redshift_handlers(create=(), update=())}, "not the same"),
+    ({"handlers": redshift_handlers(update=REDSHIFT_KEY_ACTIONS[1:])}, "not the same"),
+    ({"handlers": redshift_handlers(join=())}, "needs nothing of AWS KMS any more"),
+    ({"handlers": redshift_handlers(name=("kms:ScheduleKeyDeletion",))}, "share nothing of AWS KMS"),
+    ({"documents": [*REDSHIFT_KEY_REFERENCE[:2],
+                    {"Name": "kms", "Actions": REDSHIFT_KEY_REFERENCE[2]["Actions"][1:]}]}, "CreateGrant"),
+])
+def test_a_redshift_source_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        redshift_forwarded(**changed)
 
 
 BEDROCK_KEY_REFERENCE = [

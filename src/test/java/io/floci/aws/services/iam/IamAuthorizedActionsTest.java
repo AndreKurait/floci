@@ -351,6 +351,20 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("bedrock:DeleteGuardrail"));
     }
 
+    /** AWS's handlers of a Redshift cluster, an integration and a serverless namespace need these on the key. */
+    @Test
+    void theOperationsThatGiveRedshiftAKeyNeedTheKeyActionsOfItsHandlers() {
+        List<String> ofACluster = List.of("kms:GenerateDataKey", "kms:CreateGrant", "kms:DescribeKey", "kms:Encrypt",
+                "kms:Decrypt");
+        for (String operation : List.of("redshift:CreateCluster", "redshift:ModifyCluster",
+                "redshift:RestoreFromClusterSnapshot", "redshift-serverless:CreateNamespace",
+                "redshift-serverless:UpdateNamespace")) {
+            assertEquals(ofACluster, keyActions(operation), operation);
+        }
+        assertEquals(List.of("kms:CreateGrant", "kms:DescribeKey"), keyActions("redshift:CreateIntegration"));
+        assertEquals(List.of(), keyActions("redshift:CreateSnapshotCopyGrant"));
+    }
+
     /** The DMS user guide allows these to whoever uses DMS with a custom KMS key, its wildcard spelled out. */
     @Test
     void theOperationsThatGiveDmsAKeyNeedTheKeyActionsOfItsGuide() {
@@ -2113,8 +2127,12 @@ class IamAuthorizedActionsTest {
         expected.putObject("EncryptionContext").put("aws:backup:backup-vault", "");
         assertEquals(expected, use.request("arn:aws:backup:us-west-2:111122223333:backup-vault:v", Map.of()));
         assertEquals(Set.of("kms:EncryptionContext:*"), use.unknown());
-        assertThrows(IllegalStateException.class,
-                () -> IamAuthorizedActions.parse(json(table.formatted("kms:EncryptionContextKeys"))));
+        String own = "kms:EncryptionContext:aws:backup:backup-vault";
+        assertEquals(Set.of(own), IamAuthorizedActions.parse(json(table.formatted(own))).forwarded()
+                .get("backup:CreateBackupVault").getFirst().unknown());
+        for (String other : List.of("kms:EncryptionContextKeys", "kms:EncryptionContext:aws:backup:other")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(table.formatted(other))));
+        }
     }
 
     /** A service's principal is given only where AWS documents that {@code aws:CalledVia} names it. */

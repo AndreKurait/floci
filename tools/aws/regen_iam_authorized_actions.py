@@ -639,6 +639,9 @@ DMS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dms-kms-permissions.json"
 # What whoever makes or uses an Amazon Bedrock guardrail encrypted with a customer managed key needs of AWS KMS: the
 # user guide's page, as tools/aws/fetch_bedrock_kms_permissions.py copies it.
 BEDROCK_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-kms-permissions.json"
+# What Amazon Redshift does with the AWS KMS key of an encrypted cluster, and the encryption context of its requests:
+# the AWS KMS developer guide's page, as tools/aws/fetch_redshift_kms_permissions.py copies it.
+REDSHIFT_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/redshift-kms-permissions.json"
 # What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
 # the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
@@ -2731,6 +2734,12 @@ def load_bedrock_kms_permissions(source: Path = BEDROCK_KMS_PERMISSIONS) -> dict
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_redshift_kms_permissions(source: Path = REDSHIFT_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS KMS developer guide's page on the key of an encrypted Amazon Redshift cluster. The file is
+    required: without it a policy that limits the key by its encryption context would refuse everybody."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_dms_kms_permissions(source: Path = DMS_KMS_PERMISSIONS) -> dict:
     """The vendored AWS DMS user guide's AWS KMS permissions of whoever uses DMS with a customer managed key, with what
     DMS encrypts with it and the kind of key it takes. The file is required: without it a caller could have DMS encrypt
@@ -3303,6 +3312,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **opensearch_forwarded(documents, load_opensearch_kms_permissions(), load_via_services()),
             **agentcore_forwarded(documents, load_agentcore_kms_permissions()),
             **bedrock_forwarded(documents, load_bedrock_kms_permissions(), via_services),
+            **redshift_forwarded(documents, load_redshift_kms_permissions(), via_services),
             **dms_forwarded(documents, load_dms_kms_permissions(), via_services),
             **handler_keys_forwarded(documents, via_services, load_managed_policy_documents(),
                                      {"elasticache": load_elasticache_kms_permissions()}),
@@ -9043,6 +9053,8 @@ EFS_FILE_SYSTEM = "AWS::EFS::FileSystem"
 EFS_KEY_MEMBER = "KmsKeyId"
 # The condition keys an encryption context gives a request to AWS KMS: its pairs and their keys.
 KMS_CONTEXT_KEYS = ("kms:EncryptionContext:*", "kms:EncryptionContextKeys")
+# What the condition key of one pair of an encryption context begins with, the pair's key after it.
+KMS_CONTEXT_PAIR = "kms:EncryptionContext:"
 # Where a grant's constraint holds an encryption context, and the condition keys that stay unknown where a guide gives
 # the context's key alone: what the key holds, the source ARN beside it and the constraint's type.
 GRANT_CONTEXT_MEMBER = "Constraints.EncryptionContextSubset"
@@ -9570,6 +9582,115 @@ def bedrock_forwarded(documents: list[dict], source: dict, via_services: dict[st
              **{name: [through_either(use) for use in _undocumented_uses(by_name, users, endpoint, name)]
                 for name in applying}}
     return {"bedrock": dict(sorted(found.items()))}
+
+
+# How the AWS KMS guide's table of `kms:ViaService` values names Amazon Redshift and Redshift Serverless, by botocore's
+# name of each, and the CloudFormation types whose handlers name AWS KMS's actions, each with botocore's name of the key
+# in a request.
+REDSHIFT_VIA_SERVICE_NAMES = {"redshift": "Amazon Redshift", "redshift-serverless": "Amazon Redshift Serverless"}
+REDSHIFT_CLUSTER = "AWS::Redshift::Cluster"
+REDSHIFT_KEYS = {REDSHIFT_CLUSTER: "KmsKeyId", "AWS::Redshift::Integration": "KMSKeyId"}
+REDSHIFT_SERVERLESS_KEYS = {"AWS::RedshiftServerless::Namespace": "kmsKeyId"}
+
+
+def redshift_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], models=None,
+                       handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon Redshift and Redshift Serverless make as the caller on the customer managed key a
+    request gives a cluster, an integration or a namespace, for each operation of botocore's model (`models` reads one
+    by its name, `_botocore_model` unless given) that a handler of the CloudFormation type calls and whose request names
+    the key.
+
+    AWS's create and update handlers say which permissions (`handlers`, the vendored CloudFormation handler
+    permissions): they call Redshift as whom the stack acts as. The AWS KMS guide says that "The operations include
+    cluster encryption, cluster decryption, and generating data keys" (`source`, `load_redshift_kms_permissions`). The
+    handler of a namespace lists every action of its service on a key, scheduling the key's deletion among them, and no
+    page says which of them a request needs, so a namespace needs those the handler shares with a cluster's.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of the row the AWS KMS guide has for Redshift and for Redshift Serverless (`via_services`,
+    `load_via_services`). A cluster's cryptographic requests carry the guide's encryption context: the pair whose example
+    is the ARN of a cluster, by the reference's format, holds that, and what the other holds is unknown. The guide has no
+    context for Redshift Serverless, and no page says anything else of the requests (`_undocumented_uses`). None carries
+    `calledVia`.
+
+    Another endpoint than botocore's, a context without the cluster's ARN, handlers that need nothing of AWS KMS or
+    differ, no such operation, or an action the reference doesn't give a key alone, fails rather than dropping a
+    check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "redshift" not in by_name or "kms" not in by_name:
+        return {}
+    models = models or _botocore_model
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    provisioned, kms_model = models("redshift"), models("kms")
+    formats = [arn.split(":") for resource in by_name["redshift"].get("Resources") or []
+               if resource.get("Name") == "cluster" for arn in resource.get("ARNFormats") or []]
+
+    def is_cluster(example: str) -> bool:
+        return any(len(each) == len(parts) and all(fixed.startswith("${") or fixed == part
+                                                   for fixed, part in zip(each, parts, strict=True))
+                   for parts in [example.split(":")] for each in formats)
+
+    pairs = {key: "arn" if is_cluster(example) else "undocumented"
+             for key, example in source["context"]["example"].items()}
+    if "arn" not in pairs.values():
+        raise ValueError(f"the AWS KMS guide's encryption context of Amazon Redshift, {source['context']['example']}, "
+                         f"holds no ARN of a cluster")
+
+    def through(namespace: str, model: dict) -> str:
+        name, endpoint = REDSHIFT_VIA_SERVICE_NAMES[namespace], model["metadata"]["endpointPrefix"]
+        via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(name, ""))
+        if via is None or via.group("endpoint") != endpoint:
+            raise ValueError(f"the AWS KMS guide gives {name} the ViaService value {via_services.get(name)}, not the "
+                             f"endpoint of its operations in the Region, {endpoint}")
+        return endpoint
+
+    def needed(kind: str, handler: str) -> list[str]:
+        return [action for action in handlers[kind]["handlers"].get(handler, []) if action.startswith("kms:")]
+
+    def called(kind: str, namespace: str, model: dict, member: str) -> list[str]:
+        names = {action.removeprefix(namespace + ":") for handler in ("create", "update")
+                 for action in handlers[kind]["handlers"].get(handler, []) if action.startswith(namespace + ":")}
+        naming = sorted(name for name in names & set(model["operations"])
+                        if member in _members_at_any_depth(model, name))
+        if not naming:
+            raise ValueError(f"no operation the handlers of {kind} call names a {member} any more")
+        return naming
+
+    taking = {"kms:" + name for name in _operations_taking(kms_model, "EncryptionContext")}
+    of_cluster = needed(REDSHIFT_CLUSTER, "create")
+    if not of_cluster or sorted(of_cluster) != sorted(needed(REDSHIFT_CLUSTER, "update")):
+        raise ValueError(f"the create handler of {REDSHIFT_CLUSTER} needs {of_cluster} of AWS KMS and its update "
+                         f"handler {needed(REDSHIFT_CLUSTER, 'update')}, not the same")
+
+    def with_context(use: dict) -> dict:
+        if use["action"] not in taking:
+            return use
+        unknown = sorted([*(key for key in use.pop("undocumented", []) if key not in KMS_CONTEXT_KEYS),
+                          *(KMS_CONTEXT_PAIR + key for key, held in pairs.items() if held == "undocumented")])
+        return {**use, "context": {"member": "EncryptionContext", "pairs": dict(pairs)},
+                **({"undocumented": unknown} if unknown else {})}
+
+    found, endpoint = {"redshift": {}}, through("redshift", provisioned)
+    for kind, member in REDSHIFT_KEYS.items():
+        actions = needed(kind, "create")
+        if not actions:
+            raise ValueError(f"the create handler of {kind} needs nothing of AWS KMS any more")
+        for name in called(kind, "redshift", provisioned, member):
+            uses = _undocumented_uses(by_name, actions, endpoint, kind)
+            found["redshift"][name] = [with_context(use) for use in uses] if kind == REDSHIFT_CLUSTER else uses
+    if "redshift-serverless" in by_name:
+        serverless = models("redshift-serverless")
+        endpoint = through("redshift-serverless", serverless)
+        for kind, member in REDSHIFT_SERVERLESS_KEYS.items():
+            shared = [action for action in of_cluster
+                      if all(action in needed(kind, handler) for handler in ("create", "update"))]
+            if not shared:
+                raise ValueError(f"the handlers of {kind} share nothing of AWS KMS with {REDSHIFT_CLUSTER}'s")
+            found["redshift-serverless"] = {
+                name: _undocumented_uses(by_name, shared, endpoint, kind)
+                for name in called(kind, "redshift-serverless", serverless, member)}
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in found.items()}
 
 
 # How the AWS KMS guide's table of `kms:ViaService` values names DMS, the CloudFormation type whose handlers name AWS
@@ -13049,11 +13170,13 @@ def _forwarded_context_holds(context) -> bool:
 
 def _forwarded_undocumented_holds(use: dict) -> bool:
     """Whether the keys no page gives the value of are the action's namespace's, its ViaService key among them where the
-    request has no value for that, and only then, and those of the encryption context's pairs where one of them is
-    `undocumented`."""
+    request has no value for that, and only then, and that of each pair of the encryption context that is
+    `undocumented`, by itself or as one of all."""
     keys, namespace = use.get("undocumented", []), str(use["action"]).split(":", 1)[0]
-    if "undocumented" in ((use.get("context") or {}).get("pairs") or {}).values() \
-            and (not isinstance(keys, list) or KMS_CONTEXT_KEYS[0] not in keys):
+    pairs = (use.get("context") or {}).get("pairs") or {}
+    if any(held == "undocumented" and (not isinstance(keys, list)
+                                       or not {KMS_CONTEXT_KEYS[0], KMS_CONTEXT_PAIR + key} & set(map(str, keys)))
+           for key, held in pairs.items()):
         return False
     if "undocumented" not in use:
         return True
@@ -13113,8 +13236,8 @@ def _companion_forwarded_holds(action: str, use) -> bool:
 # A member of a grant is None where AWS's pages say that a service creates the grant but not what it sends there.
 CREATE_GRANT = "kms:CreateGrant"
 GRANTEE = "GranteePrincipal"
-# A condition key, or every key of a map's pairs: kms:EncryptionContext:*.
-UNDOCUMENTED_KEY_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z]+(?::\*)?$")
+# A condition key, of one of a map's pairs or of them all: kms:EncryptionContext:*.
+UNDOCUMENTED_KEY_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z]+(?::(?:\*|[A-Za-z0-9:_-]+))?$")
 
 
 def _forwarded_request_holds(action: str, request) -> bool:
@@ -14673,6 +14796,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_backup_kms_permissions
                 import fetch_codeartifact_kms_permissions
                 import fetch_bedrock_kms_permissions
+                import fetch_redshift_kms_permissions
                 import fetch_dms_kms_permissions
                 import fetch_dsql_kms_permissions
                 import fetch_opensearch_kms_permissions
@@ -14764,6 +14888,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
                     (BEDROCK_KMS_PERMISSIONS, load_bedrock_kms_permissions(), fetch_bedrock_kms_permissions,
                      fetch_bedrock_kms_permissions.fetch_all, "Amazon Bedrock user guide"),
+                    (REDSHIFT_KMS_PERMISSIONS, load_redshift_kms_permissions(), fetch_redshift_kms_permissions,
+                     fetch_redshift_kms_permissions.fetch_all, "AWS KMS developer guide"),
                     (DMS_KMS_PERMISSIONS, load_dms_kms_permissions(), fetch_dms_kms_permissions,
                      fetch_dms_kms_permissions.fetch_all, "AWS DMS user guide"),
                     (ELASTICACHE_KMS_PERMISSIONS, load_elasticache_kms_permissions(), fetch_elasticache_kms_permissions,

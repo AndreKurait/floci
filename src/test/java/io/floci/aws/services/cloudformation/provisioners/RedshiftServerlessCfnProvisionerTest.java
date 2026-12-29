@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -77,8 +78,9 @@ class RedshiftServerlessCfnProvisionerTest {
             mock(RedshiftServerlessSnapshotCopyService.class);
     private final RedshiftResourcePolicies resourcePolicies = mock(RedshiftResourcePolicies.class);
     private final RedshiftServerlessSharedSnapshots sharedSnapshots = mock(RedshiftServerlessSharedSnapshots.class);
+    private final RedshiftKeyAccess keyAccess = mock(RedshiftKeyAccess.class);
     private final RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(service,
-            operationCaller, snapshotCopies, resourcePolicies, sharedSnapshots);
+            operationCaller, snapshotCopies, resourcePolicies, sharedSnapshots, keyAccess);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach

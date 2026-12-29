@@ -100,7 +100,7 @@ public final class IamAuthorizedActions {
     private static final String CONTEXT_GIVEN_OR_NONE = "givenOrNone";
     private static final String CONTEXT_UNDOCUMENTED = "undocumented";
     /** The condition keys on what a pair of an encryption context holds, whatever the pair's key. */
-    private static final String KMS_CONTEXT_PAIRS = "kms:EncryptionContext:*";
+    private static final String KMS_CONTEXT_PAIR = "kms:EncryptionContext:";
     private static final String CREATE_GRANT = "kms:CreateGrant";
 
     /** The member naming who a grant is for: one principal, or null in the file where AWS's pages do not say. */
@@ -4257,8 +4257,10 @@ public final class IamAuthorizedActions {
         use.path("undocumented").forEach(key -> unknown.add(JsonNodes.asText(key, "")));
         String prefix = action.substring(0, action.indexOf(':') + 1);
         ForwardedContext context = forwardedContext(use.path("context"));
-        boolean contextHolds = context == null || !context.pairs().containsValue(CONTEXT_UNDOCUMENTED)
-                || unknown.contains(KMS_CONTEXT_PAIRS);
+        // The condition key on a pair no page gives the value of is unknown, by itself or as one of all.
+        boolean contextHolds = context == null || unknown.contains(KMS_CONTEXT_PAIR + "*")
+                || context.pairs().entrySet().stream().allMatch(pair -> !CONTEXT_UNDOCUMENTED.equals(pair.getValue())
+                        || unknown.contains(KMS_CONTEXT_PAIR + pair.getKey()));
         boolean undocumentedHolds = !use.has("undocumented")
                 || (viaService == null) == unknown.contains(prefix + "ViaService") && !unknown.isEmpty()
                 && unknown.stream().allMatch(key -> key.startsWith(prefix) && key.length() > prefix.length());

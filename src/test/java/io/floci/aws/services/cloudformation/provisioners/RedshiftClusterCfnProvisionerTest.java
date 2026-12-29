@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftClusterSettings;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -102,9 +103,10 @@ class RedshiftClusterCfnProvisionerTest {
 
     private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
     private final RedshiftResourcePolicies resourcePolicies = mock(RedshiftResourcePolicies.class);
+    private final RedshiftKeyAccess keyAccess = mock(RedshiftKeyAccess.class);
 
     private RedshiftClusterCfnProvisioner provisioner(RedshiftService service) {
-        return new RedshiftClusterCfnProvisioner(service, operationCaller, resourcePolicies);
+        return new RedshiftClusterCfnProvisioner(service, operationCaller, resourcePolicies, keyAccess);
     }
 
     private Cluster availableCluster(String id) {

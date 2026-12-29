@@ -162,7 +162,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DescribeClusterSubnetGroups` | List subnet groups, optionally filtered by name |
 | `ModifyClusterSubnetGroup` | Update a subnet group's description or subnet list |
 | `DeleteClusterSubnetGroup` | Remove a subnet group |
-| `CreateSnapshotCopyGrant` | Register a snapshot copy grant, defaulting `KmsKeyId` to the AWS-managed Redshift key. `SnapshotCopyGrantName` must be 1-63 characters, start with a lowercase letter, and contain only lowercase letters, digits and non-consecutive hyphens |
+| `CreateSnapshotCopyGrant` | Register a snapshot copy grant, defaulting `KmsKeyId` to the AWS-managed Redshift key; another key has to [exist in the Region](#kms-keys). `SnapshotCopyGrantName` must be 1-63 characters, start with a lowercase letter, and contain only lowercase letters, digits and non-consecutive hyphens |
 | `DescribeSnapshotCopyGrants` | List snapshot copy grants, optionally filtered by name, paged with `MaxRecords` and `Marker` |
 | `DeleteSnapshotCopyGrant` | Remove a snapshot copy grant |
 | `DescribeEvents` | Return retained events filtered by source and time, with marker pagination |
@@ -874,6 +874,39 @@ too; of a grant only the tags update in place, of a schedule the definitions and
 
 An `AWS::Redshift::ScheduledAction` is described with [scheduled actions](#scheduled-actions). With [IAM enforcement](iam.md) on, whoever deploys the
 stack needs `redshift:CreateScheduledAction` or `redshift:ModifyScheduledAction`, and `iam:PassRole` on `IamRole`.
+
+### KMS keys {#kms-keys}
+
+`CreateCluster`, `RestoreFromClusterSnapshot`, `ModifyCluster` and `CreateSnapshotCopyGrant` take a key as `KmsKeyId`
+and `CreateIntegration` as `KMSKeyId`, by its ID, its ARN or an alias. Floci stores the key and encrypts nothing with
+it.
+
+- **The caller's permissions.** With [IAM enforcement](iam.md) on, a caller who gives a cluster a customer managed key
+  also needs `kms:GenerateDataKey`, `kms:CreateGrant`, `kms:DescribeKey`, `kms:Encrypt` and `kms:Decrypt` on it, and one
+  who gives an integration such a key `kms:CreateGrant` and `kms:DescribeKey`. These are what AWS's own handlers of
+  [`AWS::Redshift::Cluster`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-cluster.html)
+  and
+  [`AWS::Redshift::Integration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-integration.html)
+  need. A restore needs those of a create. What a stack makes needs them of whoever the stack acts as, and so does an
+  update that gives a cluster another key. A request that names no key, or Redshift's own AWS managed key,
+  `alias/aws/redshift`, asks for nothing. AWS's handler of a snapshot copy grant needs nothing on the key, so its
+  caller doesn't either.
+- **The key itself.** `CreateCluster` and `CreateSnapshotCopyGrant` refuse a key that isn't in the Region, with
+  AWS's texts, "Unable to create encrypted cluster. The key '...' is inaccessible." and "Unable to create snapshot copy
+  grant. The KMS key '...' does not exist or is inaccessible." Every request refuses an asymmetric key, as
+  ["Amazon Redshift supports only symmetric encryption KMS keys"](https://docs.aws.amazon.com/kms/latest/developerguide/services-redshift.html).
+  With IAM enforcement on, a key that is disabled or pending deletion, and for the other requests one that isn't in the
+  Region, is refused too. With enforcement off it is taken: AWS documents no answer for one.
+- **Conditions.** The requests carry `kms:ViaService` as `redshift.<region>.amazonaws.com`, and the grant carries
+  `kms:GrantIsForAWSResource` as `true`. A cluster's `kms:GenerateDataKey`, `kms:Encrypt` and `kms:Decrypt` carry the
+  [encryption context](https://docs.aws.amazon.com/kms/latest/developerguide/services-redshift.html) with the cluster's
+  ARN under `aws:redshift:arn`. What it holds under `aws:redshift:createtime`, what the grant holds and what an
+  integration's requests carry beyond this, AWS doesn't say, so a policy that limits them by it refuses the request.
+
+A caller without a permission is refused with the message of AWS KMS, as `DependentServiceAccessDenied` (403), or by
+`ModifyCluster`, which has no such error, as `UnauthorizedOperation` (400). A key that cannot be used is refused with
+`InvalidParameterValue` (400). Where no text of AWS's is quoted above, code and text are Floci's choice. Floci creates
+no grant.
 
 ### Managed passwords under IAM enforcement
 

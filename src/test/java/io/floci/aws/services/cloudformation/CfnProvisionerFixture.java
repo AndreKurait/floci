@@ -512,6 +512,7 @@ import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftScheduledActionService;
 import io.floci.aws.services.redshift.RedshiftService;
@@ -1370,11 +1371,13 @@ final class CfnProvisionerFixture {
             }
             if (redshiftService != null) {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
-                        mock(RedshiftResourcePolicies.class)));
+                        mock(RedshiftResourcePolicies.class), mock(RedshiftKeyAccess.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
                 discovered.add(new RedshiftIntegrationCfnProvisioner(redshiftService,
-                        mock(RedshiftDynamoDbZeroEtlConsumer.class)));
-                discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService));
+                        mock(RedshiftDynamoDbZeroEtlConsumer.class), mock(CfnOperationCaller.class),
+                        mock(RedshiftKeyAccess.class)));
+                discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
+                        mock(RedshiftKeyAccess.class)));
             }
             if (redshiftScheduledActionService != null) {
                 discovered.add(new RedshiftScheduledActionCfnProvisioner(redshiftScheduledActionService,
@@ -1384,7 +1387,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new RedshiftServerlessSnapshotCfnProvisioner(redshiftServerlessService));
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService,
                         mock(CfnOperationCaller.class), mock(RedshiftServerlessSnapshotCopyService.class),
-                        mock(RedshiftResourcePolicies.class), mock(RedshiftServerlessSharedSnapshots.class)));
+                        mock(RedshiftResourcePolicies.class), mock(RedshiftServerlessSharedSnapshots.class),
+                        mock(RedshiftKeyAccess.class)));
             }
             if (codeBuildService != null) {
                 discovered.add(new CodeBuildSourceCredentialCfnProvisioner(codeBuildService));

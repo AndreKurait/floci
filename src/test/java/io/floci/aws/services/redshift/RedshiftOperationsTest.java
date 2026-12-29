@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.Parameter;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
@@ -726,12 +729,16 @@ public class RedshiftOperationsTest {
     @Test
     @Order(5)
     void snapshotCopyGrantLifecycle() {
+        String key;
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), EC2_ACCOUNT, Region.US_EAST_1)) {
+            key = kms.createKey().keyMetadata().arn();
+        }
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", AUTH_HEADER)
             .formParam("Action", "CreateSnapshotCopyGrant")
             .formParam("SnapshotCopyGrantName", "copy-grant-1")
-            .formParam("KmsKeyId", "key-abc")
+            .formParam("KmsKeyId", key)
             .formParam("Tags.Tag.1.Key", "env")
             .formParam("Tags.Tag.1.Value", "test")
         .when()
@@ -740,7 +747,7 @@ public class RedshiftOperationsTest {
             .statusCode(200)
             .contentType("application/xml")
             .body(containsString("<SnapshotCopyGrantName>copy-grant-1</SnapshotCopyGrantName>"))
-            .body(containsString("<KmsKeyId>key-abc</KmsKeyId>"))
+            .body(containsString("<KmsKeyId>" + key + "</KmsKeyId>"))
             .body(containsString("<Key>env</Key>"));
 
         // A grant created without KmsKeyId gets the account's AWS-managed Redshift key.

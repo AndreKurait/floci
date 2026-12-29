@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.model.Endpoint;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,7 +103,7 @@ class RedshiftServerlessAdministrationHandlerTest {
                         new RedshiftServerlessScheduledActionService(storageFactory, serverlessService,
                                 mock(RedshiftServerlessScheduledActionAuthorizer.class), regionResolver)),
                 customDomains, mock(RedshiftServerlessSharedSnapshots.class),
-                mock(RedshiftServerlessTableRestoreService.class));
+                mock(RedshiftServerlessTableRestoreService.class), mock(RedshiftKeyAccess.class));
     }
 
     @Test
