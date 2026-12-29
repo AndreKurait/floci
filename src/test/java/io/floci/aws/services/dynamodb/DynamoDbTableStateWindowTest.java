@@ -1186,7 +1186,7 @@ class DynamoDbTableStateWindowTest {
                 .path("StreamDescription");
 
         assertThat(described.path("Shards").size(), is(0));
-        assertThat(described.path("LastEvaluatedShardId").isNull(), is(true));
+        assertThat(described.has("LastEvaluatedShardId"), is(false));
     }
 
     @Test
