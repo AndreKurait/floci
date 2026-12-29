@@ -84,6 +84,10 @@ public class CrossAccountPassRoleFilter implements ContainerRequestFilter {
             return false;
         }
         for (String value : values.get()) {
+            if (value.isBlank()) {
+                // A member left empty names no role: its service takes it as one left out, or asks for one itself.
+                continue;
+            }
             CrossAccountPassRoles.Kind kind = CrossAccountPassRoles.kind(value, accountId);
             if (kind == null || !answer.refuses().contains(kind)) {
                 continue;
