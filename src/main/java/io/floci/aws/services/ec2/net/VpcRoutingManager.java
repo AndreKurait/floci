@@ -2557,7 +2557,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     private void run(String helper, String script, int timeoutSeconds) {
-        ContainerExec.Result result = ContainerExec.run(docker, helper, new String[]{"sh", "-c", script}, timeoutSeconds)
+        ContainerExec.Result result = ContainerExec.run(docker, helper, VpcRoutingCommands.shell(script), timeoutSeconds)
                 .throwIfTimedOut(helper);
         if (result.exitCode() != 0) {
             throw new RoutingCommandException(result.summary());
