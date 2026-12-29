@@ -6882,12 +6882,39 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         entries.forEach(store::put);
     }
 
+    private static final Pattern SWAGGER_FIRST_KEY = firstKey("swagger");
+
+    private static final Pattern OPENAPI_FIRST_KEY = firstKey("openapi");
+
     /**
-     * A document whose first key is {@code swagger}, as JSON or YAML. Skips any leading YAML
+     * A document whose first key is {@code key}, as JSON or YAML. Skips any leading YAML
      * document marker ({@code ---}) and {@code #} comment lines, in either order, before the key.
      */
-    private static final Pattern SWAGGER_FIRST_KEY = Pattern.compile(
-            "\\A(?:\\s*+(?:---[ \\t]*+(?:#[^\\r\\n]*+)?(?:\\r\\n|\\r|\\n)|#[^\\r\\n]*+(?:\\r\\n|\\r|\\n)))*+\\s*+(?:\\{\\s*+)?[\"']?swagger[\"']?\\s*:");
+    private static Pattern firstKey(String key) {
+        return Pattern.compile("\\A(?:\\s*+(?:---[ \\t]*+(?:#[^\\r\\n]*+)?(?:\\r\\n|\\r|\\n)"
+                + "|#[^\\r\\n]*+(?:\\r\\n|\\r|\\n)))*+\\s*+(?:\\{\\s*+)?[\"']?" + key + "[\"']?\\s*:");
+    }
+
+    /**
+     * Refuses a definition that names neither the {@code swagger} nor the {@code openapi} version it is written in,
+     * as an import or a put does. Read as a definition it has no paths, so an overwrite would empty the API.
+     */
+    static void requireDefinitionVersion(String definition) {
+        if (definition == null || SWAGGER_FIRST_KEY.matcher(definition).find()
+                || OPENAPI_FIRST_KEY.matcher(definition).find()) {
+            return;
+        }
+        Object read;
+        try {
+            read = Json.mapper().convertValue(DeserializationUtils.deserializeIntoTree(definition, null), Object.class);
+        } catch (RuntimeException unreadable) {
+            LOG.debugv("The definition cannot be read: {0}", unreadable.getMessage());
+            read = null;
+        }
+        if (!(read instanceof Map<?, ?> root && (root.containsKey("swagger") || root.containsKey("openapi")))) {
+            throw new AwsException("BadRequestException", "Unable to determine OAS/Swagger version", 400);
+        }
+    }
 
     private record ParsedOpenApi(OpenAPI openAPI, List<String> warnings) {}
 

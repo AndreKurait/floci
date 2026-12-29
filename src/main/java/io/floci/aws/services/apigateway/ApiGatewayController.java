@@ -436,6 +436,7 @@ public class ApiGatewayController {
                                   String body) {
         String region = regionResolver.resolveRegion(headers);
         if ("import".equals(mode)) {
+            ApiGatewayService.requireDefinitionVersion(body);
             RestApi api = service.importRestApi(region, body, failOnWarnings,
                     RestApiImportParameters.of(uriInfo.getQueryParameters()::getFirst));
             return Response.status(201).entity(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
@@ -463,6 +464,7 @@ public class ApiGatewayController {
                                @Context UriInfo uriInfo,
                                String body) {
         String region = regionResolver.resolveRegion(headers);
+        ApiGatewayService.requireDefinitionVersion(body);
         RestApi api = service.putRestApi(region, apiId, mode, body, failOnWarnings,
                 RestApiImportParameters.of(uriInfo.getQueryParameters()::getFirst));
         return Response.ok(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
