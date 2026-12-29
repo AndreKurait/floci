@@ -4796,6 +4796,149 @@ class Ec2ContainerManagerTest {
         workers.submit(() -> { }).get(10, TimeUnit.SECONDS);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aStopOfAPendingInstanceIsCarriedOutOnceItsGuestHasBooted(boolean imageRuntime) throws Exception {
+        LaunchHarness harness = launchHarness();
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        inspects(harness.dockerClient, TEST_CONTAINER_ID, inspectResponse("192.168.215.42"));
+        Instance instance = instance("i-stopped-while-pending");
+        instance.setUserData("#!/bin/sh\necho ready\n");
+        List<String> events = new CopyOnWriteArrayList<>();
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            events.add("booted");
+            return null;
+        });
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.stopContainerCmd(TEST_CONTAINER_ID)).thenReturn(stop);
+        when(stop.exec()).thenAnswer(invocation -> {
+            events.add("stopped");
+            return null;
+        });
+        Set<String> stored = ConcurrentHashMap.newKeySet();
+        harness.manager.setPersister(saved -> stored.add(saved.getState().getName()));
+
+        harness.manager.launch(instance, imageRuntime ? new ResolvedAmiImage("example/image:1", "image", false, null)
+                        : ResolvedAmiImage.minimal("ubuntu:24.04"),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> {
+                    harness.manager.stop(instance);
+                    assertEquals("stopping", instance.getState().getName());
+                }, null);
+
+        awaitUntil(() -> "stopped".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals(List.of("booted", "stopped"), events);
+        assertFalse(stored.contains("running"), stored.toString());
+        verify(harness.streamingDockerClient, never()).execStartCmd("userdata-exec");
+
+        StartContainerCmd start = mock(StartContainerCmd.class);
+        when(harness.dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenReturn(start);
+        harness.manager.start(instance);
+
+        verify(harness.streamingDockerClient, timeout(5000)).execStartCmd("userdata-exec");
+        assertEquals("running", instance.getState().getName());
+        assertFalse(instance.isUserDataDue());
+    }
+
+    @Test
+    void aStartThatOvertakesTheStopOfAPendingInstanceLeavesItToItsLaunch() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-stopped-and-started");
+        instance.setAssociatePublicIp(true);
+        AtomicBoolean launched = new AtomicBoolean();
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> {
+                    harness.manager.stop(instance);
+                    instance.setPublicIpAddress(null);
+                    harness.manager.start(instance);
+                    assertEquals("pending", instance.getState().getName());
+                }, () -> launched.set(true));
+
+        awaitUntil(launched::get, Duration.ofSeconds(5));
+        assertEquals("running", instance.getState().getName());
+        assertEquals("127.0.0.1", instance.getPublicIpAddress());
+        verify(harness.dockerClient, never()).startContainerCmd(TEST_CONTAINER_ID);
+        verify(harness.dockerClient, never()).stopContainerCmd(TEST_CONTAINER_ID);
+    }
+
+    @Test
+    void aStartThatOvertakesTheStopWhileTheGuestBootsLetsTheLaunchGoOn() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-started-at-its-boot");
+        instance.setAssociatePublicIp(true);
+        List<String> attached = new CopyOnWriteArrayList<>();
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            assertEquals("stopping", instance.getState().getName());
+            harness.manager.start(instance);
+            return null;
+        });
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> {
+                    harness.manager.stop(instance);
+                    instance.setPublicIpAddress(null);
+                }, () -> attached.add(instance.getState().getName()));
+
+        awaitUntil(() -> attached.contains("running"), Duration.ofSeconds(5));
+        assertEquals(List.of("pending", "running"), attached);
+        assertEquals("running", instance.getState().getName());
+        assertEquals("127.0.0.1", instance.getPublicIpAddress());
+        verify(harness.dockerClient, never()).startContainerCmd(TEST_CONTAINER_ID);
+        verify(harness.dockerClient, never()).stopContainerCmd(TEST_CONTAINER_ID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void anInstanceEndedAsItsGuestBootsKeepsNoPublicAddress(boolean stop, boolean whileBooting) throws Exception {
+        LaunchHarness harness = launchHarness();
+        when(harness.dockerClient.stopContainerCmd(anyString())).thenReturn(mock(StopContainerCmd.class, RETURNS_SELF));
+        Instance instance = instance("i-ended-at-its-boot");
+        instance.setAssociatePublicIp(true);
+        Runnable end = () -> {
+            assertEquals("running", instance.getState().getName());
+            assertEquals("127.0.0.1", instance.getPublicIpAddress());
+            if (stop) {
+                harness.manager.stop(instance);
+            } else {
+                harness.manager.terminate(instance);
+            }
+            instance.setPublicIpAddress(null);
+        };
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            if (whileBooting) {
+                end.run();
+            }
+            return null;
+        });
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                null, whileBooting ? null : end);
+
+        List<String> ended = stop ? List.of("stopped") : List.of("shutting-down", "terminated");
+        awaitUntil(() -> ended.contains(instance.getState().getName()) && !harness.manager.isLaunching(instance),
+                Duration.ofSeconds(10));
+        assertNull(instance.getPublicIpAddress());
+    }
+
+    @Test
+    void aStoppedLaunchWhoseGuestCannotBootFails() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-stopped-no-boot");
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any()))
+                .thenThrow(new IllegalStateException("no such device"));
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> harness.manager.stop(instance), null);
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals("Server.InternalError", instance.getStateReasonCode());
+    }
+
     @Test
     void anAutoScalingGroupKeepsAnInstanceWhoseGuestIsStillToStart() throws Exception {
         LaunchHarness harness = launchHarness();
