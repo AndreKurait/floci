@@ -210,8 +210,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         r.setPhysicalId(unit.getId());
-        // The stack goes back to the previous unit when an update fails here, so its replacement is removed here, too.
-        CfnRollback.guarded(r, ctx, replaces, () -> delete(r, ctx.region()), () -> { }, () -> {
+        // The stack goes back to the previous unit when an update fails here, so its replacement is removed here, too,
+        // and one that the update changed is put back.
+        CfnRollback.guarded(r, ctx, replaces, () -> delete(r, ctx.region()), () -> restore(r), () -> {
             r.getAttributes().put("Id", unit.getId());
             r.getAttributes().put("Arn", unit.getArn());
             r.getAttributes().put("Path", organizationsService.organizationPath(ctx.accountId(), unit.getId()));
@@ -279,8 +280,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         // path. Attributes are string-valued, and the engine's Fn::Select splits a comma-delimited
         // scalar back into a list, so a one-element list round-trips as itself. Read this after the
         // move above: the path has to name the parent the account actually ended up in.
-        r.getAttributes().put("Paths",
-                organizationsService.organizationPath(ctx.accountId(), account.getId()));
+        String accountId = account.getId();
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> r.getAttributes().put("Paths",
+                organizationsService.organizationPath(ctx.accountId(), accountId)));
         recordTags(r, tags);
     }
 
