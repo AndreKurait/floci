@@ -9992,6 +9992,67 @@ def test_an_ecr_guide_the_generator_cannot_read_fails_rather_than_dropping_a_che
         ecr_forwarded(**changed)
 
 
+# The Amazon RDS and Amazon Aurora user guides on a customer managed key, as tools/aws/fetch_rds_kms_permissions.py
+# copies them.
+RDS_GUIDE = {"creates": {"actions": ["kms:CreateGrant", "kms:DescribeKey"]},
+             "viaService": {"value": "rds.<region>.amazonaws.com"}}
+RDS_VIA = {"Amazon Relational Database Service (Amazon RDS)": "rds.AWS_region.amazonaws.com"}
+RDS_KEY_REFERENCE = [
+    service("rds", {name: [f"rds:{name}"] for name in ("CreateDBCluster", "CreateDBInstance", "ModifyDBInstance")}),
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+        for name in ("CreateGrant", "DescribeKey")]}]
+RDS_KEY_MODEL = {
+    "operations": {name: {"input": {"shape": name}}
+                   for name in ("CreateDBCluster", "CreateDBInstance", "ModifyDBInstance", "RestoreDBUnlisted")},
+    "shapes": {"CreateDBCluster": {"members": {"KmsKeyId": {}, "MasterUserSecretKmsKeyId": {}}},
+               "CreateDBInstance": {"members": {"KmsKeyId": {}}},
+               "ModifyDBInstance": {"members": {"MasterUserSecretKmsKeyId": {}}},
+               "RestoreDBUnlisted": {"members": {"KmsKeyId": {}}}}}
+
+
+def rds_forwarded(documents=RDS_KEY_REFERENCE, via=None, model=None, **changed):
+    return r.rds_forwarded(documents, {"rds": RDS_GUIDE, "aurora": RDS_GUIDE, **changed},
+                           RDS_VIA if via is None else via, model or RDS_KEY_MODEL)
+
+
+def test_an_rds_request_naming_the_key_of_what_it_makes_has_rds_grant_it_as_the_caller():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "rds"}
+    grant = {"action": "kms:CreateGrant", **use, "request": {
+        "GranteePrincipal": None, "GranteeServicePrincipal": None, "RetiringPrincipal": None,
+        "RetiringServicePrincipal": None, "Constraints": None, "Operations": None}}
+    uses = [grant, {"action": "kms:DescribeKey", **use}]
+    found = rds_forwarded()
+    assert found == {"rds": {"CreateDBCluster": uses, "CreateDBInstance": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert rds_forwarded(RDS_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_source_of_rds_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["rds"]
+    reference = [service("rds", {name: [f"rds:{name}"] for name in vendored}), RDS_KEY_REFERENCE[1]]
+    assert r.rds_forwarded(reference, r.load_rds_kms_permissions(), r.load_via_services())["rds"] == vendored
+
+
+def test_the_vendored_rds_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_rds_kms_permissions(tmp_path / "rds-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not an endpoint in the Region"),
+    ({"aurora": {**RDS_GUIDE, "creates": {"actions": ["kms:DescribeKey"]}}}, "not the same actions"),
+    ({"via": {name: "rds-data.AWS_region.amazonaws.com" for name in RDS_VIA}}, "not the same actions"),
+    ({"documents": [RDS_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+    ({"model": {"operations": {}, "shapes": {}}}, "gives no operation"),
+])
+def test_an_rds_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        rds_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

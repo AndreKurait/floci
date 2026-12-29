@@ -1,11 +1,15 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testing.RdsRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.RdsException;
@@ -30,7 +34,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RdsClusterCreateTagsAndKmsKeyIntegrationTest {
 
     private static final String ID = "create-options-cluster";
-    private static final String KEY_ARN = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+
+    private String key;
+
+    @BeforeEach
+    void createKey() {
+        key = key();
+    }
 
     @AfterEach
     void cleanUp() {
@@ -83,37 +93,37 @@ class RdsClusterCreateTagsAndKmsKeyIntegrationTest {
     @Test
     void kmsKeyIdRoundTripsFromCreateToDescribe() {
         createAuroraPostgresCluster(ID)
-                .formParam("StorageEncrypted", "true").formParam("KmsKeyId", KEY_ARN)
+                .formParam("StorageEncrypted", "true").formParam("KmsKeyId", key)
                 .when().post("/").then().statusCode(200)
-                .body(containsString("<KmsKeyId>" + KEY_ARN + "</KmsKeyId>"));
+                .body(containsString("<KmsKeyId>" + key + "</KmsKeyId>"));
 
         rds("DescribeDBClusters").formParam("DBClusterIdentifier", ID)
                 .when().post("/").then().statusCode(200)
                 .body(containsString("<StorageEncrypted>true</StorageEncrypted>"))
-                .body(containsString("<KmsKeyId>" + KEY_ARN + "</KmsKeyId>"));
+                .body(containsString("<KmsKeyId>" + key + "</KmsKeyId>"));
     }
 
     /** A snapshot has the key of its cluster, and a restored cluster that of its source unless it gets one. */
     @Test
     void aRestoredClusterHasTheKeyOfItsSourceOrItsOwn() {
-        String other = KEY_ARN.substring(0, KEY_ARN.length() - 1) + "0";
+        String other = key();
         try (RdsClient rds = RdsRequests.rdsClient("us-east-1", "000000000000")) {
             rds.createDBCluster(request -> request.dbClusterIdentifier(ID).engine("aurora-postgresql")
                     .masterUsername("dbadmin").masterUserPassword("password123").storageEncrypted(true)
-                    .kmsKeyId(KEY_ARN));
-            assertEquals(KEY_ARN, rds.createDBClusterSnapshot(request -> request.dbClusterIdentifier(ID)
+                    .kmsKeyId(key));
+            assertEquals(key, rds.createDBClusterSnapshot(request -> request.dbClusterIdentifier(ID)
                     .dbClusterSnapshotIdentifier(ID + "-snapshot")).dbClusterSnapshot().kmsKeyId());
-            for (String key : Arrays.asList(null, other)) {
-                String expected = key == null ? KEY_ARN : key;
+            for (String named : Arrays.asList(null, other)) {
+                String expected = named == null ? key : named;
                 DBCluster restored = rds.restoreDBClusterFromSnapshot(request -> request
                         .dbClusterIdentifier(ID + "-restored").snapshotIdentifier(ID + "-snapshot")
-                        .engine("aurora-postgresql").kmsKeyId(key)).dbCluster();
+                        .engine("aurora-postgresql").kmsKeyId(named)).dbCluster();
                 assertEquals(expected, restored.kmsKeyId());
                 assertTrue(restored.storageEncrypted());
                 delete(rds, ID + "-restored");
                 assertEquals(expected, rds.restoreDBClusterToPointInTime(request -> request
                         .dbClusterIdentifier(ID + "-restored").sourceDBClusterIdentifier(ID)
-                        .useLatestRestorableTime(true).kmsKeyId(key)).dbCluster().kmsKeyId());
+                        .useLatestRestorableTime(true).kmsKeyId(named)).dbCluster().kmsKeyId());
                 delete(rds, ID + "-restored");
             }
             rds.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(ID + "-snapshot"));
@@ -131,16 +141,22 @@ class RdsClusterCreateTagsAndKmsKeyIntegrationTest {
 
             RdsException refused = assertThrows(RdsException.class, () -> rds.restoreDBClusterToPointInTime(
                     request -> request.dbClusterIdentifier(ID + "-restored").sourceDBClusterIdentifier(ID)
-                            .useLatestRestorableTime(true).kmsKeyId(KEY_ARN)));
+                            .useLatestRestorableTime(true).kmsKeyId(key)));
             assertEquals("InvalidParameterCombination", refused.awsErrorDetails().errorCode());
             DBCluster restored = rds.restoreDBClusterFromSnapshot(request -> request
                     .dbClusterIdentifier(ID + "-restored").snapshotIdentifier(ID + "-snapshot")
-                    .engine("aurora-postgresql").kmsKeyId(KEY_ARN)).dbCluster();
+                    .engine("aurora-postgresql").kmsKeyId(key)).dbCluster();
 
             assertTrue(restored.storageEncrypted());
-            assertEquals(KEY_ARN, restored.kmsKeyId());
+            assertEquals(key, restored.kmsKeyId());
             delete(rds, ID + "-restored");
             rds.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(ID + "-snapshot"));
+        }
+    }
+
+    private static String key() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            return kms.createKey().keyMetadata().arn();
         }
     }
 

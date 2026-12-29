@@ -2258,6 +2258,8 @@ class RdsCfnProvisionerTest {
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
                 anyBoolean(), any(), anyBoolean(), any(), isNull(), any())).thenAnswer(echo);
+        when(rdsService.newClusterKeyArn(any(), any(), any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
         when(rdsService.setNewDbClusterKmsKeyId(any(), any(), any())).thenAnswer(invocation -> {
             DbCluster keyed = mock(DbCluster.class);
             doReturn(invocation.getArgument(1)).when(keyed).getDbClusterIdentifier();

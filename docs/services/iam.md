@@ -3929,6 +3929,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   ECR's come from its user guide's page on encryption at rest, with the grant its example AWS CloudTrail event shows.
   The entry of the grants' retirement names the condition keys on the grant as `undocumented`: see
   [AWS KMS keys](ecr.md#kms-keys).
+  RDS's come from the user guides of Amazon RDS and Amazon Aurora, for each operation with a `KmsKeyId`. Neither says
+  what the grant holds, so the condition keys on it are undecided: see [Customer managed keys](rds.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

@@ -10736,6 +10736,338 @@
         }
       ]
     },
+    "rds": {
+      "CopyDBClusterSnapshot": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "CopyDBSnapshot": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "CreateDBCluster": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "CreateDBInstance": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "CreateDBInstanceReadReplica": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "CreateDataGroup": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "RestoreDBClusterFromS3": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "RestoreDBClusterFromSnapshot": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "RestoreDBClusterToPointInTime": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "RestoreDBInstanceFromDBSnapshot": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "RestoreDBInstanceFromS3": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "RestoreDBInstanceToPointInTime": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "StartActivityStream": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "StartDBInstanceAutomatedBackupsReplication": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ],
+      "StartExportTask": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "rds"
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {

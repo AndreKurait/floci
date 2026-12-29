@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.DBInstance;
@@ -89,7 +90,7 @@ class CloudFormationRdsClusterRestoreIntegrationTest {
     /** A new cluster is encrypted with the key of its template, whether it is empty, restored or a read replica. */
     @Test
     void aClusterHasTheKeyOfItsTemplate() {
-        String key = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+        String key = stack.client(KmsClient.builder()).createKey().keyMetadata().arn();
         for (String data : List.of("\"MasterUsername\": \"dbadmin\", \"MasterUserPassword\": \"password123\"",
                 "\"SnapshotIdentifier\": \"" + snapshot + "\"",
                 "\"SourceDBClusterIdentifier\": \"" + source + "\", \"UseLatestRestorableTime\": true",

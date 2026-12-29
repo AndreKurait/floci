@@ -240,6 +240,8 @@ class RdsServiceTest {
         kmsService = mock(KmsService.class);
         when(kmsService.describeKey(any(), any())).thenThrow(
                 new AwsException("NotFoundException", "Key not found", 404));
+        when(kmsService.describeKeyOfAnyAccount(any(), any())).thenAnswer(invocation ->
+                kmsService.describeKey(invocation.getArgument(0), invocation.getArgument(1)));
         stubAwsManagedKey("alias/aws/secretsmanager", "secrets-manager");
         stubAwsManagedKey("alias/aws/rds", "rds");
         config = mock(EmulatorConfig.class);
@@ -10488,6 +10490,7 @@ class RdsServiceTest {
         DbSnapshot source = rdsService.createDbSnapshot("source", "mydb", Map.of("owner", "platform"));
         rdsService.modifyDbSnapshotAttribute(
                 "source", "restore", List.of("123456789012"), List.of(), "us-east-1");
+        knownKey("kms-key", KEY_ARN);
 
         DbSnapshot copy = rdsService.copyDbSnapshot(
                 source.getDbSnapshotArn(), "copy", true,
@@ -10498,11 +10501,10 @@ class RdsServiceTest {
         assertNull(copy.getSourceDbSnapshotIdentifier());
         assertEquals(Map.of("owner", "platform", "Name", "copy"), copy.getTags());
         assertEquals("custom-options", copy.getOptionGroupName());
-        assertEquals("kms-key", copy.getKmsKeyId());
+        assertEquals(KEY_ARN, copy.getKmsKeyId());
         assertTrue(copy.isStorageEncrypted());
         assertTrue(copy.getRestoreAccountIds().isEmpty());
 
-        knownKey("kms-key");
         DbInstance restored = rdsService.restoreDbInstanceFromDbSnapshot(
                 "restored", "copy", "db.t3.micro", null, false,
                 null, null, Map.of(), "us-east-1");
