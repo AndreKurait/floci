@@ -104,6 +104,41 @@ class VpcRouteChangeDockerIntegrationTest {
         assertTrue(connects(STAYS, 1).contains("lost"), "a destination that leaves a long list must be closed");
     }
 
+    /**
+     * Catches: BusyBox's {@code read} forgets the part of a line that it has when a child ends while it waits for the
+     * rest. It waits there once a list is longer than a pipe holds, so each child is held until the shell waits.
+     */
+    @Test
+    void everyRouteOfALongListIsWrittenWhileChildrenEnd() {
+        String childrenEnd = """
+                me=$$
+                (
+                  read -r self rest < /proc/self/stat
+                  while [ -d /proc/$me ]; do
+                    for child in $(pgrep -P $me); do
+                      [ $child != $self ] || continue
+                      kill -STOP $child
+                      until grep -q '^State:.S' /proc/$me/status; do [ -d /proc/$me ] || break; done
+                      kill -CHLD $me
+                      kill -CONT $child
+                    done
+                  done
+                ) > /dev/null 2>&1 &
+                """;
+        String way = " via " + address(peer) + " dev eth0 src " + address(workload);
+        for (int round = 0; round < 6; round++) {
+            int left = round % 3;
+            List<String> destinations = IntStream.range(0, 2400).filter(i -> i % 3 != left)
+                    .mapToObj(i -> "198.18." + i / 250 + "." + (i % 250 + 1)).toList();
+
+            execute(workload, childrenEnd + routesTo(destinations.toArray(String[]::new)));
+
+            assertEquals(destinations.stream().map(destination -> destination + way).sorted().toList(),
+                    execute(workload, "ip -4 route show table main proto 186").lines().map(String::strip).sorted()
+                            .toList(), "round " + round);
+        }
+    }
+
     /** The neighbor's address needs no route of its own, so the new rules alone withdraw it. */
     @Test
     void whatAChangeWithdrawsIsClosedBeforeARouteIsWritten() throws Exception {
