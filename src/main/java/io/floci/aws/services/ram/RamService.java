@@ -796,8 +796,21 @@ public class RamService implements StoredResourceArns {
         return List.copyOf(byType.values());
     }
 
+    /**
+     * Refuses a permission that an account made as one that doesn't exist: Floci has none, and a share without it
+     * would allow more than was asked for.
+     */
+    public static void requireManagedPermissions(List<String> permissionArns) {
+        for (String permissionArn : permissionArns) {
+            if (!isManagedPermission(permissionArn)) {
+                throw new AwsException("UnknownResourceException",
+                        "The permission " + permissionArn + " does not exist.", 400);
+            }
+        }
+    }
+
     /** Whether {@code arn} names a permission that AWS manages, not one that an account made. */
-    public static boolean isManagedPermission(String arn) {
+    private static boolean isManagedPermission(String arn) {
         return AwsArnUtils.isArnFor(arn, "ram")
                 && MANAGED_PERMISSION_OWNER.equals(AwsArnUtils.parse(arn).accountId())
                 && AwsArnUtils.parse(arn).resource().startsWith(RamResourceType.PERMISSION.prefix());

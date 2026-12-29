@@ -416,6 +416,36 @@ class RamIntegrationTest {
     }
 
     @Test
+    void createResourceShareTakesNoPermissionOfAnAccount() {
+        String permission = "arn:aws:ram:us-east-1:000000000000:permission/read-only";
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                    "name": "http-permission-share",
+                    "permissionArns": ["arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet", "%s"]
+                }
+                """.formatted(permission))
+        .when()
+            .post("/createresourceshare")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("UnknownResourceException"))
+            .body("message", equalTo("The permission " + permission + " does not exist."));
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"resourceOwner\": \"SELF\", \"name\": \"http-permission-share\"}")
+        .when()
+            .post("/getresourceshares")
+        .then()
+            .statusCode(200)
+            .body("resourceShares.size()", equalTo(0));
+    }
+
+    @Test
     void getResourceSharesHonoursTheNameFilterOverHttp() {
         given()
             .contentType("application/json")

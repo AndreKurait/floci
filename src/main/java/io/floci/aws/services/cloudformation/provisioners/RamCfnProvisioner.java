@@ -69,7 +69,7 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
     private void share(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags, boolean creates,
                        ProvisionContext ctx) {
         List<String> permissions = listed(values, "PermissionArns");
-        requireManaged(permissions);
+        RamService.requireManagedPermissions(permissions);
         String region = ctx.region();
         String name = text(values, "Name");
         Boolean external = flag(values, "AllowExternalPrincipals");
@@ -155,19 +155,6 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
         principals.forEach(shared.putArray("principals")::add);
         resources.forEach(shared.putArray("resourceArns")::add);
         return shared;
-    }
-
-    /**
-     * Refuses a permission that an account made: Floci has none, and a share without it would allow more than the
-     * template says.
-     */
-    private static void requireManaged(List<String> permissions) {
-        for (String permission : permissions) {
-            if (!RamService.isManagedPermission(permission)) {
-                throw new AwsException("UnknownResourceException", "The permission " + permission
-                        + " does not exist: Floci has only the managed permissions of AWS RAM.", 400);
-            }
-        }
     }
 
     /** Takes away before it adds, so that no principal of the former share sees a resource of the new one. */
