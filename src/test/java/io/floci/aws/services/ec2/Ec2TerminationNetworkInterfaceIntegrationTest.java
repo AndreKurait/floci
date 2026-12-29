@@ -27,6 +27,7 @@ import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterfaceSpecifi
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
 import software.amazon.awssdk.services.ec2.model.Reservation;
 import software.amazon.awssdk.services.ec2.model.RunInstancesResponse;
+import software.amazon.awssdk.services.ec2.model.Subnet;
 
 import java.net.URI;
 import java.util.List;
@@ -277,7 +278,7 @@ class Ec2TerminationNetworkInterfaceIntegrationTest {
     void onlyItsOwnerDeletesAFreedInterface() {
         Ec2Client owner = client("935000000006", "us-east-1");
         Ec2Client borrower = client("935000000007", "us-east-1");
-        var subnet = owner.describeSubnets().subnets().getFirst();
+        Subnet subnet = owner.describeSubnets().subnets().getFirst();
         String eni = owner.createNetworkInterface(request -> request.subnetId(subnet.subnetId())).networkInterface()
                 .networkInterfaceId();
         owner.createNetworkInterfacePermission(request -> request.networkInterfaceId(eni).awsAccountId("935000000007")
