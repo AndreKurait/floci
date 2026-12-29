@@ -2658,8 +2658,8 @@
     "globalEndpointTokenVersion": {
       "type": "string",
       "enum": [
-        "v1Token",
-        "v2Token"
+        "v2Token",
+        "v1Token"
       ]
     },
     "groupNameType": {

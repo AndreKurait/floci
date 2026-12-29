@@ -199,8 +199,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** The issuer URL's first host label: the lowercase UUID {@code UUID.randomUUID()} prints. */
     private static final Pattern ISSUER_ID =
             Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
-    /** globalEndpointTokenVersion's only two values. */
-    private static final Set<String> GLOBAL_ENDPOINT_TOKEN_VERSIONS = Set.of("v1Token", "v2Token");
     /**
      * The account property namespaces AWS recognises, as its own pages name them.
      *
@@ -5025,12 +5023,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** The account's global endpoint token version, {@code v1Token} or {@code v2Token}. */
     public void setSecurityTokenServicePreferences(String globalEndpointTokenVersion) {
-        if (globalEndpointTokenVersion == null
-                || !GLOBAL_ENDPOINT_TOKEN_VERSIONS.contains(globalEndpointTokenVersion)) {
-            throw IamValidationErrors.validationError("globalEndpointTokenVersion",
-                    globalEndpointTokenVersion, "Member must satisfy enum value set: ["
-                            + String.join(", ", GLOBAL_ENDPOINT_TOKEN_VERSIONS) + "]");
-        }
         stsPreferences.put(STS_PREFERENCES_KEY, globalEndpointTokenVersion);
         LOG.infov("Set the global endpoint token version to {0}", globalEndpointTokenVersion);
     }

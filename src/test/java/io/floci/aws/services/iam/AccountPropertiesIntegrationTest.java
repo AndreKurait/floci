@@ -375,8 +375,11 @@ class AccountPropertiesIntegrationTest {
             iam("SetSecurityTokenServicePreferences")
                 .formParam("GlobalEndpointTokenVersion", version)
             .when().post("/").then().statusCode(400)
-                .body(containsString("ValidationError"))
-                .body(containsString("1 validation error detected"));
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                // AWS's evaluation suite records it: wire/iam/sts-preferences-token-version-toggle
+                .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value at"
+                        + " 'globalEndpointTokenVersion' failed to satisfy constraint: Member must satisfy enum value"
+                        + " set: [v2Token, v1Token]"));
         }
 
         iam("SetSecurityTokenServicePreferences").when().post("/").then().statusCode(400)

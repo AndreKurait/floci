@@ -151,11 +151,13 @@ MEMBERS_BY_HAND = {
 # AWS's own model declares rather than the order botocore lists. The values are the model's either
 # way and the check below holds them to it: only the order is read from the capture.
 # `ContextKeyTypeEnum`'s is the one AWS's evaluation suite records for a simulation
-# (wire/iam/ebecs-events-role-run-task-pass-role-simulation).
+# (wire/iam/ebecs-events-role-run-task-pass-role-simulation), and `globalEndpointTokenVersion`'s the
+# one of wire/iam/sts-preferences-token-version-toggle.
 ENUM_ORDER = {
     "statusType": ("Expired", "Active", "Inactive"),
     "ContextKeyTypeEnum": ("binary", "ipList", "booleanList", "ip", "boolean", "numericList", "dateList", "numeric",
                            "date", "stringList", "string", "binaryList"),
+    "globalEndpointTokenVersion": ("v2Token", "v1Token"),
 }
 
 # Shapes whose value AWS leaves out of a message that quotes every other value, which this model
