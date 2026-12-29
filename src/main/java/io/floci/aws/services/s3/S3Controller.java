@@ -172,6 +172,7 @@ public class S3Controller {
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
     private static final String SOURCE_EXPECTED_BUCKET_OWNER = "x-amz-source-expected-bucket-owner";
     private static final String DELETE_OBJECTS = "s3:DeleteObjects";
+    private static final String BUCKET_ARN_HEADER = "x-amz-bucket-arn";
     /** The header and POST form field a write chooses its S3 Bucket Key in. */
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
 
@@ -450,6 +451,8 @@ public class S3Controller {
                 if (includeRegion) {
                     xml.elem("BucketRegion", s3Service.listedBucketRegion(b));
                 }
+                xml.elem("BucketArn", S3ResourceArns.bucket(
+                        AwsRegions.partitionFor(s3Service.listedBucketRegion(b)), b.getName()));
                 xml.end("Bucket");
             }
             xml.end("Buckets");
@@ -504,11 +507,17 @@ public class S3Controller {
             s3Service.headBucket(bucket);
             String bucketRegion = s3Service.findBucketRegion(bucket).orElse(regionResolver.getDefaultRegion());
             return Response.ok()
+                    .type(MediaType.APPLICATION_XML)
                     .header("x-amz-bucket-region", bucketRegion)
+                    .header(BUCKET_ARN_HEADER, bucketArn(bucket))
                     .build();
         } catch (AwsException e) {
-            return Response.status(e.getHttpStatus()).build();
+            return Response.status(e.getHttpStatus()).type(MediaType.APPLICATION_XML).build();
         }
+    }
+
+    private String bucketArn(String bucket) {
+        return S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket);
     }
 
     @PUT
@@ -723,6 +732,7 @@ public class S3Controller {
             }
             return Response.ok()
                     .header("Location", "/" + bucket)
+                    .header(BUCKET_ARN_HEADER, bucketArn(bucket))
                     .build();
         } catch (AwsException e) {
             return xmlErrorResponse(e, bucket);

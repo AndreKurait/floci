@@ -21,6 +21,7 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.emptyString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -103,6 +104,12 @@ class S3ErrorDocumentIntegrationTest {
         assertEndsWithBothIds(response, 404, "NoSuchAccessPoint", "</ErrorResponse>");
         assertTrue(response.asString().contains("</Error><RequestId>"), response.asString());
         assertEquals(1, response.asString().split("<RequestId>", -1).length - 1, response.asString());
+    }
+
+    @Test
+    void aHeadOfAMissingBucketHasTheErrorsContentTypeAndNoBody() {
+        given().head("/error-document-missing").then().statusCode(404).contentType("application/xml")
+                .body(emptyString());
     }
 
     @Test
