@@ -19,8 +19,9 @@ record Floci holds for it: `StopInstances` on an instance carries its `ec2:Insta
 `CreateSnapshot` on a volume its `ec2:VolumeSize` and `ec2:Encrypted`, and
 `AuthorizeSecurityGroupIngress` on a group its `ec2:Vpc`. A key whose member Floci's record
 does not hold (a volume's `ec2:AvailabilityZoneId`) stays absent. The read changes nothing
-Floci holds. A transit gateway attachment is read from either side of it and carries none of
-its keys yet.
+Floci holds. A transit gateway attachment is read from either side of it, a peering's from
+either gateway's account and a VPC attachment from the shared gateway's owner too, and carries its
+`ec2:transitGatewayAttachmentId`.
 
 A request acting on a VPC peering connection carries its `ec2:AccepterVpc` and
 `ec2:RequesterVpc` as the ARNs of the two VPCs it joins, each in its own Region and account,
