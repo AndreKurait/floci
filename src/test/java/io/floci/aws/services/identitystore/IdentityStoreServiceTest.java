@@ -18,6 +18,7 @@ import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -163,6 +164,36 @@ class IdentityStoreServiceTest {
         // An application's session without a user, and a principal no store has held.
         assertFalse(service.lostAccess(null));
         assertFalse(service.lostAccess("11111111-1111-1111-1111-111111111111"));
+    }
+
+    @Test
+    void aUserIsFoundByAnAttributeThatNoOtherUserHas() {
+        ObjectNode ada = request("UserName", "ada@example.com");
+        ada.putArray("Emails").add(value("ada@work.example")).add(value("shared@example.com"));
+        ada.putArray("ExternalIds").addObject().put("Issuer", "https://idp.example.com").put("Id", "ext-1");
+        String user = service.createUser(ada).userId();
+        ObjectNode grace = request("UserName", "grace@example.com");
+        grace.putArray("Emails").add(value("shared@example.com"));
+        service.createUser(grace);
+
+        assertEquals(user, userWith("userName", "ada@example.com"));
+        assertEquals(user, userWith("emails.value", "ada@work.example"));
+        assertEquals(user, userWith("externalIds.id", "ext-1"));
+
+        assertNull(userWith("emails.value", "shared@example.com"));
+        assertNull(userWith("userName", "Ada@example.com"));
+        assertNull(userWith("emails", "ada@work.example"));
+        assertNull(userWith("userName.value", "ada@example.com"));
+        assertNull(userWith("nickName", "ada@example.com"));
+        assertTrue(service.findOnlyUser("d-0987654321", "userName", "ada@example.com").isEmpty());
+    }
+
+    private String userWith(String path, String value) {
+        return service.findOnlyUser(STORE, path, value).map(User::userId).orElse(null);
+    }
+
+    private ObjectNode value(String value) {
+        return mapper.createObjectNode().put("Value", value);
     }
 
     @Test
