@@ -5430,9 +5430,12 @@ floci populates:
   partition, as IAM, Organizations, Route 53 and CloudFront have, is called in the Region of that endpoint whatever
   Region it is signed for: "IAM calls are always made to the us-east-1 Region"
   ([IAM user guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)). So a
-  policy that denies everything outside `eu-west-1` refuses each IAM request, as on AWS. An ARN that names a Region,
-  as a Data Exports export's does, is in that Region too. `iam:PassRole` is checked with the Region of the operation
-  that is given the role, and a request on a bucket has the bucket's Region.
+  policy that denies everything outside `eu-west-1` refuses each IAM request, as on AWS. A request to EC2 has the
+  same Region as `ec2:Region`, which "is specific to Amazon EC2 and is supported by all Amazon EC2 API actions"
+  ([EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html)), made directly, by
+  a role or by a stack. An ARN that names a Region, as a Data Exports export's does, is in that Region too.
+  `iam:PassRole` is checked with the Region of the operation that is given the role, and a request on a bucket has the
+  bucket's Region.
 - The `iam:` keys an IAM request carries in its own parameters, from
   `src/main/resources/aws/iam-condition-keys.json`. `tools/aws/regen_iam_condition_keys.py`
   generates it: for each action and `iam:` key the AWS Service Reference lists, the key is read

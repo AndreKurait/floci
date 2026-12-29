@@ -94,6 +94,19 @@ class CloudFormationEc2CreateAccessIntegrationTest extends CloudFormationEnforce
                 "ec2:PlacementGroupStrategy", "spread")));
     }
 
+    /** The EC2 user guide's policy that restricts access to a Region, for a stack in that Region and in another. */
+    @Test
+    void aStackMakesNoEc2ResourceInARegionThePolicyRefuses() {
+        String vpc = resource("AWS::EC2::VPC", "\"CidrBlock\":\"10.4.0.0/16\"");
+        String elsewhere = "{\"Effect\":\"Deny\",\"Action\":\"ec2:*\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"StringNotEquals\":{\"ec2:Region\":\"%s\"}}}";
+        assertCreateRefused(caller(STACKS_ONLY, allow("ec2:*"), elsewhere.formatted("eu-central-1")), vpc,
+                "ec2:CreateVpc", arn("vpc/*"));
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:*"), elsewhere.formatted("us-east-1")), vpc,
+                "CREATE_COMPLETE");
+    }
+
     private static String vpc(Ec2Client ec2, String block) {
         return ec2.createVpc(request -> request.cidrBlock(block)).vpc().vpcId();
     }

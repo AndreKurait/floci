@@ -192,6 +192,8 @@ OVERRIDE_RE = re.compile(rf"^Filters access by whether users are able to overrid
 NAMED = r"[A-Za-z]+(?: [A-Za-z]+)*"
 ALIASES_RE = re.compile(rf"^Filters access by the {NAMED} of the {NAMED} \((?P<aliases>[a-z-]+(?:, [a-z-]+)*), or an "
                         rf"AWS account ID\)$")
+# A key holding the Region called: "Filters access by the name of the AWS Region".
+REGION_RE = re.compile(r"^Filters access by the name of the AWS Region$")
 KEY_RE = re.compile(r"^ec2:[A-Za-z/${}]+$")
 # An action of the page's table of actions, by the anchor its row starts with.
 ACTION_RE = re.compile(r'<span id="list_ec2-action-(?P<action>[A-Za-z0-9]+)"></span>')
@@ -321,9 +323,12 @@ def build(fetch, model: dict | None = None) -> dict:
             keys.append({"key": key, "specifiedIn": overridden.group("thing"), "row": row})
         elif aliases:
             keys.append({"key": key, "aliases": aliases.group("aliases").split(", "), "row": row})
-    if not all(any(form in entry for entry in keys) for form in ("arnOf", "specifiedIn", "aliases")):
+        elif REGION_RE.match(row):
+            keys.append({"key": key, "regionCalled": True, "row": row})
+    if not all(any(form in entry for entry in keys) for form in ("arnOf", "specifiedIn", "aliases", "regionCalled")):
         raise ValueError(f"{PAGE} gives no key on the ARN of a thing a request uses, none on whether a resource is "
-                         f"one a thing specifies, or none holding an alias or an account: its layout changed")
+                         f"one a thing specifies, none holding an alias or an account, or none holding the Region: its "
+                         f"layout changed")
     actions = checked_as_rows(page)
     if not actions:
         raise ValueError(f"{PAGE} gives no action whose resources a thing specifies are checked under another action's "
@@ -338,8 +343,8 @@ def build(fetch, model: dict | None = None) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a "
                     "request uses, with the thing, on whether users are able to override resources a thing "
-                    "specifies, with the thing, or on one of a few aliases or an AWS account ID, with the aliases, "
-                    "each with the row; and each key read from a member none of its names gives, with the resource type, "
+                    "specifies, with the thing, on one of a few aliases or an AWS account ID, with the aliases, or on "
+                    "the name of the AWS Region, each with the row; and each key read from a member none of its names gives, with the resource type, "
                     "botocore's shape and member, the value where the member has none, the row and botocore's sentence "
                     "on the member; and each key holding what a request gives, with the request's member and the "
                     "actions, the row and botocore's sentence; and the keys the third page says hold a parameter of the call, with the actions and "

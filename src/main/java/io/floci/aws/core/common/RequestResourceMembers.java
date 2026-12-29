@@ -1038,7 +1038,8 @@ final class RequestResourceMembers {
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
                  Map<String, Map<String, Map<String, TagParent>>> containerTagKeys,
                  Map<String, Map<String, Map<String, TagParent>>> containerKeys, Map<String, Inherits> inherits,
-                 Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
+                 Map<String, Set<String>> regionCalledKeys, Map<String, InheritedAs> inheritedAs,
+                 Map<String, Routes> routes,
                  Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources,
                  Set<String> recorded, Map<String, AccessPoints> accessPoints,
                  Map<String, MultiRegionAccessPoints> multiRegionAccessPoints,
@@ -1656,6 +1657,7 @@ final class RequestResourceMembers {
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
                 containerTagKeys(document, formats), containerKeys(document, formats), Map.copyOf(inherits),
+                regionCalledKeys(document.path("regionCalledKeys"), namespaces),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
                 keyResources(document.path("keyResources"), entries, formats, actsOn), recorded(operations, entries),
@@ -1727,6 +1729,24 @@ final class RequestResourceMembers {
                 actions.put(action.getKey().toLowerCase(Locale.ROOT), types);
             });
             found.put(namespace.getKey(), Map.copyOf(actions));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The table's {@code regionCalledKeys}: the keys of its own that every request of a namespace holds the Region called
+     * in, {@code ec2:Region}.
+     */
+    private static Map<String, Set<String>> regionCalledKeys(JsonNode node, Set<String> namespaces) {
+        Map<String, Set<String>> found = new LinkedHashMap<>();
+        node.properties().forEach(namespace -> {
+            Set<String> keys = names(namespace.getValue());
+            if (!namespaces.contains(namespace.getKey()) || keys.isEmpty()
+                    || !keys.stream().allMatch(key -> key.startsWith(namespace.getKey() + ":"))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey()
+                        + " keys of the Region called that are not its own");
+            }
+            found.put(namespace.getKey(), keys);
         });
         return Map.copyOf(found);
     }
