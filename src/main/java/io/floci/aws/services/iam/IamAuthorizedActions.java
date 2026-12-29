@@ -183,6 +183,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
                  Map<String, List<Forwarded>> roleKeys, Map<String, List<Forwarded>> atRestKeys,
                  Map<String, List<Forwarded>> principalKeys, Map<String, Map<String, String>> heldDataActions,
+                 Map<String, Map<String, List<CatalogAction>>> catalogActions,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
@@ -2530,6 +2531,19 @@ public final class IamAuthorizedActions {
         return heldDataActions().values().stream().anyMatch(actions -> actions.containsValue(action));
     }
 
+    /** An action a request to a catalog needs, on a resource of the one {@code type} it is on. */
+    public record CatalogAction(String action, String type) {
+    }
+
+    /**
+     * What the caller of {@code service} ({@code athena}) has to be allowed for the service to ask {@code operation} of
+     * S3 Tables' Iceberg REST catalog for it, the operation named as S3 Tables does: s3tables:GetTable and
+     * s3tables:GetTableData on the table to load one. None for an operation the service does not ask.
+     */
+    public static List<CatalogAction> catalogActions(String service, String operation) {
+        return Holder.TABLE.catalogActions().getOrDefault(service, Map.of()).getOrDefault(operation, List.of());
+    }
+
     /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
@@ -3185,6 +3199,7 @@ public final class IamAuthorizedActions {
                 forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
                 forwarded(document.path("roleKeys")), forwarded(document.path("atRestKeys")),
                 forwarded(document.path("principalKeys")), heldDataActions(document.path("heldDataActions")),
+                catalogActions(document.path("catalogActions")),
                 heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
@@ -4643,6 +4658,32 @@ public final class IamAuthorizedActions {
             namespace.getValue().properties().forEach(action -> actions.put(action.getKey(),
                     actionOf(namespace.getKey(), action.getKey(), action.getValue())));
             found.put(namespace.getKey(), Map.copyOf(actions));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Map<String, List<CatalogAction>>> catalogActions(JsonNode services) {
+        Map<String, Map<String, List<CatalogAction>>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, List<CatalogAction>> operations = new LinkedHashMap<>();
+            service.getValue().properties().forEach(operation -> {
+                List<CatalogAction> needed = new ArrayList<>();
+                for (JsonNode each : operation.getValue()) {
+                    CatalogAction use = new CatalogAction(JsonNodes.asText(each.path("action"), ""),
+                            JsonNodes.asText(each.path("type"), ""));
+                    if (use.action().indexOf(':') <= 0 || use.type().isEmpty()) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + "'s "
+                                + operation.getKey() + " " + each + ", which is not an action on a type");
+                    }
+                    needed.add(use);
+                }
+                if (needed.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + "'s "
+                            + operation.getKey() + " no action");
+                }
+                operations.put(operation.getKey(), List.copyOf(needed));
+            });
+            found.put(service.getKey(), Map.copyOf(operations));
         });
         return Map.copyOf(found);
     }

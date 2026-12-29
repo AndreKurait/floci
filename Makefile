@@ -1645,6 +1645,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/cognito-kms-permissions.json \
 	tools/aws/fetch_cognito_kms_permissions.py \
 	tools/aws/test_fetch_cognito_kms_permissions.py \
+	tools/aws/sources/athena-s3tables-permissions.json \
+	tools/aws/fetch_athena_s3tables_permissions.py \
+	tools/aws/test_fetch_athena_s3tables_permissions.py \
 	tools/aws/sources/s3tables-data-actions.json \
 	tools/aws/fetch_s3tables_data_actions.py \
 	tools/aws/test_fetch_s3tables_data_actions.py \

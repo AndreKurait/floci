@@ -282,11 +282,41 @@ class AthenaForwardAccessTest {
     @Test
     void aWriteToATableBucketAloneNamesNoKey() {
         when(icebergStatements.s3TablesAttachment(anyString(), any(), anyString(), any()))
-                .thenReturn(new AthenaIcebergStatements.S3TablesAttachment("ATTACH 'arn';\n", "", "token"));
+                .thenReturn(new AthenaIcebergStatements.S3TablesAttachment("ATTACH 'arn';\n", "", "token", List.of(),
+                        null));
 
         EncryptionConfiguration key = new EncryptionConfiguration("SSE_KMS", KEY);
         assertFalse(setupOf("INSERT INTO events VALUES (1)", key).contains("s3_kms_key_id"));
         assertTrue(setupOf("SELECT * FROM events", key).contains("s3_kms_key_id"));
+    }
+
+    /** The session reaches the files of the S3 Tables a query names, and writes those of the one it changes alone. */
+    @Test
+    void theSessionReachesTheS3TablesAQueryNamesAndWritesTheOneItChanges() {
+        when(icebergStatements.s3TablesAttachment(anyString(), any(), anyString(), any()))
+                .thenReturn(new AthenaIcebergStatements.S3TablesAttachment("ATTACH 'arn';\n", "", "token",
+                        List.of("s3://orders--table-s3", "s3://returns--table-s3"), "s3://orders--table-s3"),
+                        new AthenaIcebergStatements.S3TablesAttachment("ATTACH 'arn';\n", "", "token",
+                                List.of("s3://returns--table-s3"), null));
+
+        String insert = service.startQueryExecution("INSERT INTO orders SELECT * FROM returns", "primary", null, null);
+        awaitState(insert, QueryExecutionState.SUCCEEDED);
+        String select = service.startQueryExecution("SELECT * FROM returns", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(select, QueryExecutionState.SUCCEEDED);
+
+        ArgumentCaptor<List<String>> read = ArgumentCaptor.captor();
+        ArgumentCaptor<List<String>> written = ArgumentCaptor.captor();
+        verify(enforcement, times(2)).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
+                read.capture(), written.capture(), any());
+        assertTrue(read.getAllValues().getFirst().containsAll(List.of("orders--table-s3/", "returns--table-s3/")),
+                read.getAllValues().toString());
+        assertTrue(read.getAllValues().getLast().contains("returns--table-s3/"), read.getAllValues().toString());
+        assertFalse(read.getAllValues().getLast().contains("orders--table-s3/"), read.getAllValues().toString());
+        assertTrue(written.getAllValues().getFirst().contains("orders--table-s3/"), written.getAllValues().toString());
+        assertFalse(written.getAllValues().getFirst().contains("returns--table-s3/"),
+                written.getAllValues().toString());
+        assertEquals(List.of("athena-results/" + select + ".csv"), written.getAllValues().getLast());
     }
 
     /** The check of a table's files is of the write the engine sends, its key as the ARN S3 finds for it. */

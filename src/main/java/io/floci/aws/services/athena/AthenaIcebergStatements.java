@@ -3,6 +3,7 @@ package io.floci.aws.services.athena;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.floci.duck.DuckLocations;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -33,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
@@ -219,11 +221,11 @@ public class AthenaIcebergStatements {
         return S3_TABLES_CATALOG_NAME + ":" + bucket;
     }
 
-    /** {@code CREATE DATABASE} in an S3 Tables catalog: a namespace of its table bucket. */
-    void createNamespace(String bucket, String name, boolean ifNotExists) {
+    /** {@code CREATE DATABASE} in an S3 Tables catalog: a namespace of its table bucket, made as {@code access}'s caller. */
+    void createNamespace(String bucket, String name, boolean ifNotExists, CallerAccess access) {
         try {
-            catalog.createNamespace(restCatalog(bucket), mapper.createObjectNode().set("namespace",
-                    mapper.createArrayNode().add(name)));
+            asCaller(access, () -> catalog.createNamespace(restCatalog(bucket), mapper.createObjectNode()
+                    .set("namespace", mapper.createArrayNode().add(name))));
         } catch (IcebergRestException e) {
             if (ifNotExists && "AlreadyExistsException".equals(e.type())) {
                 return;
@@ -232,10 +234,25 @@ public class AthenaIcebergStatements {
         }
     }
 
-    /** {@code DROP TABLE} in an S3 Tables catalog: S3 Tables deletes the table, data and all. */
-    void dropS3Table(String bucket, String namespace, String table, boolean ifExists) {
+    /**
+     * {@code CREATE TABLE} in an S3 Tables catalog, as {@code access}'s caller: an Iceberg table of the table bucket's
+     * namespace {@code namespace}.
+     */
+    void createS3Table(String bucket, String namespace, AthenaHiveDdl.CreateIcebergTable create,
+                       CallerAccess access) {
+        asCaller(access, () -> {
+            createTable(restCatalog(bucket), namespace, create);
+            return null;
+        });
+    }
+
+    /** {@code DROP TABLE} in an S3 Tables catalog, as {@code access}'s caller: S3 Tables deletes the table, data and all. */
+    void dropS3Table(String bucket, String namespace, String table, boolean ifExists, CallerAccess access) {
         try {
-            catalog.dropTable(restCatalog(bucket), namespace, table);
+            asCaller(access, () -> {
+                catalog.dropTable(restCatalog(bucket), namespace, table);
+                return null;
+            });
         } catch (IcebergRestException e) {
             if (ifExists && ("NoSuchTableException".equals(e.type()) || "NoSuchNamespaceException".equals(e.type()))) {
                 return;
@@ -251,14 +268,22 @@ public class AthenaIcebergStatements {
      * with a context catalog whose namespace exists, the search path resolves unqualified names in it. A query that
      * reads {@code information_schema.columns} also describes every table of those catalogs first: the engine knows
      * the columns of an Iceberg table only once a statement has bound it, and lists a placeholder column until then.
-     * The token goes once the query ends.
+     * The token goes once the query ends. {@code locations} are where the files of the tables the query may name in
+     * those catalogs are, and {@code written} where those of the one it changes are, null when it changes none there;
+     * both are for the caller's session, so there are none with IAM enforcement off.
      */
-    record S3TablesAttachment(String attachSql, String searchPathSql, String token) {
+    record S3TablesAttachment(String attachSql, String searchPathSql, String token, List<String> locations,
+                              String written) {
+    }
+
+    /** A table of a table bucket's namespace. */
+    private record S3TableName(String bucket, String namespace, String table) {
     }
 
     /**
      * The attachments {@code query} needs, or null when it names no S3 Tables catalog, for the caller whose access key
-     * is {@code callerKey}, null with IAM enforcement off.
+     * is {@code callerKey}, null with IAM enforcement off. What the catalog is asked here, and by the engine with the
+     * token, is asked as that caller.
      */
     S3TablesAttachment s3TablesAttachment(String query, String contextCatalog, String contextDatabase,
                                           String callerKey) {
@@ -278,23 +303,72 @@ public class AthenaIcebergStatements {
         if (buckets.isEmpty()) {
             return null;
         }
-        boolean listsColumns = listsColumns(references);
         String accountId = regionResolver.getAccountId();
+        // Asked first, so that a catalog that refuses the caller leaves no token behind.
+        StringBuilder describes = new StringBuilder();
+        if (listsColumns(references)) {
+            for (String bucket : buckets) {
+                describes.append(asCaller(callerKey, () -> describeTables(bucket)));
+            }
+        }
+        String searchPath = contextBucket == null
+                || !asCaller(callerKey, () -> hasNamespace(contextBucket, contextDatabase)) ? ""
+                : "SET search_path = " + literal(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + contextBucket)
+                + "." + GlueViewDdlBuilder.quote(contextDatabase) + ",memory.main") + ";\n";
+        Set<String> locations = new LinkedHashSet<>();
+        String written = null;
+        if (callerKey != null) {
+            for (List<String> name : references) {
+                s3Tables(name, contextBucket, contextDatabase).forEach(table ->
+                        location(table).ifPresent(locations::add));
+            }
+            WrittenName target = writtenName(query);
+            List<S3TableName> targets = target == null ? List.of()
+                    : s3Tables(target.parts(), contextBucket, contextDatabase);
+            written = targets.isEmpty() ? null : location(targets.getLast()).orElse(null);
+        }
         String token = tokens.mint(accountId, regionResolver.getRegion(), TOKEN_LIFETIME, callerKey);
         StringBuilder attachSql = new StringBuilder("INSTALL iceberg; LOAD iceberg;\n");
         for (String bucket : buckets) {
             attachSql.append(attach(accountId + ":" + S3_TABLES_CATALOG_NAME + "/" + bucket,
                     GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + bucket), token));
         }
-        if (listsColumns) {
-            for (String bucket : buckets) {
-                attachSql.append(describeTables(bucket));
-            }
+        return new S3TablesAttachment(attachSql.append(describes).toString(), searchPath, token,
+                List.copyOf(locations), written);
+    }
+
+    /** What {@code call} answers, asked of the catalog as the caller of {@code callerKey}, or as the account without one. */
+    private <T> T asCaller(String callerKey, Supplier<T> call) {
+        return callerKey == null ? call.get() : RequestScopes.callForwarded(regionResolver.getAccountId(),
+                regionResolver.getRegion(), callerKey, AthenaService.ATHENA_PRINCIPAL, call);
+    }
+
+    /**
+     * The tables of S3 Tables catalogs that {@code name} may stand for, a name's parts in lower case: one that names
+     * the catalog its own table, and any other, in a context catalog, its first part as a table of the context's
+     * namespace and, last, its first two as a namespace and its table. A column's name follows its table's, and a
+     * metadata table's ({@code "t$files"}) starts with it.
+     */
+    private static List<S3TableName> s3Tables(List<String> name, String contextBucket, String contextDatabase) {
+        String bucket = name.size() > 2 ? s3TablesBucket(name.getFirst()) : null;
+        if (bucket != null) {
+            return List.of(s3Table(bucket, name.get(1), name.get(2)));
         }
-        String searchPath = contextBucket == null || !hasNamespace(contextBucket, contextDatabase) ? ""
-                : "SET search_path = " + literal(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + contextBucket)
-                + "." + GlueViewDdlBuilder.quote(contextDatabase) + ",memory.main") + ";\n";
-        return new S3TablesAttachment(attachSql.toString(), searchPath, token);
+        if (contextBucket == null || name.size() > 2 && DEFAULT_DATA_CATALOG.equals(name.getFirst())) {
+            return List.of();
+        }
+        S3TableName inContext = s3Table(contextBucket, contextDatabase, name.getFirst());
+        return name.size() == 1 ? List.of(inContext)
+                : List.of(inContext, s3Table(contextBucket, name.getFirst(), name.get(1)));
+    }
+
+    private static S3TableName s3Table(String bucket, String namespace, String table) {
+        int metadata = table.indexOf('$');
+        return new S3TableName(bucket, namespace, metadata < 0 ? table : table.substring(0, metadata));
+    }
+
+    private Optional<String> location(S3TableName table) {
+        return catalog.tableLocation(restCatalog(table.bucket()), table.namespace(), table.table());
     }
 
     /** Whether a query reads {@code information_schema.columns}, of the context catalog or of one it names. */
@@ -458,6 +532,26 @@ public class AthenaIcebergStatements {
      * statement, or one writing another catalog's table.
      */
     static Target target(String query) {
+        WrittenName name = writtenName(query);
+        if (name == null) {
+            return null;
+        }
+        List<String> parts = name.parts();
+        return switch (parts.size()) {
+            case 1 -> new Target(null, parts.get(0), false, name.start(), name.end());
+            case 2 -> new Target(parts.get(0), parts.get(1), false, name.start(), name.end());
+            case 3 -> DEFAULT_DATA_CATALOG.equals(parts.get(0))
+                    ? new Target(parts.get(1), parts.get(2), true, name.start(), name.end()) : null;
+            default -> null;
+        };
+    }
+
+    /** The name of the table a statement changes, its parts in lower case, and where it sits in the statement. */
+    private record WrittenName(List<String> parts, int start, int end) {
+    }
+
+    /** The name in an {@code INSERT INTO}, {@code UPDATE}, {@code DELETE FROM} or {@code MERGE INTO}, or null. */
+    private static WrittenName writtenName(String query) {
         int start = TrinoSqlCompatibility.skipSpaceAndComments(query, 0);
         Matcher dml = DML.matcher(query).region(start, query.length());
         if (!dml.lookingAt()) {
@@ -484,13 +578,7 @@ public class AthenaIcebergStatements {
                 break;
             }
         }
-        return switch (parts.size()) {
-            case 1 -> new Target(null, parts.get(0), false, nameStart, nameEnd);
-            case 2 -> new Target(parts.get(0), parts.get(1), false, nameStart, nameEnd);
-            case 3 -> DEFAULT_DATA_CATALOG.equals(parts.get(0))
-                    ? new Target(parts.get(1), parts.get(2), true, nameStart, nameEnd) : null;
-            default -> null;
-        };
+        return new WrittenName(List.copyOf(parts), nameStart, nameEnd);
     }
 
     private static int skipSpaces(String query, int i) {
