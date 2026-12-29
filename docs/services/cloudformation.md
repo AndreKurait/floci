@@ -3592,20 +3592,15 @@ from S3 when it creates the new change set from the stack's original template. I
 read the snippet at creation, the change set reports `FAILED` and gives the reason in `StatusReason`.
 
 A snippet may not itself use `AWS::Include`; nesting is rejected rather than expanded or looped.
-`Location` must be a plain string; a `Ref` or another intrinsic in its place is rejected, naming
-the rejected node, rather than resolved.
+`Location` is a plain string, or a `Ref` or `Fn::Sub` that the parameters and pseudo parameters of the
+request resolve. Any other intrinsic function in its place, or a name that none of them has, is
+refused with a `ValidationError` that quotes it.
 
-Two known deviations from AWS:
+One known deviation from AWS: the snippet is parsed with floci's CloudFormation-aware YAML parser, so
+it accepts CloudFormation YAML short tags (`!Ref`, `!Sub`, ...) where AWS's own `AWS::Include`
+documentation says a snippet does not.
 
-- The snippet is parsed with floci's CloudFormation-aware YAML parser, so it accepts CloudFormation
-  YAML short tags (`!Ref`, `!Sub`, ...) where AWS's own `AWS::Include` documentation says a snippet
-  does not.
-- AWS's own `Fn::Transform` documentation shows a `Location` written as an intrinsic function (its
-  example uses `Ref`) and describes it as accepted; floci does not resolve one and rejects the
-  template instead. This deviation comes from reading AWS's documentation, not from a request
-  measured against a real account.
-
-`CAPABILITY_AUTO_EXPAND` is not one of them. floci requires no capability for a template that
+`CAPABILITY_AUTO_EXPAND` is not another. floci requires no capability for a template that
 declares `AWS::Include`, and neither does AWS on the change-set path: a `CreateChangeSet` carrying
 an embedded `Fn::Transform`/`AWS::Include` was accepted against a real account with
 `CAPABILITY_IAM` alone. The `CreateStack` path was not measured.
