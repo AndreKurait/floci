@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
@@ -111,6 +112,11 @@ class CognitoUserPoolDomainIntegrationTest {
         assertEquals(poolId, description.path("UserPoolId").asString());
         assertEquals("ACTIVE", description.path("Status").asString());
         assertNull(description.get("CustomDomainConfig"));
+        assertEquals(description, cognitoJson("DescribeUserPoolDomain", """
+                {
+                  "Domain": "%s.auth.us-east-1.amazoncognito.com"
+                }
+                """.formatted(prefixDomain)).path("DomainDescription"));
 
         JsonNode userPool = cognitoJson("DescribeUserPool", """
                 {
@@ -143,15 +149,15 @@ class CognitoUserPoolDomainIntegrationTest {
 
     @Test
     @Order(5)
-    void describeDeletedPrefixDomainIsNotFound() {
+    void describeDeletedPrefixDomainIsEmpty() {
         cognitoAction("DescribeUserPoolDomain", """
                 {
                   "Domain": "%s"
                 }
                 """.formatted(prefixDomain))
                 .then()
-                .statusCode(400)
-                .body("__type", equalTo("ResourceNotFoundException"));
+                .statusCode(200)
+                .body("DomainDescription", equalTo(Map.of()));
     }
 
     @Test
@@ -344,8 +350,8 @@ class CognitoUserPoolDomainIntegrationTest {
                 }
                 """.formatted(customDomain))
                 .then()
-                .statusCode(400)
-                .body("__type", equalTo("ResourceNotFoundException"));
+                .statusCode(200)
+                .body("DomainDescription", equalTo(Map.of()));
     }
 
     @Test

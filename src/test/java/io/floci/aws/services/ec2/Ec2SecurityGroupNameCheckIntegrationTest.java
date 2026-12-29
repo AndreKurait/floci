@@ -1,23 +1,21 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsSdkErrors;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.SecurityGroup;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.ThreadLocalRandom;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,26 +28,25 @@ class Ec2SecurityGroupNameCheckIntegrationTest {
     private static final String CHARACTERS = "characters from the following set:  a-zA-Z0-9. _-:/()#,@[]+=&;{}!$*";
     private static final String EVERY_CHARACTER = "aZ09. _-:/()#,@[]+=&;{}!$*";
 
-    private String account;
-    private Ec2Client ec2;
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+
+    private final Ec2Client ec2 = account.client(Ec2Client.builder());
     private final List<String> vpcs = new ArrayList<>();
+    private String vpc;
 
     @BeforeEach
     void createVpc() {
-        account = String.format(Locale.ROOT, "%012d",
-                ThreadLocalRandom.current().nextLong(1, 1_000_000_000_000L));
-        ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1);
-        vpcs.add(ec2.createVpc(request -> request.cidrBlock("10.96.0.0/16")).vpc().vpcId());
+        vpc = ec2.createVpc(request -> request.cidrBlock("10.96.0.0/16")).vpc().vpcId();
+        vpcs.add(vpc);
     }
 
     @AfterEach
-    void cleanup() {
-        try (Ec2Client client = ec2) {
-            for (String vpc : vpcs) {
-                groups(vpc).stream().filter(group -> !"default".equals(group.groupName()))
-                        .forEach(group -> client.deleteSecurityGroup(request -> request.groupId(group.groupId())));
-                client.deleteVpc(request -> request.vpcId(vpc));
-            }
+    void deleteGroups() {
+        for (String made : vpcs) {
+            groups(made).stream().filter(group -> !"default".equals(group.groupName()))
+                    .forEach(group -> ec2.deleteSecurityGroup(request -> request.groupId(group.groupId())));
+            ec2.deleteVpc(request -> request.vpcId(made));
         }
     }
 
@@ -77,9 +74,7 @@ class Ec2SecurityGroupNameCheckIntegrationTest {
         String egress = """
                 , "SecurityGroupEgress": [{"IpProtocol": "-1", "CidrIp": "0.0.0.0/0", "Description": "out"}]""";
         String template = "{\"Resources\": {\"Web\": %s, \"Out\": %s%s}}";
-        String vpc = vpcs.getFirst();
-        try (CloudFormationClient cloudFormation = AwsTestClients.create(CloudFormationClient.builder(), account,
-                Region.US_EAST_1)) {
+        try (CloudFormationClient cloudFormation = account.client(CloudFormationClient.builder())) {
             CfnStackWaits.createStack(cloudFormation, "sg-stack", template.formatted(
                     group.formatted(vpc, "first", ""), group.formatted(vpc, "first", egress), ""), "CREATE_COMPLETE");
             assertEquals(2, names().size());
@@ -129,10 +124,11 @@ class Ec2SecurityGroupNameCheckIntegrationTest {
     void aNameThatDiffersOnlyInCaseIsTakenInItsVpc() {
         create("Web-Tier", DESCRIPTION);
         AwsSdkErrors.assertAwsError("InvalidGroup.Duplicate", 400, "The security group 'WEB-TIER' already exists for"
-                + " VPC '" + vpcs.getFirst() + "'", () -> create("WEB-TIER", DESCRIPTION));
+                + " VPC '" + vpc + "'", () -> create("WEB-TIER", DESCRIPTION));
         assertEquals(List.of("Web-Tier"), names());
 
-        vpcs.addFirst(ec2.createVpc(request -> request.cidrBlock("10.97.0.0/16")).vpc().vpcId());
+        vpc = ec2.createVpc(request -> request.cidrBlock("10.97.0.0/16")).vpc().vpcId();
+        vpcs.add(vpc);
         create("WEB-TIER", DESCRIPTION);
         assertEquals(List.of("WEB-TIER"), names());
     }
@@ -143,12 +139,12 @@ class Ec2SecurityGroupNameCheckIntegrationTest {
     }
 
     private void create(String name, String description) {
-        ec2.createSecurityGroup(request -> request.vpcId(vpcs.getFirst()).groupName(name).description(description));
+        ec2.createSecurityGroup(request -> request.vpcId(vpc).groupName(name).description(description));
     }
 
     /** The names in the VPC but for the default group's. */
     private List<String> names() {
-        return groups(vpcs.getFirst()).stream().map(SecurityGroup::groupName)
+        return groups(vpc).stream().map(SecurityGroup::groupName)
                 .filter(name -> !"default".equals(name)).sorted().toList();
     }
 

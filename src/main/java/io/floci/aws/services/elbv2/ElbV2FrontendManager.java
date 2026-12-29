@@ -160,7 +160,10 @@ public class ElbV2FrontendManager {
     private void synchronize(String balancer) {
         synchronized (turn(balancer)) {
             for (Node node : outdated(balancer)) {
-                synchronize(List.of(node));
+                // Its retirement waits for this turn and stops its listeners itself.
+                if (!node.leaving) {
+                    synchronize(List.of(node));
+                }
             }
         }
     }
@@ -285,7 +288,9 @@ public class ElbV2FrontendManager {
                 if (!admit(selections)) {
                     return;
                 }
-                publishPorts(batch, node -> selections.get(node).listeners().keySet());
+                if (selections.values().stream().anyMatch(selection -> !selection.listeners().isEmpty())) {
+                    publishPorts(batch, node -> selections.get(node).listeners().keySet());
+                }
                 serve(selections);
             } catch (RuntimeException failure) {
                 withdraw(batch);
@@ -420,6 +425,7 @@ public class ElbV2FrontendManager {
      */
     void retire(List<String> enis) {
         List<Node> leaving = nodes(enis);
+        leaving.forEach(node -> node.leaving = true);
         withdraw(leaving);
         byBalancer(leaving).forEach(this::retire);
     }
@@ -464,6 +470,10 @@ public class ElbV2FrontendManager {
 
     void releaseRoute(String account, String region, String eni) {
         routing.unregister(account, region, eni);
+    }
+
+    void releaseRoutes(String account, String region, List<String> enis) {
+        routing.unregisterRest(account, region, enis);
     }
 
     List<String> externalIpv6Addresses(LoadBalancer balancer) {
@@ -631,6 +641,8 @@ public class ElbV2FrontendManager {
         /** What it serves while it is ready. */
         Selection selection;
         volatile boolean ready;
+        /** Set once it is to retire, which it does for good. */
+        volatile boolean leaving;
 
         Node(String account, String region, String vpc, String balancer, Attachment attachment,
              String privateAddress, String subnetId, boolean publicFacing, boolean requiresListener) {

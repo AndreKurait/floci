@@ -541,16 +541,18 @@ public class SecurityGroupFirewallManager
             removeRequestedHelper(helpers.iterator().next());
             return;
         }
+        Set<String> withdrawn = new HashSet<>();
         if (!helpers.isEmpty() && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
             try {
-                vpcRouting.get().prepareNamespaceRemovals(helpers);
+                withdrawn.addAll(vpcRouting.get().prepareNamespaceRemovals(helpers));
             } catch (RuntimeException failure) {
-                // Each removal prepares its own helper again and reports what keeps failing.
+                // Each removal then prepares its own helper and reports what keeps failing.
                 LOG.debugv(failure, "Could not withdraw the routes of {0} retiring namespaces together",
                         helpers.size());
             }
         }
-        ContainerTeardowns.stopEach(List.copyOf(helpers), this::removeRequestedHelper,
+        ContainerTeardowns.stopEach(List.copyOf(helpers),
+                helper -> removeRequestedHelper(helper, withdrawn.contains(helper)),
                 "Could not remove every retired security-group helper");
     }
 
@@ -562,8 +564,15 @@ public class SecurityGroupFirewallManager
         beforeHelperRemoval.add(action);
     }
 
-    /** Removes a requested helper outside the monitor; a concurrent caller joins the removal in progress. */
     private void removeRequestedHelper(String helper) {
+        removeRequestedHelper(helper, false);
+    }
+
+    /**
+     * Removes a requested helper outside the monitor; a concurrent caller joins the removal in progress. One whose
+     * routes are {@code routesWithdrawn} already does not wait for a routing pass again.
+     */
+    private void removeRequestedHelper(String helper, boolean routesWithdrawn) {
         CompletableFuture<Void> removal;
         boolean startRemoval;
         synchronized (this) {
@@ -596,7 +605,7 @@ public class SecurityGroupFirewallManager
                     LOG.warnv(failure, "Something may still lead to retired security-group helper {0}", helper);
                 }
             }
-            boolean withdrawn = vpcRouting == null || vpcRouting.isUnsatisfied()
+            boolean withdrawn = routesWithdrawn || vpcRouting == null || vpcRouting.isUnsatisfied()
                     || vpcRouting.get().prepareNamespaceRemoval(helper);
             if (withdrawn || shuttingDown) {
                 isolateForRemoval(helper);

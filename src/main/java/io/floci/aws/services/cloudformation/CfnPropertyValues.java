@@ -41,7 +41,7 @@ public final class CfnPropertyValues {
 
     /** The property that {@code name} is or is a part of ({@link CfnHandlerRequests#parts}). */
     public static String property(String name) {
-        return name.split("[/\\[]", 2)[0];
+        return name.split("[/\\[{]", 2)[0];
     }
 
     /**
@@ -50,8 +50,13 @@ public final class CfnPropertyValues {
      * ({@code DatabaseInput/Name|DatabaseName}).
      */
     public static Function<String, JsonNode> given(JsonNode properties, UnaryOperator<JsonNode> resolve) {
-        return names -> EITHER.splitAsStream(names).map(name -> value(name, properties, resolve))
+        return names -> either(names).map(name -> value(name, properties, resolve))
                 .filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /** The properties of which {@code names} takes the first that has a value. */
+    static Stream<String> either(String names) {
+        return EITHER.splitAsStream(names);
     }
 
     private static JsonNode value(String name, JsonNode properties, UnaryOperator<JsonNode> resolve) {

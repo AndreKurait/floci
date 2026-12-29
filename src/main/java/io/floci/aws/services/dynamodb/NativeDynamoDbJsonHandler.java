@@ -5122,7 +5122,8 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleImportTable(JsonNode request, String region, Caller caller) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ImportTableDescription", objectMapper.valueToTree(findOrStartImport(request, region, caller)));
+        response.set("ImportTableDescription", objectMapper.valueToTree(
+                findOrStartImport(DynamoDbRequestShapes.withKnownTableParameters(request), region, caller)));
         return Response.ok(response).build();
     }
 

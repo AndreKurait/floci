@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,20 +27,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class Ec2SecurityGroupVpcAssociationIntegrationTest {
 
-    private static final String ACCOUNT = "555566668134";
-
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), Region.US_WEST_2);
     private String home;
     private String other;
     private String group;
 
     @BeforeEach
     void aGroupAndTwoVpcs() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_WEST_2);
-        cleanup.register(ec2::close);
         home = vpc("10.96.0.0/16");
         other = vpc("10.97.0.0/16");
         group = group(home, "shared");
@@ -59,8 +54,8 @@ class Ec2SecurityGroupVpcAssociationIntegrationTest {
         assertEquals("associating", ec2.associateSecurityGroupVpc(request -> request.groupId(group).vpcId(other))
                 .stateAsString());
         SecurityGroupVpcAssociation made = associations().getFirst();
-        assertEquals(SecurityGroupVpcAssociation.builder().groupId(group).groupOwnerId(ACCOUNT).vpcId(other)
-                .vpcOwnerId(ACCOUNT).state("associated").build(), made);
+        assertEquals(SecurityGroupVpcAssociation.builder().groupId(group).groupOwnerId(account.id()).vpcId(other)
+                .vpcOwnerId(account.id()).state("associated").build(), made);
         assertTrue(usableIn(other).contains(group));
         assertEquals(home, ec2.describeSecurityGroups(request -> request.groupIds(group)).securityGroups()
                 .getFirst().vpcId());
@@ -129,14 +124,13 @@ class Ec2SecurityGroupVpcAssociationIntegrationTest {
         for (String each : groups) {
             for (String vpc : vpcs) {
                 ec2.associateSecurityGroupVpc(request -> request.groupId(each).vpcId(vpc));
-                cleanup.register(() -> ec2.disassociateSecurityGroupVpc(request -> request.groupId(each).vpcId(vpc)));
             }
         }
-        assertEquals(6, associations(filter("group-owner-id", ACCOUNT), filter("state", "associated")).size());
+        assertEquals(6, associations(filter("group-owner-id", account.id()), filter("state", "associated")).size());
         assertEquals(2, associations(filter("group-id", groups.getFirst())).size());
-        assertEquals(3, associations(filter("vpc-id", other), filter("vpc-owner-id", ACCOUNT)).size());
+        assertEquals(3, associations(filter("vpc-id", other), filter("vpc-owner-id", account.id())).size());
         assertEquals(List.of(), associations(filter("state", "disassociated")));
-        assertError("InvalidParameterValue", () -> associations(filter("owner", ACCOUNT)));
+        assertError("InvalidParameterValue", () -> associations(filter("owner", account.id())));
 
         DescribeSecurityGroupVpcAssociationsResponse first = ec2.describeSecurityGroupVpcAssociations(request ->
                 request.maxResults(5));
@@ -162,27 +156,16 @@ class Ec2SecurityGroupVpcAssociationIntegrationTest {
     }
 
     private String vpc(String cidrBlock) {
-        String vpc = ec2.createVpc(request -> request.cidrBlock(cidrBlock)).vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
-        return vpc;
+        return ec2.createVpc(request -> request.cidrBlock(cidrBlock)).vpc().vpcId();
     }
 
     private String subnet(String vpc, String cidrBlock) {
-        String subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidrBlock)).subnet().subnetId();
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(subnet)));
-        return subnet;
+        return ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidrBlock)).subnet().subnetId();
     }
 
     private String group(String vpc, String name) {
-        String made = ec2.createSecurityGroup(request -> request.vpcId(vpc).groupName(name).description(name))
+        return ec2.createSecurityGroup(request -> request.vpcId(vpc).groupName(name).description(name))
                 .groupId();
-        cleanup.register(() -> {
-            ec2.describeSecurityGroupRules(request -> request.filters(filter("group-id", made))).securityGroupRules()
-                    .stream().filter(rule -> !rule.isEgress()).forEach(rule -> ec2.revokeSecurityGroupIngress(
-                            request -> request.groupId(made).securityGroupRuleIds(rule.securityGroupRuleId())));
-            ec2.deleteSecurityGroup(request -> request.groupId(made));
-        });
-        return made;
     }
 
     private void letIn(String to, String from) {
@@ -191,17 +174,13 @@ class Ec2SecurityGroupVpcAssociationIntegrationTest {
     }
 
     private String network(String subnet, String groupId) {
-        String made = ec2.createNetworkInterface(request -> request.subnetId(subnet).groups(groupId))
+        return ec2.createNetworkInterface(request -> request.subnetId(subnet).groups(groupId))
                 .networkInterface().networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(made)));
-        return made;
     }
 
     private String launch(String subnet, String groupId) {
-        String made = ec2.runInstances(request -> request.imageId("ami-12345678").minCount(1).maxCount(1)
+        return ec2.runInstances(request -> request.imageId("ami-12345678").minCount(1).maxCount(1)
                 .subnetId(subnet).securityGroupIds(groupId)).instances().getFirst().instanceId();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(made)));
-        return made;
     }
 
     private List<String> usableIn(String vpc) {

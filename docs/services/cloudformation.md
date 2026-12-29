@@ -955,6 +955,13 @@ are all it may need, more than one request takes, so Floci asks for less:
 - `src/main/resources/aws/cfn-handler-requests.json` has them, generated from the schemas and from what the
   [Service Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html) says
   each action does (`make cfn-handler-requests-sync`).
+- What a request needs is read from the properties under the names the type's schema has for them. A property, or a
+  member of a structure on the way to one, whose name differs from that in letter case alone is refused before anything
+  is asked for, and so are two of one structure that differ from each other so. CloudFormation
+  [validates properties against the schemas](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/validate-stack-deployments.html)
+  and takes none they do not name. Keys the template chooses, as those of a map of tags, options or parameters, are
+  free, and so is what a policy or another document has in it. A rollback, a delete and an update that leaves the
+  resource as it is look at no name.
 - An action writes a property where its request in the AWS SDK has a member of the property's name or it is named after
   the property. The [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
   says it where the two are named apart: `UserGroupIds` of a replication group needs
