@@ -21,6 +21,31 @@ before. AWS's evaluation suite records the sentence for a role and, on the bound
 group's is Floci's by the same form. A service-linked role itself refuses every attach with
 `UnmodifiableEntity` first, and a customer managed policy attaches whatever its path.
 
+## Names in other letters
+
+No two users, groups, roles, instance profiles or customer managed policies of an account differ in the
+case of their names alone, and a request finds one of them in whatever case it writes the name.
+`GetUser` with `UserName=ALICE` returns the user `Alice`, with the name, ID and ARN it was created with,
+and every other action on that user takes the name the same way. AWS's evaluation suite records it for
+`GetUser`, `GetRole`, `GetGroup`, `GetInstanceProfile`, `ListAttachedUserPolicies` and, by an ARN with
+the policy's name in other letters, `GetPolicy`; that the other actions do the same is Floci's reading.
+A name that no entity has in any case is still `NoSuchEntity`, in the spelling of the request. Data
+stored by an earlier version may hold two names that differ in case alone: each is then found by its
+own spelling only.
+
+`GetUserPolicy`, `GetGroupPolicy` and `GetRolePolicy` find an embedded policy the same way and return
+`PolicyName` as the request wrote it, as the suite records. `PutUserPolicy`, `DeleteUserPolicy` and
+their group and role counterparts take the embedded policy's name as written.
+
+With IAM enforcement on, such a request is decided on the entity it is served from: on its stored ARN,
+its tags and its permissions boundary, and for `iam:PassRole` on the ARN of the role. The values of
+`iam:PolicyARN` and `iam:PermissionsBoundary` are the ARN of the policy as it is stored or, for an AWS
+managed policy, as AWS writes it.
+
+The attach and detach actions and a permissions boundary take a customer managed policy by its exact
+ARN. A principal in a trust policy and a role ARN given to `sts:AssumeRole` or to another service are
+compared as written.
+
 ## REST management authentication
 
 With `floci.services.iam.enforcement-enabled=true`, registered REST management routes require

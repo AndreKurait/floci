@@ -2051,10 +2051,16 @@ public class IamConditionContextResolver {
         IamConditionKeys.members(action).forEach((key, member) -> {
             String value = request.get(member);
             if (value != null) {
-                conditions.put(key, List.of(value));
+                conditions.put(key, List.of(storedPolicyArn(value)));
             }
         });
         return conditions;
+    }
+
+    /** {@code value} as it is, or where it is a managed policy's ARN in other letters, the ARN that policy has. */
+    private String storedPolicyArn(String value) {
+        return AwsArnUtils.isArn(value) && iamService.isResolvable()
+                ? iamService.get().storedPolicyArn(requestContext.getAccountId(), value).orElse(value) : value;
     }
 
     private Map<String, List<String>> iamConditionContext(String action, ContainerRequestContext ctx) {
@@ -2136,9 +2142,12 @@ public class IamConditionContextResolver {
             return null;
         }
         String account = requestContext.getAccountId();
+        IamService iam = iamService.get();
         return switch (target) {
-            case "RoleName" -> iamService.get().findRole(account, name).map(roleValue).orElse(null);
-            case "UserName" -> iamService.get().findUser(account, name).map(userValue).orElse(null);
+            case "RoleName" -> IamService.named(iam, IamResourceType.ROLE, account, name, iam::findRole)
+                    .map(roleValue).orElse(null);
+            case "UserName" -> IamService.named(iam, IamResourceType.USER, account, name, iam::findUser)
+                    .map(userValue).orElse(null);
             default -> throw new IllegalStateException("Unknown IAM condition key target: " + target);
         };
     }

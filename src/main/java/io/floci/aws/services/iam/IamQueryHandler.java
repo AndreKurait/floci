@@ -167,11 +167,36 @@ public class IamQueryHandler {
         return response;
     }
 
-    private Response dispatch(String action, MultivaluedMap<String, String> params, String authorization) {
+    /**
+     * The request with each user, group, role, instance profile and policy it names spelled as it is stored, which is
+     * how the enforcement check reads them too ({@link ResourceArnBuilder}). A create keeps the name it asks for.
+     */
+    private MultivaluedMap<String, String> withStoredNames(String action, MultivaluedMap<String, String> params) {
+        if (ResourceArnBuilder.CREATE_PARAMETERS.containsKey(action)) {
+            return params;
+        }
+        MultivaluedMap<String, String> named = new MultivaluedHashMap<>(params);
+        ResourceArnBuilder.NAME_PARAMETERS.forEach((stem, parameter) -> {
+            String name = params.getFirst(parameter);
+            if (name != null) {
+                iamService.storedName(ArnResourcePrefix.forStem(IamResourceType.values(), stem), name)
+                        .ifPresent(stored -> named.putSingle(parameter, stored));
+            }
+        });
+        String arnParameter = ResourceArnBuilder.IAM_ARN_PARAMETERS.get(action);
+        String arn = arnParameter == null ? null : params.getFirst(arnParameter);
+        if (arn != null && ResourceArnBuilder.POLICY_ARN.equals(arnParameter)) {
+            iamService.storedPolicyArn(arn).ifPresent(stored -> named.putSingle(arnParameter, stored));
+        }
+        return named;
+    }
+
+    private Response dispatch(String action, MultivaluedMap<String, String> request, String authorization) {
         try {
-            IamArnShapes.checkPolicySourceArn(action, params);
-            IamRequestShapes.check(action, params);
-            IamArnShapes.checkArns(action, params);
+            IamArnShapes.checkPolicySourceArn(action, request);
+            IamRequestShapes.check(action, request);
+            IamArnShapes.checkArns(action, request);
+            MultivaluedMap<String, String> params = withStoredNames(action, request);
             return switch (action) {
             // Users
             case "CreateUser" -> handleCreateUser(params);

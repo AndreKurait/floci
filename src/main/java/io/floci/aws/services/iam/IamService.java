@@ -118,6 +118,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -3676,7 +3677,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public String getUserPolicy(String userName, String policyName) {
         IamUser user = getUser(userName);
-        String doc = user.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(user.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The user policy with name " + policyName + " cannot be found.", 404);
@@ -3737,7 +3738,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public String getGroupPolicy(String groupName, String policyName) {
         IamGroup group = getGroup(groupName);
-        String doc = group.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(group.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The group policy with name " + policyName + " cannot be found.", 404);
@@ -4079,7 +4080,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public String getRolePolicy(String roleName, String policyName) {
         validateRoleName(roleName);
         IamRole role = getRole(roleName);
-        String doc = role.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(role.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The role policy with name " + policyName + " cannot be found.", 404);
@@ -10607,6 +10608,84 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         String partition = AwsArnUtils.partitionOrDefault(currentArn, regionResolver.getPartition());
         return AwsArnUtils.Arn.global(partition, "iam", regionResolver.getAccountId(),
                 resourceType.resource(path, name)).toString();
+    }
+
+    /**
+     * The name under which the account holds the user, group, role or instance profile that a request calls
+     * {@code name}, where that is the same name in other letters. AWS lets no two of a kind differ in case alone and
+     * finds one in whatever case a request writes it, so the request is authorized and served as one that writes the
+     * name as it is stored. Empty for a name that is stored as written, for one the account doesn't hold, and where
+     * it holds several.
+     */
+    public Optional<String> storedName(IamResourceType type, String accountId, String name) {
+        return switch (type) {
+            case USER -> storedName(users, IamUser::getUserName, accountId, name);
+            case GROUP -> storedName(groups, IamGroup::getGroupName, accountId, name);
+            case ROLE -> storedName(roles, IamRole::getRoleName, accountId, name);
+            case INSTANCE_PROFILE ->
+                    storedName(instanceProfiles, InstanceProfile::getInstanceProfileName, accountId, name);
+            default -> Optional.empty();
+        };
+    }
+
+    /** {@link #storedName(IamResourceType, String, String)} in the account of the request that is served. */
+    Optional<String> storedName(IamResourceType type, String name) {
+        return storedName(type, regionResolver.getAccountId(), name);
+    }
+
+    /**
+     * The ARN of the managed policy that a request calls {@code policyArn}: AWS finds the policy in whatever case the
+     * name is written, and a policy that lists the ARNs it allows or denies names it as it is stored. Empty for an
+     * ARN that names no policy.
+     */
+    public Optional<String> storedPolicyArn(String accountId, String policyArn) {
+        if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
+            return resolvePolicy(policyArn).map(IamPolicy::getArn);
+        }
+        int upToName = policyArn.length() - AwsArnUtils.afterLastSlash(policyArn).length();
+        return entity(policies, accountId, policyArn).map(IamPolicy::getArn).or(() -> onlyOne(
+                resourcesInAccount(policies, accountId)
+                        .map(IamPolicy::getArn)
+                        .filter(arn -> arn.regionMatches(0, policyArn, 0, upToName)
+                                && arn.equalsIgnoreCase(policyArn))));
+    }
+
+    /** {@link #storedPolicyArn(String, String)} in the account of the request that is served. */
+    Optional<String> storedPolicyArn(String policyArn) {
+        return storedPolicyArn(regionResolver.getAccountId(), policyArn);
+    }
+
+    /**
+     * What {@code find} gives for a request that names {@code name}: the entity of that name, or else the one the
+     * account holds under it in other letters ({@link #storedName(IamResourceType, String, String)}).
+     */
+    public static <T> Optional<T> named(IamService iam, IamResourceType type, String accountId, String name,
+                                        BiFunction<String, String, Optional<T>> find) {
+        return find.apply(accountId, name).or(() ->
+                iam.storedName(type, accountId, name).flatMap(stored -> find.apply(accountId, stored)));
+    }
+
+    private static <T> Optional<String> storedName(StorageBackend<String, T> storage, Function<T, String> nameExtractor,
+                                                   String accountId, String name) {
+        return entity(storage, accountId, name).isPresent() ? Optional.empty()
+                : onlyOne(resourcesInAccount(storage, accountId).map(nameExtractor).filter(name::equalsIgnoreCase))
+                        .filter(stored -> !stored.equals(name));
+    }
+
+    private static <T> Optional<T> entity(StorageBackend<String, T> storage, String accountId, String key) {
+        return storage instanceof AccountAwareStorageBackend<T> aware
+                ? aware.getForAccount(accountId, key) : storage.get(key);
+    }
+
+    private static Optional<String> onlyOne(Stream<String> values) {
+        List<String> all = values.limit(2).toList();
+        return all.size() == 1 ? Optional.of(all.getFirst()) : Optional.empty();
+    }
+
+    /** The document of the embedded policy AWS finds for {@code name}, which it does in whatever case it is written. */
+    private static String inlinePolicy(Map<String, String> policies, String name) {
+        return policies.containsKey(name) ? policies.get(name)
+                : onlyOne(policies.keySet().stream().filter(name::equalsIgnoreCase)).map(policies::get).orElse(null);
     }
 
     private static <T> boolean containsNameIgnoreCase(StorageBackend<String, T> storage,
