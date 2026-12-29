@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
+import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.testing.ParallelLocks;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
@@ -25,8 +27,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -761,6 +765,8 @@ class DockerClientProducerTest {
         assertThat(e.getMessage(), containsString("FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES"));
     }
 
+    // Catches: a launch that waits for its slot no longer than a call for a connection although its own setting says so,
+    // or another wait for whoever sets nothing.
     @Test
     void launchWait_isItsOwnSettingOrElseTheConnectionRequestTimeout() {
         EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
@@ -862,6 +868,34 @@ class DockerClientProducerTest {
                 }
             }
         }
+    }
+
+    /** Launches in the background learn from {@link LaunchActivity#PROCESS} whether others are going on. */
+    @Test
+    void dockerClient_tellsOfTheLaunchesOfContainers() throws IOException {
+        List<Boolean> underWay = new CopyOnWriteArrayList<>();
+        HttpServer daemon = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        daemon.createContext("/", exchange -> {
+            if (exchange.getRequestURI().getPath().endsWith("/start")) {
+                underWay.add(LaunchActivity.PROCESS.isUnderWay());
+            }
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        daemon.start();
+        EmulatorConfig config = mockConfig("tcp://127.0.0.1:" + daemon.getAddress().getPort(), null);
+        EmulatorConfig.DockerConfig docker = config.docker();
+        when(docker.maxConnections()).thenReturn(2);
+        when(docker.connectionRequestTimeoutSeconds()).thenReturn(1);
+        when(docker.apiTimeout()).thenReturn(Duration.ofSeconds(30));
+
+        try (DockerClient client = new DockerClientProducer(config).dockerClient()) {
+            client.startContainerCmd("container").exec();
+        } finally {
+            daemon.stop(0);
+        }
+
+        assertEquals(List.of(true), underWay);
     }
 
     @Test
