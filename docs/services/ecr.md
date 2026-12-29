@@ -567,4 +567,11 @@ The underlying-session expiry cap is a conservative emulator constraint; it has 
 
 ## Cross-account repository reads
 
+`SetRepositoryPolicy` and `PutRegistryPolicy` take a [resource-based policy](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html)
+alone, with and without IAM enforcement: a text that is none, such as one with an `Effect` other than `Allow` and `Deny`
+or an element the policy language does not have, is an `InvalidParameterException` and leaves the stored policy as it is.
+A statement of a repository policy names no `Resource`, one of a registry policy has to. An IAM role or user that a
+repository policy names has to exist, in the account of its ARN; Floci takes every account to exist. A policy stored by
+an earlier version stays in force, and the rollback of a stack puts one back unchecked.
+
 With IAM enforcement enabled, repository API requests use the account selected by `registryId`. Cross-account image pulls require both the caller identity permission and a repository policy granting that caller access to the target repository. An explicit deny in either policy takes precedence. Repository URI refreshes retain the owning account namespace. `GetAuthorizationToken` still requires its separate identity permission.

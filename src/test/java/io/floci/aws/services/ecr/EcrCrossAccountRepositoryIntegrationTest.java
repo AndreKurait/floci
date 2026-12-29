@@ -158,8 +158,22 @@ class EcrCrossAccountRepositoryIntegrationTest {
 
     @Test
     void grantToDifferentPrincipalDoesNotPermitPull() throws Exception {
-        repositoryPolicy("Allow", "arn:aws:iam::000000000000:user/someone-else");
+        repositoryPolicy("Allow", "arn:aws:iam::333333333333:root");
         denied();
+    }
+
+    // Catches: a grant to a mistyped user of another account that is stored, or that empties the stored policy.
+    @Test
+    void aPolicyThatNamesAnAbsentUserOfAnotherAccountIsRefusedAndTheStoredOneStays() throws Exception {
+        repositoryPolicy("Allow", principal);
+
+        EcrException refused = assertThrows(EcrException.class,
+                () -> repositoryPolicy("Allow", principal + "-absent"));
+
+        assertEquals("InvalidParameterException", refused.awsErrorDetails().errorCode());
+        assertEquals("Invalid parameter at 'PolicyText' failed to satisfy constraint: 'Principal not found'",
+                refused.awsErrorDetails().errorMessage());
+        assertTrue(pull().failures().isEmpty());
     }
 
     @Test
@@ -220,7 +234,7 @@ class EcrCrossAccountRepositoryIntegrationTest {
 
     private void repositoryPolicy(String effect, String allowedPrincipal) throws Exception {
         Map<String, Object> statement = Map.of("Effect", effect, "Action", PULL_ACTIONS,
-                "Resource", arn, "Principal", Map.of("AWS", allowedPrincipal));
+                "Principal", Map.of("AWS", allowedPrincipal));
         String policy = mapper.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(statement)));
         owner.setRepositoryPolicy(r -> r.repositoryName(name).policyText(policy));
     }

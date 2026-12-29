@@ -303,6 +303,11 @@ public class CfnResourcePolicies {
         }
 
         @Override
+        public void restore(String id, Policy policy, String region) {
+            registry.restoreRegistryPolicy(policy.document(), region);
+        }
+
+        @Override
         public void delete(String id, String region) {
             access.require("ecr:DeleteRegistryPolicy", MAPPER.createObjectNode(), region);
             registry.deleteRegistryPolicy(region);
