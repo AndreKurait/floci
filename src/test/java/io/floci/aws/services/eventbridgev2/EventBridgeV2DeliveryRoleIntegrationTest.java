@@ -277,6 +277,17 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
 
+    @Test
+    void serviceEventOnABusForwardedToAClassicBus_deliversTheEvent() {
+        Scenario scenario = startClassicForward("");
+
+        String parameter = putServiceEvent(scenario);
+
+        JsonNode event = body(receive(sqs, scenario.targetUrl()).getFirst());
+        assertEquals("aws.ssm", event.path("source").asString());
+        assertEquals(parameter, event.at("/detail/name").asString());
+    }
+
     /** {@code condition} goes in the statement that allows {@code events:PutEvents} on the classic bus. */
     private Scenario startClassicForward(String condition) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);

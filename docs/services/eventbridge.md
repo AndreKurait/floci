@@ -60,6 +60,10 @@ target, an archive or a replay that an earlier version of Floci stored under a n
 described, changed and deleted by that name. Only a target stored under such an `Id` cannot be put again: remove it
 and put it under a new one.
 
+With IAM enforcement on, `PutEvents` answers an entry whose `Source` starts with `aws.` with
+`NotAuthorizedForSourceException` and publishes the others, as AWS always does. With it off, such an entry is published,
+so a test can send a service's event itself.
+
 `UpdateEventBus` with an empty `DeadLetterConfig.Arn` takes the event bus's dead-letter queue away.
 
 `ListRules`, `ListConnections`, `ListArchives` and `ListReplays` return `InvalidToken` for a `NextToken` they did not

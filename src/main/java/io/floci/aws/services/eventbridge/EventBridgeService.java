@@ -106,7 +106,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final List<String> REQUIRED_TEST_EVENT_FIELDS =
             List.of("id", "detail-type", "source", "account", "time", "region");
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
-    /** AWS refuses a caller's entry whose source starts with {@code aws.}, so no such entry meets a managed rule. */
+    /** What the source of an AWS service's event starts with. AWS takes no such event of a caller. */
+    private static final String SERVICE_SOURCE = "aws.";
+    /** Marks an event a Floci service sends, which alone meets a managed rule. */
     private static final String SERVICE_EVENT = "ServiceEvent";
     /**
      * What a PutPermission naming no action permits, as botocore documents the operation: "permits the specified Amazon
@@ -1776,7 +1778,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      *                  naming a bus of another account or Region than these by its ARN fails.
      */
     public PutEventsResult putEvents(List<Map<String, Object>> entries, String region, String accountId) {
-        return putEvents(entries, region, accountId, false);
+        return putEvents(entries, region, accountId, false, false);
     }
 
     /**
@@ -1793,6 +1795,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * which the caller has to have been allowed there; its event keeps the account and Region it was sent from.
      */
     public PutEventsResult putEventsFromRequest(List<Map<String, Object>> entries, String region) {
+        return putEventsFromRequest(entries, region, false);
+    }
+
+    /**
+     * {@link #putEventsFromRequest(List, String)} for the {@code PutEvents} request of a caller. With IAM enforcement
+     * on, an entry in the name of an AWS service, whose source starts with {@code aws.}, is refused as AWS refuses it.
+     * With it off it is published, so that a test can send a service's event itself.
+     */
+    PutEventsResult putEventsOfCaller(List<Map<String, Object>> entries, String region) {
+        return putEventsFromRequest(entries, region, serviceRoles.enforces());
+    }
+
+    private PutEventsResult putEventsFromRequest(List<Map<String, Object>> entries, String region,
+                                                 boolean refusesServiceSources) {
         long size = 0;
         for (Map<String, Object> entry : entries) {
             if (entry.get("Time") != null) {
@@ -1816,11 +1832,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         "Total size of the entries in the request is over the limit.", 400);
             }
         }
-        return putEvents(entries, region, null, true);
+        return putEvents(entries, region, null, true, refusesServiceSources);
     }
 
     private PutEventsResult putEvents(List<Map<String, Object>> entries, String callRegion,
-                                      String callAccountId, boolean fromRequest) {
+                                      String callAccountId, boolean fromRequest, boolean refusesServiceSources) {
         int failed = 0;
         List<Map<String, String>> resultEntries = new ArrayList<>();
 
@@ -1848,6 +1864,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 errorEntry.put("ErrorMessage",
                         "Parameter " + missingRequiredField +  " is not valid. Reason: " + missingRequiredField + " is a required argument.");
                 resultEntries.add(errorEntry);
+                failed++;
+                continue;
+            }
+            if (refusesServiceSources && ((String) entry.get("Source")).startsWith(SERVICE_SOURCE)) {
+                resultEntries.add(Map.of("ErrorCode", "NotAuthorizedForSourceException",
+                        "ErrorMessage", "Not authorized for the source."));
                 failed++;
                 continue;
             }
