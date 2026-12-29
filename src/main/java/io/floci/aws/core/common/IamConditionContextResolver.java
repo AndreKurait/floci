@@ -7,7 +7,6 @@ import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.apigateway.ApiGatewayDocumentationIamConditions;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
 import io.floci.aws.services.athena.AthenaBatchQueryService;
-import io.floci.aws.services.athena.AthenaPreparedStatementService;
 import io.floci.aws.services.batch.BatchSchedulingPolicyService;
 import io.floci.aws.services.batch.BatchSchedulingPolicyTarget;
 import io.floci.aws.services.cloudformation.CloudFormationDriftService;
@@ -309,7 +308,6 @@ public class IamConditionContextResolver {
     private final Instance<LambdaRuntimeManagementService> runtimeManagement;
     private final Instance<SsmService> ssmService;
     private final Instance<ElbV2ConditionKeys> elbV2ConditionKeys;
-    private final Instance<AthenaPreparedStatementService> athenaPreparedStatements;
     private final EmulatorConfig config;
     private final CurrentVertxRequest currentVertxRequest;
     private final Clock clock;
@@ -337,7 +335,6 @@ public class IamConditionContextResolver {
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys,
             Instance<LambdaService> lambdaService,
-            Instance<AthenaPreparedStatementService> athenaPreparedStatements,
             Instance<KinesisService> kinesisService,
             Instance<AthenaBatchQueryService> athenaBatchQueryService,
             Instance<EksAccessEntryUpdateConditions> eksAccessEntryUpdates,
@@ -351,7 +348,7 @@ public class IamConditionContextResolver {
             RegionResolver regionResolver) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
-                lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
+                lambdaService, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
                 memoryDbGroups, batchSchedulingPolicies, requestConditionSpellings, storedResourceArns,
                 regionResolver, Clock.systemUTC());
@@ -371,7 +368,7 @@ public class IamConditionContextResolver {
             ResolvedServiceCatalog serviceCatalog) {
         this(dynamoDbFacade, ec2Service, s3Service, null, iamService, lambdaWebService, requestContext, config,
                 currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null, null,
-                null, null, null, requestConditionSpellings, storedResourceArns, regionResolver,
+                null, null, requestConditionSpellings, storedResourceArns, regionResolver,
                 Clock.systemUTC());
     }
 
@@ -390,7 +387,7 @@ public class IamConditionContextResolver {
             Clock clock) {
         this(dynamoDbFacade, ec2Service, s3Service, null, iamService, lambdaWebService, requestContext, config,
                 currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null, null,
-                null, null, null, requestConditionSpellings, storedResourceArns, regionResolver, clock);
+                null, null, requestConditionSpellings, storedResourceArns, regionResolver, clock);
     }
 
     public IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -406,7 +403,6 @@ public class IamConditionContextResolver {
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys,
             Instance<LambdaService> lambdaService,
-            Instance<AthenaPreparedStatementService> athenaPreparedStatements,
             Instance<KinesisService> kinesisService,
             Instance<AthenaBatchQueryService> athenaBatchQueryService,
             Instance<EksAccessEntryUpdateConditions> eksAccessEntryUpdates,
@@ -417,7 +413,7 @@ public class IamConditionContextResolver {
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
-                lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
+                lambdaService, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
                 memoryDbGroups, batchSchedulingPolicies, null, null, null, Clock.systemUTC());
     }
@@ -436,7 +432,7 @@ public class IamConditionContextResolver {
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys, null, null,
-                null, null, null, null, null, null, null, null, null, null, null, Clock.systemUTC());
+                null, null, null, null, null, null, null, null, null, null, Clock.systemUTC());
     }
 
     public IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -451,7 +447,7 @@ public class IamConditionContextResolver {
             ResolvedServiceCatalog serviceCatalog) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, Clock.systemUTC());
+                null, null, null, null, null, null, Clock.systemUTC());
     }
 
     IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -467,7 +463,7 @@ public class IamConditionContextResolver {
             Clock clock) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, clock);
+                null, null, null, null, null, null, clock);
     }
 
     private IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -484,7 +480,6 @@ public class IamConditionContextResolver {
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys,
             Instance<LambdaService> lambdaService,
-            Instance<AthenaPreparedStatementService> athenaPreparedStatements,
             Instance<KinesisService> kinesisService,
             Instance<AthenaBatchQueryService> athenaBatchQueryService,
             Instance<EksAccessEntryUpdateConditions> eksAccessEntryUpdates,
@@ -495,7 +490,7 @@ public class IamConditionContextResolver {
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
-                lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
+                lambdaService, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
                 memoryDbGroups, batchSchedulingPolicies, null, null, null, clock);
     }
@@ -513,7 +508,6 @@ public class IamConditionContextResolver {
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys,
             Instance<LambdaService> lambdaService,
-            Instance<AthenaPreparedStatementService> athenaPreparedStatements,
             Instance<KinesisService> kinesisService,
             Instance<AthenaBatchQueryService> athenaBatchQueryService,
             Instance<EksAccessEntryUpdateConditions> eksAccessEntryUpdates,
@@ -539,7 +533,6 @@ public class IamConditionContextResolver {
         this.ssmService = ssmService;
         this.elbV2ConditionKeys = elbV2ConditionKeys;
         this.lambdaService = lambdaService;
-        this.athenaPreparedStatements = athenaPreparedStatements;
         this.kinesisService = kinesisService;
         this.athenaBatchQueryService = athenaBatchQueryService;
         this.eksAccessEntryUpdates = eksAccessEntryUpdates;
@@ -555,24 +548,6 @@ public class IamConditionContextResolver {
                         config.partitions() == null ? AwsRegions.partitionFor(config.defaultRegion())
                                 : RegionResolver.effectivePartition(config.defaultRegion(), config.partitions().id()));
         this.clock = clock;
-    }
-
-    private Map<String, List<String>> athenaPreparedStatementConditions(String action, ContainerRequestContext ctx) {
-        if (!AthenaPreparedStatementService.supportsAction(action)
-                || athenaPreparedStatements == null || !athenaPreparedStatements.isResolvable()) {
-            return null;
-        }
-        JsonNode body = bufferedJsonBody(ctx);
-        if (body == null || !body.path("WorkGroup").isString()) {
-            return null;
-        }
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
-        try {
-            return athenaPreparedStatements.get().resourceTagConditions(region, body.path("WorkGroup").stringValue());
-        } catch (AwsException expected) {
-            // The handler validates the same selector; an absent workgroup has no resource tags.
-            return null;
-        }
     }
 
     private Map<String, List<String>> kinesisConditionContext(String action, ContainerRequestContext ctx) {
@@ -1532,7 +1507,6 @@ public class IamConditionContextResolver {
             case "lambda" -> lambdaConditionContext(action, ctx);
             case "glue", "identitystore", "organizations", "redshift-data" -> namedRecordContext(action, ctx);
             case "ssm" -> ssmSyncConditionContext(action, ctx);
-            case "athena" -> athenaPreparedStatementConditions(action, ctx);
             case "kinesis" -> kinesisConditionContext(action, ctx);
             case "eks" -> "eks:UpdateAccessEntry".equals(action) && eksAccessEntryUpdates != null
                     && eksAccessEntryUpdates.isResolvable() ? eksAccessEntryUpdates.get().resolve(ctx) : null;

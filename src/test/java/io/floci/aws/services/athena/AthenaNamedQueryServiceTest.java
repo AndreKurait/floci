@@ -76,8 +76,6 @@ class AthenaNamedQueryServiceTest {
         });
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenReturn("741680800000");
-        AthenaService athena = mock(AthenaService.class);
-        when(athena.workGroupLock()).thenReturn(athena);
-        return new AthenaNamedQueryService(factory, athena, resolver);
+        return new AthenaNamedQueryService(factory, mock(AthenaService.class), resolver);
     }
 }

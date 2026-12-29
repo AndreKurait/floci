@@ -25,16 +25,12 @@ and documented string lengths are validated before mutation. An explicit empty
 description is invalid. Updating replaces the SQL text. Omitting `Description`
 preserves its existing value; supplying a description replaces that value.
 
-Prepared statements use the existing workgroup storage in memory, persistent,
-hybrid, and WAL modes. Legacy workgroups start with no statements. Reads and
-writes are scoped to the caller's account and region. IAM uses each operation's
+Reads and writes are scoped to the caller's account and region. IAM uses each operation's
 same-named Athena action, the workgroup ARN, and its live `aws:ResourceTag` values.
 SQL needs them beside `athena:StartQueryExecution`: `PREPARE` asks for
 `athena:CreatePreparedStatement`, or `athena:UpdatePreparedStatement` where the
 statement exists, `EXECUTE` for `athena:GetPreparedStatement` and
 `DEALLOCATE PREPARE` for `athena:DeletePreparedStatement`.
-Updates atomically replace the stored statement map; hybrid durability retains
-its normal asynchronous flush behavior.
 
 Deleting a workgroup containing prepared statements
 requires `RecursiveDeleteOption=true`; omission and `false` reject deletion.
@@ -122,15 +118,15 @@ SQL execution, S3 authorization, result pagination or history retention.
 | `CreateNamedQuery` | Saves SQL text in a workgroup and returns its ID |
 | `GetNamedQuery` | Returns a saved query's name, database, SQL text, description and workgroup |
 | `BatchGetNamedQuery` | Returns up to 50 saved queries and per-ID errors for missing queries |
+| `CreatePreparedStatement` | Saves a parameterized statement in a workgroup under a name |
+| `UpdatePreparedStatement` | Replaces a prepared statement's query and, when given, its description |
+| `DeletePreparedStatement` | Deletes a prepared statement |
+| `GetPreparedStatement` | Returns a prepared statement's query, workgroup, description and last change |
+| `BatchGetPreparedStatement` | Returns several prepared statements and an entry for each name not found |
+| `ListPreparedStatements` | Lists a workgroup's prepared statements with pagination |
 | `ListNamedQueries` | Lists saved query IDs in a workgroup with pagination |
 | `UpdateNamedQuery` | Updates a saved query's name, SQL text and description |
 | `DeleteNamedQuery` | Deletes a saved query |
-| `CreatePreparedStatement` | Saves a parameterized statement in a workgroup under a name |
-| `GetPreparedStatement` | Returns a prepared statement's query, workgroup, description and last change |
-| `UpdatePreparedStatement` | Replaces a prepared statement's query and, when given, its description |
-| `DeletePreparedStatement` | Deletes a prepared statement |
-| `BatchGetPreparedStatement` | Returns several prepared statements and an entry for each name not found |
-| `ListPreparedStatements` | Lists a workgroup's prepared statements with pagination |
 | `StartQueryExecution` | Submits a SQL query; executed asynchronously via DuckDB |
 | `GetQueryExecution` | Returns query status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`), and the completion time of a query that has ended |
 | `BatchGetQueryExecution` | Returns up to 50 query executions and an entry for each ID not found |

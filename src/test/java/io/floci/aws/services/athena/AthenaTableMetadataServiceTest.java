@@ -91,8 +91,9 @@ class AthenaTableMetadataServiceTest {
                 mock(FlociDuckClient.class), glue, mock(S3Service.class), AthenaTestConfigs.realQueries(),
                 mock(Vertx.class), mock(GlueViewDdlBuilder.class), wiring.regions(),
                 mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class),
-                mock(IamConditionContextResolver.class));
-        handler = new AthenaJsonHandler(athena, mock(AthenaNamedQueryService.class), MAPPER);
+                mock(AthenaPreparedStatements.class), mock(IamConditionContextResolver.class));
+        handler = new AthenaJsonHandler(athena, mock(AthenaNamedQueryService.class),
+                mock(AthenaPreparedStatements.class), MAPPER, mock(AthenaBatchQueryService.class));
     }
 
     @Test

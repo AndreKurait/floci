@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.athena.AthenaJsonHandler;
-import io.floci.aws.services.athena.AthenaPreparedStatementService;
 import io.floci.aws.services.athena.AthenaResourceType;
 import io.floci.aws.services.athena.AthenaService;
 import io.floci.aws.services.athena.model.PreparedStatement;
@@ -39,14 +38,11 @@ public class AthenaCfnProvisioner extends ApiCfnLifecycle {
     private static final int QUERY_NAME_MAX = 128;
 
     private final AthenaService athena;
-    private final AthenaPreparedStatementService statements;
     private final AthenaJsonHandler handler;
 
     @Inject
-    public AthenaCfnProvisioner(AthenaService athena, AthenaPreparedStatementService statements,
-                                AthenaJsonHandler handler) {
+    public AthenaCfnProvisioner(AthenaService athena, AthenaJsonHandler handler) {
         this.athena = athena;
-        this.statements = statements;
         this.handler = handler;
     }
 
@@ -209,7 +205,8 @@ public class AthenaCfnProvisioner extends ApiCfnLifecycle {
     Object held(String resourceType, String physicalId, String region) {
         return switch (resourceType) {
             case DATA_CATALOG -> athena.getDataCatalog(region, physicalId);
-            case PREPARED_STATEMENT -> statements.get(region, workGroupOf(physicalId), referenceValue(physicalId));
+            case PREPARED_STATEMENT -> athena.getPreparedStatement(region, workGroupOf(physicalId),
+                    referenceValue(physicalId));
             case WORK_GROUP -> athena.getWorkGroup(physicalId, region);
             default -> throw new IllegalArgumentException("Unhandled resource type " + resourceType);
         };
@@ -226,7 +223,7 @@ public class AthenaCfnProvisioner extends ApiCfnLifecycle {
             }
             case PREPARED_STATEMENT -> {
                 requireHeld(resourceType, physicalId, region);
-                statements.restore(region, MAPPER.convertValue(held, PreparedStatement.class));
+                athena.restorePreparedStatement(region, MAPPER.convertValue(held, PreparedStatement.class));
             }
             case WORK_GROUP -> athena.restoreWorkGroup(region, physicalId, text(held, "Description"),
                     text(held, "State"), MAPPER.convertValue(held.get("Configuration"), WorkGroupConfiguration.class));

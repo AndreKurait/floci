@@ -29,26 +29,17 @@ public class WorkGroup {
     @JsonProperty("Configuration")
     private WorkGroupConfiguration configuration;
 
-    @JsonProperty("PreparedStatements")
-    private Map<String, PreparedStatement> preparedStatements = Map.of();
+    /** The prepared statements Floci once stored here: read from such a file, never written. */
+    @JsonProperty(value = "PreparedStatements", access = JsonProperty.Access.WRITE_ONLY)
+    private Map<String, PreparedStatement> earlierPreparedStatements;
 
     public WorkGroup() {}
 
-    public Map<String, PreparedStatement> getPreparedStatements() { return preparedStatements; }
-    public void setPreparedStatements(Map<String, PreparedStatement> statements) {
-        this.preparedStatements = statements == null ? Map.of() : Map.copyOf(statements);
-    }
-
-    public WorkGroup withPreparedStatements(Map<String, PreparedStatement> statements) {
-        WorkGroup copy = new WorkGroup();
-        copy.setName(name);
-        copy.setDescription(description);
-        copy.setState(state);
-        copy.setCreationTime(creationTime);
-        copy.setTags(tags);
-        copy.setConfiguration(configuration);
-        copy.setPreparedStatements(statements);
-        return copy;
+    /** Those of an older file, which are gone from here afterwards. */
+    public Map<String, PreparedStatement> takeEarlierPreparedStatements() {
+        Map<String, PreparedStatement> taken = earlierPreparedStatements;
+        earlierPreparedStatements = null;
+        return taken == null ? Map.of() : taken;
     }
 
     public String getName() { return name; }

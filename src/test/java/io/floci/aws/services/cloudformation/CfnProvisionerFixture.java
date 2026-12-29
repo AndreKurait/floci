@@ -27,7 +27,6 @@ import io.floci.aws.services.aps.ApsScraperService;
 import io.floci.aws.services.aps.ApsService;
 import io.floci.aws.services.aps.ApsWorkspaceKeys;
 import io.floci.aws.services.athena.AthenaJsonHandler;
-import io.floci.aws.services.athena.AthenaPreparedStatementService;
 import io.floci.aws.services.athena.AthenaService;
 import io.floci.aws.services.autoscaling.AutoScalingNotifications;
 import io.floci.aws.services.autoscaling.AutoScalingService;
@@ -907,8 +906,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new FirehoseCfnProvisioner(firehoseService, mock(FirehoseKeyAuthorizer.class),
                         mock(CfnOperationCaller.class)));
             }
-            discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
-                    mock(AthenaJsonHandler.class)));
+            discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaJsonHandler.class)));
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class), mock(RdsFamilyIdentifiers.class),
                     mock(CfnOperationCaller.class)));
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),

@@ -28,36 +28,19 @@ public class AthenaJsonHandler {
 
     private final AthenaService athenaService;
     private final AthenaNamedQueryService namedQueryService;
+    private final AthenaPreparedStatements preparedStatements;
     private final ObjectMapper mapper;
-    private final AthenaPreparedStatementHandler preparedStatements;
     private final AthenaBatchQueryService batchQueryService;
 
     @Inject
     public AthenaJsonHandler(AthenaService athenaService, AthenaNamedQueryService namedQueryService,
-                             ObjectMapper mapper, AthenaPreparedStatementService preparedStatementService,
+                             AthenaPreparedStatements preparedStatements, ObjectMapper mapper,
                              AthenaBatchQueryService batchQueryService) {
         this.athenaService = athenaService;
         this.namedQueryService = namedQueryService;
+        this.preparedStatements = preparedStatements;
         this.mapper = mapper;
-        this.preparedStatements = new AthenaPreparedStatementHandler(preparedStatementService);
         this.batchQueryService = batchQueryService;
-    }
-
-    public AthenaJsonHandler(AthenaService athenaService, AthenaNamedQueryService namedQueryService,
-                             ObjectMapper mapper) {
-        this(athenaService, namedQueryService, mapper, new AthenaPreparedStatementService(athenaService),
-                new AthenaBatchQueryService(athenaService, null, mapper));
-    }
-
-    public AthenaJsonHandler(AthenaService athenaService, ObjectMapper mapper,
-                             AthenaPreparedStatementService preparedStatementService,
-                             AthenaBatchQueryService batchQueryService) {
-        this(athenaService, null, mapper, preparedStatementService, batchQueryService);
-    }
-
-    public AthenaJsonHandler(AthenaService athenaService, ObjectMapper mapper) {
-        this(athenaService, mapper, new AthenaPreparedStatementService(athenaService),
-                new AthenaBatchQueryService(athenaService, null, mapper));
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
@@ -80,6 +63,34 @@ public class AthenaJsonHandler {
                 }
                 yield Response.ok(namedQueryService.batchGetNamedQuery(region, queryIds)).build();
             }
+            case "CreatePreparedStatement" -> {
+                String group = text(request, "WorkGroup");
+                athenaService.changeInWorkGroup(region, group, () -> preparedStatements.create(region, group,
+                        text(request, "StatementName"), text(request, "QueryStatement"),
+                        text(request, "Description")));
+                yield Response.ok(Map.of()).build();
+            }
+            case "UpdatePreparedStatement" -> {
+                String group = text(request, "WorkGroup");
+                athenaService.changeInWorkGroup(region, group, () -> preparedStatements.update(region, group,
+                        text(request, "StatementName"), text(request, "QueryStatement"),
+                        text(request, "Description")));
+                yield Response.ok(Map.of()).build();
+            }
+            case "DeletePreparedStatement" -> {
+                String group = text(request, "WorkGroup");
+                athenaService.changeInWorkGroup(region, group,
+                        () -> preparedStatements.delete(region, group, text(request, "StatementName")));
+                yield Response.ok(Map.of()).build();
+            }
+            case "GetPreparedStatement" -> Response.ok(Map.of("PreparedStatement", preparedStatements.get(region,
+                    preparedStatementGroup(request, region), text(request, "StatementName")))).build();
+            case "BatchGetPreparedStatement" -> Response.ok(preparedStatements.batchGet(region,
+                    preparedStatementGroup(request, region), strings(request, "PreparedStatementNames"))).build();
+            case "ListPreparedStatements" -> Response.ok(preparedStatements.list(region,
+                    preparedStatementGroup(request, region),
+                    Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                    text(request, "NextToken"))).build();
             case "ListNamedQueries" -> {
                 PaginatedResult<NamedQuery> page = namedQueryService.listNamedQueries(region,
                         text(request, "WorkGroup"),
@@ -98,13 +109,6 @@ public class AthenaJsonHandler {
                 namedQueryService.deleteNamedQuery(region, text(request, "NamedQueryId"));
                 yield Response.ok().build();
             }
-            case "CreatePreparedStatement" -> preparedStatements.handle(action, request, region);
-            case "GetPreparedStatement" -> preparedStatements.handle(action, request, region);
-            case "UpdatePreparedStatement" -> preparedStatements.handle(action, request, region);
-            case "DeletePreparedStatement" -> preparedStatements.handle(action, request, region);
-            case "BatchGetPreparedStatement" -> preparedStatements.handle(action, request, region);
-            case "ListPreparedStatements" -> preparedStatements.handle(action, request, region);
-
             case "StartQueryExecution" -> {
                 String query = JsonNodes.asText(request.get("QueryString"));
                 String named = text(request, "WorkGroup");
@@ -248,27 +252,17 @@ public class AthenaJsonHandler {
                 yield Response.ok(Map.of("Tags", athenaService.listTagsForResource(resourceArn))).build();
             }
             case "DeleteWorkGroup" -> {
-                String wg = request.path("WorkGroup").asText(null);
-                if (wg == null || !wg.matches("[a-zA-Z0-9._-]{1,128}")) {
-                    throw new AwsException("InvalidRequestException", "WorkGroup is required.", 400);
-                }
-                if ("primary".equals(wg)) {
-                    throw new AwsException("InvalidRequestException", "The primary workgroup cannot be deleted.", 400);
-                }
-                JsonNode recursive = request.get("RecursiveDeleteOption");
-                if (recursive != null && !recursive.isNull() && !recursive.isBoolean()) {
-                    throw new AwsException("InvalidRequestException", "RecursiveDeleteOption must be a boolean.", 400);
-                }
-                boolean deleteRecursively = recursive != null && recursive.asBoolean(false);
-                if (namedQueryService != null) {
-                    namedQueryService.deleteWorkGroup(region, wg, deleteRecursively);
-                } else {
-                    athenaService.deleteWorkGroup(wg, region, deleteRecursively);
-                }
+                String wg = text(request, "WorkGroup");
+                namedQueryService.deleteWorkGroup(region, wg, JsonNodes.asBoolean(request.path("RecursiveDeleteOption"), false));
                 yield Response.ok(Map.of()).build();
             }
             default -> throw new AwsException("InvalidAction", "Action " + action + " is not supported", 400);
         };
+    }
+
+    /** The workgroup whose prepared statements a request reads, refused when it does not exist. */
+    private String preparedStatementGroup(JsonNode request, String region) {
+        return athenaService.requireStoredWorkGroup(region, text(request, "WorkGroup")).getName();
     }
 
     /** A page of a listing under {@code member}, with a NextToken unless it is the last one. */

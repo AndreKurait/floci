@@ -70,7 +70,7 @@ class AthenaQueryScopeTest {
         AthenaService athena = new AthenaService(storageFactory, duckClient, glueService, mock(S3Service.class),
                 AthenaTestConfigs.realQueries(), vertx, ddlBuilder, regionResolver, mock(AthenaIcebergStatements.class),
                 mock(IamEnforcementFilter.class),
-                mock(IamConditionContextResolver.class));
+                mock(AthenaPreparedStatements.class), mock(IamConditionContextResolver.class));
         try {
             String expected = RequestScopes.callAs(account, REGION, () -> {
                 glueService.createDatabase(new Database(database));
