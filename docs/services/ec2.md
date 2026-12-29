@@ -188,6 +188,10 @@ A guest that shuts itself down (`shutdown -h now` or `poweroff` under the `syste
 
 A guest that reboots itself exits its container, too, with code 129: Linux ends the first process of a PID namespace as `SIGHUP` would when the guest calls `reboot`. Floci then starts the same container again, and the instance stays `running` with its addresses and volumes. A guest whose first process is no init can ask for the same by exiting with 129. As on AWS, the guest's role needs no permission for it.
 
+Linux lets only a process with the capability `CAP_SYS_BOOT` call `reboot`. A guest of the `systemd-v1` runtime and a privileged one have it, any other gets it with `floci.services.ec2.cap-add: [SYS_BOOT]`; without it the call fails, and only the exit with 129 is left.
+
+A guest that reboots again before it has run for 10 seconds, or that Docker can't start again, is started again after a pause of 1 second, which doubles each time. After five starts in a row Floci gives up and the instance stops, with the state reason of a guest shutdown. It never terminates for this, whatever its `InstanceInitiatedShutdownBehavior`, so its volumes stay. Until then the instance is `running`, and an Auto Scaling group keeps it.
+
 Terminated instances normally remain queryable for 1 hour before being pruned.
 Instances retained by a successful `RunInstances` client token remain available for replay until storage is reset.
 

@@ -2122,6 +2122,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             containerManager.setGuestShutdownHandler(this::applyGuestShutdown);
             containerManager.setVpcDomainName(this::vpcDomainName);
             containerManager.setGuestRebootHandler(this::applyGuestReboot);
+            containerManager.setGuestGivenUpHandler(this::stopGivenUpGuest);
             instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
                     () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
             containerManager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
@@ -12480,6 +12481,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * {@code InstanceInitiatedShutdownBehavior=terminate}. Runs off a request, as the instance's account.
      */
     void applyGuestShutdown(Instance instance) {
+        endWithGuest(instance, true);
+    }
+
+    /**
+     * A guest that keeps ending however often it is started again: the instance stops. It doesn't terminate, as its guest
+     * asked for a reboot and not for its end, which would delete its volumes.
+     */
+    void stopGivenUpGuest(Instance instance) {
+        endWithGuest(instance, false);
+    }
+
+    private void endWithGuest(Instance instance, boolean mayTerminate) {
         String region = instance.getRegion();
         List<String> ids = List.of(instance.getInstanceId());
         String owner = instance.getOwnerId() != null ? instance.getOwnerId() : defaultAccountId;
@@ -12488,7 +12501,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             stored.setStateReasonCode("Client.InstanceInitiatedShutdown");
             stored.setStateReasonMessage("Client.InstanceInitiatedShutdown: Instance initiated shutdown");
             storeInstance(region, stored);
-            if ("terminate".equals(stored.getInstanceInitiatedShutdownBehavior())) {
+            if (mayTerminate && "terminate".equals(stored.getInstanceInitiatedShutdownBehavior())) {
                 terminateInstances(region, ids);
             } else {
                 operationAdmission.call(() -> stopInstancesAdmitted(region, ids));
@@ -19257,13 +19270,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return Ec2ContainerManager.isRunningOrThrow(liveness, containerId);
     }
 
-    /** Whether the instance's guest runs, UNKNOWN too while it is still to start: such a guest has not exited. */
+    /**
+     * Whether the instance's guest runs. UNKNOWN too while it is still to start, as such a guest has not exited, and just
+     * after it has exited, as it may be rebooting.
+     */
     public ContainerLiveness instanceContainerLiveness(String instanceId) {
         Instance instance = findInstanceById(callerAccountId(), instanceId);
         if (instance != null && instance.getDockerContainerId() != null && containerManager.isBooting(instance)) {
             return ContainerLiveness.UNKNOWN;
         }
-        return instanceContainerLiveness(instance);
+        ContainerLiveness liveness = instanceContainerLiveness(instance);
+        return liveness == ContainerLiveness.NOT_RUNNING && instance != null && containerManager.isExitUnhandled(instance)
+                ? ContainerLiveness.UNKNOWN : liveness;
     }
 
     private ContainerLiveness instanceContainerLiveness(Instance instance) {
