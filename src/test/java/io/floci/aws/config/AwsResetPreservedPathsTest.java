@@ -19,8 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class AwsResetPreservedPathsTest {
 
     private static final Set<Path> ALWAYS_PRESERVED = Stream.of("pricing",
-                    SecurityGroupFirewallManager.POLICY_WRITERS_DIRECTORY, "amazonmq", "aps", "docdb", "dsql", "ec2",
-                    "memorydb", "msk", "neptune", "opensearch", "rds", "timestream-influxdb")
+                    SecurityGroupFirewallManager.POLICY_WRITERS_DIRECTORY, "amazonmq", "amplifygen3", "aps", "docdb",
+                    "dsql", "ec2", "memorydb", "msk", "neptune", "opensearch", "rds", "timestream-influxdb")
             .map(name -> Path.of("/data", name)).collect(Collectors.toUnmodifiableSet());
 
     /** Settings that are named like a file and are none a reset could delete. */
