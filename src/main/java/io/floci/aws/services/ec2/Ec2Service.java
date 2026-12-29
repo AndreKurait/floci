@@ -10163,8 +10163,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final int DESCRIBE_INSTANCES_MAX_MAX_RESULTS = 1000;
 
     /**
-     * The filter names the DescribeInstances API reference lists, plus {@code tag-value}, which it leaves out and AWS
-     * takes (the CLI reference's describe-instances examples filter on it); {@code tag:<key>} rides on tag-key.
+     * The filter names the DescribeInstances API reference lists, plus two it leaves out and AWS takes:
+     * {@code tag-value} (the CLI reference's describe-instances examples filter on it) and {@code group-id}, which
+     * matches no instance of a VPC. {@code tag:<key>} rides on tag-key.
      */
     static final Set<String> DESCRIBE_INSTANCES_FILTER_NAMES = Set.of(
             "affinity",
@@ -10187,6 +10188,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "ebs-optimized",
             "ena-support",
             "enclave-options.enabled",
+            "group-id",
             "hibernation-options.configured",
             "host-id",
             "hypervisor",
@@ -16384,7 +16386,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The filter names DescribeSubnets documents, with the aliases it also takes for the zone, CIDR
-     * block and default-for-az names and "tag-value", which the matcher has always honoured. A name
+     * block, default-for-az, VPC and public address names, and "tag-value", which the matcher always honoured. A name
      * outside this set is refused, because the matcher would otherwise have answered it for every
      * subnet.
      */
@@ -16394,11 +16396,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "default-for-az", "defaultForAz", "enable-dns64", "enable-lni-at-device-index",
             "ipv6-cidr-block-association.association-id", "ipv6-cidr-block-association.ipv6-cidr-block",
             "ipv6-cidr-block-association.state", "ipv6-native", "map-customer-owned-ip-on-launch",
-            "map-public-ip-on-launch", "outpost-arn", "owner-id",
+            "map-public-ip-on-launch", "mapPublicIpOnLaunch", "outpost-arn", "owner-id",
             "private-dns-name-options-on-launch.enable-resource-name-dns-a-record",
             "private-dns-name-options-on-launch.enable-resource-name-dns-aaaa-record",
             "private-dns-name-options-on-launch.hostname-type",
-            "state", "subnet-arn", "subnet-id", "tag-key", "tag-value", "vpc-id");
+            "state", "subnet-arn", "subnet-id", "tag-key", "tag-value", "vpc-id", "vpcId");
     private static final String AVAILABLE_IP_ADDRESS_COUNT_FILTER = "available-ip-address-count";
 
     List<Subnet> describeSubnets(String region, List<String> subnetIds, List<Map.Entry<String, List<String>>> filters) {
@@ -29616,7 +29618,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (resource instanceof Subnet subnet) {
             return switch (filterName) {
                 case "subnet-id" -> matchesValue(values, subnet.getSubnetId());
-                case "vpc-id" -> matchesValue(values, subnet.getVpcId());
+                case "vpc-id", "vpcId" -> matchesValue(values, subnet.getVpcId());
                 case "state" -> matchesValue(values, subnet.getState());
                 case "availabilityZone", "availability-zone" -> matchesValue(values, subnet.getAvailabilityZone());
                 case "default-for-az", "defaultForAz" -> matchesValue(values, String.valueOf(subnet.isDefaultForAz()));
@@ -29625,7 +29627,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         matchesValue(values, subnet.getAvailabilityZoneId());
                 case "available-ip-address-count" ->
                         matchesValue(values, String.valueOf(subnet.getAvailableIpAddressCount()));
-                case "map-public-ip-on-launch" -> matchesValue(values, String.valueOf(subnet.isMapPublicIpOnLaunch()));
+                case "map-public-ip-on-launch", "mapPublicIpOnLaunch" ->
+                        matchesValue(values, String.valueOf(subnet.isMapPublicIpOnLaunch()));
                 case "enable-dns64" -> matchesValue(values, String.valueOf(subnet.isEnableDns64()));
                 case "map-customer-owned-ip-on-launch" ->
                         matchesValue(values, String.valueOf(subnet.isMapCustomerOwnedIpOnLaunch()));

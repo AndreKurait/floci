@@ -42,6 +42,7 @@ class Ec2FleetHandler {
     private static final int MAX_INSTANT_DELETIONS = 25;
     private static final int MAX_LASTING_DELETIONS = 100;
     private static final int PAGE = 1000;
+    private static final String TAG_FILTER = "tag:";
     private static final Set<String> FLEET_FILTERS = Set.of("activity-status", "excess-capacity-termination-policy",
             "fleet-state", "replace-unhealthy-instances", "type");
     private static final Map<String, String> EVENT_TYPES = Map.of("fleet-change", Ec2FleetService.FLEET_CHANGE,
@@ -77,16 +78,25 @@ class Ec2FleetHandler {
         Ec2QueryHandler.checkDryRun(p);
         Ec2DescribePage.refuseIdsWithMaxResults("DescribeFleets", p, maxResults);
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), FLEET_FILTERS);
+        Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey)
+                .filter(name -> !name.startsWith(TAG_FILTER)).toList(), FLEET_FILTERS);
         List<Ec2Fleet> matching = fleets.describe(region, getList(p, "FleetId")).stream()
-                .filter(fleet -> filters.stream().allMatch(filter ->
-                        Ec2Service.matchesFilterValue(filter.getValue(), filtered(fleet, filter.getKey()))))
+                .filter(fleet -> filters.stream()
+                        .allMatch(filter -> matches(fleet, filter.getKey(), filter.getValue())))
                 .toList();
         PaginatedResult<Ec2Fleet> page = page(matching, fleet -> fleet.createTime() + " " + fleet.fleetId(),
                 maxResults, p);
         XmlBuilder xml = startResponse("DescribeFleets").start("fleetSet");
         page.items().forEach(fleet -> fleet(xml, fleet));
         return endResponse(xml.end("fleetSet").elem("nextToken", page.nextToken()), "DescribeFleets");
+    }
+
+    private boolean matches(Ec2Fleet fleet, String filter, List<String> values) {
+        if (filter.startsWith(TAG_FILTER)) {
+            return Ec2Service.matchesTagFilter(ec2.resourceTags(fleet.region(), fleet.fleetId()), filter, values,
+                    Ec2Service::matchesFilterValue);
+        }
+        return Ec2Service.matchesFilterValue(values, filtered(fleet, filter));
     }
 
     /** The value a filter compares; the documented states of {@code fleet-state} have hyphens, those answered not. */
