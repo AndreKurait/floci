@@ -14,8 +14,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -64,6 +66,32 @@ class VocabularyStoredNamesTest {
             assertRefusedAsAnUnknownName("GetVocabulary", name);
             assertRefusedAsAnUnknownName("DeleteVocabulary", name);
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("oldNames")
+    void anOldEntryIsListedBeforeAnyCallNamesIt(String name) {
+        String elsewhere = ACCOUNT + "/eu-west-1/terms";
+        String theirs = OTHER_ACCOUNT + "/" + name;
+        for (String key : List.of(ACCOUNT + "/" + REGION + "/" + name, ACCOUNT + "/" + name, name)) {
+            stored.clear();
+            stored.put(key, vocabulary(name));
+            stored.put(elsewhere, vocabulary("terms"));
+            stored.put(theirs, vocabulary(name));
+
+            assertEquals(List.of(name), listed());
+            assertEquals(List.of(name), listed());
+
+            assertEquals(Set.of(ACCOUNT + "/" + REGION + "/" + name, elsewhere, theirs), stored.keys());
+        }
+    }
+
+    private List<String> listed() {
+        List<String> names = new ArrayList<>();
+        JacksonConfig.jsonMapper().valueToTree(handler.handle("ListVocabularies", request("ListVocabularies", Map.of()))
+                .getEntity()).path("Vocabularies").forEach(vocabulary ->
+                        names.add(vocabulary.path("VocabularyName").asString()));
+        return names;
     }
 
     static Stream<String> oldNames() {

@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -293,14 +294,13 @@ public class VocabularyService {
                 || find(kind, name).isPresent();
     }
 
+    /** Moves every old entry to the key it would have now, as {@link #find} moves the one it is asked for. */
     private void migrateLegacyKeys() {
         AccountAwareStorageBackend<VocabularyInfo> store = stores.get(VocabularyKind.VOCABULARY);
-        if (isDefaultScope()) {
-            store.scanUnscopedLegacy(ignored -> true)
-                    .forEach(vocabulary -> find(VocabularyKind.VOCABULARY, vocabulary.vocabularyName()));
-        }
-        store.keysForAccount(regionResolver.getAccountId()).stream().filter(stored -> !stored.contains("/"))
-                .forEach(name -> find(VocabularyKind.VOCABULARY, name));
+        String account = regionResolver.getAccountId();
+        Set<String> storedKeys = isDefaultScope()
+                ? store.keysIncludingLegacyForAccount(account, stored -> true) : store.keysForAccount(account);
+        storedKeys.forEach(name -> find(VocabularyKind.VOCABULARY, name));
     }
 
     private boolean isDefaultScope() {
