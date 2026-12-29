@@ -71,7 +71,7 @@ public class DynamoDbJsonHandler {
      * ({@link DynamoDbCallerAccess#asRole}): an import's source, an export's destination.
      */
     public Response handle(String action, JsonNode input, String region, Caller caller) throws Exception {
-        Call call = new Call(scope(region), Api.DYNAMODB, action, read(input), caller);
+        Call call = new Call(scope(region), Api.DYNAMODB, action, read(action, input), caller);
         return toResponse(caller instanceof Caller.Role role
                 ? callerAccess.asRole(role.roleArn(), call.scope().region(), () -> observed(call)) : observed(call));
     }
@@ -130,11 +130,12 @@ public class DynamoDbJsonHandler {
             throws Exception {
         return toResponse(new DynamoDbLegacyProtocol(
                 metrics.observing(tableKeys.checking(operations, Caller.signer(authorization))),
-                scope(region)).execute(action, read(request)));
+                scope(region)).execute(action, read(action, request)));
     }
 
-    private static JsonNode read(JsonNode request) {
-        return DynamoDbNullMembers.drop(DynamoDbLoneSurrogates.replace(request));
+    /** The request as DynamoDB reads it, for the checks that run before the backend and for DynamoDB Local. */
+    private static JsonNode read(String action, JsonNode request) {
+        return DynamoDbRequestShapes.withoutNullMembers(action, DynamoDbLoneSurrogates.replace(request));
     }
 
     private Scope scope(String region) {

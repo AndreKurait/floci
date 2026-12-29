@@ -210,7 +210,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     /** Serves a request of {@code caller}'s, null for one that names nobody. */
-    public Response handle(String action, JsonNode request, String region, Caller caller) throws Exception {
+    public Response handle(String action, JsonNode body, String region, Caller caller) throws Exception {
+        JsonNode request = DynamoDbRequestShapes.withoutNullMembers(action, body);
         return switch (action) {
             case "DescribeTableReplicaAutoScaling" -> {
                 dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
@@ -1084,7 +1085,6 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB refuses bad Base64 while it reads the request.
     private static void readLegacyEntries(JsonNode request, List<String> members) {
         attributeValues(request, List.of(), members).forEach(DynamoDbAttributeValueValidator::requireBase64);
-        members.forEach(member -> DynamoDbLegacyWriteEntries.dropNullMembers(request.path(member)));
     }
 
     private Response handlePutItem(JsonNode request, String region) {
