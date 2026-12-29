@@ -36,6 +36,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -242,13 +243,14 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                 // Served at its own Region's endpoint, as on its s3-accesspoint host; a host naming no Region is not
                 // regional.
                 String hostRegion = hostRegion(host);
-                if (ap.isEmpty() || hostRegion != null && !hostRegion.equals(ap.get().getRegion())) {
+                if (ap.isPresent() && (hostRegion == null || hostRegion.equals(ap.get().getRegion()))) {
+                    routedAccessPoint = ap.get();
+                    requestedName = bucket;
+                    bucket = routedAccessPoint.getBucket();
+                } else if (!createsBucket(requestContext, path)) {
                     abortNoSuchAccessPoint(requestContext, bucket);
                     return;
                 }
-                routedAccessPoint = ap.get();
-                requestedName = bucket;
-                bucket = routedAccessPoint.getBucket();
             }
         }
 
@@ -376,11 +378,25 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (firstSegmentDecoded.endsWith("-s3alias")) {
             Optional<S3AccessPoint> found = apService.findByAlias(firstSegmentDecoded).filter(ap -> servedAt(host, ap));
             if (found.isEmpty()) {
-                abortNoSuchAccessPoint(requestContext, firstSegmentDecoded);
+                if (!createsBucket(requestContext, afterFirst)) {
+                    abortNoSuchAccessPoint(requestContext, firstSegmentDecoded);
+                }
                 return;
             }
             rewritePathStyleAccessPoint(requestContext, uri, found.get(), afterFirst, firstSegmentDecoded);
         }
+    }
+
+    /**
+     * Whether the request is a CreateBucket: a {@code PUT} with no key and no sub-resource. The name it gives is the
+     * bucket's to make, so {@link S3Controller} answers it where no access point has it.
+     */
+    private boolean createsBucket(ContainerRequestContext requestContext, String keyPath) {
+        String sentPath = currentSentPath();
+        return "PUT".equals(requestContext.getMethod()) && (keyPath.isEmpty() || "/".equals(keyPath))
+                && (sentPath == null || !sentPath.endsWith("//"))
+                && Collections.disjoint(ResteasyRequests.queryParameters(requestContext).keySet(),
+                        S3BucketSubresources.vendored().names());
     }
 
     private void rewritePathStyleAccessPoint(ContainerRequestContext requestContext, URI uri,

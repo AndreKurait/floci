@@ -239,6 +239,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                 if (s3Service.ownsBucket(bucketName)) {
                     throw new AwsException("AlreadyExists", bucketName + " already exists", 400);
                 }
+                S3Service.requireUnreservedBucketName(bucketName);
                 s3Service.createBucket(bucketName, ctx.region());
                 created = true;
                 if (objectLockEnabledOnCreate) {
