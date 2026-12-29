@@ -9,6 +9,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -16,8 +17,10 @@ import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -547,6 +550,48 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
 
         bucketGet(bucket, "lifecycle").body(containsString("<NoncurrentDays>45</NoncurrentDays>"));
         bucketGet(bucket, "versioning").body(containsString("<Status>Enabled</Status>"));
+    }
+
+    /** Both bounds are exclusive, so an object of exactly either size is none of the rule's. */
+    @Test
+    void aLifecycleRuleExpiresOnlyObjectsBetweenItsSizes() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-lifecycle-sizes-" + suffix;
+        String stackId = stack("CreateStack", "cfn-lifecycle-sizes-stack-" + suffix, """
+            { "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s",
+              "LifecycleConfiguration": { "Rules": [
+                { "Id": "between", "Status": "Enabled", "Prefix": "logs/", "ExpirationInDays": 1,
+                  "ObjectSizeGreaterThan": "00000000000000000010", "ObjectSizeLessThan": "12" },
+                { "Id": "tagged", "Status": "Enabled", "ExpirationInDays": 1, "ObjectSizeLessThan": "5",
+                  "TagFilters": [ { "Key": "class", "Value": "scratch" } ] },
+                { "Id": "large", "Status": "Enabled", "ExpirationInDays": 1, "ObjectSizeGreaterThan": "20" }
+              ] } } } } }
+            """.formatted(bucket));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        bucketGet(bucket, "lifecycle")
+            .body("LifecycleConfiguration.Rule[0].Filter.And.Prefix", equalTo("logs/"))
+            .body("LifecycleConfiguration.Rule[0].Filter.And.ObjectSizeLessThan", equalTo("12"))
+            .body("LifecycleConfiguration.Rule[1].Filter.And.Tag.Key", equalTo("class"))
+            .body("LifecycleConfiguration.Rule[2].Filter.And.Prefix", equalTo(""))
+            .body("LifecycleConfiguration.Rule[2].Filter.And.ObjectSizeGreaterThan", equalTo("20"));
+        Map<String, String> ruleOfObject = new LinkedHashMap<>();
+        ruleOfObject.put("logs/ten,10,", null);
+        ruleOfObject.put("logs/eleven,11,", "between");
+        ruleOfObject.put("logs/twelve,12,", null);
+        ruleOfObject.put("other/eleven,11,", null);
+        ruleOfObject.put("other/four,4,class=scratch", "tagged");
+        ruleOfObject.put("other/five,5,class=scratch", null);
+        ruleOfObject.put("other/four-untagged,4,", null);
+        ruleOfObject.put("other/twenty,20,", null);
+        ruleOfObject.put("other/twenty-one,21,", "large");
+        ruleOfObject.forEach((object, rule) -> {
+            String[] keySizeTags = object.split(",", -1);
+            given().header("x-amz-tagging", keySizeTags[2]).body("x".repeat(Integer.parseInt(keySizeTags[1])))
+                    .when().put("/" + bucket + "/" + keySizeTags[0]).then().statusCode(200);
+            given().when().head("/" + bucket + "/" + keySizeTags[0]).then().statusCode(200)
+                    .header("x-amz-expiration", rule == null ? nullValue() : endsWith("rule-id=\"" + rule + "\""));
+        });
     }
 
     @Test
