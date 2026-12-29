@@ -180,7 +180,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and [KMS key](#kms-keys) |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`); an Aurora cluster's snapshot is refused, and so is an `Engine` that is not compatible with the snapshot's |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`), under the snapshot's [KMS key](#kms-keys) or one of its own; an Aurora cluster's snapshot is refused, and so is an `Engine` that is not compatible with the snapshot's |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |
@@ -250,7 +250,8 @@ returned as the key ARN; a key that does not exist or is not enabled is
 `KMSKeyNotAccessibleFault`. A `CreateDBInstance` request with `StorageEncrypted` and no
 `KmsKeyId` encrypts the instance with the account's AWS managed `aws/rds` key, which
 `DescribeDBInstances` returns as its `KmsKeyId`, as AWS does. Only a standalone instance created through
-this request gets the default: an instance in a DB cluster does not, a read replica follows its source,
+this request gets the default: an instance in a DB cluster does not, a read replica follows its source or its own
+`KmsKeyId`,
 and `AWS::RDS::DBInstance` sends the `KmsKeyId` its template declares. The key is stored with the instance as its ARN, so
 when RDS state is persisted but KMS state is not, a restore or copy that reuses the ARN fails with
 `KMSKeyNotAccessibleFault` after a restart, as it does for a key you created. Where AWS picks a random window,
@@ -478,18 +479,22 @@ request gives are read as `rds:req-tag/<key>` beside `aws:RequestTag/<key>`, on 
 
 ## Customer managed keys {#kms-keys}
 
-`CreateDBInstance`, `CreateDBCluster`, `RestoreDBClusterFromSnapshot`, `RestoreDBClusterToPointInTime`,
-`CopyDBSnapshot`, `CopyDBClusterSnapshot` and `StartDBInstanceAutomatedBackupsReplication` take the key for the storage
-of what they make in `KmsKeyId`, as a key ID, a key ARN, an alias or an alias ARN. An alias stands for the key it names
-at the time: the ARN of that key is stored and returned, and stays when the alias moves. The key has to be an enabled
-symmetric encryption key of the request's Region. For any other the request is refused with `KMSKeyNotAccessibleFault`
+`CreateDBInstance`, `CreateDBInstanceReadReplica`, `RestoreDBInstanceFromDBSnapshot`, `RestoreDBInstanceToPointInTime`,
+`CreateDBCluster`, `RestoreDBClusterFromSnapshot`, `RestoreDBClusterToPointInTime`, `CopyDBSnapshot`,
+`CopyDBClusterSnapshot` and `StartDBInstanceAutomatedBackupsReplication` take the key for the storage of what they make
+in `KmsKeyId`, as a key ID, a key ARN, an alias or an alias ARN. An alias stands for the key it names at the time: the
+ARN of that key is stored and returned, and stays when the alias moves. A copy, a restore or a read replica that names
+no key has the one of its source, and a restore from an automated backup replicated from another Region has that of the
+backup, or the AWS managed key `aws/rds` where the replication named none. Either way it has to be an enabled symmetric
+encryption key of the request's Region.
+For any other the request is refused with `KMSKeyNotAccessibleFault`
 (400), "The specified KMS key [...] does not exist, is not enabled or you do not have permissions to access it.", and
 makes nothing. `CopyDBSnapshot` calls it "The target KMS key" and `CopyDBClusterSnapshot` "Specified KMS key", as AWS
 does. `CopyDBClusterSnapshot` takes no key for a snapshot that is not encrypted and refuses one with
 `InvalidParameterCombination`.
 
-With IAM enforcement on, the caller also needs `kms:DescribeKey` and `kms:CreateGrant` on a customer managed key, as
-the user guides of [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html)
+With IAM enforcement on, the caller also needs `kms:DescribeKey` and `kms:CreateGrant` on a customer managed key, the
+one the request names or that of the source, as the user guides of [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html)
 and [Amazon Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Overview.Encryption.Keys.html) say, and
 one who lacks either is answered with the same fault. A database of a stack needs them of whoever the stack acts as.
 Both requests carry `kms:ViaService` as `rds.<region>.amazonaws.com`, and the one for the grant carries
@@ -498,8 +503,8 @@ that limits `kms:CreateGrant` by its principals, operations or encryption contex
 key `aws/rds` needs neither permission.
 
 Floci does not encrypt the data it stores, so a key disabled later does not stop a database. A cluster stored by an
-earlier Floci version keeps its key as the request gave it. A DB instance that is a read replica or restored has the key
-of its source. The key of a managed master password has
+earlier Floci version keeps its key as the request gave it, and is copied, restored or replicated under it when it
+names a key that is there. The key of a managed master password has
 [permissions of its own](#managed-passwords-under-iam-enforcement).
 
 ## Boolean parameters
@@ -1237,8 +1242,10 @@ request overrides them, the instance class, storage and minor version upgrade se
 as `CreateDBInstance` takes it. A replica
 in the source's region also inherits the source's parameter group, option group, subnet group and
 security groups; a replica in another region (source given by ARN, `--region` set to the
-destination) gets that region's defaults. IAM authentication and `CopyTagsToSnapshot` are off
-unless requested. The replica starts with `BackupRetentionPeriod` 0. Both ends report the link
+destination) gets that region's defaults. It has the source's encryption and [KMS key](#kms-keys) unless `KmsKeyId`
+names a key, under which the replica of an unencrypted DB instance is encrypted too. An unencrypted Multi-AZ DB cluster,
+or a DB instance in another region that is not encrypted, takes no `KmsKeyId`, and an encrypted source in another region
+needs one: a request that does otherwise is refused with `InvalidParameterCombination`. IAM authentication and `CopyTagsToSnapshot` are off unless requested. The replica starts with `BackupRetentionPeriod` 0. Both ends report the link
 the way `DescribeDBInstances` does: the replica carries `ReadReplicaSourceDBInstanceIdentifier`
 and a `StatusInfos` entry of type `read replication`, the source lists it under
 `ReadReplicaDBInstanceIdentifiers`; within a region the link is the identifier, across regions
@@ -1565,8 +1572,9 @@ An instance source is named by `SourceDBInstanceIdentifier`, `SourceDbiResourceI
 `SourceDBInstanceAutomatedBackupsArn`, a cluster source by `SourceDBClusterIdentifier` (identifier
 or ARN) or `SourceDbClusterResourceId`. A resource ID or backups ARN can also name a deleted source
 through the automated backup it kept; see [Automated backups](#automated-backups). A restored instance takes the source's engine, version,
-credentials and encryption, and its database name, [storage](#modifying-a-db-instance) and instance class unless the
-request names them; everything else is the request's or the default a new instance gets. A restored cluster takes
+and credentials, and its encryption with the [KMS key](#kms-keys), database name,
+[storage](#modifying-a-db-instance) and instance class unless the request names them; everything else is the request's or
+the default a new instance gets. A restored cluster takes
 the source's engine, version, credentials, database name and encryption, and has no instances until
 they are added with `CreateDBInstance`, as on AWS.
 
