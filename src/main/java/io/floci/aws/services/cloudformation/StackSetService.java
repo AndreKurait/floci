@@ -316,18 +316,32 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return getStackSetOrThrow(name);
     }
 
-    /** The stack set's ARN, {@code stackset/<name>:<id>} in the request's Region, as AWS gives its StackSetARN. */
+    /**
+     * The name of the caller's stack set that a request names by its name or by its unique ID, {@code <name>:<id>};
+     * {@code nameOrId} itself where no stack set has that ID.
+     */
+    public String nameOf(String nameOrId) {
+        int end = nameOrId == null ? -1 : nameOrId.indexOf(':');
+        if (end < 0) {
+            return nameOrId;
+        }
+        return stackSets.get(nameOrId.substring(0, end))
+                .filter(stackSet -> nameOrId.equals(stackSet.getStackSetId()))
+                .map(StackSet::getStackSetName).orElse(nameOrId);
+    }
+
     /** The stack set's ARN in the Region given, the one the request naming it is in, whatever context runs it. */
     public String stackSetArn(StackSet stackSet, String region) {
         return regionResolver.buildArn("cloudformation", region, STACK_SET_RESOURCE + stackSet.getStackSetId());
     }
 
     /**
-     * The ARN of the caller's stack set of that name in the Region given, which IAM checks a request naming it on;
-     * empty for none.
+     * The ARN of the caller's stack set of that name or ID in the Region given, which IAM checks a request naming it
+     * on; empty for none.
      */
-    public Optional<String> stackSetArn(String name, String region) {
-        return name == null ? Optional.empty() : stackSets.get(name).map(stackSet -> stackSetArn(stackSet, region));
+    public Optional<String> stackSetArn(String nameOrId, String region) {
+        return nameOrId == null ? Optional.empty()
+                : stackSets.get(nameOf(nameOrId)).map(stackSet -> stackSetArn(stackSet, region));
     }
 
     /**
@@ -361,7 +375,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (!operation.startsWith("cloudformation:") || !"PermissionModel".equals(member)) {
             return Optional.empty();
         }
-        return stackSets.get(resource).map(StackSet::getPermissionModel);
+        return stackSets.get(nameOf(resource)).map(StackSet::getPermissionModel);
     }
 
     public List<StackSet> listStackSets() {

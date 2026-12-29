@@ -4500,7 +4500,8 @@ instances, and its operation history are recorded in the administration (caller)
 A stack set is Regional, as on AWS: it is listed, described, updated and deleted only in the Region
 it was created in, its administrator Region, and so are its instances, operations and automatic
 deployment targets, while its instances deploy stacks in the Regions they name. The same name can be
-used for another stack set in another Region. Trusted access with Organizations
+used for another stack set in another Region. A `StackSetName` is the name of the stack set or its ID,
+`<name>:<UUID>`, the value of `Ref` in a template; `CreateStackSet` takes a name alone. Trusted access with Organizations
 (`ActivateOrganizationsAccess`) is the organization's and holds in every Region. A stack set stored
 before Floci kept them per Region is the default Region's.
 

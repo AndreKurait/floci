@@ -33,6 +33,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -126,7 +127,8 @@ public class CloudFormationQueryHandler {
         return cfnService.servedAsRole(roleArn, region, () -> handle(action, params, region));
     }
 
-    public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+    public Response handle(String action, MultivaluedMap<String, String> sent, String region) {
+        MultivaluedMap<String, String> params = namingTheStackSet(action, sent);
         if (asksForJson(params)
                 && ("DescribeStackResource".equals(action) || "SignalResource".equals(action))) {
             return jsonAnswer(action, params, region);
@@ -896,6 +898,22 @@ public class CloudFormationQueryHandler {
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
+    }
+
+    /**
+     * The request with the name of the stack set that it names by its ID: a {@code StackSetName} is "the name or unique
+     * ID of the StackSet" in each of them but {@code CreateStackSet}.
+     *
+     * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ListStackInstances.html">ListStackInstances</a>
+     */
+    private MultivaluedMap<String, String> namingTheStackSet(String action, MultivaluedMap<String, String> params) {
+        String given = params.getFirst("StackSetName");
+        if (given == null || given.indexOf(':') < 0 || "CreateStackSet".equals(action)) {
+            return params;
+        }
+        MultivaluedMap<String, String> named = new MultivaluedHashMap<>(params);
+        named.putSingle("StackSetName", stackSetService.nameOf(given));
+        return named;
     }
 
     // ── GetTemplateSummary ────────────────────────────────────────────────────
