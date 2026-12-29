@@ -301,6 +301,28 @@ class AmplifyGen3EnforcementIntegrationTest {
                 .header("x-amzn-errortype", startsWith("ValidationException"));
     }
 
+    /** A browser opens the link without AWS credentials, so only who may start the flow gets one that works. */
+    @Test
+    void aGitAccountIsConnectedByTheLinkOfWhoMayStartTheFlow() {
+        String key = user();
+        String page = "/_floci/amplifygen3/git-connections?state=";
+        String start = "{\"Provider\":\"GITHUB\",\"RedirectUrl\":"
+                + "\"https://us-east-1.console.aws.amazon.com/amplify/home\"}";
+
+        policy(statement("Allow", "amplifygen3:ListGitConnections", "*"));
+        gen3(key).when().get("/git-connections/connections").then().statusCode(200);
+        refused(gen3(key).body(start).when().post("/git-connections/authorization/start").then());
+
+        policy(statement("Allow", "amplifygen3:StartAuthorizationFlow", "*"));
+        refused(gen3(key).when().get("/git-connections/connections").then());
+        String link = gen3(key).body(start).when().post("/git-connections/authorization/start").then().statusCode(200)
+                .extract().path("GitProviderAuthorizationUrl");
+        given().port(endpoint.getPort()).when().get(link.substring(link.indexOf(page))).then().statusCode(200);
+        given().port(endpoint.getPort()).when().get(page + "another").then().statusCode(400);
+        given().port(endpoint.getPort()).formParam("token", "secret").when().post(page + "another").then()
+                .statusCode(400);
+    }
+
     private String user() {
         iam = auth(ACCOUNT, "iam");
         user = uniqueName("gen3-user");

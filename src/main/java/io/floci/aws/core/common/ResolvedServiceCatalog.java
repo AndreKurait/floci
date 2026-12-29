@@ -11,6 +11,7 @@ import io.floci.aws.services.amplify.AmplifySiteController;
 import io.floci.aws.services.amplify.AmplifyWebhookController;
 import io.floci.aws.services.amplifybackend.AmplifyBackendController;
 import io.floci.aws.services.amplifygen3.AmplifyGen3Controller;
+import io.floci.aws.services.amplifygen3.Gen3GitConnectController;
 import io.floci.aws.services.amplifygen3.Gen3SignInController;
 import io.floci.aws.services.amplifygen3.Gen3SiteController;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
@@ -976,8 +977,10 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "amplifygen3", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("amplifygen3"), Set.of(),
-                        Set.of(AmplifyGen3Controller.class, Gen3SiteController.class, Gen3SignInController.class))
+                        Set.of(AmplifyGen3Controller.class, Gen3SiteController.class, Gen3SignInController.class,
+                                Gen3GitConnectController.class))
                         // A site is served to anyone, as Amplify serves it, or to who signed in for it, unsigned too.
+                        // The page that connects a Git account is opened by the state StartAuthorizationFlow returned.
                         .withRequiredRestAuthentication(Set.of(AmplifyGen3Controller.class)),
                 descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
                         "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
