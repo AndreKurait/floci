@@ -11,8 +11,11 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -20,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -28,6 +32,9 @@ class StsSessionPoliciesTest {
     private static final String ACCOUNT = "111122223333";
     private static final String ARN = "arn:aws:iam::" + ACCOUNT + ":policy/path/limited";
     private static final String ALLOW = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"iam:ListRoles\",\"Resource\":\"*\"}}";
+    private static final String NO_STATEMENT = "Syntax error at position (-1,-1)";
+    private static final String UNEXPECTED_T = "Unexpected IOException: Unexpected character ('t' (code 116)): was "
+            + "expecting double-quote to start field name\n at " + at(2);
     private final IamService iam = mock(IamService.class);
     private final MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
 
@@ -115,6 +122,59 @@ class StsSessionPoliciesTest {
         params.putSingle("PolicyArns.member.1.arn", ARN);
         when(iam.sessionPolicyDocument(ACCOUNT, ARN)).thenReturn(document);
         assertEquals("MalformedPolicyDocument", assertThrows(AwsException.class, this::resolve).getErrorCode());
+    }
+
+    /** The answers AWS's evaluation suite records for the three operations that assume a role, in wire/sts. */
+    @ParameterizedTest
+    @MethodSource("unreadablePolicies")
+    void anInlinePolicyThatIsNoPolicyIsRefusedAsAwsRefusesIt(String document, String message) {
+        params.putSingle("Policy", document);
+
+        assertRefused(message, this::resolve);
+        params.putSingle("PolicyArns.member.1.arn", ARN);
+        assertRefused(message, this::resolve);
+        verifyNoInteractions(iam);
+    }
+
+    static Stream<Arguments> unreadablePolicies() {
+        return Stream.of(
+                Arguments.of("{\"Version\": \"2012-10-17\", \"Statement\": [", endsEarly("Array", 40, 41)),
+                Arguments.of("{", endsEarly("Object", 1, 2)),
+                Arguments.of("{\"Statement\":[{\"Effect\":\"Allow\"", endsEarly("Object", 15, 32)),
+                Arguments.of("{this is not valid json", UNEXPECTED_T),
+                Arguments.of("{}", NO_STATEMENT),
+                Arguments.of("[]", NO_STATEMENT),
+                Arguments.of("{\"Statement\":\"all\"}", NO_STATEMENT),
+                Arguments.of("{\"Statement\":[1]}", NO_STATEMENT),
+                Arguments.of(ALLOW.replace("Allow", "Allow\u00e9"), "Invalid effect: Allow\u00e9"));
+    }
+
+    /** GetFederationToken answers a policy that ends too early with a sentence of its own, and the others alike. */
+    @Test
+    void aFederatedUsersPolicyThatEndsEarlyHasASentenceOfItsOwn() {
+        assertRefused("Syntax errors in policy.",
+                () -> StsSessionPolicies.checkFederatedInline("{\"Version\": \"2012-10-17\", \"Statement\": ["));
+        assertRefused(UNEXPECTED_T, () -> StsSessionPolicies.checkFederatedInline("{this is not valid json"));
+        assertRefused(NO_STATEMENT, () -> StsSessionPolicies.checkFederatedInline("{}"));
+        assertDoesNotThrow(() -> StsSessionPolicies.checkFederatedInline(ALLOW));
+        assertDoesNotThrow(() -> StsSessionPolicies.checkFederatedInline(null));
+    }
+
+    private static String endsEarly(String kind, int start, int end) {
+        return "Unexpected IOException: Unexpected end-of-input: expected close marker for " + kind
+                + " (start marker at " + at(start) + ")\n at " + at(end);
+    }
+
+    private static String at(int column) {
+        return "[Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: "
+                + column + "]";
+    }
+
+    private static void assertRefused(String message, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals("MalformedPolicyDocument", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(message, refused.getMessage());
     }
 
     private static IamService service(AccountAwareStorageBackend<IamPolicy> policies) {

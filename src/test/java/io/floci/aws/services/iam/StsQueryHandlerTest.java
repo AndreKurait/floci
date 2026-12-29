@@ -148,7 +148,7 @@ class StsQueryHandlerTest {
                 tokenIssuer,
                 new RequestContext(),
                 mock(CurrentVertxRequest.class),
-                mock(StsSessionTagAuthorizer.class), clock);
+                mock(StsSessionTagAuthorizer.class), mock(IdentityContexts.class), clock);
     }
 
     @Test
@@ -1292,7 +1292,7 @@ class StsQueryHandlerTest {
                 trust, verifier, keys, mock(JwtSignatureVerifier.class), mock(SAMLProviderService.class), mock(SAMLTrustPolicyEvaluator.class),
                 mock(DelegationRequestService.class), mock(CentralRootAccess.class),
                 mock(WebIdentityTokenIssuer.class), new RequestContext(), mock(CurrentVertxRequest.class),
-                mock(StsSessionTagAuthorizer.class));
+                mock(StsSessionTagAuthorizer.class), mock(IdentityContexts.class));
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("RoleArn", requestedRoleArn);
         params.putSingle("RoleSessionName", "app");

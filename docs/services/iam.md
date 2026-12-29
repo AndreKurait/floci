@@ -1324,7 +1324,8 @@ This emulator refused nothing and published that member as a flat zero on every 
 caller could neither see what its session cost nor be told it was over. Both are answered now, on
 the four operations that carry state into the token they mint: `AssumeRole`, `AssumeRoleWithSAML`,
 `AssumeRoleWithWebIdentity` and `GetFederationToken`. The refusal is read before anything is
-minted, which is where AWS answers it. A token asked through `MinimumSessionTokenSize` to be the
+minted, once the caller may have the session and its inline policy is one, which is the order AWS
+answers in. A token asked through `MinimumSessionTokenSize` to be the
 limit itself therefore leaves nothing to carry a policy or a tag on top of it, and a request that
 asks for both is refused. `GetDelegatedAccessToken` carries no such state, and the member stays out
 of its response as the model deprecates it there.

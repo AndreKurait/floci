@@ -12,7 +12,7 @@
 | `AssumeRoleWithSAML` | Assume a role using a SAML assertion |
 | `GetSessionToken` | Get temporary credentials for an IAM user |
 | `GetFederationToken` | Get temporary credentials for a federated user |
-| `DecodeAuthorizationMessage` | Decode an encoded authorization failure message |
+| `DecodeAuthorizationMessage` | Refuses every message with `InvalidAuthorizationMessageException`: Floci encodes no authorization failure, so it issued none to decode |
 | `GetDelegatedAccessToken` | Exchange a delegation request's trade-in token for temporary credentials |
 | `GetAccessKeyInfo` | Returns the account an access key ID belongs to |
 | `AssumeRoot` | Opens a privileged session on a member account of the organization |
@@ -340,6 +340,22 @@ intersection of the role's identity-based policy and the session policies"
 has to allow a request, and a `Deny` in any of them refuses it. Each is a policy managed by AWS or one of the account
 of the role or user. An ARN of something else than a policy, and one that no such policy has, is refused with AWS's
 `ValidationError`. Requests permit at most ten ARNs and 2,048 combined characters of inline policy and ARN text.
+
+An inline policy is read before the session is made, and one that is no policy is refused with
+`MalformedPolicyDocument` in the words AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/sts)
+records: a text that is no JSON with the reader's message after `Unexpected IOException: `, or with
+`Syntax errors in policy.` where `GetFederationToken` is given a policy that ends too early, a document without a
+statement with `Syntax error at position (-1,-1)`, and an `Effect` other than `Allow` and `Deny` with
+`Invalid effect: <value>`. `AssumeRole` reads the policy once the caller may assume the role, and the size of the
+token after it, so a caller who may not is answered `AccessDenied` whatever its policy says. `AssumeRoleWithSAML` and
+`AssumeRoleWithWebIdentity` read it before the identity they are given.
+
+`AssumeRole` takes the `ProvidedContexts` that IAM Identity Center issued, the `identityContext` of a
+[CreateTokenWithIAM](ssooidc.md) answer, for as long as the access token of that answer is valid. Another `ProviderArn`
+than `arn:aws:iam::aws:contextProvider/IdentityCenter` is refused with `ValidationError` (`Invalid ProviderArn.`) and
+an assertion that was not issued with `InvalidContextAssertion`, both as the suite records them. Floci does not check
+`sts:SetContext` for a request that provides a context, and the session's requests carry no condition key from it.
 
 A policy is read at its default version when a request is made, so a change to it holds for a session made before, and
 one deleted since allows nothing, also once another policy is created under its ARN. A bounded AWS AssumeRole probe

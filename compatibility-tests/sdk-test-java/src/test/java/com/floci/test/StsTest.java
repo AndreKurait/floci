@@ -240,13 +240,14 @@ class StsTest {
     }
 
     @Test
-    void decodeAuthorizationMessage() {
-        DecodeAuthorizationMessageResponse response = sts.decodeAuthorizationMessage(
+    void decodeAuthorizationMessageRefusesTextThatIsNoEncodedMessage() {
+        assertThatThrownBy(() -> sts.decodeAuthorizationMessage(
                 DecodeAuthorizationMessageRequest.builder()
                         .encodedMessage("test-encoded-message")
-                        .build());
-
-        assertThat(response.decodedMessage()).isNotEmpty();
+                        .build()))
+                .isInstanceOf(InvalidAuthorizationMessageException.class)
+                .extracting(e -> ((StsException) e).statusCode())
+                .isEqualTo(400);
     }
 
     @Test
@@ -365,14 +366,13 @@ class StsTest {
     }
 
     @Test
-    void decodeAuthorizationMessageEcho() {
-        String msg = "exact-message-to-echo-back";
-        DecodeAuthorizationMessageResponse response = sts.decodeAuthorizationMessage(
+    void decodeAuthorizationMessageNamesTheBytesItRead() {
+        assertThatThrownBy(() -> sts.decodeAuthorizationMessage(
                 DecodeAuthorizationMessageRequest.builder()
-                        .encodedMessage(msg)
-                        .build());
-
-        assertThat(response.decodedMessage()).isEqualTo(msg);
+                        .encodedMessage("AAEC")
+                        .build()))
+                .isInstanceOf(InvalidAuthorizationMessageException.class)
+                .hasMessageContaining("Message is not valid: [0, 1, 2]");
     }
 
     @Test

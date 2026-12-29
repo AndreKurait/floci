@@ -56,6 +56,8 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -103,6 +105,7 @@ public class StsQueryHandler {
     private final CurrentVertxRequest currentRequest;
     private final Clock clock;
     private final StsSessionTagAuthorizer sessionTagAuthorizer;
+    private final IdentityContexts identityContexts;
 
     /** CSPRNG for session secret keys and session tokens; ordinary IDs keep using {@link ThreadLocalRandom}. */
     private final SecureRandom secureRandom = new SecureRandom();
@@ -132,11 +135,11 @@ public class StsQueryHandler {
                            CentralRootAccess centralRootAccess,
                            WebIdentityTokenIssuer tokenIssuer,
                            RequestContext requestContext, CurrentVertxRequest currentRequest,
-                           StsSessionTagAuthorizer sessionTagAuthorizer) {
+                           StsSessionTagAuthorizer sessionTagAuthorizer, IdentityContexts identityContexts) {
         this(iamService, accountResolver, regionResolver, config, trustPolicyEvaluator, webIdentityTrustEvaluator,
                 tokenVerifier, oidcIssuerKeys, registeredIssuerKeys, samlProviderService, samlTrustEvaluator,
                 delegationRequestService, centralRootAccess, tokenIssuer, requestContext, currentRequest,
-                sessionTagAuthorizer, Clock.systemUTC());
+                sessionTagAuthorizer, identityContexts, Clock.systemUTC());
     }
 
     StsQueryHandler(IamService iamService, AccountResolver accountResolver, RegionResolver regionResolver,
@@ -152,7 +155,7 @@ public class StsQueryHandler {
                     WebIdentityTokenIssuer tokenIssuer,
                     RequestContext requestContext,
                     CurrentVertxRequest currentRequest,
-                    StsSessionTagAuthorizer sessionTagAuthorizer, Clock clock) {
+                    StsSessionTagAuthorizer sessionTagAuthorizer, IdentityContexts identityContexts, Clock clock) {
         this.iamService = iamService;
         this.accountResolver = accountResolver;
         this.regionResolver = regionResolver;
@@ -171,20 +174,11 @@ public class StsQueryHandler {
         this.currentRequest = currentRequest;
         this.clock = clock;
         this.sessionTagAuthorizer = sessionTagAuthorizer;
+        this.identityContexts = identityContexts;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
         LOG.debugv("STS action: {0}", action);
-
-        // A session whose token will not fit is refused before anything is minted, on every
-        // operation that carries state into the token it mints.
-        if (PACKED_SESSION_OPERATIONS.contains(action)) {
-            AssembledSession session = assembledSession(action, params,
-                    inheritedTransitiveTags(action));
-            if (session.tooLarge()) {
-                return session.refusal();
-            }
-        }
 
         String iamAction = IamAuthorizedActions.actionFor("sts", action);
         return switch (action) {
@@ -249,6 +243,14 @@ public class StsQueryHandler {
         if (trustDenied != null) {
             return trustDenied;
         }
+        // What the session is to carry is read once the caller may assume the role, which AWS is recorded refusing
+        // ahead of a session policy it cannot read, and that policy ahead of a token too large.
+        requireIssuedContexts(params);
+        StsSessionPolicies.checkInline(getParam(params, "Policy"));
+        AssembledSession session = assembledSession("AssumeRole", params, inheritedTags);
+        if (session.tooLarge()) {
+            return session.refusal();
+        }
 
         Response roleDurationError = validateMaxSessionDuration(durationSeconds, role);
         if (roleDurationError != null) {
@@ -301,7 +303,7 @@ public class StsQueryHandler {
                   .elem("Arn", assumedRoleArn)
                   .elem("AssumedRoleId", assumedRoleId)
                 .end("AssumedRoleUser")
-                .raw(sessionSizeXml("AssumeRole", assembledSession("AssumeRole", params, inheritedTags)));
+                .raw(sessionSizeXml("AssumeRole", session));
         if (sourceIdentity != null) {
             response.elem(SOURCE_IDENTITY, sourceIdentity);
         }
@@ -999,6 +1001,7 @@ public class StsQueryHandler {
         if (roleArnShape != null) {
             return roleArnShape;
         }
+        StsSessionPolicies.checkInline(getParam(params, "Policy"));
         String roleArn = getParam(params, "RoleArn");
         String sessionName = getParam(params, "RoleSessionName");
         String providerId = getParam(params, "ProviderId");
@@ -1017,6 +1020,10 @@ public class StsQueryHandler {
             if (params.keySet().stream().anyMatch(key -> key.startsWith("PolicyArns."))) {
                 return AwsQueryResponse.error("ValidationError",
                         "Managed session-policy ARNs are not supported for Cognito token exchange.", AwsNamespaces.STS, 400);
+            }
+            AssembledSession session = assembledSession("AssumeRoleWithWebIdentity", params);
+            if (session.tooLarge()) {
+                return session.refusal();
             }
             try {
                 CognitoIdentityCredentials.Credentials issued = cognitoIdentities.get().assumeRole(
@@ -1071,9 +1078,8 @@ public class StsQueryHandler {
             return roleDurationError;
         }
 
-        // The token's tags are state its session has to carry, measured here because the
-        // pre-dispatch check reads the members a request declares and this operation declares no
-        // Tags member: what the token passed is known once it has been verified.
+        // The token's tags are state its session has to carry, and this operation declares no Tags
+        // member: what the token passed is known once it has been verified.
         Map<String, String> carriedTags = verified != null ? verified.principalTags() : Map.of();
         AssembledSession session = assembledSession("AssumeRoleWithWebIdentity", params, carriedTags);
         if (session.tooLarge()) {
@@ -1563,6 +1569,7 @@ public class StsQueryHandler {
         String roleArn = getParam(params, "RoleArn");
         String principalArn = getParam(params, "PrincipalArn");
         int durationSeconds = getIntParam(params, "DurationSeconds", 3600);
+        StsSessionPolicies.checkInline(getParam(params, "Policy"));
 
         var provider = samlProviderService.find(principalArn).orElseThrow(() ->
                 new AwsException("InvalidIdentityToken", "The SAML provider is not trusted.", 400));
@@ -1654,9 +1661,8 @@ public class StsQueryHandler {
                 sessionName = sessionName.substring(0, 64);
             }
         }
-        // The assertion's tags are state the token has to carry, and they are known only here:
-        // the pre-dispatch check reads the members a request declares, and this operation declares
-        // no Tags member, so what the assertion passed is measured once it has been verified.
+        // The assertion's tags are state the token has to carry, and this operation declares no Tags
+        // member: what the assertion passed is known once it has been verified.
         AssembledSession session = assembledSession("AssumeRoleWithSAML", params, verified.principalTags());
         if (session.tooLarge()) {
             return session.refusal();
@@ -1724,6 +1730,11 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
+        StsSessionPolicies.checkFederatedInline(getParam(params, "Policy"));
+        AssembledSession session = assembledSession("GetFederationToken", params);
+        if (session.tooLarge()) {
+            return session.refusal();
+        }
         String name = getParam(params, "Name");
         int durationSeconds = longTermTokenDuration(params);
 
@@ -1753,7 +1764,7 @@ public class StsQueryHandler {
                   .elem("FederatedUserId", federatedUserId)
                   .elem("Arn", federatedUserArn)
                 .end("FederatedUser")
-                .raw(sessionSizeXml("GetFederationToken", params))
+                .raw(sessionSizeXml("GetFederationToken", session))
                 .build();
         return Response.ok(AwsQueryResponse.envelope("GetFederationToken", AwsNamespaces.STS, result)).build();
     }
@@ -1963,14 +1974,47 @@ public class StsQueryHandler {
         return name.equalsIgnoreCase("sts." + AwsRegions.dnsSuffixFor(regionResolver.getRegion()));
     }
 
+    /**
+     * Refuses every message, in AWS's recorded answer to one it did not issue: Floci encodes no authorization failure,
+     * so none it is handed is one it could decode.
+     */
     private Response handleDecodeAuthorizationMessage(MultivaluedMap<String, String> params) {
         Response validation = validateDeclaredConstraints("DecodeAuthorizationMessage", params);
         if (validation != null) {
             return validation;
         }
-        String encodedMessage = getParam(params, "EncodedMessage");
-        String result = new XmlBuilder().elem("DecodedMessage", encodedMessage).build();
-        return Response.ok(AwsQueryResponse.envelope("DecodeAuthorizationMessage", AwsNamespaces.STS, result)).build();
+        return AwsQueryResponse.error("InvalidAuthorizationMessageException", "Message is not valid: "
+                + Arrays.toString(decodedMessage(getParam(params, "EncodedMessage"))), AwsNamespaces.STS, 400);
+    }
+
+    /**
+     * The bytes of an encoded message, which AWS answers one it did not issue with. AWS's messages come in the
+     * URL-safe Base64 alphabet and either alphabet is read. A character of neither is passed over, which is Floci's
+     * choice as nothing records AWS's answer to one, and so is a last character that gives no whole byte.
+     */
+    private static byte[] decodedMessage(String encodedMessage) {
+        String digits = encodedMessage.replace('+', '-').replace('/', '_').replaceAll("[^A-Za-z0-9_-]", "");
+        return Base64.getUrlDecoder().decode(digits.length() % 4 == 1 ? digits.substring(0, digits.length() - 1)
+                : digits);
+    }
+
+    /**
+     * Refuses a context the request provides that is not one IAM Identity Center issued, in AWS's recorded answers: a
+     * provider other than Identity Center's, and an assertion of another make. An issued one is taken and gives its
+     * session nothing further yet.
+     */
+    private void requireIssuedContexts(MultivaluedMap<String, String> params) {
+        List<String> prefixes = AwsQueryLists.members(params, "ProvidedContexts", null).stream()
+                .map(AwsQueryLists.IndexedMember::prefix).toList();
+        String identityCenter = AwsArnUtils.Arn.global(regionResolver.getPartition(), "iam", "aws",
+                IamResourceType.CONTEXT_PROVIDER.resource("IdentityCenter")).toString();
+        if (!prefixes.stream().allMatch(prefix -> identityCenter.equals(params.getFirst(prefix + ".ProviderArn")))) {
+            throw new AwsException("ValidationError", "Invalid ProviderArn.", 400);
+        }
+        if (!prefixes.stream().allMatch(prefix ->
+                identityContexts.issued(params.getFirst(prefix + ".ContextAssertion")))) {
+            throw new AwsException("InvalidContextAssertion", "Invalid context assertion.", 400);
+        }
     }
 
     private static Response validateMaxSessionDuration(int durationSeconds, IamRole role) {
