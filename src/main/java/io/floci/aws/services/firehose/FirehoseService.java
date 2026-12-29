@@ -1191,8 +1191,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 .or(() -> streamStore.getForAccount(account, name))
                 .filter(stream -> belongsTo(account, region, stream) && arn.equals(stream.getDeliveryStreamARN()))
                 .ifPresent(stream -> stream.getTags().forEach(tag -> {
-                    if (tag.getKey() != null && tag.getValue() != null) {
-                        tags.put(tag.getKey(), tag.getValue());
+                    if (tag.getKey() != null) {
+                        tags.put(tag.getKey(), Objects.requireNonNullElse(tag.getValue(), ""));
                     }
                 }));
         return tags;

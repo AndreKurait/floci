@@ -5,7 +5,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.athena.model.PreparedStatement;
 import io.floci.aws.services.athena.model.WorkGroup;
-import io.floci.aws.services.athena.model.WorkGroupTag;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.time.Instant;
@@ -180,13 +179,8 @@ public class AthenaPreparedStatementService {
         synchronized (athenaService.workGroupLock()) {
             WorkGroup group = athenaService.preparedStatementWorkGroup(region, workGroup);
             Map<String, List<String>> conditions = new LinkedHashMap<>();
-            if (group.getTags() != null) {
-                for (WorkGroupTag tag : group.getTags()) {
-                    if (tag != null && tag.getKey() != null && tag.getValue() != null) {
-                        conditions.put("aws:ResourceTag/" + tag.getKey(), List.of(tag.getValue()));
-                    }
-                }
-            }
+            AthenaService.tagsByKey(group.getTags())
+                    .forEach((key, value) -> conditions.put("aws:ResourceTag/" + key, List.of(value)));
             return conditions;
         }
     }

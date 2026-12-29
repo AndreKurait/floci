@@ -680,7 +680,7 @@ public class IamConditionContextResolver {
         return inArnScope(resource, () -> {
             Map<String, String> tags = new LinkedHashMap<>();
             for (StoredResourceArns reader : readers) {
-                tags.putAll(reader.storedTags(resource));
+                tags.putAll(StoredResourceArns.withEmptyValues(reader.storedTags(resource)));
             }
             return tags;
         });
@@ -1241,9 +1241,10 @@ public class IamConditionContextResolver {
         String arnRegion = arn.region().isBlank() ? region : arn.region();
         boolean elsewhere = !Objects.equals(arnAccount, accountId) || !Objects.equals(arnRegion, region);
         TaggingStoreTags store = taggingStore.get();
-        List<Map<String, String>> copies = new ArrayList<>(List.of(store.storedTags(accountId, region, resource)));
+        List<Map<String, String>> copies = new ArrayList<>();
+        copies.add(StoredResourceArns.withEmptyValues(store.storedTags(accountId, region, resource)));
         if (elsewhere) {
-            copies.add(store.storedTags(arnAccount, arnRegion, resource));
+            copies.add(StoredResourceArns.withEmptyValues(store.storedTags(arnAccount, arnRegion, resource)));
         }
         copies.removeIf(Map::isEmpty);
         if (copies.isEmpty()) {
