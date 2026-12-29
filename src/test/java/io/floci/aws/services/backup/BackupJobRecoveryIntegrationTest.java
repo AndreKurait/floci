@@ -37,7 +37,7 @@ class BackupJobRecoveryIntegrationTest {
         String vaultName = "restart-" + UUID.randomUUID();
         List<String> accounts = List.of("811111111111", "822222222222");
         BackupService first = new BackupService(storage, config, resolver, mapper, sns,
-                allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class));
+                allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class), mock(BackupSourceTags.class));
         AccountAwareStorageBackend<BackupJob> jobs = storage.create("backup", "backup-jobs.json",
                 new TypeReference<Map<String, BackupJob>>() {});
         try {
@@ -53,7 +53,7 @@ class BackupJobRecoveryIntegrationTest {
             first.shutdown();
         }
         BackupService restarted = new BackupService(storage, config, resolver, mapper, sns,
-                allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class));
+                allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class), mock(BackupSourceTags.class));
         try {
             restarted.resumeJobs();
             for (String account : accounts) {

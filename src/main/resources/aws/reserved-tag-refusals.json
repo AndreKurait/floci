@@ -90,6 +90,13 @@
         "autoscaling/check_delete_tags_aws_reserved_prefix_key_rejected.py"
       ]
     },
+    "backup": {
+      "code": "InvalidParameterValueException",
+      "message": "Invalid tag key, tag keys must not contain reserved prefix \"aws:\"",
+      "checks": [
+        "backup/check_start_backup_job_window_lifecycle_and_tag_bounds_rejected.py"
+      ]
+    },
     "batch": {
       "code": "ClientException",
       "message": "tag keys must not start with aws:",
