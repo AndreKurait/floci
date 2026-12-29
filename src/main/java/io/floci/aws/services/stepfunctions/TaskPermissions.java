@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -350,7 +351,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
         }
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             return Optional.of(redshiftData(AslExecutor.capitalizeFirst(integration.api()), input, machine,
-                    redshiftData));
+                    redshiftData, lookups));
         }
         if (integration.isSdkService("rdsdata") && "executeStatement".equals(integration.api())) {
             return Optional.of(rdsData(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
@@ -627,26 +628,31 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
 
     /**
      * The check an EventBridge target of the Data API gets, on what the request names: its cluster, its workgroup
-     * or its session's target. An operation on no resource, as statement operations are in the service reference,
+     * or its session's target, with the condition keys the same request made directly has, whose the session or the
+     * statement it names is. An operation on no resource, as statement operations are in the service reference,
      * is checked on {@code *}. A request that names nothing it needs, or an operation the Data API does not
      * have, is answered by the service. A secret the request names is checked too; the temporary credentials the Data
      * API signs in with where it names none are checked by the service, as for any caller.
      */
     private static TaskPermissions redshiftData(String operation, JsonNode input, StateMachine machine,
-                                                StoredResourceArns stored) {
+                                                StoredResourceArns stored, RequestLookups lookups) {
         String namedAs = "redshift-data:" + operation;
         String action = IamAuthorizedActions.actionFor("redshift-data", operation);
         if (!input.isObject() || !RequestResources.reads(namedAs)) {
             return accessDenied(REDSHIFT_DATA_PREFIX, List.of());
         }
-        if (RequestResources.actsOnNoResource(namedAs)) {
-            return accessDenied(REDSHIFT_DATA_PREFIX, List.of(new Permission(action, ANY_RESOURCE)));
-        }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         List<Permission> permissions = new ArrayList<>();
+        Consumer<String> check = target -> lookups.contexts(namedAs, SentRequest.json(input), owner,
+                        new RequestChecks.Check(action, target, Map.of()))
+                .forEach(keys -> permissions.add(new Permission(action, target, Map.copyOf(keys))));
+        if (RequestResources.actsOnNoResource(namedAs)) {
+            check.accept(ANY_RESOURCE);
+            return accessDenied(REDSHIFT_DATA_PREFIX, permissions);
+        }
         for (String target : RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
                 owner.accountId(), stored)) {
-            permissions.add(new Permission(action, target));
+            check.accept(target);
             // A secret named without its ARN has no resource to authorize against, and the Data API refuses it.
             String secret = text(input.path("SecretArn"));
             if (AwsArnUtils.isArn(secret)) {

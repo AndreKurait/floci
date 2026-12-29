@@ -4539,6 +4539,54 @@ def test_a_request_on_a_policy_of_an_organization_has_the_type_of_the_policy():
                for problem in r.validate({**document, "namedRecordKeys": refused}))
 
 
+def test_a_key_that_is_its_caller_is_read_from_the_record_only_where_a_request_may_name_one(monkeypatch):
+    key, named = "redshift-data:owner", {"names": {"Run": "SessionId"}, "type": "session", "member": "OwnerUserId",
+                                         "vpc": False, "refused": True}
+    monkeypatch.setitem(r.SERVICES, "redshift-data", {
+        **r.NO_SERVICE, "models": {key: "redshift-data"}, "namedRecords": {key: named},
+        "callerUsers": {key: {"Run": None, "List": "RoleLevel"}}})
+    model = {"metadata": {"protocol": "json"},
+             "operations": {"Run": {"input": {"shape": "In"}}, "List": {"input": {"shape": "Listing"}}},
+             "shapes": {"In": {"type": "structure", "members": {"SessionId": {"shape": "Id"}}}, "Id": {"type": "string"},
+                        "Listing": {"type": "structure", "members": {"RoleLevel": {"shape": "Flag"}}},
+                        "Flag": {"type": "boolean"}}}
+    monkeypatch.setattr(r, "_model", lambda data, client: model)
+    asked = {"redshift-data:Run": [key], "redshift-data:List": [key]}
+    # A service that refuses a request naming none it has finds it by that name, so that its type needs no ARN format.
+    assert r.named_record_keys(asked, None) == {"redshift-data:Run": {key: {
+        "names": "SessionId", "type": "session", "member": "OwnerUserId", "vpc": False, "refused": True}}}
+    assert r.caller_user_keys(asked, None) == {"redshift-data:Run": {key: {}},
+                                               "redshift-data:List": {key: {"roleLevel": "RoleLevel"}}}
+    model["shapes"]["Flag"]["type"] = "string"
+    with pytest.raises(ValueError, match="which is no boolean in its JSON body"):
+        r.caller_user_keys(asked, None)
+
+
+def test_a_request_on_a_statement_or_a_session_of_the_data_api_has_whose_it_is():
+    document = json.loads(OUTPUT.read_text())
+    statement, session = "redshift-data:statement-owner-iam-userid", "redshift-data:session-owner-iam-userid"
+    assert {action: keys for action, keys in document["callerUserKeys"].items()
+            if action.startswith("redshift-data:")} == {
+        "redshift-data:BatchExecuteStatement": {session: {}}, "redshift-data:ExecuteStatement": {session: {}},
+        "redshift-data:ListSessions": {session: {"roleLevel": "RoleLevel"}},
+        "redshift-data:ListStatements": {statement: {"roleLevel": "RoleLevel"}}}
+    for operation, key, name, kind in (("DescribeStatement", statement, "Id", "statement"),
+                                       ("ExecuteStatement", session, "SessionId", "session")):
+        assert document["namedRecordKeys"][f"redshift-data:{operation}"] == {
+            key: {"names": name, "type": kind, "member": "OwnerUserId", "vpc": False, "refused": True}}
+        unread = {action: read for action, read in document["namedRecordKeys"].items()
+                  if action != f"redshift-data:{operation}"}
+        assert any("does not give the redshift-data owner keys" in problem
+                   for problem in r.validate({**document, "namedRecordKeys": unread}))
+    owned = document["callerUserKeys"]
+    assert any("does not give the redshift-data owner keys" in problem for problem in r.validate(
+        {**document, "callerUserKeys": {**owned, "redshift-data:ListStatements": {statement: {}}}}))
+    for wrong in ({"redshift-data:ListTables": {statement: {}}},
+                  {"redshift-data:ListStatements": {statement: {"by": "Id"}}}):
+        assert any("callerUserKeys is not" in problem
+                   for problem in r.validate({**document, "callerUserKeys": {**owned, **wrong}}))
+
+
 def test_a_request_within_a_connect_instance_has_the_instance_s_id_and_what_its_path_names():
     document = json.loads(OUTPUT.read_text())
     members = document["members"]

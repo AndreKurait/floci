@@ -7039,6 +7039,12 @@ floci populates:
   `tools/aws/fetch_organizations_conditions.py` vendors the
   [Organizations guide's](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_permissions_overview.html)
   words on it into `tools/aws/sources/organizations-condition-keys.json`.
+- `redshift-data:statement-owner-iam-userid` and `redshift-data:session-owner-iam-userid`, the `aws:userid` of whoever
+  submitted the statement or opened the session a request to the Amazon Redshift Data API names, and the caller's own on
+  a request for what is the caller's ([Redshift Data](redshift-data.md#whose-a-statement-is)).
+  `tools/aws/fetch_redshift_data_conditions.py` vendors the
+  [Redshift management guide's](https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html) words on them into
+  `tools/aws/sources/redshift-data-condition-keys.json`.
 - The AWS Glue keys on the properties of a connection, from the same reference and by the same script:
   `glue:InstanceUrl`, "the URL and INSTANCE_URL connection property specified in the request", and
   `glue:CredentialVendingMode`, the `CREDENTIAL_VENDING_MODE` one, of a `CreateConnection` or `UpdateConnection`, made

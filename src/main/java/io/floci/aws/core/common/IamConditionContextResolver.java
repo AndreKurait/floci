@@ -250,6 +250,14 @@ public class IamConditionContextResolver {
      * can be it.
      */
     private static final String INVOKED_IN = "floci-invoked-in";
+    /**
+     * The entry of a request context that names the keys of whose something is ({@link
+     * RequestConditionKeys#callerUserKeys}) of a request for what the caller's own session owns alone. It is no
+     * condition key, as {@link #INVOKED_IN} is none.
+     */
+    private static final String OWN_SESSION = "floci-own-session";
+    /** The entry that names those of a request that names the thing itself, whether or not it has an owner. */
+    private static final String NAMED_OWNER = "floci-named-owner";
     private static final String REQUEST_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG);
     private static final String RESOURCE_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
     /*
@@ -1477,7 +1485,7 @@ public class IamConditionContextResolver {
             case "acm-pca" -> privateCaConditionContext(action, ctx);
             case "logs" -> logsConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
-            case "glue", "organizations" -> namedRecordContext(action, ctx);
+            case "glue", "organizations", "redshift-data" -> namedRecordContext(action, ctx);
             case "ssm" -> ssmSyncConditionContext(action, ctx);
             case "athena" -> athenaPreparedStatementConditions(action, ctx);
             case "kinesis" -> kinesisConditionContext(action, ctx);
@@ -3923,6 +3931,30 @@ public class IamConditionContextResolver {
                 ? null : Map.of("ssm:SyncType", List.of("SyncToDestination"));
     }
 
+    /**
+     * Gives each key of {@code action} that holds whose something is ({@link RequestConditionKeys#callerUserKeys}) the
+     * caller's {@code aws:userid}. A request that names the thing has its owner, or none where that has none
+     * ({@link #NAMED_OWNER}). A listing of all that the caller's role owns is no one session's: on one that a session
+     * of a role makes the key has no value, unless the request asks for that session's own alone
+     * ({@link #OWN_SESSION}).
+     */
+    private static void putCallerUser(Map<String, List<String>> conditions, String action) {
+        List<String> ownSession = conditions.remove(OWN_SESSION);
+        List<String> named = conditions.remove(NAMED_OWNER);
+        if (action == null) {
+            return;
+        }
+        List<String> userId = conditions.get(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ID));
+        List<String> type = conditions.get(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_TYPE));
+        boolean oneSession = type != null && !type.contains(IamService.CallerArns.TYPE_ASSUMED_ROLE);
+        RequestConditionKeys.callerUserKeys(action).forEach((key, roleLevel) -> {
+            if (userId != null && !conditions.containsKey(key) && (named == null || !named.contains(key))
+                    && (roleLevel.isEmpty() || oneSession || ownSession != null && ownSession.contains(key))) {
+                conditions.put(key, userId);
+            }
+        });
+    }
+
     public static Map<String, List<String>> withGlobalContext(Map<String, List<String>> serviceContext,
                                                         String resourceArn, String region,
                                                         String accountId, String resourceOwnerAccountId) {
@@ -3945,6 +3977,7 @@ public class IamConditionContextResolver {
                 }
             }
         }
+        putCallerUser(conditions, action);
         List<String> invokedIn = conditions.remove(INVOKED_IN);
         putRegionCalled(conditions, invokedIn == null ? region : invokedIn.getFirst());
         putDirectCallValues(conditions);
@@ -4669,15 +4702,44 @@ public class IamConditionContextResolver {
                 .map(arn -> lambdaService.isResolvable() ? lambdaService.get().storedVpcId(region, arn) : null)
                 .orElse(null));
         conditions.putAll(namedRecordConditions(action, body, region, accountId));
+        conditions.putAll(ownerKeys(action, body));
         return conditions;
+    }
+
+    /**
+     * Names the keys of {@code action} that {@link #putCallerUser} is to treat by what the request asks for: those
+     * whose listing it limits to what the caller's own session owns, as their
+     * {@link RequestConditionKeys#callerUserKeys} member is false in it, and those of a thing it names itself.
+     */
+    private static Map<String, List<String>> ownerKeys(String action, JsonNode body) {
+        Map<String, String> callers = RequestConditionKeys.callerUserKeys(action);
+        if (body == null || callers.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        List<String> ownSession = callers.entrySet().stream()
+                .filter(key -> body.path(key.getValue()).isBoolean() && !body.path(key.getValue()).booleanValue())
+                .map(Map.Entry::getKey).toList();
+        if (!ownSession.isEmpty()) {
+            keys.put(OWN_SESSION, ownSession);
+        }
+        List<String> named = RequestConditionKeys.namedRecordKeys(action).entrySet().stream()
+                .filter(key -> callers.containsKey(key.getKey()) && !bodyValues(key.getValue().names(), body).isEmpty())
+                .map(Map.Entry::getKey).toList();
+        if (!named.isEmpty()) {
+            keys.put(NAMED_OWNER, named);
+        }
+        return keys;
     }
 
     private Map<String, List<String>> namedRecordContext(String action, ContainerRequestContext ctx) {
         String region = RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
         String account = requestContext.getAccountId() == null ? config.defaultAccountId()
                 : requestContext.getAccountId();
-        Map<String, List<String>> conditions = namedRecordConditions(action, PassedRoles.jsonBody(ctx), region,
-                account);
+        JsonNode body = PassedRoles.jsonBody(ctx);
+        Map<String, List<String>> conditions = new LinkedHashMap<>(namedRecordConditions(action, body, region,
+                account));
+        conditions.putAll(ownerKeys(action, body));
         return conditions.isEmpty() ? null : conditions;
     }
 
@@ -4688,7 +4750,8 @@ public class IamConditionContextResolver {
      * there, and none where none of them has any. A key is unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS}) where a
      * resource the request names doesn't exist, or a subnet whose VPC it holds: the service takes such a request, and
      * what it will use is then decided by whoever makes that resource. Where the service refuses such a request, the
-     * key has no value ({@code organizations:PolicyType}, the type of the policy a request names).
+     * key has no value ({@code organizations:PolicyType}, the type of the policy a request names;
+     * {@code redshift-data:statement-owner-iam-userid}, who submitted the statement it names).
      */
     private Map<String, List<String>> namedRecordConditions(String action, JsonNode body, String region,
                                                             String accountId) {
@@ -4705,8 +4768,10 @@ public class IamConditionContextResolver {
             boolean known = true;
             for (String name : new LinkedHashSet<>(bodyValues(named.names(), body))) {
                 if (named.refused()) {
-                    stored.forEach(reader -> reader.find(named.type(), List.of(name), region)
-                            .flatMap(arn -> reader.recorded(arn, named.member())).ifPresent(values::add));
+                    values.addAll(RequestScopes.callInAccount(accountId, region, () -> stored.stream()
+                            .map(reader -> reader.find(named.type(), List.of(name), region)
+                                    .flatMap(found -> reader.recorded(found, named.member())))
+                            .flatMap(Optional::stream).toList()));
                     continue;
                 }
                 String arn = RequestResources.idArn(namespace, named.type(), name,

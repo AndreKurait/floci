@@ -7398,6 +7398,28 @@
     "rds:SwitchoverReadReplica": [
       "rds:Vpc"
     ],
+    "redshift-data:BatchExecuteStatement": [
+      "redshift-data:session-owner-iam-userid"
+    ],
+    "redshift-data:CancelStatement": [
+      "redshift-data:statement-owner-iam-userid"
+    ],
+    "redshift-data:DescribeStatement": [
+      "redshift-data:statement-owner-iam-userid"
+    ],
+    "redshift-data:ExecuteStatement": [
+      "redshift-data:session-owner-iam-userid"
+    ],
+    "redshift-data:GetStatementResult": [
+      "redshift-data:statement-owner-iam-userid"
+    ],
+    "redshift-data:GetStatementResultV2": [],
+    "redshift-data:ListSessions": [
+      "redshift-data:session-owner-iam-userid"
+    ],
+    "redshift-data:ListStatements": [
+      "redshift-data:statement-owner-iam-userid"
+    ],
     "redshift-serverless:CreateRoleAssociation": [
       "redshift-serverless:roleType"
     ],
@@ -11275,6 +11297,12 @@
     ],
     "rds:Vpc": [
       "Bool"
+    ],
+    "redshift-data:session-owner-iam-userid": [
+      "String"
+    ],
+    "redshift-data:statement-owner-iam-userid": [
+      "String"
     ],
     "redshift-serverless:roleType": [
       "String"
@@ -41782,6 +41810,78 @@
         "member": "Type",
         "vpc": false,
         "refused": true
+      }
+    },
+    "redshift-data:BatchExecuteStatement": {
+      "redshift-data:session-owner-iam-userid": {
+        "names": "SessionId",
+        "type": "session",
+        "member": "OwnerUserId",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "redshift-data:CancelStatement": {
+      "redshift-data:statement-owner-iam-userid": {
+        "names": "Id",
+        "type": "statement",
+        "member": "OwnerUserId",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "redshift-data:DescribeStatement": {
+      "redshift-data:statement-owner-iam-userid": {
+        "names": "Id",
+        "type": "statement",
+        "member": "OwnerUserId",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "redshift-data:ExecuteStatement": {
+      "redshift-data:session-owner-iam-userid": {
+        "names": "SessionId",
+        "type": "session",
+        "member": "OwnerUserId",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "redshift-data:GetStatementResult": {
+      "redshift-data:statement-owner-iam-userid": {
+        "names": "Id",
+        "type": "statement",
+        "member": "OwnerUserId",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "redshift-data:ListSessions": {
+      "redshift-data:session-owner-iam-userid": {
+        "names": "SessionId",
+        "type": "session",
+        "member": "OwnerUserId",
+        "vpc": false,
+        "refused": true
+      }
+    }
+  },
+  "callerUserKeys": {
+    "redshift-data:BatchExecuteStatement": {
+      "redshift-data:session-owner-iam-userid": {}
+    },
+    "redshift-data:ExecuteStatement": {
+      "redshift-data:session-owner-iam-userid": {}
+    },
+    "redshift-data:ListSessions": {
+      "redshift-data:session-owner-iam-userid": {
+        "roleLevel": "RoleLevel"
+      }
+    },
+    "redshift-data:ListStatements": {
+      "redshift-data:statement-owner-iam-userid": {
+        "roleLevel": "RoleLevel"
       }
     }
   },

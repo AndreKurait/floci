@@ -494,6 +494,20 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that hold who its caller is, its {@code aws:userid}, as the request is on what the
+     * caller owns ({@code redshift-data:session-owner-iam-userid} on an ExecuteStatement, which opens its session as
+     * the caller). Each comes with the boolean member of the request that has it cover what every session of the
+     * caller's role owns unless it is false (the {@code RoleLevel} of a ListStatements), or an empty name where the
+     * operation has none. Empty for an action taking none.
+     */
+    static Map<String, String> callerUserKeys(String action) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        TABLE.path("callerUserKeys").path(action).properties().forEach(entry ->
+                keys.put(entry.getKey(), JsonNodes.asText(entry.getValue().path("roleLevel"), "")));
+        return keys;
+    }
+
+    /**
      * The keys {@code action} takes that hold whether its request has a member, each with that member of the body's top
      * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
      * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.

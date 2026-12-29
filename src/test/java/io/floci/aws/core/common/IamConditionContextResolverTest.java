@@ -5585,6 +5585,32 @@ class IamConditionContextResolverTest {
                 "000000000000", "tag:TagResources").containsKey("ec2:Region"));
     }
 
+    /**
+     * A key that holds whose something is has the caller's own aws:userid on a request for the caller's own. All that a
+     * role owns is no one session's, so a session's request for that has no value.
+     */
+    @ParameterizedTest
+    @CsvSource({"User, redshift-data:ListStatements, statement, true",
+            "AssumedRole, redshift-data:ListStatements, statement, false",
+            "AssumedRole, redshift-data:ListSessions, session, false",
+            "AssumedRole, redshift-data:ExecuteStatement, session, true",
+            "User, redshift-data:DescribeTable, session, false",
+            "User, redshift-data:DescribeStatement, statement, false"})
+    void aRequestForTheCallersOwnHasTheCallerAsTheOwner(String type, String action, String of, boolean given) {
+        String key = "redshift-data:" + of + "-owner-iam-userid";
+        Map<String, List<String>> caller = Map.of("aws:userid", List.of("AROA:alice"), "aws:PrincipalType",
+                List.of(type));
+        assertEquals(given ? List.of("AROA:alice") : null, IamConditionContextResolver.withGlobalContext(caller, "*",
+                "eu-west-2", "000000000000", "000000000000", action).get(key));
+        // What the request names has its owner already, and an account's root or a service has no aws:userid to give.
+        Map<String, List<String>> named = new HashMap<>(caller);
+        named.put(key, List.of("AROA:bob"));
+        assertEquals(List.of("AROA:bob"), IamConditionContextResolver.withGlobalContext(named, "*", "eu-west-2",
+                "000000000000", "000000000000", action).get(key));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, "*", "eu-west-2", "000000000000",
+                "000000000000", action).containsKey(key));
+    }
+
     @Test
     void anEc2ActionCarriesTheRegionItIsCalledInUnderTheKeyItsGuideEquatesWithTheGlobalOne() {
         // "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys."

@@ -70,7 +70,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
             response.put("HasResultSet", true);
             return response;
         });
-        when(mock.listStatements(any(JsonNode.class))).thenAnswer(invocation -> {
+        when(mock.listStatements(any(JsonNode.class), any(Caller.class))).thenAnswer(invocation -> {
             ObjectNode response = OBJECT_MAPPER.createObjectNode();
             ObjectNode statement = response.putArray("Statements").addObject();
             statement.put("Id", "stmt-1");
@@ -169,7 +169,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
         JsonNode original = source.deepCopy();
         redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
             stubStatements(mock);
-            when(mock.listStatements(any(JsonNode.class))).thenReturn(source);
+            when(mock.listStatements(any(JsonNode.class), any(Caller.class))).thenReturn(source);
         });
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition, "{}"));
         JsonNode statement = result.path("Statements").path(0);

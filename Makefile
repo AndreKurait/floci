@@ -1942,6 +1942,7 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ram-request-condition-keys.json tools/aws/fetch_ram_request_conditions.py tools/aws/test_fetch_ram_request_conditions.py \
 	tools/aws/sources/cloudwatch-insight-rule-condition-keys.json tools/aws/fetch_cloudwatch_insight_rule_conditions.py tools/aws/test_fetch_cloudwatch_insight_rule_conditions.py \
 	tools/aws/sources/organizations-condition-keys.json tools/aws/fetch_organizations_conditions.py tools/aws/test_fetch_organizations_conditions.py \
+	tools/aws/sources/redshift-data-condition-keys.json tools/aws/fetch_redshift_data_conditions.py tools/aws/test_fetch_redshift_data_conditions.py \
 	tools/aws/sources/connect-condition-keys.json tools/aws/fetch_connect_conditions.py tools/aws/test_fetch_connect_conditions.py \
 	tools/aws/sources/codebuild-request-condition-keys.json tools/aws/fetch_codebuild_conditions.py tools/aws/test_fetch_codebuild_conditions.py \
 	tools/aws/sources/swf-request-condition-keys.json tools/aws/fetch_swf_conditions.py tools/aws/test_fetch_swf_conditions.py \

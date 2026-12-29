@@ -19,7 +19,6 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -174,17 +173,16 @@ class RedshiftDataListSessionsServiceTest {
     @Test
     void enforcesCallerRegionAndRoleLevelAndBindsTokensToTheQuery() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            when(fixture.iam.resolveCallerArn("owner")).thenReturn(Optional.of("session-one"));
-            when(fixture.iam.resolvePrincipalArn("owner")).thenReturn(Optional.of("shared-role"));
+            RedshiftDataSessionServiceTest.signedAs(fixture.iam, "owner", "session-one", "shared-role");
             String id = fixture.create("warehouse");
             fixture.create("warehouse");
             String token = fixture.list(fixture.json().put("MaxResults", 1)).path("NextToken").asString();
-            when(fixture.iam.resolveCallerArn("other")).thenReturn(Optional.of("session-two"));
-            when(fixture.iam.resolvePrincipalArn("other")).thenReturn(Optional.of("shared-role"));
+            RedshiftDataSessionServiceTest.signedAs(fixture.iam, "other", "session-two", "shared-role");
             fixture.context.setAccessKeyId("other");
             assertEquals(2, fixture.list().path("Sessions").size());
+            assertEquals(2, fixture.list(fixture.json().putNull("RoleLevel")).path("Sessions").size());
             assertTrue(fixture.list(fixture.json().put("RoleLevel", false)).path("Sessions").isEmpty());
-            when(fixture.iam.resolvePrincipalArn("other")).thenReturn(Optional.of("different-role"));
+            RedshiftDataSessionServiceTest.signedAs(fixture.iam, "other", "session-two", "different-role");
             assertTrue(fixture.list().path("Sessions").isEmpty());
             assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
                     () -> fixture.list(fixture.json().put("SessionId", id))).getErrorCode());
