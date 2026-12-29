@@ -3407,6 +3407,9 @@ before provisioning:
   refuses `CreateStackSet` and `UpdateStackSet`, and fails a nested stack's resource whose
   `Parameters` leave a child parameter without a value. A parameter that an `AWS::Include` defines
   is not checked, nor is any parameter in a section that carries an `AWS::Include` of its own.
+- **A parameter declared with [`NoEcho`](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/parameters-section-structure.html)**
+  has the value `****` in `DescribeStacks` and `DescribeStackSet`; its resources and `UsePreviousValue` get the
+  real one. As on AWS, `Outputs` and `Metadata` that refer to it are not masked.
 
 The `AWS::SSM::Parameter` **resource** type exposes `Value`, `Type`, `Name`, and `Arn` attributes through
 `Ref` / `Fn::GetAtt` so downstream resources can consume a parameter the same stack creates.

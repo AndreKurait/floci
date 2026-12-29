@@ -25,6 +25,7 @@ import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.cloudformation.model.StackSetOperationResult;
+import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
 import io.floci.aws.services.cloudformation.model.ValidationFinding;
 import io.floci.aws.services.iam.IamService;
@@ -1127,7 +1128,9 @@ public class CloudFormationQueryHandler {
         }
         xml.end("Capabilities");
         xml.start("Parameters");
-        s.parametersSnapshot().forEach((k, v) ->
+        StackUpdateSnapshot before = s.getUpdateRollbackSnapshot();
+        NoEchoParameters.masked(s.parametersSnapshot(), s.getTemplateBody(), s.getOriginalTemplateBody(),
+                s.getDeployedTemplateBody(), before == null ? null : before.templateBody()).forEach((k, v) ->
                 xml.start("member")
                    .elem("ParameterKey", k)
                    .elem("ParameterValue", v)
@@ -1397,7 +1400,7 @@ public class CloudFormationQueryHandler {
                 xml.elem("ExecutionRoleName", ss.getExecutionRoleName());
             }
             appendCapabilities(xml, ss.getCapabilities());
-            appendParameters(xml, ss.getParameters());
+            appendParameters(xml, NoEchoParameters.masked(ss.getParameters(), ss.getTemplateBody()));
             appendStackSetTags(xml, ss.getTags());
             if ("SERVICE_MANAGED".equals(ss.getPermissionModel())) {
                 List<String> targets = stackSetService.organizationalUnitIds(ss.getStackSetName());
