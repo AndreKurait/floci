@@ -12,7 +12,7 @@ import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cognito.CognitoResourceType;
-import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdempotencyRecord;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
@@ -61,14 +61,14 @@ public class VerifiedPermissionsService implements Resettable {
     private final StorageBackend<String, IdempotencyRecord> idempotency;
     private final StorageBackend<String, IdentitySource> identitySources;
     private final RegionResolver regionResolver;
-    private final KmsService kmsService;
+    private final VerifiedPermissionsKeys keys;
     private final ObjectMapper objectMapper;
     private final CedarSidecarClient cedarClient;
     private final RequestContext requestContext;
 
     @Inject
     public VerifiedPermissionsService(StorageFactory storageFactory, RegionResolver regionResolver,
-                                      ObjectMapper objectMapper, KmsService kmsService,
+                                      ObjectMapper objectMapper, VerifiedPermissionsKeys keys,
                                       CedarSidecarClient cedarClient, RequestContext requestContext) {
         this(storageFactory.create("verifiedpermissions", "verifiedpermissions-policy-stores.json",
                         new TypeReference<Map<String, PolicyStore>>() {}),
@@ -82,7 +82,7 @@ public class VerifiedPermissionsService implements Resettable {
                         new TypeReference<Map<String, IdempotencyRecord>>() {}),
                 storageFactory.create("verifiedpermissions", "verifiedpermissions-identity-sources.json",
                         new TypeReference<Map<String, IdentitySource>>() {}),
-                regionResolver, objectMapper, kmsService, cedarClient, requestContext);
+                regionResolver, objectMapper, keys, cedarClient, requestContext);
     }
 
     VerifiedPermissionsService(StorageBackend<String, PolicyStore> policyStores,
@@ -91,8 +91,9 @@ public class VerifiedPermissionsService implements Resettable {
                                StorageBackend<String, PolicyTemplate> policyTemplates,
                                StorageBackend<String, IdempotencyRecord> idempotency,
                                StorageBackend<String, IdentitySource> identitySources,
-                               RegionResolver regionResolver, ObjectMapper objectMapper, KmsService kmsService,
-                               CedarSidecarClient cedarClient, RequestContext requestContext) {
+                               RegionResolver regionResolver, ObjectMapper objectMapper,
+                               VerifiedPermissionsKeys keys, CedarSidecarClient cedarClient,
+                               RequestContext requestContext) {
         this.policyStores = policyStores;
         this.aliases = aliases;
         this.policies = policies;
@@ -100,13 +101,14 @@ public class VerifiedPermissionsService implements Resettable {
         this.idempotency = idempotency;
         this.identitySources = identitySources;
         this.regionResolver = regionResolver;
-        this.kmsService = kmsService;
+        this.keys = keys;
         this.objectMapper = objectMapper;
         this.cedarClient = cedarClient;
         this.requestContext = requestContext;
     }
 
-    public synchronized PolicyStore createPolicyStore(JsonNode request, String region) {
+    /** Creates a policy store, {@code caller} using the customer managed key it names. */
+    public synchronized PolicyStore createPolicyStore(JsonNode request, String region, Caller caller) {
         IdempotencyRecord replay = findIdempotent("CreatePolicyStore", request, region);
         if (replay != null) {
             return getPolicyStore(replay.resourceId(), region);
@@ -120,12 +122,15 @@ public class VerifiedPermissionsService implements Resettable {
         validateDescription(description);
         Map<String, String> tags = stringMap(request.get("tags"));
         validateTags(tags);
-        Encryption encryption = parseEncryption(request.get("encryptionSettings"), region);
+        Encryption encryption = parseEncryption(request.get("encryptionSettings"));
 
         String id = "PS" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+        String arn = storeArn(region, id);
+        String keyArn = encryption.key() == null ? null
+                : keys.use(caller, encryption.key(), arn, region, encryption.context());
         Instant now = Instant.now();
-        PolicyStore store = new PolicyStore(id, storeArn(region, id), mode, deletionProtection,
-                description, encryption.keyArn(), encryption.context(), tags, null, null, null, now, now);
+        PolicyStore store = new PolicyStore(id, arn, mode, deletionProtection,
+                description, keyArn, encryption.context(), tags, null, null, null, now, now);
         policyStores.put(storeKey(region, id), store);
         rememberIdempotent("CreatePolicyStore", request, region, id, id);
         return store;
@@ -135,6 +140,18 @@ public class VerifiedPermissionsService implements Resettable {
         String id = resolveStoreId(identifier, region, true);
         return policyStores.get(storeKey(region, id))
                 .orElseThrow(() -> notFound("Policy store not found: " + identifier));
+    }
+
+    /**
+     * Has {@code caller} use the customer managed key of the policy store {@code identifier} names for
+     * {@code operation}, before it is made; nothing for a store without one, for no identifier, which the operation
+     * refuses, and for an operation that takes no access to the key: "For retrieving (Get* and List* operations) and
+     * deleting policy stores that are encrypted by a customer managed key, no additional permissions are needed."
+     */
+    public void requireKey(String operation, String identifier, String region, Caller caller) {
+        if (identifier != null && !identifier.isBlank() && VerifiedPermissionsKeys.taking(operation)) {
+            keys.require(operation, caller, getPolicyStore(identifier, region), region);
+        }
     }
 
     public synchronized PolicyStore updatePolicyStore(JsonNode request, String region) {
@@ -914,7 +931,7 @@ public class VerifiedPermissionsService implements Resettable {
         }
     }
 
-    private Encryption parseEncryption(JsonNode settings, String region) {
+    private static Encryption parseEncryption(JsonNode settings) {
         if (settings == null || settings.isNull()) {
             return new Encryption(null, Map.of());
         }
@@ -928,10 +945,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (kms == null || !kms.isObject()) {
             throw validation("encryptionSettings must contain default or kmsEncryptionSettings.");
         }
-        String key = requiredText(kms, "key");
-        String keyArn = kmsService.describeKey(key, region).getArn();
-        Map<String, String> context = stringMap(kms.get("encryptionContext"));
-        return new Encryption(keyArn, context);
+        return new Encryption(requiredText(kms, "key"), stringMap(kms.get("encryptionContext")));
     }
 
 
@@ -939,7 +953,7 @@ public class VerifiedPermissionsService implements Resettable {
         return region + ":" + operation + ":" + token;
     }
 
-    private record Encryption(String keyArn, Map<String, String> context) {}
+    private record Encryption(String key, Map<String, String> context) {}
 
     private static String compactId() {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 20);

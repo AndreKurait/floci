@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.verifiedpermissions.model.PolicyStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,7 +37,7 @@ class VerifiedPermissionsAliasSnapshotServiceTest {
         service = new VerifiedPermissionsService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), resolver, mapper, mock(KmsService.class),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), resolver, mapper, mock(VerifiedPermissionsKeys.class),
                 mock(CedarSidecarClient.class), context);
         resources = new VerifiedPermissionsStoredResourceArns(service, resolver);
         first = store(REGION);
@@ -197,7 +196,7 @@ class VerifiedPermissionsAliasSnapshotServiceTest {
 
     private PolicyStore store(String region) {
         return service.createPolicyStore(mapper.createObjectNode()
-                .set("validationSettings", mapper.createObjectNode().put("mode", "OFF")), region);
+                .set("validationSettings", mapper.createObjectNode().put("mode", "OFF")), region, null);
     }
 
     private void alias(PolicyStore store, String region) {
