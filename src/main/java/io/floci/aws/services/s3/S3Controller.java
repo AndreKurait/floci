@@ -1886,6 +1886,7 @@ public class S3Controller {
                         "DeleteObjectAnnotation"), authorization, null);
                 return handleDeleteObjectAnnotation(bucket, key, uriInfo, httpHeaders, bypass);
             }
+            S3DeleteRefusals.requireNoSubresource(params);
             if (uploadId != null) {
                 s3Service.authorizeObjectWrite(bucket, key, S3ObjectActions.forOperation("AbortMultipartUpload"),
                         authorization);
@@ -1896,9 +1897,13 @@ public class S3Controller {
             boolean bypass = "true".equalsIgnoreCase(
                     httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
             String ifMatch = httpHeaders.getHeaderString("If-Match");
+            S3DeleteRefusals.requireConditions(httpHeaders::getHeaderString);
             s3Service.authorizeDeleteObject(bucket, key, versionId, authorization);
             if (s3Service.holdsAnotherServicesData(bucket)) {
                 throw new AwsException("AccessDenied", "Access Denied", 403);
+            }
+            if (httpHeaders.getHeaderString(S3DeleteRefusals.BYPASS_HEADER) != null) {
+                s3Service.requireObjectLockForBypass(bucket);
             }
             authorizePreconditionReads("s3:DeleteObject", bucket, key, httpHeaders, uriInfo, authorization);
             // The bypass is needed only for a delete that removes a version under a governance lock.
@@ -2149,9 +2154,9 @@ public class S3Controller {
         List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
         // The extraction keeps the entries read before a parse error, so a cut-off body is refused here.
         if (entries.isEmpty() || XmlBodies.isMalformed(xml)) {
-            throw new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed.", 400);
+            throw malformedXml();
         }
+        S3DeleteRefusals.requireBatch(xml);
         boolean quiet = XmlParser.containsValue(xml, "Quiet", "true");
 
         boolean bypass = "true".equalsIgnoreCase(
@@ -2189,6 +2194,7 @@ public class S3Controller {
                     authorizeEntryIdentity(iamCredential, bypassAction, bucket, entry.key(), signatureConditions);
                     s3Service.authorizeObjectWrite(bucket, entry.key(), bypassAction, authorization);
                 }
+                S3DeleteRefusals.requireEntry(entry);
                 if (checked ? overrides : bypass) {
                     bypassingEntries.add(entry);
                 }
@@ -2199,6 +2205,10 @@ public class S3Controller {
             }
         }
 
+        // Asked once the caller may delete an entry, as the answer tells whether the bucket has Object Lock.
+        if (!authorizedEntries.isEmpty() && httpHeaders.getHeaderString(S3DeleteRefusals.BYPASS_HEADER) != null) {
+            s3Service.requireObjectLockForBypass(bucket);
+        }
         S3Service.DeleteObjectsResult result =
                 s3Service.deleteObjects(bucket, authorizedEntries, bypassingEntries::contains);
         S3AccessLogFilter.deletedObjects(currentVertxRequest, result.deleted());
@@ -4541,9 +4551,9 @@ public class S3Controller {
         // allowed sizes. Multipart size errors also identify the rejected part, MethodNotAllowed
         // the method and the kind of resource that refused it, NoSuchKey and NoSuchVersion
         // the key and version that are missing, and InvalidObjectState the storage class. A policy
-        // refused for a statement carries the Detail locating it.
+        // refused for a statement carries the Detail locating it, and NotImplemented the Header it is about.
         // They travel through AwsException.extendedData.
-        for (String field : List.of("Detail", "StorageClass", "Key", "VersionId", "Method", "ResourceType",
+        for (String field : List.of("Detail", "Header", "StorageClass", "Key", "VersionId", "Method", "ResourceType",
                 "ProposedSize", "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag", "Resource",
                 "ArgumentName", "ArgumentValue")) {
             writeErrorDetail(xml, data, field);
