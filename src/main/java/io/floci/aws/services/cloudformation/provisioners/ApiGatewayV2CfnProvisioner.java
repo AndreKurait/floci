@@ -1505,7 +1505,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String routeId;
         if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)) {
             ctx.requireCreate(r, props);
-            routeId = apiGatewayV2Service.createRoute(region, apiId, req).getRouteId();
+            routeId = (ctx.takesFormerValues() ? apiGatewayV2Service.recreateRoute(region, apiId, req)
+                    : apiGatewayV2Service.createRoute(region, apiId, req)).getRouteId();
         } else {
             routeId = r.getPhysicalId();
             Set<String> dropped = ctx.changes(ROUTE, props).dropped();
@@ -1515,7 +1516,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             checkDefaultAuthorization(r, region, apiId, routeId, ctx.resolveOptional(props, "AuthorizationType"), ctx);
             rememberRoute(r, region, apiId, routeId);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackRouteUpdate(r),
-                    () -> updateRoute(region, apiId, routeId, req, dropped, droppedParameters));
+                    () -> updateRoute(region, apiId, routeId, req, dropped, droppedParameters,
+                            ctx.takesFormerValues()));
         }
         r.setPhysicalId(routeId);
         r.getAttributes().put("RouteId", routeId);
@@ -1543,8 +1545,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void updateRoute(String region, String apiId, String routeId, Map<String, Object> req,
-                             Set<String> dropped, Set<String> droppedParameters) {
-        Route route = apiGatewayV2Service.updateRoute(region, apiId, routeId, req);
+                             Set<String> dropped, Set<String> droppedParameters, boolean former) {
+        Route route = former ? apiGatewayV2Service.rewriteRoute(region, apiId, routeId, req)
+                : apiGatewayV2Service.updateRoute(region, apiId, routeId, req);
         // UpdateRoute only adds to and changes the parameters, so each one the template dropped is deleted.
         for (String key : droppedParameters) {
             if (route.getRequestParameters() != null && route.getRequestParameters().containsKey(key)) {

@@ -10,11 +10,13 @@ import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
@@ -62,6 +64,8 @@ class ApiGatewayV2SettingsTest {
             ,"ApiKeyRequired":"true","OperationName":"connect","ModelSelectionExpression":"$request.body.kind",
             "RouteResponseSelectionExpression":"$default","RequestModels":{"$default":"Order"},
             "RequestParameters":{"route.request.querystring.token":{"Required":true},"route.request.header.X-Id":{}}""";
+    private static final String KEY_REFUSED = "ApiKeyRequired is not currently supported for HTTP APIs. "
+            + "Please set ApiKeyRequired to false for route ";
     private static final String STAGE_SETTINGS = """
             ,"Description":"first","DeploymentId":"dep-1","ClientCertificateId":"cert-1",
             "AccessLogSettings":{"DestinationArn":"arn:aws:logs:us-east-1:000000000000:log-group:a","Format":"$context.requestId"},
@@ -384,6 +388,39 @@ class ApiGatewayV2SettingsTest {
     }
 
     @Test
+    void aRouteOfAnHttpApiCannotRequireAnApiKeyButKeepsAndGetsBackOneItHad() throws Exception {
+        apiId = service.createApi(REGION, Map.of("name", "http-api", "protocolType", "HTTP")).getApiId();
+        String keyed = httpRoute(",\"ApiKeyRequired\":true");
+        assertEquals(KEY_REFUSED + "null", provisioner.provision("Resource", ROUTE, mapper.readTree(keyed),
+                engine(mapper, REGION, Map.of()), REGION, ACCOUNT, "test-stack", null, Map.of()).getStatusReason());
+        assertEquals(List.of(), service.getRoutes(REGION, apiId));
+
+        StackResource created = create(ROUTE, httpRoute(""));
+        String id = created.getPhysicalId();
+        assertEquals(KEY_REFUSED + id, update(created, httpRoute(""), keyed).getStatusReason());
+        assertFalse(service.getRoute(REGION, apiId, id).isApiKeyRequired());
+
+        // What an earlier version took.
+        assertNull(goBack(created, httpRoute(""), keyed).getStatusReason());
+        assertTrue(service.getRoute(REGION, apiId, id).isApiKeyRequired());
+        String renamed = httpRoute(",\"ApiKeyRequired\":true,\"OperationName\":\"list\"");
+        assertNull(update(created, keyed, renamed).getStatusReason());
+        assertEquals("list", service.getRoute(REGION, apiId, id).getOperationName());
+        assertNull(goBack(null, null, keyed.replace("/items", "/again")).getStatusReason());
+        assertEquals(List.of("GET /again", "GET /items"), routeKeys(apiId).stream().sorted().toList());
+    }
+
+    /** As RollbackStack provisions a resource, one that is gone too. */
+    private StackResource goBack(StackResource created, String previous, String current) throws Exception {
+        JsonNode prior = previous == null ? null : mapper.readTree(previous);
+        return provisioner.provision("Resource", ROUTE, mapper.readTree(current), engine(mapper, REGION, Map.of()),
+                REGION, ACCOUNT, "test-stack", created == null ? null : created.getPhysicalId(),
+                created == null ? Map.of() : created.getAttributes(), event -> { }, prior,
+                PropertyChanges.between(ROUTE, created != null, prior, mapper.readTree(current)).goingBack(),
+                null, null, null, null, null, false);
+    }
+
+    @Test
     void aRolledBackRouteUpdatePutsTheRouteBack() throws Exception {
         String before = ROUTE_SETTINGS + ",\"Target\":\"integrations/int-1\"";
         StackResource created = create(ROUTE, route(before));
@@ -528,6 +565,10 @@ class ApiGatewayV2SettingsTest {
         assertEquals("$request.body.kind", route.getModelSelectionExpression());
         assertEquals("$default", route.getRouteResponseSelectionExpression());
         assertEquals(Map.of("$default", "Order"), route.getRequestModels());
+    }
+
+    private String httpRoute(String settings) {
+        return "{\"ApiId\":\"" + apiId + "\",\"RouteKey\":\"GET /items\"" + settings + "}";
     }
 
     private String route(String settings) {

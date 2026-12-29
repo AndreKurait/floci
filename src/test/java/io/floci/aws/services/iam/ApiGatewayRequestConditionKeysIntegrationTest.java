@@ -132,7 +132,7 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         String rootId = given().header("Authorization", auth(ADMIN, "apigateway"))
                 .get("/restapis/" + restApiId + "/resources").then().statusCode(200)
                 .extract().path("item[0].id");
-        String apiId = createHttpApi();
+        String apiId = createWebSocketApi();
         String user = user("apigw-keys-apikey");
         policy(user, allowWhen("apigateway:PUT", "ForAllValues:Bool", "apigateway:Request/ApiKeyRequired", "true")
                 + "," + allowWhen("apigateway:POST", "ForAllValues:Bool", "apigateway:Request/ApiKeyRequired",
@@ -144,8 +144,8 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 .statusCode(201);
 
         refused(send(user, "POST", "/v2/apis/" + apiId + "/routes",
-                "{\"routeKey\":\"GET /open\",\"apiKeyRequired\":false}"));
-        send(user, "POST", "/v2/apis/" + apiId + "/routes", "{\"routeKey\":\"GET /keyed\",\"apiKeyRequired\":true}")
+                "{\"routeKey\":\"open\",\"apiKeyRequired\":false}"));
+        send(user, "POST", "/v2/apis/" + apiId + "/routes", "{\"routeKey\":\"keyed\",\"apiKeyRequired\":true}")
                 .statusCode(201);
     }
 
@@ -160,7 +160,7 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         String rootId = given().header("Authorization", auth(ADMIN, "apigateway"))
                 .get("/restapis/" + restApiId + "/resources").then().statusCode(200)
                 .extract().path("item[0].id");
-        String apiId = createHttpApi();
+        String apiId = createWebSocketApi();
         String user = user("apigw-keys-sdk");
         policy(user, allowWhen("apigateway:PUT", "ForAllValues:Bool", "apigateway:Request/ApiKeyRequired", "true")
                 + "," + allowWhen("apigateway:POST", "ForAllValues:Bool", "apigateway:Request/ApiKeyRequired",
@@ -179,8 +179,8 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         try (ApiGatewayV2Client v2 = AwsTestClients.create(ApiGatewayV2Client.builder(), credentials.accessKeyId(),
                 credentials.secretAccessKey(), Region.US_EAST_1)) {
             assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> v2.createRoute(request -> request
-                    .apiId(apiId).routeKey("GET /open").apiKeyRequired(false))).statusCode());
-            v2.createRoute(request -> request.apiId(apiId).routeKey("GET /keyed").apiKeyRequired(true));
+                    .apiId(apiId).routeKey("open").apiKeyRequired(false))).statusCode());
+            v2.createRoute(request -> request.apiId(apiId).routeKey("keyed").apiKeyRequired(true));
 
             assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> v2.createApi(request -> request
                     .name(name()).protocolType("HTTP").disableExecuteApiEndpoint(true))).statusCode());
@@ -862,6 +862,15 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
     private static ValidatableResponse admin(String method, String path, String body) {
         return given().urlEncodingEnabled(false).header("Authorization", auth(ADMIN, "apigateway"))
                 .contentType("application/json").body(body).request(method, path).then();
+    }
+
+    /** Its routes can ask for an API key, which those of an HTTP API can't. */
+    private String createWebSocketApi() {
+        return created(given().header("Authorization", auth(ADMIN, "apigateway"))
+                .contentType("application/json")
+                .body("{\"name\":\"" + name() + "\",\"protocolType\":\"WEBSOCKET\","
+                        + "\"routeSelectionExpression\":\"$request.body.action\"}")
+                .when().post("/v2/apis").then(), "/v2/apis/", "apiId");
     }
 
     private String createHttpApi() {

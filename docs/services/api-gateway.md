@@ -529,6 +529,9 @@ A nonterminal page includes `position`; the final page omits it, and an unknown 
 exists and has `enabled` set to `true`, so disabling a key through `UpdateApiKey` takes effect
 immediately.
 
+A route of an HTTP API can't require an API key: `CreateRoute` and `UpdateRoute` refuse `apiKeyRequired` `true` with
+"ApiKeyRequired is not currently supported for HTTP APIs", as AWS does. A route of a WebSocket API can.
+
 A method with `apiKeyRequired` rejects a request whose `x-api-key` is missing, unknown, disabled,
 deleted, or not bound to the stage by a usage plan, with `403` `{"message":"Forbidden"}` and
 `x-amzn-ErrorType: ForbiddenException`, as AWS does. The header stays when the API customises its
