@@ -4453,6 +4453,19 @@ def test_what_is_no_list_is_not_counted():
         r.flat_carried(shard_model(), "Message", "Mode.count()", "query")
 
 
+def test_a_place_of_a_list_is_read_from_a_json_body_alone():
+    model = {"shapes": {"Start": {"members": {"tagList": {"shape": "Tags"}, "name": {"shape": "Tag"}}},
+                        "Tags": {"type": "list", "member": {"shape": "Tag"}}, "Tag": {"type": "string"}}}
+    assert r.carried_member(model, "Start", "tagList.at(0)", False) == ("tagList.at(0)", "Tag")
+    assert r._input_path(model, "Start", "tagList.at(0)") == "tagList.at(0)"
+    with pytest.raises(ValueError, match="no list of a JSON body"):
+        r.carried_member(model, "Start", "tagList.at(0)", True)
+    with pytest.raises(ValueError, match="no list of a JSON body"):
+        r.carried_member(model, "Start", "name.at(0)", False)
+    with pytest.raises(ValueError, match="steps into a member of the list tagList"):
+        r.flat_carried(model, "Start", "tagList.at(0)", "query")
+
+
 @pytest.mark.parametrize("path", ["Zones.count()", "Shards.distinct()"])
 def test_a_list_is_counted_by_what_it_holds(path):
     with pytest.raises(ValueError, match="counts the "):
