@@ -125,7 +125,7 @@ class CognitoCustomEmailSenderTest {
                 new CognitoMessageDispatcher(ses, sns, regionResolver, anySmsRole()),
                 mock(TlsCertificateManager.class),
                 Clock.systemUTC(), true, new CustomSenderCodeEncryptor(kms),
-                new CognitoCustomSenderKeys(new CallerKeyRequests(unenforced, kms, null), unenforced),
+                new CognitoCustomSenderKeys(new CallerKeyRequests(unenforced, kms, null), unenforced), null,
                 new CognitoSesIdentityAccess(null), () -> null);
     }
 

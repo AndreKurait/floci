@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Vendor what the Amazon Cognito developer guide says of the AWS KMS key a user pool's custom sender Lambda triggers
-get their codes encrypted with into tools/aws/sources/cognito-kms-permissions.json, a source of the IAM tables.
+"""Vendor what the Amazon Cognito developer guide says of the two AWS KMS keys a user pool can have, the one its custom
+sender Lambda triggers get their codes encrypted with and the one it is encrypted at rest with, into
+tools/aws/sources/cognito-kms-permissions.json, a source of the IAM tables.
 
 Neither the Service Reference nor botocore says so, and the AWS KMS guide's table of `kms:ViaService` has no row for
 Amazon Cognito. The guide's page on custom senders does: who creates the grant on the key, with which permission, and in
-the example key policy the pair of the encryption context the grant holds. The guide's page on encryption at rest has
-the endpoint a caller's requests to AWS KMS come through, for the other key a user pool can have.
+the example key policy the pair of the encryption context the grant holds. The guide's page on encryption at rest says
+which keys a user pool takes, and has an example key policy: what Amazon Cognito and whoever calls it may do with the
+key, the pair of the encryption context, and the endpoint a caller's requests to AWS KMS come through.
 
     https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-custom-sender-triggers.html
     https://docs.aws.amazon.com/cognito/latest/developerguide/data-protection.html
 
-This script copies those sentences, the statement of the example key policy for whoever creates or updates the user pool
-and the condition on the endpoint. A page in any other form is refused, so a reworded one fails rather than dropping a
-permission. Nothing in the output is written by hand.
+This script copies those sentences, the statement of the first example key policy for whoever creates or updates the
+user pool and the statements of the second for Amazon Cognito and its callers. A page in any other form is refused, so a
+reworded one fails rather than dropping a permission. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_cognito_kms_permissions.py           # rewrite the vendored file from the pages
@@ -39,7 +41,7 @@ SOURCES = (SENDER_PAGE, REST_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/cognito-kms-permissions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("symmetric", "grant", "viaService")
+FIELDS = ("symmetric", "grant", "viaService", "atRest")
 
 SYMMETRIC_RE = re.compile(r"^Create a symmetric encryption key in AWS Key Management Service \(AWS KMS\)\.$")
 CREATES_RE = re.compile(r"^The IAM principal that creates or updates your user pool creates a one-time grant against "
@@ -47,6 +49,11 @@ CREATES_RE = re.compile(r"^The IAM principal that creates or updates your user p
 NEEDS_RE = re.compile(r"^Grant this principal (?P<action>[A-Z]\w+) permissions for your KMS key\.$")
 CONTEXT_PREFIX = "kms:EncryptionContext:"
 VIA_SERVICE = "kms:ViaService"
+KINDS_RE = re.compile(r"^Amazon Cognito supports only symmetric KMS keys in the same AWS Region as your user pool for "
+                      r"user pool encryption at rest\.$")
+KEY_ARN_RE = re.compile(r"^You can configure user pool encryption only with a KMS key ARN, not an alias\.$")
+TRUSTS_RE = re.compile(r"^To use a customer managed key, your key must trust an Amazon Cognito service principal to "
+                       r"perform encryption and decryption operations on the key\.$")
 
 
 def grant(page: str) -> dict:
@@ -83,8 +90,51 @@ def via_service(page: str) -> str:
     return values.pop()
 
 
+def at_rest(page: str) -> dict:
+    """The sentences on the keys a user pool is encrypted at rest with and on whom such a key has to trust, and what the
+    first example key policy after them allows Amazon Cognito's service principals and, through Amazon Cognito,
+    everybody in the account: the actions without an encryption context (`describing`), those with one (`using`) and its
+    pair."""
+    fragment = section(page, REST_SECTION, REST_PAGE)
+    policies = [json.loads(block)["Statement"] for block in blocks(fragment) if '"Statement"' in block]
+    services = [each for each in policies[0] if "Service" in each["Principal"]] if policies else []
+    callers = [each for each in policies[0] if each["Principal"] == {"AWS": "*"}] if policies else []
+    allowed = [[(each["Effect"], each["Action"], _context(each)) for each in statements]
+               for statements in (services, callers)]
+    plain = [action for _, action, context in allowed[0] if context is None]
+    held = [(action, context) for _, action, context in allowed[0] if context is not None]
+    principals = {tuple(sorted(each["Principal"]["Service"])) for each in services}
+    if len(plain) != 1 or len(held) != 1 or len(principals) != 1 \
+            or any(effect != "Allow" for effect, _, _ in allowed[0]) \
+            or sorted(allowed[0], key=str) != sorted(allowed[1], key=str):
+        raise ValueError(f"{REST_PAGE} allows Amazon Cognito {allowed[0]} on a user pool's key and its callers "
+                         f"{allowed[1]}, not the same actions without and with one pair of an encryption context: its "
+                         f"layout changed")
+    (using, (key, holds)), = held
+    return {
+        "kinds": one(fragment, KINDS_RE, "the kinds of keys for encryption at rest", REST_PAGE)[1],
+        "arn": one(fragment, KEY_ARN_RE, "how a user pool's key is named", REST_PAGE)[1],
+        "trusts": one(fragment, TRUSTS_RE, "whom a user pool's key has to trust", REST_PAGE)[1],
+        "principals": list(principals.pop()),
+        "describing": plain[0],
+        "using": using,
+        "context": {"key": key, "holds": holds},
+    }
+
+
+def _context(statement: dict) -> tuple[str, str] | None:
+    """The one pair of the encryption context a statement holds its requests to, None for one without any."""
+    pairs = [(key.removeprefix(CONTEXT_PREFIX), value)
+             for compared in (statement.get("Condition") or {}).values() for key, value in compared.items()
+             if key.startswith(CONTEXT_PREFIX)]
+    if len(pairs) > 1 or any(not isinstance(value, str) for _, value in pairs):
+        raise ValueError(f"{REST_PAGE} holds a statement on a user pool's key to {pairs}, not to one pair of the "
+                         f"encryption context: its layout changed")
+    return pairs[0] if pairs else None
+
+
 def build(fetch) -> dict:
-    sender = fetch(SENDER_PAGE)
+    sender, rest = fetch(SENDER_PAGE), fetch(REST_PAGE)
     return {
         "_source": {
             "pages": list(SOURCES),
@@ -92,12 +142,15 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The Amazon Cognito developer guide's sentences on the grant that whoever creates or updates a "
                     "user pool with a custom sender trigger creates on its AWS KMS key, with the permission that takes "
-                    "and the pair of the grant's encryption context, and the service the requests come through.",
+                    "and the pair of the grant's encryption context, the service the requests come through, and "
+                    "(`atRest`) which key a user pool is encrypted at rest with and what its example key policy allows "
+                    "Amazon Cognito and those who call it.",
         },
         "symmetric": one(section(sender, SENDER_SECTION, SENDER_PAGE), SYMMETRIC_RE, "the kind of the key",
                          SENDER_PAGE)[1],
         "grant": grant(sender),
-        "viaService": via_service(fetch(REST_PAGE)),
+        "viaService": via_service(rest),
+        "atRest": at_rest(rest),
     }
 
 

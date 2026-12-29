@@ -3984,6 +3984,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   So is what the service role of a Bedrock AgentCore gateway needs, from the AgentCore developer guide, with the
   encryption context and the grant's operations its example key policy gives. The guide doesn't say who the grant is
   for, so a condition on that is undecided: see [KMS keys](bedrock-agentcore.md#gateway-kms-keys).
+  What naming the key a Cognito user pool is encrypted at rest with needs is under `atRestKeys` instead, from the
+  example key policy of the Cognito developer guide, since the same operations can name a custom sender trigger's key
+  too: see [Encryption at rest](cognito.md#encryption-at-rest).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

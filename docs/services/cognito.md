@@ -162,6 +162,34 @@ Floci delivers the messages of both paths the same way and applies no other memb
 `CreateUserPool` without a `PoolName` and `UpdateUserPool` without a `UserPoolId` are refused with
 `InvalidParameterException`.
 
+### Encryption at rest {#encryption-at-rest}
+
+`KeyConfiguration` of `CreateUserPool` and `UpdateUserPool`, and of a stack's `AWS::Cognito::UserPool`, names the
+customer managed key of a user pool. `DescribeUserPool` returns it, and a `KeyType` of `AWS_OWNED_KEY` for a user pool
+without one. An update that leaves `KeyConfiguration` out keeps the key, and one with `AWS_OWNED_KEY` takes it away.
+The [developer guide](https://docs.aws.amazon.com/cognito/latest/developerguide/data-protection.html) says that
+Amazon Cognito takes only a symmetric key of the user pool's Region, by its ARN. Any other is refused with
+`InvalidParameterException`: an alias, an asymmetric key, and a key that does not exist or is in another Region.
+
+With IAM enforcement on, two principals need `kms:DescribeKey`, `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncryptFrom`,
+`kms:ReEncryptTo` and `kms:GenerateDataKeyWithoutPlaintext` on the key when a request names it:
+
+- `cognito-idp.amazonaws.com`, which only the key policy can allow. The default key policy does not, so add the
+  statements of the guide's example key policy. Floci sends the user pool's ARN as `aws:SourceArn` and its account as
+  `aws:SourceAccount`. A new user pool's ID is not known before the request, so a statement for `CreateUserPool`
+  needs a wildcard there.
+- Whoever creates or updates the user pool, or whoever a stack acts as. The guide's example key policy allows
+  everybody in the account these actions through Amazon Cognito.
+
+`kms:ViaService` is `cognito-idp.<region>.amazonaws.com`, for the caller's requests alone.
+`kms:EncryptionContext:aws:cognito-idp:userpool-arn` is the user pool's ARN, except for `kms:DescribeKey`. A key that
+is disabled or pending deletion is refused then too. With enforcement off it is taken, since no AWS source gives
+Amazon Cognito's answer to it.
+
+The key is checked when a request names it. Sign-ins and everything else in the user pool go on whatever becomes of the
+key or its policy, `identitystore.amazonaws.com`, which the example key policy names too, is not checked, and a stack's
+rollback puts back the former key without asking. Floci does not encrypt the user pool with the key.
+
 ### User Pool Tags
 
 | Action | Description |
