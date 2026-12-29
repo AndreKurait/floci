@@ -16,6 +16,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerFiles;
@@ -912,6 +913,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     private final ServiceRoleS3Access s3Access;
     private final Duration hdfsStartTimeout;
     private final LongSupplier nanoTime;
+    // The wait between two looks at a starting HDFS or engine.
+    private final Sleeper sleeper;
     // The subnet of each cluster's own network, once read (see clusterSubnet).
     private final Map<String, String> subnets = new ConcurrentHashMap<>();
     // The clusters' instance metadata relays; none in a test that has no use for them.
@@ -920,7 +923,6 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     private final Map<String, Function<String, Instance>> identities = new ConcurrentHashMap<>();
     // The link-local address each node's container this process started was given, by container name.
     private final Map<String, String> nodeAddresses = new ConcurrentHashMap<>();
-    private final Pause pause;
     // How many teardowns, by a reset or a shutdown, have run: a step waiting for its cluster's HDFS through one stops.
     private final AtomicLong teardowns = new AtomicLong();
     // The accounts purged since the last teardown: no kept history of theirs is served any more.
@@ -960,14 +962,14 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                       ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime,
                       Executor decommissions, Duration decommissionPoll, EmrMetadataRelays relays) {
         this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
-                s3Access, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Pause.SLEEP);
+                s3Access, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Thread::sleep);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
                       EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
                       ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime,
-                      Executor decommissions, Duration decommissionPoll, EmrMetadataRelays relays, Pause pause) {
+                      Executor decommissions, Duration decommissionPoll, EmrMetadataRelays relays, Sleeper sleeper) {
         this.relays = relays;
         this.decommissions = decommissions;
         this.decommissionPoll = decommissionPoll;
@@ -981,19 +983,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         this.s3Access = s3Access;
         this.hdfsStartTimeout = hdfsStartTimeout;
         this.nanoTime = nanoTime;
-        this.pause = pause;
+        this.sleeper = sleeper;
     }
 
-    /** The wait between two looks at a starting HDFS or engine: {@link #SLEEP} outside tests. */
-    @FunctionalInterface
-    interface Pause {
-        Pause SLEEP = interval -> Thread.sleep(interval.toMillis());
-
-        void between(Duration interval) throws InterruptedException;
-    }
-
-    Pause pause() {
-        return pause;
+    Sleeper sleeper() {
+        return sleeper;
     }
 
     @Override
@@ -3167,7 +3161,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                         + ENGINE_START_TIMEOUT.toSeconds() + " seconds");
             }
             try {
-                pause.between(HDFS_POLL_INTERVAL);
+                sleeper.sleep(HDFS_POLL_INTERVAL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Stopped waiting for the " + who, e);
@@ -3944,7 +3938,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                         + hdfsStartTimeout.toSeconds() + " seconds");
             }
             try {
-                pause.between(HDFS_POLL_INTERVAL);
+                sleeper.sleep(HDFS_POLL_INTERVAL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Stopped waiting for the HDFS of EMR cluster " + clusterId, e);

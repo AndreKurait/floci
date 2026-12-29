@@ -35,6 +35,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -128,7 +129,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -218,6 +218,8 @@ class EmrClusterStorageTest {
     // The private key and certificate chain of a node's PEM files, by their paths in an archive.
     private static final String PEM_KEY_ENTRY = EmrTlsCertificates.PEM_PRIVATE_KEY.substring(1);
     private static final String PEM_CHAIN_ENTRY = EmrTlsCertificates.PEM_CERTIFICATE_CHAIN.substring(1);
+    // Looks at a starting HDFS or engine again at once: the clock of each storage here moves on its own.
+    private static final Sleeper NO_PAUSE = interval -> { };
 
     // A cluster's Hue, its hue-ini setting its time zone, the cluster's Livy and Oozie servers and HiveServer2 at their
     // ports, and the role of its instance profile.
@@ -283,14 +285,14 @@ class EmrClusterStorageTest {
     private final S3Service s3 = mock(S3Service.class);
     private final ServiceRoleS3Access s3Access = UnenforcedS3Access.over(s3);
     private final EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-            roleCredentials, roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120), System::nanoTime);
+            roleCredentials, roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120), System::nanoTime,
+            Runnable::run, Duration.ZERO, null, NO_PAUSE);
     // A storage whose clock moves on five seconds each time it is read, so Trino's ten seconds of answering pass
     // at once. It does not sleep between its looks either: its clock, not the wall's, is what they wait on.
     private final AtomicLong fiveSecondTicks = new AtomicLong();
     private final EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
             roleCredentials, roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
-            () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, null,
-            interval -> { });
+            () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, null, NO_PAUSE);
     private final String hdfsName = ContainerStorageHelper.dockerName(config, "emr-j-1-hdfs");
     // The repository of the images Floci makes for JupyterHub.
     private final String jupyterHubRepository = ContainerStorageHelper.dockerName(config, "emr-jupyterhub");
@@ -326,11 +328,13 @@ class EmrClusterStorageTest {
     void outsideATestEachLookAtAStartingHdfsOrEngineWaitsBySleeping() throws InterruptedException {
         EmrClusterStorage injected = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
                 roleTrust, currentContainer, config, s3Access, null);
-        assertSame(EmrClusterStorage.Pause.SLEEP, injected.pause());
-        assertSame(EmrClusterStorage.Pause.SLEEP, storage.pause());
-        long start = System.nanoTime();
-        EmrClusterStorage.Pause.SLEEP.between(Duration.ofMillis(50));
-        assertTrue(System.nanoTime() - start >= Duration.ofMillis(50).toNanos());
+        EmrClusterStorage withAClockAlone = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120), System::nanoTime);
+        for (EmrClusterStorage waiting : List.of(injected, withAClockAlone)) {
+            long start = System.nanoTime();
+            waiting.sleeper().sleep(Duration.ofMillis(50));
+            assertTrue(System.nanoTime() - start >= Duration.ofMillis(50).toNanos());
+        }
     }
 
     @Test
@@ -4215,7 +4219,8 @@ class EmrClusterStorageTest {
         when(relays.serves("j-1")).thenReturn(true);
         EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
                 roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
-                () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, relays);
+                () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, relays,
+                NO_PAUSE);
         storage.identify("j-1", Map.of("1-1", core)::get);
         AtomicReference<List<ClusterStorage.Node>> nodes = new AtomicReference<>(List.of(CORE_NODE));
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", trinoAlone(4, nodes::get), null,
@@ -5923,7 +5928,7 @@ class EmrClusterStorageTest {
         long timeout = Duration.ofMinutes(2).toNanos();
         EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
                 roleCredentials, roleTrust, currentContainer, config, s3Access, Duration.ofMinutes(2),
-                clock::get);
+                clock::get, Runnable::run, Duration.ZERO, null, NO_PAUSE);
         // The first step starts it; the second, which waited for it, finds it running.
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING, ContainerLiveness.RUNNING);
         runningOn(hdfsName, hdfsName);
