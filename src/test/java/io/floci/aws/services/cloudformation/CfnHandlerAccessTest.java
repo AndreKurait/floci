@@ -1449,6 +1449,8 @@ class CfnHandlerAccessTest {
             AWS::EKS::Cluster | eks:CreateCluster | eks:authenticationMode | {"Name": "c", "AccessConfig": {"AuthenticationMode": "%s"}}
             AWS::EKS::Cluster | eks:CreateCluster | eks:supportType | {"Name": "c", "UpgradePolicy": {"SupportType": "%s"}}
             AWS::EKS::IdentityProviderConfig | eks:AssociateIdentityProviderConfig | eks:issuerUrl | {"ClusterName": "c", "Oidc": {"IssuerUrl": "%s"}}
+            AWS::AutoScaling::AutoScalingGroup | autoscaling:CreateAutoScalingGroup | autoscaling:CapacityReservationIds | {"AutoScalingGroupName": "g", "MinSize": "1", "MaxSize": "1", "CapacityReservationSpecification": {"CapacityReservationTarget": {"CapacityReservationIds": ["other", "%s"]}}}
+            AWS::AutoScaling::AutoScalingGroup | autoscaling:CreateAutoScalingGroup | autoscaling:InstanceTypes | {"AutoScalingGroupName": "g", "MinSize": "1", "MaxSize": "1", "MixedInstancesPolicy": {"LaunchTemplate": {"LaunchTemplateSpecification": {"LaunchTemplateId": "lt-1", "Version": "1"}, "Overrides": [{"InstanceType": "%s"}]}}}
             AWS::AutoScaling::AutoScalingGroup | autoscaling:CreateAutoScalingGroup | autoscaling:TrafficSourceIdentifiers | {"AutoScalingGroupName": "g", "MinSize": "1", "MaxSize": "1", "TrafficSources": [{"Identifier": "other", "Type": "elb"}, {"Identifier": "%s", "Type": "elb"}]}
             AWS::AutoScaling::AutoScalingGroup | autoscaling:CreateAutoScalingGroup | autoscaling:VPCZoneIdentifiers | {"AutoScalingGroupName": "g", "MinSize": "1", "MaxSize": "1", "VPCZoneIdentifier": [["other", "subnet-z"], ["%s,subnet-y"]]}
             AWS::ElastiCache::CacheCluster | elasticache:CreateCacheCluster | elasticache:CacheNodeType | {"ClusterName": "c", "Engine": "redis", "CacheNodeType": "%s"}
@@ -1482,6 +1484,42 @@ class CfnHandlerAccessTest {
                  "Condition":{"ForAnyValue:StringLike":{"%s":"*allowed"}}}""".formatted(action, action, key);
         assertRefused(() -> create(allow, type, properties.formatted("denied")));
         assertDoesNotThrow(() -> create(allow, type, properties.formatted("allowed")));
+    }
+
+    /** "only if a launch template and the version number of the launch template are specified" */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            true  | "LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "3"}
+            false | "LaunchTemplate": {"LaunchTemplateName": "t", "Version": "$Latest"}
+            false | "LaunchTemplate": {"LaunchTemplateName": "t"}
+            false | "LaunchConfigurationName": "c"
+            true  | "MixedInstancesPolicy": {"LaunchTemplate": {"LaunchTemplateSpecification": {"LaunchTemplateId": "lt-1", "Version": 3}}}
+            false | "MixedInstancesPolicy": {"LaunchTemplate": {"LaunchTemplateSpecification": {"LaunchTemplateId": "lt-1", "Version": "3"}, "Overrides": [{"LaunchTemplateSpecification": {"LaunchTemplateId": "lt-2"}}]}}
+            """)
+    void aGroupIsMadeOnlyOfANumberedLaunchTemplateVersion(boolean made, String launched) {
+        String numbered = """
+                {"Effect":"Allow","Action":"autoscaling:CreateAutoScalingGroup","Resource":"*",
+                 "Condition":{"Bool":{"autoscaling:LaunchTemplateVersionSpecified":"true"}}}""";
+        Executable create = () -> create(numbered, "AWS::AutoScaling::AutoScalingGroup",
+                "{\"AutoScalingGroupName\": \"g\", \"MinSize\": \"1\", \"MaxSize\": \"1\", " + launched + "}");
+        if (made) {
+            assertDoesNotThrow(create);
+        } else {
+            assertRefused(create);
+        }
+    }
+
+    /** No AWS page says whether the handler's request is a forced one, so neither answer is held against a caller. */
+    @Test
+    void aGroupIsDeletedByAStackWhateverIsSaidOfAForcedDelete() {
+        ObjectNode template = JacksonConfig.jsonMapper().createObjectNode().put("AutoScalingGroupName", "one");
+        for (String forced : List.of("true", "false")) {
+            String deny = """
+                    {"Effect":"Deny","Action":"autoscaling:DeleteAutoScalingGroup","Resource":"*",
+                     "Condition":{"Bool":{"autoscaling:ForceDelete":"%s"}}}""".formatted(forced);
+            assertEquals(Optional.empty(), delete("AWS::AutoScaling::AutoScalingGroup", template,
+                    statement("Allow", "autoscaling:*"), deny));
+        }
     }
 
     /** The user guide: "Default 'EMAIL' if no key is present in the request", as the resource's own default is. */

@@ -299,6 +299,7 @@ from typing import NamedTuple
 import fetch_acm_conditions
 import fetch_apigateway_conditions
 import fetch_autoscaling_conditions
+import fetch_autoscaling_group_conditions
 import fetch_autoscaling_subnet_conditions
 import fetch_autoscaling_traffic_conditions
 import fetch_batch_conditions
@@ -604,7 +605,9 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                      "fetcher": fetch_autoscaling_traffic_conditions},
                     {"model": "autoscaling",
                      "source": REPO_ROOT / "tools/aws/sources/autoscaling-subnet-condition-keys.json",
-                     "fetcher": fetch_autoscaling_subnet_conditions}],
+                     "fetcher": fetch_autoscaling_subnet_conditions},
+                    {"model": "autoscaling", "source": fetch_autoscaling_group_conditions.OUTPUT,
+                     "fetcher": fetch_autoscaling_group_conditions}],
     "elasticache": [{"model": "elasticache", "source": fetch_elasticache_conditions.OUTPUT,
                      "fetcher": fetch_elasticache_conditions}],
     "memorydb": [{"model": "memorydb", "source": fetch_memorydb_conditions.OUTPUT,

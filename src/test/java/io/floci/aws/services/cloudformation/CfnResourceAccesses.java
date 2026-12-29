@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.autoscaling.AutoScalingOmittedMembers;
 import io.floci.aws.services.cloudformation.provisioners.CfnIam;
 import io.floci.aws.services.cloudformation.provisioners.CfnLambdaFunctions;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -29,6 +30,7 @@ import java.util.function.Supplier;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -93,6 +95,8 @@ public final class CfnResourceAccesses {
         when(regions.getPartition()).thenReturn("aws");
         IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
         when(conditions.withResourceContext(any(), anyString(), anyString())).thenAnswer(call -> call.getArgument(0));
+        when(conditions.requestConditionSpellingFor(startsWith("autoscaling:")))
+                .thenReturn(new AutoScalingOmittedMembers());
         when(conditions.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(call -> call.getArgument(4));
         when(conditions.withMadeResources(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap(),

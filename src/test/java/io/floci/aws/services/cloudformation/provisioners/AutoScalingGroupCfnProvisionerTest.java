@@ -60,6 +60,7 @@ import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -407,6 +408,26 @@ class AutoScalingGroupCfnProvisionerTest {
         assertEquals(List.of("cr-1"), optional.capacityReservationSpecification().getCapacityReservationIds());
         assertEquals("2", policyCaptor.getValue().getLaunchTemplate().getOverrides().getFirst().getWeightedCapacity());
         verify(autoScaling).enableMetricsCollection(REGION, "my-asg", List.of("GroupMinSize", "GroupMaxSize"), "1Minute");
+    }
+
+    /** With or without an instance type of its own, which alone makes an override of a stack's group. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "t3.micro"})
+    void anOverridesLaunchTemplateVersionWithoutItsTemplateIsRefused(String instanceType) {
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        ObjectNode launchTemplate = props.putObject("MixedInstancesPolicy").putObject("LaunchTemplate");
+        launchTemplate.putObject("LaunchTemplateSpecification").put("LaunchTemplateId", "lt-123");
+        ObjectNode override = launchTemplate.putArray("Overrides").addObject();
+        override.putObject("LaunchTemplateSpecification").put("Version", "3");
+        if (!instanceType.isEmpty()) {
+            override.put("InstanceType", instanceType);
+        }
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(GROUP, "Asg", null), props, ctx()));
+
+        assertEquals("LaunchTemplateVersion requires a LaunchTemplateId or LaunchTemplateName.", refused.getMessage());
+        verifyNoInteractions(autoScaling);
     }
 
     @Test

@@ -693,6 +693,24 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertReason("UPDATE_FAILED", "elasticloadbalancing:CreateLoadBalancerListeners");
     }
 
+    /** "only if a launch template and the version number of the launch template are specified", by a stack too. */
+    @Test
+    void anAutoScalingGroupLaunchesFromANumberedVersionOfItsTemplate() {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Resource": "*",
+                  "Action": ["autoscaling:CreateAutoScalingGroup", "autoscaling:UpdateAutoScalingGroup"],
+                  "Condition": {"Bool": {"autoscaling:LaunchTemplateVersionSpecified": "false"}}}""");
+        String numbered = "{\"Fn::GetAtt\": [\"Template\", \"LatestVersionNumber\"]}";
+        CfnStackWaits.createStack(deployer, stack, scalingGroup("\"$Latest\"", 1), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "autoscaling:CreateAutoScalingGroup");
+        CfnStackWaits.deleteStack(deployer, stack);
+
+        CfnStackWaits.createStack(deployer, stack, scalingGroup(numbered, 1), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, scalingGroup("\"$Default\"", 1), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "autoscaling:UpdateAutoScalingGroup");
+        CfnStackWaits.updateStack(deployer, stack, scalingGroup(numbered, 2), "UPDATE_COMPLETE");
+    }
+
     /** The scope is what CreateWebhook is given, also where the template named it before it turned the webhook on. */
     @ParameterizedTest
     @ValueSource(strings = {"", "GITHUB_GLOBAL"})
@@ -1251,6 +1269,17 @@ class CloudFormationHandlerAccessIntegrationTest {
                   "DefaultActions": [{"Type": "forward", "TargetGroupArn": {"Ref": "Group"}}]}}}}"""
                 .formatted(stack, Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT),
                         Ec2Service.defaultVpcId("us-east-1", ACCOUNT), more);
+    }
+
+    private String scalingGroup(String version, int maxSize) {
+        return """
+                {"Resources": {"Template": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {
+                  "LaunchTemplateName": "%1$s",
+                  "LaunchTemplateData": {"ImageId": "ami-12345678", "InstanceType": "t3.micro"}}},
+                  "Set": {"Type": "AWS::AutoScaling::AutoScalingGroup", "Properties": {"AutoScalingGroupName": "%1$s",
+                  "MinSize": "0", "MaxSize": "%2$d", "AvailabilityZones": ["us-east-1a"],
+                  "LaunchTemplate": {"LaunchTemplateId": {"Ref": "Template"}, "Version": %3$s}}}}}"""
+                .formatted(stack, maxSize, version);
     }
 
     /** {@code template}, a stack of {@code Set} alone, with a resource whose create fails once that is updated. */
