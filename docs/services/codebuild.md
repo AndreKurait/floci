@@ -14,6 +14,10 @@ Floci implements the CodeBuild API — stored-state management plus real build e
 
 ## Supported Operations (29 total)
 
+`CreateProject`, `UpdateProject` and `StartBuild` read a member sent as `null` as one left out, in nested structures
+too: `UpdateProject` with a null `timeoutInMinutes` keeps the timeout, and `StartBuild` with a null
+`environmentVariablesOverride` runs with the project's variables.
+
 ### Projects
 
 | Operation | Notes |
