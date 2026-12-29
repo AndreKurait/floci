@@ -138,7 +138,7 @@ public class SecretsManagerRotationIntegrationTest {
     }
 
     @Test
-    void rotationFunctionReferenceLambdaCannotReadIsAnInvalidParameter() {
+    void aRotationFunctionIsNamedByItsArn() {
         String secretName = "rotation-invalid-reference-secret";
         given()
             .header("X-Amz-Target", "secretsmanager.CreateSecret")
@@ -153,11 +153,13 @@ public class SecretsManagerRotationIntegrationTest {
         given()
             .header("X-Amz-Target", "secretsmanager.RotateSecret")
             .contentType(SM_CONTENT_TYPE)
-            .body("{\"SecretId\": \"" + secretName + "\", \"RotationLambdaARN\": \"rotator!\"}")
+            .body("{\"SecretId\": \"" + secretName + "\", \"RotationLambdaARN\": \"rotator\"}")
         .when()
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"));
+            .body("__type", equalTo("InvalidRequestException"))
+            .body("Message", equalTo("Invalid rotation Lambda ARN. Ensure the ARN matches format "
+                    + "arn:aws:lambda:us-east-1:<account>:function:<functionName>."));
     }
 }

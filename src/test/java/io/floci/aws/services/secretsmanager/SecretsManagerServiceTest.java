@@ -1583,6 +1583,10 @@ class SecretsManagerServiceTest {
         AwsException ex = assertThrows(AwsException.class, () -> serviceWithKms(kms)
                 .createSecret("kms-secret", "v1", null, null, "missing-key", null, REGION));
         assertEquals("InvalidParameterException", ex.getErrorCode());
+        String message = "The operation failed because of an invalid KMS key: Key not found (Service: AWSKMS; "
+                + "Status Code: 404; Error Code: NotFoundException; Request ID: ";
+        assertTrue(ex.getMessage().startsWith(message) && ex.getMessage().endsWith("; Proxy: null)"),
+                ex.getMessage());
     }
 
     @Test

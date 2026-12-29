@@ -167,7 +167,8 @@ the replication", the words of AWS's
 
 A key KMS no longer uses, disabled, pending deletion or deleted, is answered as Secrets Manager answers it with IAM
 enforcement on or off: reading a value encrypted with it fails with `DecryptionFailure`, storing one with
-`EncryptionFailure`, and replicating one leaves the Region `Failed`, "The KMS key is disabled or not found".
+`EncryptionFailure`, and replicating under one leaves the Region `Failed` with "Replication failed: " and KMS's reason.
+A `KmsKeyId` that KMS does not hold in the Region is an `InvalidParameterException`.
 
 A replication refused for a Region that already holds a replica changes nothing there: the replica keeps its key and its
 `InSync` status, and new values keep reaching it. AWS's pages do not say what it answers then.
@@ -424,6 +425,9 @@ aws secretsmanager validate-resource-policy \
   that does not exist, answering its name and an ARN, all as on AWS. `DeleteSecret`'s `DeletionDate` is the end of the
   window, the `DeletedDate` of `DescribeSecret` and `ListSecrets` the time of the request. Floci does not remove a
   secret when its window ends.
+- **A secret has 50 tags at most**, those AWS gives not counted.
+- **A rotation function is named by its ARN.** `RotateSecret` refuses a function's name; a stack's
+  `AWS::SecretsManager::RotationSchedule` still takes one.
 - **`DeleteSecret` turns rotation off**, and `RestoreSecret` does not turn it on again, as on AWS. The secret keeps its
   rotation function and rules, so a `RotateSecret` that names neither starts it again.
 - **`PrimaryRegion` and `ReplicationStatus` appear only on multi-region secrets**, matching AWS's

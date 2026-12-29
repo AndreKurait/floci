@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -277,6 +278,11 @@ public class SecretsManagerJsonHandler {
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
                 ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
         List<Secret.Tag> tags = parseTags(request);
+        requireNoSystemTag(tags.stream().map(Secret.Tag::key));
+        if (tags.stream().map(Secret.Tag::key).distinct().count() < tags.size()) {
+            throw invalidParameter("Duplicate tag keys in request");
+        }
+        SecretsManagerService.requireTagCount(tags, List.of());
         if (request.hasNonNull("CrossAccountPrimaryARN")) {
             NOT_ON_REPLICA.stream().filter(request::hasNonNull).findFirst().ifPresent(member -> {
                 throw new AwsException("InvalidParameterException",
@@ -359,8 +365,8 @@ public class SecretsManagerJsonHandler {
         // neither, because that is how a rotation stages an empty AWSPENDING placeholder
         // internally, so the wire API is where a valueless request has to be refused.
         if (secretString == null && secretBinary == null) {
-            throw new AwsException("InvalidParameterException",
-                    "You must specify either SecretString or SecretBinary.", 400);
+            throw new AwsException("InvalidRequestException",
+                    "You must provide either SecretString or SecretBinary.", 400);
         }
 
         List<String> versionStages = request.has("VersionStages") && request.path("VersionStages").isArray()
@@ -678,7 +684,11 @@ public class SecretsManagerJsonHandler {
         String clientRequestToken = request.hasNonNull("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : UUID.randomUUID().toString();
         
         String lambdaArn = request.hasNonNull("RotationLambdaARN") ? JsonNodes.asText(request.path("RotationLambdaARN")) : null;
-                          
+        SecretsManagerService.throwIfPendingDeletion(service.describeSecret(secretId, region));
+        if (lambdaArn != null && !AwsArnUtils.isArnFor(lambdaArn, "lambda")) {
+            throw SecretsManagerService.invalidRotationFunctionArn(region);
+        }
+
         boolean rotateImmediately = true;
         if (request.hasNonNull("RotateImmediately")) {
             rotateImmediately = JsonBooleanCoercion.checked(request.path("RotateImmediately"));

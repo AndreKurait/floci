@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -19,6 +20,7 @@ import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
@@ -83,6 +85,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private static final String UNASSIGNED_SUFFIX = "-" + "?".repeat(RANDOM_SUFFIX_LENGTH);
     /** The most characters the {@code Type} of CreateSecret and UpdateSecret takes. */
     private static final int MAX_TYPE_LENGTH = 256;
+    private static final int MAX_TAGS = 50;
     /**
      * The labels Secrets Manager moves itself. A change of the secret's key encrypts their versions again ({@link
      * #changeKey}), and they don't count towards the labels a secret may have.
@@ -1837,16 +1840,20 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     /**
      * Why {@code primary}'s values can't be decrypted and encrypted again with {@code to} for the replica in
-     * {@code target}, in the words of the user guide's "Troubleshoot AWS Secrets Manager replication"; null when they
-     * can. "Secrets Manager first decrypts the secret before re-encrypting with the new KMS key in the replica Region",
-     * every version of it: a custom labelled one still encrypted with a disabled or deleted key fails the replication
-     * too.
+     * {@code target}, in KMS's words for {@code to} and else in those of the user guide's "Troubleshoot AWS Secrets
+     * Manager replication"; null when they can. "Secrets Manager first decrypts the secret before re-encrypting with
+     * the new KMS key in the replica Region", every version of it: a custom labelled one still encrypted with a
+     * disabled or deleted key fails the replication too.
      */
     private String replicaKeyRefusal(Secret primary, ReplicaRegion target, String to, SecretKeyAccess access) {
         String arn = replicaArn(primary.getArn(), target.region());
         List<SecretVersion> copied = primary.getVersions() == null ? List.of()
                 : primary.getVersions().values().stream().filter(SecretsManagerService::holdsValue).toList();
-        if (unusable(to, arn) || !copied.stream().allMatch(version -> decryptable(primary, version))) {
+        Optional<AwsException> refusal = keyRefusal(to, arn);
+        if (refusal.isPresent()) {
+            return "Replication failed: " + encryptionFailure(refusal.get()).getMessage();
+        }
+        if (!copied.stream().allMatch(version -> decryptable(primary, version))) {
             return "The KMS key is disabled or not found";
         }
         return copied.stream().allMatch(version -> access.reencrypts(encrypted(primary, version), to, arn)) ? null
@@ -2455,10 +2462,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     /**
      * The full ARN of the rotation function {@code reference} names, in the secret's partition and
-     * account unless the reference names its own. A reference Lambda cannot read is refused with
-     * Secrets Manager's {@code InvalidParameterException}: Lambda's codes for it,
-     * {@code InvalidParameterValueException} and {@code ValidationException}, are not among the
-     * errors {@code RotateSecret} declares, so an SDK client could not type them.
+     * account unless the reference names its own. A reference Lambda cannot read is refused as Secrets
+     * Manager refuses it ({@link #invalidRotationFunctionArn}).
      */
     private static String rotationFunctionArn(String reference, Secret secret, String region) {
         AwsArnUtils.Arn secretArn = AwsArnUtils.parse(secret.getArn());
@@ -2466,7 +2471,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         try {
             functionArn = LambdaArnUtils.functionArn(reference, secretArn.partition(), region, secretArn.accountId());
         } catch (AwsException e) {
-            throw invalidRotationFunction(e.getMessage());
+            throw invalidRotationFunctionArn(region);
         }
         // Lambda refuses a function ARN from another Region; refusing it here keeps it with the other
         // bad references, ahead of the caller check.
@@ -2476,6 +2481,14 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                     "Region '" + functionRegion + "' in ARN does not match request region '" + region + "'");
         }
         return functionArn;
+    }
+
+    /** AWS's refusal of a {@code RotationLambdaARN} that is no ARN of a function. */
+    static AwsException invalidRotationFunctionArn(String region) {
+        return new AwsException("InvalidRequestException",
+                "Invalid rotation Lambda ARN. Ensure the ARN matches format "
+                        + AwsArnUtils.Arn.of("lambda", region, "<account>",
+                                LambdaResourceType.FUNCTION.prefix() + "<functionName>") + ".", 400);
     }
 
     /**
@@ -2709,9 +2722,22 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 existing.removeIf(t -> t.key().equals(newTag.key()));
                 existing.add(newTag);
             }
+            requireTagCount(existing, previous != null ? previous : List.of());
             secret.setTags(existing);
             persistToRegionsOrUndo(secret, region, () -> secret.setTags(previous));
         }
+    }
+
+    /** Refuses {@code tags} for a secret that has {@code held}, where they are more than it can have and has. */
+    static void requireTagCount(List<Secret.Tag> tags, List<Secret.Tag> held) {
+        int count = countedTags(tags);
+        if (count > MAX_TAGS && count > countedTags(held)) {
+            throw new AwsException("InvalidRequestException", "The request included too many tags.", 400);
+        }
+    }
+
+    private static int countedTags(List<Secret.Tag> tags) {
+        return SystemTags.counted(tags.stream().map(Secret.Tag::key).toList());
     }
 
     public void untagResource(String secretId, List<String> tagKeys, String region) {
@@ -3070,7 +3096,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                             () -> kmsService.describeKey(kmsKeyId, region));
         } catch (AwsException e) {
             throw new AwsException("InvalidParameterException",
-                    "You can't access the KMS key " + kmsKeyId + " in this Region.", 400);
+                    "The operation failed because of an invalid KMS key: " + inSdkWords(e), 400);
         }
         keyRefusal(key.getArn(), key.getArn()).ifPresent(refusal -> {
             throw encryptionFailure(refusal);

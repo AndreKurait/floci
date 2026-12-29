@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
@@ -1839,6 +1840,38 @@ class SecretsManagerJsonHandlerTest {
                 request("{'SecretId':'tagged'," + member + "}"));
     }
 
+    /** Recorded for CreateSecret and TagResource; tags AWS gives don't count (Tag Editor User Guide). */
+    @Test
+    void aSecretHasFiftyTagsAtMost() {
+        createSecret("capped");
+        ObjectNode fill = request("{'SecretId':'capped'}");
+        fillTags(fill, 50);
+        assertThat(handler.handle("TagResource", fill, REGION).getStatus(), is(200));
+        assertRefusal("InvalidRequestException", "The request included too many tags.", "TagResource",
+                request("{'SecretId':'capped','Tags':[{'Key':'extra','Value':'v'}]}"));
+        assertThat(describe("capped").get("Tags").size(), is(50));
+        assertThat(handler.handle("TagResource",
+                request("{'SecretId':'capped','Tags':[{'Key':'k0','Value':'changed'}]}"), REGION).getStatus(), is(200));
+        service.tagResource("capped", List.of(new Secret.Tag("aws:cloudformation:stack-name", "s")), REGION);
+        assertThat(describe("capped").get("Tags").size(), is(51));
+
+        ObjectNode create = request("{'Name':'refused','SecretString':'v'}");
+        fillTags(create, 51);
+        assertRefusal("InvalidRequestException", "The request included too many tags.", "CreateSecret", create);
+        assertRefusal("InvalidParameterException", "Duplicate tag keys in request", "CreateSecret",
+                request("{'Name':'refused','Tags':[{'Key':'env','Value':'a'},{'Key':'env','Value':'b'}]}"));
+        assertRefusal("InvalidParameterException", "You can't modify system tags. Tag key: 'aws:owner'.",
+                "CreateSecret", request("{'Name':'refused','Tags':[{'Key':'aws:owner','Value':'v'}]}"));
+        assertRefused("ResourceNotFoundException", "DescribeSecret", request("{'SecretId':'refused'}"));
+    }
+
+    private static void fillTags(ObjectNode request, int count) {
+        ArrayNode tags = request.putArray("Tags");
+        for (int i = 0; i < count; i++) {
+            tags.addObject().put("Key", "k" + i).put("Value", "v");
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"bad#key,v", "pct%key,v", "okkey,bad#value", "okkey,star*value"})
     void tagResourceRefusesACharacterTagsDoNotTake(String key, String value) {
@@ -2383,8 +2416,8 @@ class SecretsManagerJsonHandlerTest {
         createSecret("needs-a-value");
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", "needs-a-value");
-        assertThat(expectAwsException("PutSecretValue", req).getErrorCode(),
-                is("InvalidParameterException"));
+        assertRefusal("InvalidRequestException", "You must provide either SecretString or SecretBinary.",
+                "PutSecretValue", req);
     }
 
     @Test
