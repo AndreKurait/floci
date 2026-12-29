@@ -31,11 +31,11 @@ public class Gen3Migrations {
     /** Two deployments can name one branch, and each file is applied once. Any number does, the same for both. */
     private static final long LOCK = 0x616d706c696679L;
 
-    private final Gen3Databases databases;
+    private final Gen3Branches branches;
 
     @Inject
-    public Gen3Migrations(Gen3Databases databases) {
-        this.databases = databases;
+    public Gen3Migrations(Gen3Branches branches) {
+        this.branches = branches;
     }
 
     /**
@@ -62,7 +62,7 @@ public class Gen3Migrations {
      */
     Outcome apply(Gen3Branch branch, Path folder) throws IOException, SQLException {
         List<Migration> submitted = read(folder);
-        try (Connection connection = databases.connect(branch); Statement statement = connection.createStatement()) {
+        try (Connection connection = branches.connect(branch); Statement statement = connection.createStatement()) {
             // A session's lock, which goes with the connection.
             statement.execute("SELECT pg_advisory_lock(" + LOCK + ")");
             SortedMap<String, String> known = known(statement);

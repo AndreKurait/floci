@@ -183,8 +183,11 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 - The sample for an S3 bucket, which has a rate of its own, is delivered once a minute and when Floci stops, as gzip
   files of the same lines, one for each hour of visits:
   `AWSLogs/<account>/amplifygen3/<region>/<yyyy>/<MM>/<dd>/<HH>/<app>_<environment>_<time>_<random>.log.gz`. AWS does not
-  document the names of the files, so they are Floci's own. Floci does not check that the bucket's policy lets
-  `delivery.logs.amazonaws.com` write to it.
+  document the names of the files, so they are Floci's own. With IAM enforcement on, each file is written only where the
+  bucket's policy lets `delivery.logs.amazonaws.com` `s3:PutObject` with the `bucket-owner-full-control` ACL, for
+  `aws:SourceAccount` the environment's account and `aws:SourceArn` `arn:aws:logs:<region>:<account>:delivery-source:*`,
+  and where the policy of the KMS key the bucket encrypts with lets it use the key. A file that is refused is dropped
+  with a warning in Floci's log.
 - With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
   certificate.
 
@@ -214,6 +217,8 @@ curl -H "Host: www.shop.test" http://localhost:4566/
 - A redirect to a host alone keeps the path and query of the visitor. AWS does not document that.
 - `GetDomainConnectUrl` answers `UNSUPPORTED`, since Floci works with no registrar.
 - With TLS enabled, a domain under a local suffix is added to Floci's server certificate.
+- Floci's own host names (`localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME` and the host of
+  `FLOCI_BASE_URL`) always lead to its API, also when a domain has one of them. Names under them can serve a site.
 
 ### Access control
 
@@ -232,8 +237,9 @@ aws amplifygen3 enable-access-control --app-name shop --environment-name preview
   client of the provider.
 - Floci asks the provider for the scope `openid`. For another, such as `openid email` for a rule on `email`, set `scope`
   in `AuthorizeRequestParams`. AWS does not document the scope it asks for.
-- With IAM Identity Center the visitor enters the name of a user of the identity store. It has no passwords, so Floci
-  checks none. The session lasts 8 hours, which is Floci's own choice.
+- With IAM Identity Center the visitor enters the name of an enabled user of the identity store. It has no passwords,
+  so Floci checks none. The session lasts 8 hours, which is Floci's own choice. A user who is disabled meanwhile is
+  refused at once.
 - With `NON_ACTIVE_DEPLOYMENTS` a page that skew protection keeps on an older deployment needs a sign-in for its files.
 - A change is in effect at once. `EnableAccessControl` answers `ENABLING`, a new rule `UPDATING`, and after
   `DisableAccessControl` nothing of the settings is left.
@@ -261,7 +267,8 @@ aws amplifygen3 create-integration-connection --integration-arn $INTEGRATION_ARN
   lets go of both.
 - A network connector gets a network interface in each of its subnets, and is `ACTIVE` at once. The builds and servers
   of an environment still run in Floci's own network, so its connector has no effect on what they reach.
-- Floci does not check that Amplify can assume the role of a connector, only that it is one of the account.
+- Floci does not check that Amplify can assume the role of a connector, only that it is one of the account. An
+  environment can name a connector that does not exist, which Floci's log tells of.
 
 ## Git connections
 
@@ -295,8 +302,12 @@ The page that connects an account shows its URL, under `/_floci/amplifygen3/git-
 that is made again keeps both. The provider has to reach Floci at that address, which can need a tunnel and
 `FLOCI_BASE_URL`.
 
+- A GitHub organization has a webhook only when the token is of one of its owners, which GitHub tells with the permission
+  `Members` (read) of a fine-grained token or the scope `read:org` of a classic one. Another token connects it without
+  one, or not at all once it has one.
 - On GitHub choose the content type `application/json` and the events for pushes and pull requests, and on GitLab push
   events and merge request events.
+- A delivery of more than 25 MB, the most that GitHub and GitLab.com send, is refused with status 413.
 - A push is deployed to the environments that track its branch and have `PUSH`, and a pull request to those that track
   the branch it merges from and have `PULL_REQUEST`. `*` in a pattern stands for any text, and a branch that a pattern
   with `!` matches is left out.
@@ -345,20 +356,26 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
 - A database that does not start fails the deployment with `INTERNAL_SERVICE_ERROR`, and the next one tries again.
 - `GetBranch` returns where the database answers, and starts it if it is not running, as after a restart of Floci. The
   user `amplify_admin` owns the tables of the app. Floci does not check its password, and the connection has no TLS. The
-  port is open on the loopback address only. Containers on the same Docker network can connect too, so keep no data in it
-  that the code you build must not see.
+  port is open on the loopback address only.
+- The databases and the PostgREST containers of the Data API are on a
+  [backend network](../configuration/docker.md#backend-networks) of their own, which neither the builds and servers nor
+  any other workload joins. When Floci runs in a container, nothing else reaches them, unless
+  `FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK` puts them on `FLOCI_DOCKER_NETWORK`, where every container can connect.
 - The roles `anon`, `authenticated` and `service_role` and the schemas `auth`, `amplify` and `extensions` exist from the
   start. Sign-in does not run yet.
 - `GetBranch` returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
   unit until one sets it. They do not limit the container, and the `backend` block of `amplify.jsonc` is not read yet.
 - `DeleteBranch` deletes a branch, except that of `production`. `DeleteBackendFromApp` deletes those of every
-  environment, and an app without a backend is left as it is. A new branch of the same name starts empty.
+  environment, and an app without a backend is left as it is. A new branch of the same name starts empty. A stack update
+  that takes `Backend` out of the template deletes the data only once the whole update got through.
 - The Docker volume of a deleted branch goes with in-memory storage or `prune-volumes-on-delete`. Otherwise it stays, and
   the log has the command that removes it. A directory under the
   [host persistent path](../configuration/storage.md) always stays.
 - Floci never pauses a backend, so `ResumeBackend` answers with a `ConflictException`.
 - An app with a backend cannot deploy pull requests from forks. Turn off `FORK_PULL_REQUEST` before you add one.
 - The data survives a restart of Floci when its [storage](../configuration/storage.md) does.
+- `/state/reset` removes the databases with their data. One that cannot be removed fails the reset, and its branch stays,
+  so that the next reset removes it.
 
 ### Publishable keys
 
@@ -394,10 +411,12 @@ curl "$API/rest/products?select=id,name" -H "apikey: $KEY"
 ```
 
 - A request with the publishable key runs as `anon`. One signed with AWS credentials for `amplifygen3` needs no key and
-  runs as `service_role`, for credentials of the account of the backend. Floci verifies the signature only with
-  [`FLOCI_AUTH_VALIDATE_SIGNATURES`](../configuration/multi-account.md), so without it anyone who reaches Floci can read
-  and change every row. The permission `amplifygen3:Connect` is not checked, even with IAM enforcement. A bearer token
-  is refused until sign-in runs, so nothing runs as `authenticated`.
+  runs as `service_role`, for credentials of the account of the backend. With [IAM enforcement](iam.md) the identity
+  that signs needs `amplifygen3:Connect` on the ARN of the branch, and gets `403` `FORBIDDEN` without it. Floci verifies
+  the signature only with [`FLOCI_AUTH_VALIDATE_SIGNATURES`](../configuration/multi-account.md), so without it anyone
+  who reaches Floci with the access key ID of such an identity, or with any if IAM is not enforced, can read and change
+  every row.
+- A bearer token is refused until sign-in runs, so nothing runs as `authenticated`.
 - Row-level security is on for every new table in `public`, and `anon` and `authenticated` cannot call a new function,
   until a migration grants access.
 - The errors, limits and statement timeouts are those of the Amplify User Guide. AWS documents the codes but few of the
@@ -432,6 +451,6 @@ the app. The directory is `migrations` in the root of the source, unless the `Ba
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the service |
-| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers run in |
-| `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` | `postgres:17-alpine` | PostgreSQL image of the databases of a backend |
-| `FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE` | `postgrest/postgrest:v14.18` | PostgREST image of the Data API of a backend |
+| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f` | Docker image the builds and servers run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` | `postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325` | PostgreSQL image of the databases of a backend |
+| `FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE` | `postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf` | PostgREST image of the Data API of a backend |

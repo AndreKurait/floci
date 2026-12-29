@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.FlociLabels;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -12,13 +13,16 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
- * PostgreSQL containers that trust their connections, for a service with a database behind each of its resources. The
- * port is published on the loopback address only, or, when Floci runs in Docker, reached on Floci's Docker network
+ * PostgreSQL containers that trust their connections, for a service with a database behind each of its resources. They
+ * are on the service's own backend network ({@link BackendNetworks}), which no workload container joins: the port is
+ * published on the loopback address only, or, when Floci runs in Docker, reached on that network, which Floci joins,
  * without being published. The data is kept as RDS keeps an instance's (a Docker volume of its own, or a directory
  * under the host persistent path), so it survives a restart of Floci when Floci's storage does, and is removed with
  * the resource under the same policy.
@@ -29,30 +33,40 @@ public class TrustingPostgres {
     private static final int PORT = 5432;
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(90);
     private static final String DATA_PATH = "/var/lib/postgresql/data";
+    /** The Floci process run that created a database's container; its data volume outlives runs. */
+    private static final String RUN_ID = UUID.randomUUID().toString();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
+    private final BackendNetworks backendNetworks;
 
     @Inject
     public TrustingPostgres(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                            ContainerDetector containerDetector, EmulatorConfig config) {
+                            ContainerDetector containerDetector, EmulatorConfig config,
+                            BackendNetworks backendNetworks) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.config = config;
+        this.backendNetworks = backendNetworks;
     }
 
     /**
      * The database of one resource.
      *
-     * @param service   the service, which with {@code id} names the container and its data
-     * @param superuser the role PostgreSQL is set up with
-     * @param name      the database it is set up with
+     * @param service       the service, which with {@code id} names the container and its data, and whose backend
+     *                      network it is on
+     * @param dockerNetwork the network the service's own key puts it on instead
+     * @param memoryMb      its memory limit, empty for the daemon's default
+     * @param cpuUnits      its CPU quota in 1/1024 units, empty for the daemon's default
+     * @param superuser     the role PostgreSQL is set up with
+     * @param name          the database it is set up with
      */
     public record Database(String service, String id, String accountId, String region, String image,
-                           Optional<String> dockerNetwork, String superuser, String name) {
+                           Optional<String> dockerNetwork, Optional<Integer> memoryMb, Optional<Integer> cpuUnits,
+                           String superuser, String name) {
     }
 
     /** Sets up a database that has just started and answers. */
@@ -66,23 +80,32 @@ public class TrustingPostgres {
      * keep running, and its data stays until {@link #stop}.
      */
     public EndpointInfo start(Database database, Setup setup) throws SQLException {
-        String name = containerName(database.service(), database.id());
+        String service = database.service();
+        String name = containerName(service, database.id());
+        ContainerStorageHelper.requirePositiveLimits("floci.services." + service, database.memoryMb(),
+                database.cpuUnits());
         Map<String, String> labels = ContainerStorageHelper.resourceIdentityLabels(
-                database.service(), database.id(), database.accountId(), database.region());
-        lifecycleManager.removeIfExistsStrict(name);
+                service, database.id(), database.accountId(), database.region());
+        // A stale container under the name goes only when this Floci created it, by its ID; a name held by
+        // anything else fails the start and is kept.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, name, true);
+        Map<String, String> containerLabels = new LinkedHashMap<>(ContainerStorageHelper.ownedIdentityLabels(
+                config, service, database.id(), database.accountId(), database.region()));
+        containerLabels.put(FlociLabels.key(service + ".run"), RUN_ID);
+        containerLabels.putAll(BackendNetworks.memberLabels(service));
         ContainerBuilder.Builder spec = containerBuilder.newContainer(database.image())
                 .withName(name)
                 .withEnv(List.of("POSTGRES_USER=" + database.superuser(), "POSTGRES_DB=" + database.name(),
                         "POSTGRES_HOST_AUTH_METHOD=trust"))
-                .withDockerNetwork(database.dockerNetwork())
+                .withNetworkMode(backendNetworks.network(service, database.dockerNetwork()))
                 .withLogRotation()
-                .withLabels(labels);
+                .withLabels(containerLabels);
+        ContainerStorageHelper.applyLimits(spec, database.memoryMb(), database.cpuUnits());
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            lifecycleManager.ensureVolume(name, labels);
+            lifecycleManager.ensureOwnedVolume(name, labels);
             spec.withNamedVolume(name, DATA_PATH);
         } else {
-            String hostPath = ContainerStorageHelper.hostResourcePath(config, database.service(), database.id())
-                    .toString();
+            String hostPath = ContainerStorageHelper.hostResourcePath(config, service, database.id()).toString();
             ContainerStorageHelper.ensureHostDir(containerDetector, hostPath);
             spec.withBind(hostPath, DATA_PATH);
         }
@@ -100,7 +123,7 @@ public class TrustingPostgres {
             return endpoint;
         } catch (SQLException | RuntimeException e) {
             try {
-                lifecycleManager.removeIfExistsStrict(name);
+                lifecycleManager.removeIfExistsStrict(containerId, true);
             } catch (RuntimeException removal) {
                 e.addSuppressed(removal);
             }
@@ -108,13 +131,13 @@ public class TrustingPostgres {
         }
     }
 
-    /** Where other containers on the Docker network of a database that runs reach it, at PostgreSQL's port. */
+    /** Where the service's other containers on the network of a database that runs reach it, at PostgreSQL's port. */
     public String networkAddress(Database database) throws SQLException {
         String name = containerName(database.service(), database.id());
         Container container = lifecycleManager.findByName(name)
                 .orElseThrow(() -> new SQLException("The container " + name + " does not run."));
         return lifecycleManager.resolveContainerNetworkIp(container.getId(),
-                containerBuilder.resolveDockerNetwork(database.dockerNetwork()).orElse(null));
+                backendNetworks.network(database.service(), database.dockerNetwork()));
     }
 
     /**
@@ -124,10 +147,19 @@ public class TrustingPostgres {
      */
     public void stop(String service, String id, boolean dropData) {
         String name = containerName(service, id);
-        lifecycleManager.removeIfExistsStrict(name);
+        // Only a container this Floci created under the name goes, by its ID; anything else fails the stop.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, name, true);
         if (dropData && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolumeStrict(config, lifecycleManager, name);
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, name);
         }
+    }
+
+    /**
+     * Whether a reset goes on without the database, because no Docker daemon answers that could say whether it is
+     * still there. Never for one this process {@code holds}.
+     */
+    public boolean givesUpForReset(String service, String id, boolean holds) {
+        return lifecycleManager.givesUpForReset(containerName(service, id), holds);
     }
 
     private String containerName(String service, String id) {

@@ -242,7 +242,7 @@ public class Gen3Aliases {
         String name = Gen3Settings.CUSTOM.equals(environment.type()) ? "env-" + environment.name()
                 : environment.name();
         return new Gen3Alias(deployment.accountId(), deployment.region(), deployment.appName(), environment.name(),
-                name, environment.arn() + "/alias/" + name,
+                name, environment.arn() + AmplifyGen3ResourceType.ALIAS.resource(name),
                 promised(deployment, environment).orElseGet(() -> host(deployment, environment)),
                 deployment.id(), Gen3Settings.preset(environment.settings()), null, deployment.endedAt(),
                 deployment.endedAt(), null);
@@ -263,8 +263,8 @@ public class Gen3Aliases {
             host = hostOf(shortened(label.isEmpty() ? "branch" : label, MAX_LABEL - own.length()) + own);
         } while (store.aliasOfHost(host).isPresent());
         return new Gen3Alias(deployment.accountId(), deployment.region(), deployment.appName(), environment.name(),
-                name, environment.arn() + "/alias/" + name, host, deployment.id(), Gen3Rollouts.ALL_AT_ONCE, null,
-                deployment.endedAt(), deployment.endedAt(), preview);
+                name, environment.arn() + AmplifyGen3ResourceType.ALIAS.resource(name), host, deployment.id(),
+                Gen3Rollouts.ALL_AT_ONCE, null, deployment.endedAt(), deployment.endedAt(), preview);
     }
 
     /** What of the name of a Git branch can be part of a host name or of an ARN. */
