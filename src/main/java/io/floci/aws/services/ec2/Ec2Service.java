@@ -16820,19 +16820,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public SecurityGroup createSecurityGroup(String region, String groupName, String description, String vpcId) {
-        return createSecurityGroup(region, groupName, description, vpcId, null);
+        return createSecurityGroup(region, groupName, description, vpcId, null, false);
+    }
+
+    /** As above, under a name a stack made up; {@code egressDescription} as below, or null for the default egress. */
+    public SecurityGroup createSecurityGroupUnderGeneratedName(String region, String groupName, String description,
+                                                               String vpcId, String egressDescription) {
+        return createSecurityGroup(region, groupName, description, vpcId,
+                egressDescription == null ? null : ipv4AllowAllEgress(egressDescription), true);
     }
 
     /** Creates the IPv4-only egress that a CloudFormation template explicitly declared. */
     public SecurityGroup createSecurityGroupWithIpv4AllowAllEgress(String region, String groupName,
             String description, String vpcId, String egressDescription) {
-        IpPermission initialEgress = defaultEgress(null);
-        initialEgress.getIpRanges().getFirst().setDescription(egressDescription);
-        return createSecurityGroup(region, groupName, description, vpcId, initialEgress);
+        return createSecurityGroup(region, groupName, description, vpcId, ipv4AllowAllEgress(egressDescription), false);
+    }
+
+    private static IpPermission ipv4AllowAllEgress(String description) {
+        IpPermission egress = defaultEgress(null);
+        egress.getIpRanges().getFirst().setDescription(description);
+        return egress;
     }
 
     private SecurityGroup createSecurityGroup(String region, String groupName, String description, String vpcId,
-                                              IpPermission initialEgress) {
+                                              IpPermission initialEgress, boolean generatedName) {
+        SecurityGroupNameCheck.require(groupName, description, generatedName);
         Vpc groupVpc = requireSecurityGroupVpc(region, vpcId);
         vpcId = groupVpc.getVpcId();
         String sgId = newResourceId("sg-", 17, region, securityGroups);
@@ -16849,11 +16861,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             sg.getIpPermissionsEgress().add(egressAll);
             boolean exists = securityGroups.scan(k -> true).stream()
                     .anyMatch(existing -> existing.getRegion().equals(region)
-                            && Objects.equals(existing.getGroupName(), groupName)
+                            && groupName.equalsIgnoreCase(existing.getGroupName())
                             && sg.getVpcId().equals(existing.getVpcId()));
             if (exists) {
-                throw new AwsException("InvalidGroup.Duplicate",
-                        "The security group '" + groupName + "' already exists", 400);
+                throw new AwsException("InvalidGroup.Duplicate", "The security group '" + groupName
+                        + "' already exists for VPC '" + sg.getVpcId() + "'", 400);
             }
             List<SecurityGroupRule> defaultRules = rulesForPermission(sgId, egressAll, true);
             try {

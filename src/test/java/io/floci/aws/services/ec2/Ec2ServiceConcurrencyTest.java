@@ -143,7 +143,7 @@ class Ec2ServiceConcurrencyTest {
             String region = "race-sg-" + trial;
             Ec2Service service = newService();
             String vpcId = service.createVpc(region, "10.0.0.0/16", false).getVpcId();
-            String groupId = service.createSecurityGroup(region, "sg-race", "d", vpcId).getGroupId();
+            String groupId = service.createSecurityGroup(region, "race", "d", vpcId).getGroupId();
 
             runRace(i -> {
                 IpPermission perm = new IpPermission();

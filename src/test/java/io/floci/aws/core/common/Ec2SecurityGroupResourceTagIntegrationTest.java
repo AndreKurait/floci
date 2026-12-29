@@ -43,7 +43,7 @@ class Ec2SecurityGroupResourceTagIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-west-2"})
     void groupActionsRequireTheMatchingResourceTag(String regionName) {
-        String name = "sg-tags-" + UUID.randomUUID();
+        String name = "group-tags-" + UUID.randomUUID();
         Region region = Region.of(regionName);
         UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(),
                 auth("000000000000", "iam"), name);

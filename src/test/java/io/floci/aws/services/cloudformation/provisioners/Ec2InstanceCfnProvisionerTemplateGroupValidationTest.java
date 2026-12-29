@@ -54,7 +54,7 @@ class Ec2InstanceCfnProvisionerTemplateGroupValidationTest {
         Vpc vpc = ec2.createVpc(REGION, "10.42.0.0/16", false);
         Subnet subnet = ec2.createSubnet(REGION, vpc.getVpcId(), "10.42.1.0/24", REGION + "a");
         Vpc other = ec2.createVpc(REGION, "10.43.0.0/16", false);
-        SecurityGroup foreign = ec2.createSecurityGroup(REGION, "foreign", "Another VPC's group", other.getVpcId());
+        SecurityGroup foreign = ec2.createSecurityGroup(REGION, "foreign", "group of another VPC", other.getVpcId());
         LaunchTemplateData data = new LaunchTemplateData();
         data.setImageId(AMI);
         data.setSecurityGroupIds(List.of(foreign.getGroupId()));
