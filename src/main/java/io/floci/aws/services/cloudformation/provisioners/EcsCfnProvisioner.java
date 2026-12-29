@@ -509,7 +509,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         RegisterTaskDefinitionRequest definition = ecsJsonHandler.parseTaskDefinition(request);
         definition.setTags(checkedTags(declaredTags(props, ctx),
                 ctx.isUpdate() ? ecsService.storedTags(ctx.priorPhysicalId()) : null, ctx));
-        TaskDefinition td = ecsService.registerTaskDefinition(definition, ctx.region());
+        // An earlier version may have taken what the stack goes back to.
+        TaskDefinition td = ctx.restoresPrevious() ? ecsService.restoreTaskDefinition(definition, ctx.region())
+                : ecsService.registerTaskDefinition(definition, ctx.region());
 
         r.setPhysicalId(td.getTaskDefinitionArn());
         r.getAttributes().put("TaskDefinitionArn", td.getTaskDefinitionArn());
@@ -648,7 +650,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                     reconcileServiceTags(prior.getServiceArn(), MovedTags.dropped(ownedTags, tags),
                             ctx.givenTags(r, tags));
                 }
-                svc = leavesService && prior != null ? prior : ecsService.updateService(update, ctx.region());
+                svc = leavesService && prior != null ? prior
+                        : ctx.restoresPrevious() ? ecsService.restoreService(update, ctx.region())
+                        : ecsService.updateService(update, ctx.region());
             } catch (RuntimeException refused) {
                 restoreInPlace(r, ctx, refused, () -> {
                     restoreServiceTags(undo);
@@ -682,7 +686,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setUnparsed(storedMembers);
             create.setTags(tags.isEmpty() ? null : tags);
             ctx.requireCreate(r, props);
-            svc = ecsService.createService(create, ctx.region());
+            svc = ctx.restoresPrevious() ? ecsService.recreateService(create, ctx.region())
+                    : ecsService.createService(create, ctx.region());
         }
 
         r.setPhysicalId(svc.getServiceArn());

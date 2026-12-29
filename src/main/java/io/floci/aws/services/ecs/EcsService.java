@@ -1378,15 +1378,27 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public TaskDefinition registerTaskDefinition(RegisterTaskDefinitionRequest request, String region) {
+        return registerTaskDefinition(request, region, true);
+    }
+
+    /** Registers a definition an earlier version took once more, for a stack that goes back to it. */
+    public TaskDefinition restoreTaskDefinition(RegisterTaskDefinitionRequest request, String region) {
+        return registerTaskDefinition(request, region, false);
+    }
+
+    private TaskDefinition registerTaskDefinition(RegisterTaskDefinitionRequest request, String region,
+                                                  boolean checked) {
         if (request.getFamily() == null || request.getFamily().isEmpty()) {
             throw new AwsException("ClientException", "Family should not be null or empty.", 400);
         }
         List<ContainerDefinition> containerDefs = request.getContainerDefinitions();
         boolean fargate = request.isFargate();
-        TaskDefinitionRules.check(request, regionResolver.getAccountId());
+        if (checked) {
+            TaskDefinitionRules.check(request, regionResolver.getAccountId());
+            validateContainersFitTask(request);
+        }
         validateHealthChecks(containerDefs);
         validateRestartPolicies(containerDefs);
-        validateContainersFitTask(request);
         validateTaskSize(request, fargate);
         validateEphemeralStorage(request.getEphemeralStorage());
         validateContainerDependencies(containerDefs);
@@ -1395,7 +1407,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsLinuxParameters.validate(containerDefs);
         if (fargate) {
             validateFargateUnsupportedParameters(request);
-            TaskDefinitionRules.checkFargate(request, this::isEcrImage);
+            if (checked) {
+                TaskDefinitionRules.checkFargate(request, this::isEcrImage);
+            }
         }
         if (containerDefs != null) {
             containerDefs.forEach(containerManager::checkDeviceHostPaths);
@@ -4033,29 +4047,47 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public EcsServiceModel createService(CreateServiceRequest request, String region) {
+        return createService(request, region, true);
+    }
+
+    /** Creates a service an earlier version took once more, for a stack that goes back to it. */
+    public EcsServiceModel recreateService(CreateServiceRequest request, String region) {
+        return createService(request, region, false);
+    }
+
+    private EcsServiceModel createService(CreateServiceRequest request, String region, boolean checked) {
         requireServiceName(request.getServiceName());
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
+        String serviceName = request.getServiceName();
+        String key = serviceKey(region, cluster.getClusterName(), serviceName);
+        // Before the task definition, which may be gone since the first request.
+        EcsServiceModel repeated = createdWithToken(services.get(key), request.getClientToken());
+        if (repeated != null) {
+            return repeated;
+        }
         // AWS resolves family / family:revision at create time and stores the ARN; the
         // reconciler compares it with each task's taskDefinitionArn, so pin it here.
         // A service whose tasks an external controller deploys has none: each of its task sets names one.
         boolean external = DEPLOYMENT_CONTROLLER_EXTERNAL.equals(request.getDeploymentControllerType())
                 && (request.getTaskDefinition() == null || request.getTaskDefinition().isBlank());
         TaskDefinition taskDef = external ? null
-                : requireActive(resolveLaunchableTaskDefinition(request.getTaskDefinition(), region));
-        ServiceRules.checkCreate(request, taskDef);
+                : resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        if (checked) {
+            if (taskDef != null) {
+                requireActive(taskDef);
+            }
+            ServiceRules.checkCreate(request, taskDef);
+        }
         String taskDefinition = taskDef == null ? null : taskDef.getTaskDefinitionArn();
-        String serviceName = request.getServiceName();
 
-        String key = serviceKey(region, cluster.getClusterName(), serviceName);
         synchronized (serviceLock(key)) {
             if (services.containsKey(key)) {
                 EcsServiceModel existingSvc = services.get(key);
 
                 if ("ACTIVE".equals(existingSvc.getStatus())) {
-                    ClientTokens.Made before = clientTokens.find(CREATE_SERVICE, existingSvc.getServiceArn(),
-                            request.getClientToken());
-                    if (before != null && before.isRepeatedBy(request.getClientToken())) {
-                        return existingSvc;
+                    repeated = createdWithToken(existingSvc, request.getClientToken());
+                    if (repeated != null) {
+                        return repeated;
                     }
                     throw new AwsException("InvalidParameterException",
                             "Creation of service was not idempotent.", 400);
@@ -4152,6 +4184,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             LOG.infov("Created ECS service: {0} in cluster {1}", serviceName, cluster.getClusterName());
             return svc;
         }
+    }
+
+    /** {@code service} when the request with {@code token} made it and it is still active, else null. */
+    private EcsServiceModel createdWithToken(EcsServiceModel service, ClientToken token) {
+        if (service == null || !STATUS_ACTIVE.equals(service.getStatus())) {
+            return null;
+        }
+        ClientTokens.Made made = clientTokens.find(CREATE_SERVICE, service.getServiceArn(), token);
+        return made != null && made.isRepeatedBy(token) ? service : null;
     }
 
     public EcsServiceModel updateService(String clusterRef, String serviceName, String taskDefinition,

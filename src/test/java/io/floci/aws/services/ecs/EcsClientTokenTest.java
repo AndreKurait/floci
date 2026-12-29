@@ -130,6 +130,10 @@ class EcsClientTokenTest {
         String create = SERVICE + ",'clientToken':'once'";
         JsonNode first = send("CreateService", create);
         assertEquals(first, send("CreateService", create));
+        send("DeregisterTaskDefinition", "'taskDefinition':'app:1'");
+        assertEquals(first, send("CreateService", create));
+        send("RegisterTaskDefinition",
+                "'family':'app','containerDefinitions':[{'name':'app','image':'app:1','memory':64}]");
         for (String other : List.of(SERVICE, SERVICE + ",'clientToken':'twice'",
                 create + ",'enableExecuteCommand':true")) {
             AwsException refused = assertThrows(AwsException.class, () -> send("CreateService", other));
