@@ -874,6 +874,9 @@ public class SsmJsonHandler {
      */
     static final Pattern DOCUMENT_NAME_OR_ARN = Pattern.compile("^[a-zA-Z0-9_\\-.:/]{3,128}$");
 
+    private static final Pattern DOCUMENT_VERSION =
+            Pattern.compile("([$]LATEST|[$]DEFAULT|[$]APPROVED|[$]PENDING_REVIEW|^[1-9][0-9]*$)");
+
     private String requireDocumentName(JsonNode request) {
         return requireDocumentName(request, DOCUMENT_NAME);
     }
@@ -2478,7 +2481,23 @@ public class SsmJsonHandler {
 
     private Response handleDeleteDocument(JsonNode request, String region) {
         String name = requireDocumentName(request);
-        ssmService.deleteDocument(name, region);
+        JsonNode version = request.path("DocumentVersion");
+        JsonNode versionName = request.path("VersionName");
+        if (!versionName.isMissingNode() && !versionName.isNull()) {
+            // Floci keeps no version names, so no version has the one given, and the document stays as it is.
+            ssmService.getDocument(name, region);
+            throw SsmService.missingDocumentVersion(name, JsonNodes.asText(versionName));
+        }
+        if (version.isMissingNode() || version.isNull()) {
+            ssmService.deleteDocument(name, region);
+            return Response.ok(objectMapper.createObjectNode()).build();
+        }
+        String requested = JsonNodes.asText(version);
+        if (!DOCUMENT_VERSION.matcher(requested).matches()) {
+            throw SmithyValidationErrors.validationException("Value at 'documentVersion' failed to satisfy "
+                    + "constraint: Member must satisfy regular expression pattern: " + DOCUMENT_VERSION.pattern());
+        }
+        ssmService.deleteDocumentVersion(name, requested, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 }
