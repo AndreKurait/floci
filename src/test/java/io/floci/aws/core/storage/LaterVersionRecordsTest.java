@@ -1,6 +1,20 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.amplifygen3.model.Gen3AccessControl;
+import io.floci.aws.services.amplifygen3.model.Gen3Alias;
+import io.floci.aws.services.amplifygen3.model.Gen3App;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Domain;
+import io.floci.aws.services.amplifygen3.model.Gen3Environment;
+import io.floci.aws.services.amplifygen3.model.Gen3ForkCommit;
+import io.floci.aws.services.amplifygen3.model.Gen3GitConnection;
+import io.floci.aws.services.amplifygen3.model.Gen3IdentityProvider;
+import io.floci.aws.services.amplifygen3.model.Gen3Integration;
+import io.floci.aws.services.amplifygen3.model.Gen3IntegrationConnection;
+import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
+import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ecr.model.RegistrySettings;
@@ -54,7 +68,21 @@ class LaterVersionRecordsTest {
                 Arguments.of("tableName", new TypeReference<Map<String, TableDefinition>>() {}),
                 Arguments.of("policy", new TypeReference<Map<String, StreamResourcePolicy>>() {}),
                 Arguments.of("repositoryName", new TypeReference<Map<String, Repository>>() {}),
-                Arguments.of("policyText", new TypeReference<Map<String, RegistrySettings>>() {}));
+                Arguments.of("policyText", new TypeReference<Map<String, RegistrySettings>>() {}),
+                Arguments.of("appName", new TypeReference<Map<String, Gen3AccessControl>>() {}),
+                Arguments.of("name", new TypeReference<Map<String, Gen3Alias>>() {}),
+                Arguments.of("name", new TypeReference<Map<String, Gen3App>>() {}),
+                Arguments.of("name", new TypeReference<Map<String, Gen3Branch>>() {}),
+                Arguments.of("id", new TypeReference<Map<String, Gen3Deployment>>() {}),
+                Arguments.of("domainName", new TypeReference<Map<String, Gen3Domain>>() {}),
+                Arguments.of("name", new TypeReference<Map<String, Gen3Environment>>() {}),
+                Arguments.of("appName", new TypeReference<Map<String, Gen3ForkCommit>>() {}),
+                Arguments.of("owner", new TypeReference<Map<String, Gen3GitConnection>>() {}),
+                Arguments.of("name", new TypeReference<Map<String, Gen3IdentityProvider>>() {}),
+                Arguments.of("name", new TypeReference<Map<String, Gen3Integration>>() {}),
+                Arguments.of("id", new TypeReference<Map<String, Gen3IntegrationConnection>>() {}),
+                Arguments.of("name", new TypeReference<Map<String, Gen3NetworkConnector>>() {}),
+                Arguments.of("id", new TypeReference<Map<String, Gen3SourceUpload>>() {}));
     }
 
     @ParameterizedTest(name = "{0} {1}")

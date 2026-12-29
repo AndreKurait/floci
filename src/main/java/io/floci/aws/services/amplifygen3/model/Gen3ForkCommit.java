@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -8,6 +9,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  *
  * @param waiting whether it has not been deployed since it was last delivered
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3ForkCommit(String region, String appName, String environmentName, GitSource git, boolean accepted,
                              boolean waiting) {

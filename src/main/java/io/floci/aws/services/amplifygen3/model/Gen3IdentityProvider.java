@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -12,6 +13,7 @@ import java.util.Map;
  * @param oidc null for IAM Identity Center
  * @param team null for an OpenID Connect provider
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3IdentityProvider(String region, String appName, String id, String name, Oidc oidc, Team team,
                                    double createdAt, double updatedAt) {

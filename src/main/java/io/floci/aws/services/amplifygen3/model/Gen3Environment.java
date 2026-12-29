@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -13,6 +14,7 @@ import java.util.Map;
  * @param settings  the role and the configurations it has, as {@code GetEnvironment} answers them
  * @param variables the environment variables by key
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Environment(String name, String arn, String type, double createdAt, double updatedAt,
                               ObjectNode settings, Map<String, String> tags, Map<String, Variable> variables) {

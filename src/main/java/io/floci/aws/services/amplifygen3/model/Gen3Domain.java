@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -19,6 +20,7 @@ import java.util.Optional;
  * @param failure    why it failed, or null
  * @param since      when Amplify began to look for the records
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Domain(String accountId, String region, String appName, String domainName, String arn,
                          String management, Routing routing, String target, boolean root, Validation validation,

@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
@@ -13,6 +14,7 @@ import java.util.Objects;
  * were when it was made. Of a zip {@code git} is null, and of a repository {@code sourceUploadId} is.
  * {@code reason} and {@code reasonCode} are null unless it failed or was cancelled, and the times until they come.
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Deployment(String accountId, String region, String appName, String environmentName, String id,
                              String arn, String sourceUploadId, String sourceType, String description,

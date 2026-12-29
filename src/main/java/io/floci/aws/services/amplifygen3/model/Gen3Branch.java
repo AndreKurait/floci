@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -14,6 +15,7 @@ import java.util.List;
  * @param database  the database settings that the deployments applied, or null before the first has
  * @param keys      its publishable keys in the order they were made. The last one is that of new deployments.
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Branch(String accountId, String region, String appName, String environmentName, String name,
                          String arn, String id, String gitBranch, double createdAt, String status, JsonNode database,

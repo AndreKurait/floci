@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -13,6 +14,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  *                     none of whose owners connected it
  * @param secret       proves that a delivery is of the provider, or null without a webhook
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3GitConnection(String region, String provider, String owner, boolean organization, String token,
                                 String webhook, String secret) {

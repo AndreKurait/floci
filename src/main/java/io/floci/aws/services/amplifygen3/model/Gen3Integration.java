@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -12,6 +13,7 @@ import java.util.Map;
  * @param variables by the key they have in the integration
  * @param createdAt in seconds since the epoch, as is {@code updatedAt}, which is null until it is changed
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Integration(String region, String name, String arn, String typeId, ObjectNode resource,
                               Map<String, Variable> variables, double createdAt, Double updatedAt,

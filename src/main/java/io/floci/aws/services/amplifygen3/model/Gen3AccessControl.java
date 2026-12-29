@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.List;
  *
  * @param conditions the claims of which a visitor needs one, or null to let in everyone who signs in
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3AccessControl(String region, String appName, String environmentName, String scope,
                                 List<Condition> conditions, double enabledAt, double updatedAt) {

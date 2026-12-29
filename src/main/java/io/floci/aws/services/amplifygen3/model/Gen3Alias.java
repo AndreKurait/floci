@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.List;
  * deployment before it. {@code rollout} is the last gradual one, or null, and {@code preset} the schedule it had.
  * {@code preview} is null, unless it is the address of a branch or a pull request and not of the environment.
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Alias(String accountId, String region, String appName, String environmentName, String name,
                         String arn, String host, String deploymentId, String preset, Rollout rollout,
