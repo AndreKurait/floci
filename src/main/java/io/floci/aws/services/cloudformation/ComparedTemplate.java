@@ -46,6 +46,8 @@ final class ComparedTemplate {
     private final Map<String, Boolean> conditions;
     private final Set<String> resourceIds = new HashSet<>();
     private final UnaryOperator<String> dynamicReferenceValue;
+    /** What a function that reads no resource is in this form, or null where only its arguments are resolved. */
+    private final UnaryOperator<JsonNode> value;
 
     /**
      * @param engine                resolves what does not depend on a resource: built with the
@@ -53,13 +55,16 @@ final class ComparedTemplate {
      *                              a dynamic reference resolver, so a dynamic reference reaches
      *                              {@code dynamicReferenceValue} as written
      * @param dynamicReferenceValue the value a string holding a dynamic reference compares as
+     * @param value                 how {@code engine} resolves a function that reads no resource
      */
     private ComparedTemplate(ObjectMapper objectMapper, CloudFormationTemplateEngine engine,
-                             Map<String, Boolean> conditions, UnaryOperator<String> dynamicReferenceValue) {
+                             Map<String, Boolean> conditions, UnaryOperator<String> dynamicReferenceValue,
+                             UnaryOperator<JsonNode> value) {
         this.objectMapper = objectMapper;
         this.engine = engine;
         this.conditions = conditions;
         this.dynamicReferenceValue = dynamicReferenceValue;
+        this.value = value;
     }
 
     /**
@@ -69,7 +74,8 @@ final class ComparedTemplate {
      */
     static ObjectNode of(JsonNode template, ObjectMapper objectMapper, CloudFormationTemplateEngine engine,
                          Map<String, Boolean> conditions, UnaryOperator<String> dynamicReferenceValue) {
-        ComparedTemplate compared = new ComparedTemplate(objectMapper, engine, conditions, dynamicReferenceValue);
+        ComparedTemplate compared = new ComparedTemplate(objectMapper, engine, conditions, dynamicReferenceValue,
+                engine::resolveNode);
         template.path("Resources").propertyNames().iterator().forEachRemaining(compared.resourceIds::add);
         ObjectNode result = objectMapper.createObjectNode();
         // CloudFormation converts a property to its schema's type before it compares.
@@ -81,12 +87,13 @@ final class ComparedTemplate {
 
     /**
      * The active resources of {@code template} with all resolved that does not depend on a resource, so they read no
-     * parameter, mapping or condition any more. Their values keep the types and the dynamic references they have, and
-     * they keep how they are created.
+     * parameter, mapping or condition any more. Their values keep the types and the dynamic references they have, also
+     * one that {@code Fn::Base64} encodes, and they keep how they are created.
      */
     static ObjectNode definitions(JsonNode template, ObjectMapper objectMapper, CloudFormationTemplateEngine engine,
                                   Map<String, Boolean> conditions) {
-        ComparedTemplate resolved = new ComparedTemplate(objectMapper, engine, conditions, UnaryOperator.identity());
+        ComparedTemplate resolved = new ComparedTemplate(objectMapper, engine, conditions, UnaryOperator.identity(),
+                engine::resolveNodeAroundDynamicReferences);
         template.path("Resources").propertyNames().iterator().forEachRemaining(resolved.resourceIds::add);
         return resolved.section(template.path("Resources"),
                 Stream.concat(RESOURCE_KEYS.stream(), CREATION_KEYS.stream()).toList(), (type, value) -> value);
@@ -146,8 +153,9 @@ final class ComparedTemplate {
             if (isNoValue(node)) {
                 return node;
             }
-            if (!dependsOnResource(node)) {
-                return dynamicReferencesIn(engine.resolveNode(node));
+            JsonNode resolved = dependsOnResource(node) ? null : value.apply(node);
+            if (resolved != null) {
+                return dynamicReferencesIn(resolved);
             }
             if ("Fn::Sub".equals(function) && argument.isString()) {
                 ObjectNode sub = objectMapper.createObjectNode();
