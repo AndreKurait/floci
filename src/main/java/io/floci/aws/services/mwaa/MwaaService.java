@@ -2251,7 +2251,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String key = environmentKey(environmentRegion(environment), environment.getName());
         String accountId = environmentAccount(environment);
         if (accountId != null && storage instanceof AccountAwareStorageBackend<Environment> aware) {
-            aware.getForAccountMigratingLegacyKeys(accountId, key, List.of(environment.getName()),
+            OldNameKeys.find(aware, accountId, key, environment.getName(), Environment::getName,
                     candidate -> accountId.equals(environmentAccount(candidate))
                             && environmentRegion(environment).equals(environmentRegion(candidate)),
                     isDefaultScope(accountId, environmentRegion(environment)));
@@ -2346,7 +2346,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private void migrateLegacyEnvironment(AccountAwareStorageBackend<Environment> aware,
                                           String accountId, String region, Environment environment) {
         String key = environmentKey(region, environment.getName());
-        aware.getForAccountMigratingLegacyKeys(accountId, key, List.of(environment.getName()),
+        OldNameKeys.find(aware, accountId, key, environment.getName(), Environment::getName,
                 candidate -> accountId.equals(environmentAccount(candidate))
                         && region.equals(environmentRegion(candidate)),
                 isDefaultScope(accountId, region)).ifPresent(value -> aware.putForAccount(accountId, key, value));

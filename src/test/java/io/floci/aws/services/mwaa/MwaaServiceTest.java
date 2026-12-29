@@ -248,6 +248,23 @@ class MwaaServiceTest {
         assertEquals("a/b", mwaaService.getEnvironment("a/b").getName());
     }
 
+    // Catches: a write of such an environment that takes the other one from under its own name first.
+    @Test
+    void writingAnEnvironmentWithASlashInItsNameLeavesTheOneItsNameReadsAsTheKeyOf() {
+        for (String name : List.of("orders", "us-east-1/orders")) {
+            Environment environment = new Environment();
+            environment.setName(name);
+            environment.setArn("arn:aws:airflow:us-east-1:111111111111:environment/" + name);
+
+            mwaaService.putEnvironment(environment);
+        }
+
+        assertEquals("orders",
+                environmentStorage.getForAccount("111111111111", "us-east-1/orders").orElseThrow().getName());
+        assertEquals("us-east-1/orders",
+                environmentStorage.getForAccount("111111111111", "us-east-1/us-east-1/orders").orElseThrow().getName());
+    }
+
     @Test
     void listMigratesMatchingLegacyEnvironmentAndRemovesTheOldKey() {
         Environment legacy = new Environment();
