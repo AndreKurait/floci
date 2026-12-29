@@ -91,7 +91,7 @@ class RedshiftDataSessions implements AutoCloseable {
 
     private Optional<Session> open(Scope owner, String id) {
         Session session = sessions.get(id);
-        if (session == null || !session.owner.equals(owner)) {
+        if (session == null || !session.owner.sharedWith(owner)) {
             return Optional.empty();
         }
         synchronized (session) {
@@ -328,9 +328,34 @@ class RedshiftDataSessions implements AutoCloseable {
         return new ArrayList<>(result.values());
     }
 
-    record Scope(String accountId, String region, String caller, String principal) {
+    /** Whose the session {@code id} of {@code accountId} and {@code region} is, open or closed; empty for none. */
+    Optional<RedshiftDataOwner> owner(String accountId, String region, String id) {
+        return snapshots().stream().filter(info -> info.id().equals(id))
+                .map(SessionInfo::owner)
+                .filter(owner -> owner.accountId().equals(accountId) && owner.region().equals(region))
+                .map(Scope::owner).findFirst();
+    }
+
+    record Scope(String accountId, String region, RedshiftDataOwner owner) {
         Scope(String accountId, String region, String caller) {
-            this(accountId, region, caller, caller);
+            this(accountId, region, new RedshiftDataOwner(caller, caller, null));
+        }
+
+        String caller() {
+            return owner.caller();
+        }
+
+        String principal() {
+            return owner.principal();
+        }
+
+        /**
+         * Whether {@code user} may use a session of this scope: "Anyone who is allowed to assume the role is able to
+         * submit queries to the database session."
+         */
+        boolean sharedWith(Scope user) {
+            return accountId.equals(user.accountId) && region.equals(user.region)
+                    && principal().equals(user.principal());
         }
     }
 

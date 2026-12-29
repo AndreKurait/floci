@@ -27,6 +27,7 @@ import io.floci.aws.services.cognito.verification.SlowVerificationCodeStore;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageFactories;
@@ -792,46 +793,34 @@ class CognitoServiceTest {
         assertTrue(result.containsKey("AuthenticationResult"));
     }
 
-    @Test
+    /**
+     * Recorded by AWS for InitiateAuth
+     * (<a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/cognito-idp/check_refresh_token_auth_honoured_on_client_without_refresh_flow.py">
+     * a client without the refresh flow</a>) and for AdminInitiateAuth
+     * (<a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/cognito-idp/check_admin_refresh_token_auth_rejected_while_the_client_rotates_refresh_tokens.py">
+     * the same, once rotation is off</a>).
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH"})
     @SuppressWarnings("unchecked")
-    void refreshTokenAuthIsNotGatedOnClientsWithOnlyLegacyValues() {
+    void refreshTokenAuthIsAnsweredWithoutItsOwnFlowWhileAnotherFlowIsNot(String onlyFlow) {
         UserPool pool = createPoolAndUser();
-        UserPoolClient client = clientWithFlows(pool, "USER_PASSWORD_AUTH");
+        UserPoolClient client = clientWithFlows(pool, onlyFlow);
         Map<String, Object> login = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
         String refreshToken = (String) ((Map<String, Object>) login.get("AuthenticationResult")).get("RefreshToken");
         Map<String, String> params = Map.of("REFRESH_TOKEN", refreshToken);
 
-        assertTrue(service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH", params)
-                .containsKey("AuthenticationResult"));
-        assertTrue(service.adminInitiateAuth(pool.getId(), client.getClientId(), "REFRESH_TOKEN_AUTH", params)
-                .containsKey("AuthenticationResult"));
-    }
-
-    @Test
-    void refreshTokenAuthRequiresAllowRefreshTokenAuthWhenClientUsesAllowValues() {
-        UserPool pool = createPoolAndUser();
-        UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_PASSWORD_AUTH");
-
-        AwsException exception = assertThrows(AwsException.class, () ->
-                service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH",
-                        Map.of("REFRESH_TOKEN", "irrelevant")));
-
-        assertEquals("REFRESH_TOKEN_AUTH flow not enabled for this client", exception.getMessage());
-    }
-
-    @Test
-    void adminRefreshTokenAuthRequiresAllowRefreshTokenAuthWhenClientUsesAllowValues() {
-        UserPool pool = createPoolAndUser();
-        UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_PASSWORD_AUTH");
-
         for (String flow : List.of("REFRESH_TOKEN_AUTH", "REFRESH_TOKEN")) {
-            AwsException exception = assertThrows(AwsException.class, () ->
-                    service.adminInitiateAuth(pool.getId(), client.getClientId(), flow,
-                            Map.of("REFRESH_TOKEN", "irrelevant")));
-            assertEquals("InvalidParameterException", exception.getErrorCode());
-            assertEquals("Auth flow not enabled for this client", exception.getMessage());
+            assertTrue(service.initiateAuth(client.getClientId(), flow, params).containsKey("AuthenticationResult"));
+            assertTrue(service.adminInitiateAuth(pool.getId(), client.getClientId(), flow, params)
+                    .containsKey("AuthenticationResult"));
         }
+        Map<String, String> user = Map.of("USERNAME", "alice");
+        AwsRefusals.assertRefused("InvalidParameterException", 400, "CUSTOM_AUTH flow not enabled for this client",
+                () -> service.initiateAuth(client.getClientId(), "CUSTOM_AUTH", user));
+        AwsRefusals.assertRefused("InvalidParameterException", 400, "Auth flow not enabled for this client",
+                () -> service.adminInitiateAuth(pool.getId(), client.getClientId(), "CUSTOM_AUTH", user));
     }
 
     @Test
@@ -1579,8 +1568,7 @@ class CognitoServiceTest {
                 analyticsConfiguration,
                 List.of("https://example.com", "http://localhost", "myapp://example"),
                 "https://example.com",
-                List.of("ALLOW_USER_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH",
-                        "ALLOW_REFRESH_TOKEN_AUTH"),
+                List.of("ALLOW_USER_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH"),
                 6,
                 6,
                 List.of("https://example.com/logout"),
@@ -1606,8 +1594,8 @@ class CognitoServiceTest {
         assertEquals(analyticsConfiguration, client.getAnalyticsConfiguration());
         assertEquals(List.of("https://example.com", "http://localhost", "myapp://example"), client.getCallbackURLs());
         assertEquals("https://example.com", client.getDefaultRedirectURI());
-        assertEquals(List.of("ALLOW_USER_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH",
-                "ALLOW_REFRESH_TOKEN_AUTH"), client.getExplicitAuthFlows());
+        assertEquals(List.of("ALLOW_USER_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH"),
+                client.getExplicitAuthFlows());
         assertEquals(6, client.getAccessTokenValidity());
         assertEquals(6, client.getIdTokenValidity());
         assertEquals(List.of("https://example.com/logout"), client.getLogoutURLs());
@@ -5739,6 +5727,35 @@ class CognitoServiceTest {
         assertNotNull(refreshAuth.get("AccessToken"), "Should return a new AccessToken");
         assertNotNull(refreshAuth.get("IdToken"), "Should return a new IdToken");
         assertNull(refreshAuth.get("RefreshToken"), "GetTokensFromRefreshToken should not return a new RefreshToken");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRevokedRefreshTokenStaysRevokedForAsLongAsItLives() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        Map<String, Object> signedIn = (Map<String, Object>) service.initiateAuth(client.getClientId(),
+                "USER_PASSWORD_AUTH", Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"))
+                .get("AuthenticationResult");
+        String refreshToken = (String) signedIn.get("RefreshToken");
+
+        service.revokeToken(client.getClientId(), refreshToken, null);
+
+        String key = revokedTokenStore.keys().stream().findFirst().orElseThrow();
+        RevokedTokenInfo record = revokedTokenStore.get(key).orElseThrow();
+        assertEquals(Long.MAX_VALUE, record.getExpiresAt());
+        // A record that an earlier release stored has an end, which may be over.
+        long revoked = System.currentTimeMillis() - Duration.ofDays(366).toMillis();
+        revokedTokenStore.put(key, new RevokedTokenInfo(record.getJti(), "refresh", "alice", pool.getId(), revoked,
+                revoked / 1000L + Duration.ofDays(365).toSeconds()));
+        for (int i = 0; i < 2; i++) {
+            AwsRefusals.assertRefused("NotAuthorizedException", 400, "Refresh Token has been revoked",
+                    () -> service.getTokensFromRefreshToken(client.getClientId(), refreshToken));
+            AwsRefusals.assertRefused("NotAuthorizedException", 400, "Refresh Token has been revoked",
+                    () -> service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH",
+                            Map.of("REFRESH_TOKEN", refreshToken)));
+            assertInvalidAccessToken((String) signedIn.get("AccessToken"), "issued with the revoked refresh token");
+        }
     }
 
     @Test

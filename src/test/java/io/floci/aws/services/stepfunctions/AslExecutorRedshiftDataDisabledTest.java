@@ -52,7 +52,7 @@ class AslExecutorRedshiftDataDisabledTest {
         ServiceRegistry serviceRegistry = mock(ServiceRegistry.class);
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(parentEnabled && childEnabled);
         RedshiftDataService service = mock(RedshiftDataService.class);
-        when(service.listStatements(any())).thenReturn(objectMapper.createObjectNode());
+        when(service.listStatements(any(), any())).thenReturn(objectMapper.createObjectNode());
         RedshiftDataJsonHandler handler = spy(new RedshiftDataJsonHandler(service));
         AslExecutor executor = AslExecutorFixture.builder()
                 .objectMapper(objectMapper)
@@ -79,7 +79,7 @@ class AslExecutorRedshiftDataDisabledTest {
             assertEquals(error, execution.getError());
             assertEquals(cause, execution.getCause());
             if ("SUCCEEDED".equals(status)) {
-                verify(service).listStatements(any());
+                verify(service).listStatements(any(), any());
                 assertEquals("{}", execution.getOutput());
             } else {
                 verifyNoInteractions(handler, service);

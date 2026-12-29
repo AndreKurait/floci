@@ -13,6 +13,7 @@ import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -20,6 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +39,7 @@ public class IdentityStoreService implements Resettable {
     private static final String GLOBAL_PARTITION = "000000000000";
     private static final Pattern STORE_ID = Pattern.compile(
             "d-[0-9a-f]{10}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final Logger LOG = Logger.getLogger(IdentityStoreService.class);
     private static final Pattern RESOURCE_ID = Pattern.compile(
             "([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}");
     private static final Set<String> RESERVED_NAMES = Set.of("Administrator", "AWSAdministrators");
@@ -359,6 +362,45 @@ public class IdentityStoreService implements Resettable {
     public Optional<Membership> findMembership(String membershipId) {
         return memberships.scanForAccount(GLOBAL_PARTITION, key -> key.endsWith("::" + membershipId)).stream()
                 .findFirst();
+    }
+
+    /**
+     * The group of that id, as {@link #findMembership} finds a membership.
+     */
+    Optional<Group> findGroup(String groupId) {
+        return groups.scanForAccount(GLOBAL_PARTITION, key -> key.endsWith("::" + groupId)).stream().findFirst();
+    }
+
+    /**
+     * The issuers of the external identifiers of a user or a group with these {@code attributes}; empty where the
+     * {@code operations} of an update of it would leave it others.
+     */
+    Optional<List<String>> externalIdIssuers(ObjectNode attributes, JsonNode operations, boolean user) {
+        Set<String> issuers = issuers(attributes);
+        if (operations != null) {
+            ObjectNode updated = attributes.deepCopy();
+            try {
+                applyOperations(updated, operations, user);
+            } catch (AwsException refused) {
+                LOG.debugv("The update is refused, so it leaves the external identifiers: {0}", refused.getMessage());
+                return Optional.of(List.copyOf(issuers));
+            }
+            if (!issuers(updated).equals(issuers)) {
+                return Optional.empty();
+            }
+        }
+        return Optional.of(List.copyOf(issuers));
+    }
+
+    private static Set<String> issuers(ObjectNode attributes) {
+        Set<String> issuers = new LinkedHashSet<>();
+        for (JsonNode externalId : attributes.path("ExternalIds")) {
+            String issuer = text(externalId, "Issuer");
+            if (issuer != null) {
+                issuers.add(issuer);
+            }
+        }
+        return issuers;
     }
 
     public synchronized void deleteMembership(JsonNode request) {

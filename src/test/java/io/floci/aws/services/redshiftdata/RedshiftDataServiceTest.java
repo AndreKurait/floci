@@ -27,6 +27,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -516,6 +517,43 @@ class RedshiftDataServiceTest {
         ObjectNode filtered = service.listStatements(om.createObjectNode().put("StatementName", "alpha"));
         assertEquals(1, filtered.get("Statements").size());
         assertEquals("alpha", filtered.get("Statements").get(0).get("StatementName").asString());
+        assertEquals(List.of("alpha"), listedNames("StatementName", "al"), "a name is a prefix");
+        assertEquals(List.of(), listedNames("StatementName", "Al"), "matched with its letter case");
+    }
+
+    @Test
+    void listStatementsShowsFinishedOnesUnlessTheStatusSaysOtherwise() {
+        service.executeStatement(req("select 1").put("StatementName", "done"), REGION, SIGNER);
+        service.executeStatement(req("select * from missing_table").put("StatementName", "broken"), REGION, SIGNER);
+
+        assertEquals(List.of("done"), listedNames("StatementName", ""));
+        assertEquals(List.of("done"), listedNames("Status", "FINISHED"));
+        assertEquals(List.of("broken"), listedNames("Status", "FAILED"));
+        assertEquals(List.of("broken", "done"), listedNames("Status", "ALL"));
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> listedNames("Status", "finished")).getErrorCode());
+    }
+
+    @Test
+    void listStatementsLeavesThoseOfTheClusterWorkgroupAndDatabaseNamed() {
+        service.executeStatement(req("select 1").put("StatementName", "one"), REGION, SIGNER);
+        String cluster = req("select 1").path("ClusterIdentifier").asString();
+        String database = req("select 1").path("Database").asString();
+
+        assertEquals(List.of("one"), listedNames("ClusterIdentifier", cluster));
+        assertEquals(List.of(), listedNames("ClusterIdentifier", "another"));
+        assertEquals(List.of(), listedNames("WorkgroupName", cluster));
+        assertEquals(List.of("one"), listedNames("Database", database));
+        assertEquals(List.of(), listedNames("Database", "another"));
+        assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.listStatements(
+                om.createObjectNode().put("ClusterIdentifier", cluster).put("WorkgroupName", "w"))).getErrorCode());
+    }
+
+    private List<String> listedNames(String filter, String value) {
+        List<String> names = new ArrayList<>();
+        service.listStatements(om.createObjectNode().put(filter, value)).path("Statements")
+                .forEach(statement -> names.add(statement.path("StatementName").asString()));
+        return names.stream().sorted().toList();
     }
 
     @Test

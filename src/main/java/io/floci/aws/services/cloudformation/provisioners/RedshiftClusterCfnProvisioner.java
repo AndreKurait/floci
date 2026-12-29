@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftClusterSettings;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
@@ -75,13 +76,15 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     private final RedshiftService redshiftService;
     private final CfnOperationCaller operationCaller;
     private final RedshiftResourcePolicies resourcePolicies;
+    private final RedshiftKeyAccess keyAccess;
 
     @Inject
     public RedshiftClusterCfnProvisioner(RedshiftService redshiftService, CfnOperationCaller operationCaller,
-                                         RedshiftResourcePolicies resourcePolicies) {
+                                         RedshiftResourcePolicies resourcePolicies, RedshiftKeyAccess keyAccess) {
         this.redshiftService = redshiftService;
         this.operationCaller = operationCaller;
         this.resourcePolicies = resourcePolicies;
+        this.keyAccess = keyAccess;
     }
 
     @Override
@@ -271,6 +274,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props, prior != null);
             requireDisplacedCluster(r, ctx, id, prior, attributesBefore);
         }
+        requireKey(id, props, ctx, settings.kmsKeyId(), snapshotIdentifier != null);
         if (ctx.reusesPriorEntity(id)) {
             resourceAction = requireResourceAction(r, props, ctx, id);
             if (RESUME_CLUSTER.equals(resourceAction)) {
@@ -424,6 +428,18 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             LOG.warnv("Cluster {0}: failover-primary-compute changes nothing, Floci keeps no second compute", id);
         }
         return cluster;
+    }
+
+    /** Whoever the stack acts as is asked for the key a new cluster has, or an update gives the one it keeps. */
+    private void requireKey(String id, JsonNode props, ProvisionContext ctx, String key, boolean restored) {
+        String operation = restored ? "RestoreFromClusterSnapshot" : "CreateCluster";
+        if (ctx.reusesPriorEntity(id)) {
+            if (ctx.restoresPrevious() || ctx.leaves(CLUSTER, props, "KmsKeyId")) {
+                return;
+            }
+            operation = "ModifyCluster";
+        }
+        keyAccess.requireForCluster(operation, operationCaller.caller(ctx.region()), id, key, ctx.region());
     }
 
     /** What the template says of the settings Floci stores and reports; refused here, before a cluster is created. */

@@ -142,11 +142,12 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     private final Set<TrustSeed> pendingTrustSeedCleanup = ConcurrentHashMap.newKeySet();
 
     private final StripedLocks accessPointVolumeLocks = new StripedLocks(64);
-    /** The volumes that a container being created may fill, see {@link #inTurn}. */
-    private final KeyedWriteLocks<String> fillingVolumes = new KeyedWriteLocks<>();
     private final Map<String, String> initializedAccessPointVolumes = new ConcurrentHashMap<>();
     /** Whether this process created the volume {@link #removeCreatedAccessPointState} removes. */
     private volatile boolean accessPointStateCreated;
+
+    /** The volumes that a container being created may fill, see {@link #inTurn}. */
+    private final KeyedWriteLocks<String> fillingVolumes = new KeyedWriteLocks<>();
 
     /** Daemon CPU count, resolved on first use. Null until then, so that empty can mean "unknown". */
     private final AtomicReference<Info> daemonCpuInfo = new AtomicReference<>();
@@ -887,8 +888,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     /**
      * Runs {@code create} while no other create has a named volume of this one's. As part of a create, Docker copies
      * what the image has at a mount's path into the volume if that is empty. Two creates at once would fill it
-     * together: one fails with "failed to mkdir ...: file exists", or its container starts on half of the files.
-     * Creates that share no volume, or mount it with {@code NoCopy}, don't wait for each other.
+     * together, and one fails with "failed to mkdir ...: file exists". Creates that share no volume, or mount it with
+     * {@code NoCopy}, don't wait for each other.
      */
     private String inTurn(HostConfig hostConfig, Supplier<String> create) {
         // In one order for all, so that two creates that share several volumes never wait for each other's.
@@ -896,6 +897,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         int taken = 0;
         try {
             for (String volume : volumes) {
+                // Tried first, as acquire refuses an interrupted thread even where it need not wait.
                 if (!fillingVolumes.tryAcquire(volume)) {
                     fillingVolumes.acquire(volume);
                 }
@@ -920,7 +922,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                 .map(Mount::getSource);
         // A bind can name a volume in place of a host path, as in a --volume of the configured Docker flags.
         Stream<String> bound = Arrays.stream(hostConfig.getBinds())
-                .filter(bind -> !Boolean.TRUE.equals(bind.getNoCopy())).map(Bind::getPath)
+                .filter(bind -> !Boolean.TRUE.equals(bind.getNoCopy()))
+                .map(Bind::getPath)
                 .filter(source -> !source.contains("/") && !source.contains("\\"));
         return Stream.concat(mounted, bound);
     }

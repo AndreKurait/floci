@@ -220,6 +220,24 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that hold the value of a global key, each with that key, read from no member:
+     * the EC2 user guide has "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys".
+     * So an action of the key's service that the Service Reference does not list yet, and the table with it, such as
+     * {@code ec2:CreateSecondaryNetworkAcl}, takes it too. Empty when none.
+     */
+    static Map<String, String> equatedKeys(String action) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        boolean unlisted = TABLE.path("actions").path(action).isMissingNode();
+        TABLE.path("equatedKeys").properties().forEach(key -> {
+            String service = key.getKey().substring(0, key.getKey().indexOf(':') + 1);
+            if (takes(action, key.getKey()) || unlisted && action.startsWith(service)) {
+                keys.put(key.getKey(), JsonNodes.asText(key.getValue()));
+            }
+        });
+        return keys;
+    }
+
+    /**
      * The keys {@code action} takes that hold what the resource it acts on is configured with, each with the stored
      * member it holds: the Service Authorization Reference gives {@code lambda:Resource/WebFunctionAuthType} as "the
      * auth type configured on the web function endpoint resource". Empty when none.
@@ -459,9 +477,10 @@ final class RequestConditionKeys {
     /**
      * A key a request for {@code action} takes as what the resources it names are configured with
      * ({@code glue:SubnetIds}, the subnets of the connections a job names): the member naming them, their type, the
-     * member of their record that is read, and whether the key holds the VPC of the subnet there.
+     * member of their record that is read, whether the key holds the VPC of the subnet there, and whether the service
+     * refuses a request naming none it has.
      */
-    record NamedRecordKey(String names, String type, String member, boolean vpc) {
+    record NamedRecordKey(String names, String type, String member, boolean vpc, boolean refused) {
     }
 
     static Map<String, NamedRecordKey> namedRecordKeys(String action) {
@@ -470,7 +489,21 @@ final class RequestConditionKeys {
                 new NamedRecordKey(JsonNodes.asText(entry.getValue().path("names")),
                         JsonNodes.asText(entry.getValue().path("type")),
                         JsonNodes.asText(entry.getValue().path("member")),
-                        entry.getValue().path("vpc").asBoolean())));
+                        entry.getValue().path("vpc").asBoolean(), entry.getValue().path("refused").asBoolean())));
+        return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold who its caller is, its {@code aws:userid}, as the request is on what the
+     * caller owns ({@code redshift-data:session-owner-iam-userid} on an ExecuteStatement, which opens its session as
+     * the caller). Each comes with the boolean member of the request that has it cover what every session of the
+     * caller's role owns unless it is false (the {@code RoleLevel} of a ListStatements), or an empty name where the
+     * operation has none. Empty for an action taking none.
+     */
+    static Map<String, String> callerUserKeys(String action) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        TABLE.path("callerUserKeys").path(action).properties().forEach(entry ->
+                keys.put(entry.getKey(), JsonNodes.asText(entry.getValue().path("roleLevel"), "")));
         return keys;
     }
 
@@ -551,7 +584,8 @@ final class RequestConditionKeys {
     /**
      * How each value of {@code key} is read where a vendored source reads it as an address: {@code addrSpec}, the bare
      * address a value names ({@code me@example.com} of {@code "Me" <me@example.com>}), or {@code displayName}, the
-     * display name in front of it ({@code Me}); null for a key read as its members give it.
+     * display name in front of it ({@code Me}); or, for a member that takes an ARN in place of an ID, as that ID
+     * ({@code arnId}); null for a key read as its members give it.
      */
     static String addressForm(String key) {
         JsonNode form = TABLE.path("addressForms").path(key);

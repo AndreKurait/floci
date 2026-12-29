@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourceArnBuilder;
@@ -21,7 +22,10 @@ import java.util.List;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** The AppSync data source authorizer, with the role checks a real server gives it and the stores a test names. */
+/**
+ * The AppSync data source authorizer, with the role checks a real server gives it and the stores a test names. What a
+ * caller's own credentials allow is not decided here.
+ */
 final class AppSyncAuthorizers {
 
     private AppSyncAuthorizers() {
@@ -47,6 +51,6 @@ final class AppSyncAuthorizers {
                 arns, StoredResourceKeys.resolver("000000000000", "us-east-1", stores),
                 new PassedRoleLookups(iam, List.of()));
         return new AppSyncDataSourceAuthorizer(iam, new AssumeRolePolicyEvaluator(mapper, evaluator), access,
-                rds, regions, config);
+                mock(ForwardedRequestAuthorizer.class), rds, regions, config);
     }
 }

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -18,6 +19,7 @@ import io.floci.aws.services.appsync.graphql.auth.AppSyncAuthContext;
 import io.floci.aws.services.appsync.graphql.auth.AuthMiddleware;
 import io.floci.aws.services.appsync.graphql.auth.AuthRequestInfo;
 import io.floci.aws.services.appsync.graphql.auth.SidecarFieldAuthorizationPlanner;
+import io.floci.aws.services.appsync.graphql.datasource.OperationCaller;
 import io.floci.aws.services.appsync.graphql.resolver.AppSyncResolverError;
 import io.floci.aws.services.appsync.graphql.resolver.AppSyncResolverExecutor;
 import io.floci.aws.services.appsync.graphql.resolver.ResolverCallbackSessions;
@@ -26,6 +28,7 @@ import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.appsync.model.Resolver;
 import io.floci.aws.services.appsync.model.ResolverKind;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -78,6 +81,7 @@ public class AppSyncExecutionController {
     private final AppSyncResolverExecutor resolverExecutor;
     private final ResolverCallbackSessions callbackSessions;
     private final ContainerReachableEndpoint reachableEndpoint;
+    private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
     public AppSyncExecutionController(AppSyncService appSyncService,
@@ -92,7 +96,8 @@ public class AppSyncExecutionController {
                                       RegionResolver regionResolver,
                                       AppSyncResolverExecutor resolverExecutor,
                                       ResolverCallbackSessions callbackSessions,
-                                      ContainerReachableEndpoint reachableEndpoint) {
+                                      ContainerReachableEndpoint reachableEndpoint,
+                                      CurrentVertxRequest currentVertxRequest) {
         this.appSyncService = appSyncService;
         this.schemaRegistry = schemaRegistry;
         this.schemaCompiler = schemaCompiler;
@@ -106,6 +111,7 @@ public class AppSyncExecutionController {
         this.resolverExecutor = resolverExecutor;
         this.callbackSessions = callbackSessions;
         this.reachableEndpoint = reachableEndpoint;
+        this.currentVertxRequest = currentVertxRequest;
     }
 
     /**
@@ -184,7 +190,7 @@ public class AppSyncExecutionController {
                 }
                 List<DenyField> denyFields = fieldAuthorizationPlanner.planDenyFields(plan, authContext);
                 Map<String, Object> rawResult = executeQuery(apiId, preparedSdl, scalars, parsed,
-                        denyFields, plan, authContext, headers.getRequestHeaders());
+                        denyFields, plan, authContext, headers.getRequestHeaders(), callerOf(authContext, headers));
                 return Response.ok(errorFormatter.format(rawResult)).type(MediaType.APPLICATION_JSON).build();
             } catch (AppSyncTransportException e) {
                 return graphqlError(e.getHttpStatus(), e.getErrorType(), e.getMessage());
@@ -195,12 +201,20 @@ public class AppSyncExecutionController {
         }
     }
 
+    /** The signer of an operation IAM authorized; no other authorization mode gives an IAM credential. */
+    private OperationCaller callerOf(AppSyncAuthContext auth, HttpHeaders headers) {
+        return auth.authenticationType() != AuthenticationType.AWS_IAM ? OperationCaller.NOBODY
+                : OperationCaller.signer(headers.getHeaderString(HttpHeaders.AUTHORIZATION), requestContext,
+                        RequestConnection.ofCurrent(currentVertxRequest));
+    }
+
     /**
-     * Internal service delivery, after the adapter has resolved and checked the target role.
+     * Internal service delivery, after the adapter has resolved and checked the target role {@code roleArn}.
      * Authorization failures reject the complete plan before any mutation can have side effects.
      */
     public Map<String, Object> executeServiceMutation(String apiId, String query, Map<String, Object> variables,
-                                                     AppSyncAuthContext auth, Predicate<PlannedField> permission) {
+                                                     AppSyncAuthContext auth, String roleArn,
+                                                     Predicate<PlannedField> permission) {
         if (auth == null || auth.authenticationType() != AuthenticationType.AWS_IAM
                 || auth.graphqlApi() == null || !apiId.equals(auth.graphqlApi().getApiId())) {
             throw new AwsException("AccessDeniedException", "A service mutation requires an IAM identity.", 403);
@@ -218,7 +232,7 @@ public class AppSyncExecutionController {
             throw new AwsException("AccessDeniedException", "The target role may not access every selected field.", 403);
         }
         return executeQuery(apiId, preparedSdl, scalars, new ParsedRequest(query, variables, null),
-                denied, plan, auth, Map.of());
+                denied, plan, auth, Map.of(), OperationCaller.role(roleArn));
     }
 
     /**
@@ -229,7 +243,7 @@ public class AppSyncExecutionController {
     private Map<String, Object> executeQuery(String apiId, String preparedSdl, Map<String, String> scalars,
                                              ParsedRequest parsed, List<DenyField> denyFields,
                                              PlanResult plan, AppSyncAuthContext authContext,
-                                             Map<String, List<String>> requestHeaders) {
+                                             Map<String, List<String>> requestHeaders, OperationCaller caller) {
         CallbackPlan callbacks = resolverBackedFields(apiId, plan, denyFields);
         if (callbacks.fields().isEmpty()) {
             return sidecarClient.execute(preparedSdl, scalars, parsed.query(), parsed.variables(),
@@ -237,7 +251,7 @@ public class AppSyncExecutionController {
         }
         try (ResolverCallbackSessions.Session session =
                      callbackSessions.open(apiId, authContext.identity(), authContext.authType(),
-                             authContext.accountId(), authContext.region(), resolverHeaders(requestHeaders))) {
+                             authContext.accountId(), authContext.region(), resolverHeaders(requestHeaders), caller)) {
             // With Floci in a container the sidecar is on AppSync's backend network, where Floci has an address of
             // its own; natively it reaches Floci as every container does.
             String callbackBase = sidecarClient.callbackHost()

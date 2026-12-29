@@ -2452,8 +2452,8 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
-     * An {@code aws:ResourceTag} condition reads the tags RAM holds on the resource share a request names, so an allow
-     * on one team's tag lets the caller update that team's share and not another's.
+     * An {@code aws:ResourceTag} condition reads the tags RAM holds on the resource share a request names, those of
+     * its create too, so an allow on one team's tag lets the caller update that team's shares and not another's.
      */
     @Test
     void aRamResourceTagConditionReadsTheTagsOfTheResourceShare() {
@@ -2467,6 +2467,11 @@ class IamRestRouteEnforcementIntegrationTest {
                 .statusCode(200);
         refused(request(user, "ram", "POST", "/updateresourceshare", "{\"resourceShareArn\":\"" + other + "\"}"),
                 "ram:UpdateResourceShare");
+
+        String made = madeShare(adminOf("ram").body("{\"name\":\"route-share-" + suffix()
+                + "\",\"tags\":[{\"key\":\"team\",\"value\":\"data\"}]}").post("/createresourceshare").then());
+        request(user, "ram", "POST", "/updateresourceshare", "{\"resourceShareArn\":\"" + made + "\"}")
+                .statusCode(200);
     }
 
     /** A resource share an administrator makes and tags with the team, deleted after the test; its ARN. */

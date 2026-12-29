@@ -145,12 +145,16 @@ final class Ec2PrivateLinkHandler {
     }
 
     Response describeConnections(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = Ec2QueryHandler.optionalMaxResults(p);
         List<Ec2PrivateLinkService.Connection> connections =
                 service.describeConnections(region, Ec2QueryProtocol.getFiltersList(p));
         checkDryRun(p);
+        PaginatedResult<Ec2PrivateLinkService.Connection> shown = Ec2DescribePage.of("DescribeVpcEndpointConnections",
+                p, maxResults).of(connections, connection -> connection.service().getServiceId() + " "
+                + connection.endpoint().getVpcEndpointId());
         XmlBuilder xml = Ec2QueryProtocol.startResponse("DescribeVpcEndpointConnections")
                 .start("vpcEndpointConnectionSet");
-        for (Ec2PrivateLinkService.Connection connection : connections) {
+        for (Ec2PrivateLinkService.Connection connection : shown.items()) {
             VpcEndpoint endpoint = connection.endpoint();
             xml.start("item")
                     .elem("serviceId", connection.service().getServiceId())
@@ -166,8 +170,8 @@ final class Ec2PrivateLinkHandler {
             appendStrings(xml, "gatewayLoadBalancerArnSet", connection.service().getGatewayLoadBalancerArns());
             xml.end("item");
         }
-        xml.end("vpcEndpointConnectionSet");
-        return Ec2QueryProtocol.endResponse(xml, "DescribeVpcEndpointConnections");
+        return Ec2QueryProtocol.endResponse(Ec2QueryHandler.nextToken(xml.end("vpcEndpointConnectionSet"), shown),
+                "DescribeVpcEndpointConnections");
     }
 
     Response acceptConnections(MultivaluedMap<String, String> p, String region) {

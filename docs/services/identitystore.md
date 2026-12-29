@@ -47,6 +47,23 @@ Deleting a user or group removes its related local group memberships so subseque
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization Reference lists for it, read from the request: the identity store its `IdentityStoreId` names, `arn:aws:identitystore::<account>:identitystore/<id>`, and the group, user or membership its `GroupId`, `UserId`, `MemberId.UserId` or `MembershipId` names, `arn:aws:identitystore:::group/<id>` with no Region or account. The list actions are also checked on every group, user or membership (`arn:aws:identitystore:::user/*`), as the reference gives them. A type the reference marks an action as requiring that the request does not name is the one Identity Store finds from what it holds: `DescribeGroupMembership` and `DeleteGroupMembership` are also checked on the group and the user of the membership their `MembershipId` names, `GetGroupMembershipId` on the membership of its group and member, and `GetGroupId` and `GetUserId` on the group or user their `AlternateIdentifier` names; a lookup that finds nothing is checked on every resource of its type (`arn:aws:identitystore:::user/*`).
 
+Three condition keys hold what a request is on:
+
+| Key | Requests | Value |
+|---|---|---|
+| `identitystore:PrimaryRegion` | Every action with an `IdentityStoreId`, except `UpdateIdentityStore`, for which AWS lists no such key | The Region the store's IAM Identity Center instance was enabled in |
+| `identitystore:UserExternalIdIssuers` | `DescribeUser`, `UpdateUser`, `DeleteUser` | The issuers of the user's `ExternalIds` |
+| `identitystore:GroupExternalIdIssuers` | `DescribeGroup`, `UpdateGroup`, `DeleteGroup` | The issuers of the group's `ExternalIds` |
+
+An issuer is given as an ARN, `arn:aws:identitystore::<account>:identitystore/<id>/provisioningtenant/<issuer>`, the
+form AWS's managed policy
+[`AWSIdentityCenterExternalManagementPolicy`](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSIdentityCenterExternalManagementPolicy.html)
+names one in. A store no instance holds gives no Region, and a user or a group without `ExternalIds` no issuer. AWS does
+not say whether an update that changes the issuers is checked with those before it or after it, so Floci allows it by no
+policy that needs the key and refuses it by any `Deny` on it. `CreateUser` and `CreateGroup` have no `ExternalIds` in
+AWS's API model, so one sent with them is ignored and their keys have no value. The same goes for the keys on
+`ListUsers` and `ListGroups`, and for `identitystore:ReservedUserId`, which no request says.
+
 An identity store an IAM Identity Center instance holds belongs to that instance's account, as the IAM Identity Center User Guide describes: that account, and a delegated administrator for IAM Identity Center in an organization instance's organization, use it in full; another account of that organization can only read it ("Member accounts have access to Read actions on both the sso-directory and identitystore namespaces"), and a `Create`, `Update` or `Delete` action from it is refused with `AccessDeniedException`; any other account gets `ResourceNotFoundException` with `ResourceType` `IDENTITY_STORE`. A store no instance holds can be used by any account. Under IAM enforcement a store an instance holds is checked as `arn:aws:identitystore::<account>:identitystore/<id>` in that instance's account, the account its ARN names, so another account's grant on a store of its own account does not reach it.
 
 `ListIdentityStores` returns the identity store of the account's IAM Identity Center instance and, for a member account, that of its organization's instance. Every operation takes the store's ARN in place of its ID. `UpdateIdentityStore` checks and keeps the `NetworkConfiguration`, each request replacing the one before it, and `DescribeIdentityStore` returns it. Floci does not apply it: a request is not refused for the network it comes from.

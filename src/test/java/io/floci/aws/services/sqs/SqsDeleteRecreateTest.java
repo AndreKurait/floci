@@ -64,7 +64,7 @@ class SqsDeleteRecreateTest {
         ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         try {
             Queue original = service.createQueue(name(fifo), attributes(fifo), REGION);
-            service.sendMessage(original.getQueueUrl(), "original", null, "group", "original", REGION);
+            service.sendMessage(original.getQueueUrl(), "original", null, "group", fifo ? "original" : null, REGION);
             deletion.parkNextWrite();
             Future<?> delete = executor.submit(() -> service.deleteQueue(original.getQueueUrl(), REGION));
             assertTrue(deletion.awaitParked());
@@ -73,7 +73,7 @@ class SqsDeleteRecreateTest {
                 creator.set(Thread.currentThread());
                 Queue replacement = service.createQueue(name(fifo), attributes(fifo), REGION);
                 return service.sendMessage(replacement.getQueueUrl(), "replacement", null,
-                        "group", "replacement", REGION);
+                        "group", fifo ? "replacement" : null, REGION);
             });
             ThreadStates.awaitBlockedOrDone(creator, recreate);
             deletion.release();
@@ -120,7 +120,8 @@ class SqsDeleteRecreateTest {
             assertTrue(deletion.awaitParked());
             Future<Queue> create = executor.submit(() -> service.createQueue("other-" + name(fifo), attributes(fifo), REGION));
             Queue other = create.get(2, TimeUnit.SECONDS);
-            Message sent = service.sendMessage(other.getQueueUrl(), "retained", null, "group", "retained", REGION);
+            Message sent = service.sendMessage(other.getQueueUrl(), "retained", null,
+                    "group", fifo ? "retained" : null, REGION);
             deletion.release();
             delete.get(2, TimeUnit.SECONDS);
             assertEquals(sent.getMessageId(), service.receiveMessage(other.getQueueUrl(), 1, 30, 0, REGION)
@@ -157,7 +158,8 @@ class SqsDeleteRecreateTest {
             Future<?> retry = executor.submit(() -> service.deleteQueue(original.getQueueUrl(), REGION));
             retry.get(2, TimeUnit.SECONDS);
             Queue replacement = service.createQueue(name(fifo), attributes(fifo), REGION);
-            Message sent = service.sendMessage(replacement.getQueueUrl(), "retained", null, "group", "retained", REGION);
+            Message sent = service.sendMessage(replacement.getQueueUrl(), "retained", null,
+                    "group", fifo ? "retained" : null, REGION);
             assertEquals(sent.getMessageId(), service.receiveMessage(replacement.getQueueUrl(), 1, 30, 0, REGION)
                     .getFirst().getMessageId());
         } finally {

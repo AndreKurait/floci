@@ -5586,8 +5586,10 @@ def test_a_pair_whose_value_no_page_gives_leaves_the_conditions_on_it_undecided(
         return [each for each in r._section_problems({"forwarded": {"backup": {"CreateBackupVault": [used]}}}, {})
                 if each.startswith("forwarded ")]
     assert not told({**use, "undocumented": ["kms:EncryptionContext:*"]})
+    assert not told({**use, "undocumented": ["kms:EncryptionContext:aws:backup:backup-vault"]})
     assert told(use)
     assert told({**use, "undocumented": ["kms:EncryptionContextKeys"]})
+    assert told({**use, "undocumented": ["kms:EncryptionContext:aws:backup:other"]})
 
 
 def test_a_grants_context_is_held_in_its_constraints():
@@ -10582,6 +10584,118 @@ def test_a_guide_on_a_user_pools_key_the_generator_cannot_read_fails_rather_than
         cognito_at_rest_keys(**changed)
 
 
+# The Amazon S3 user guide on the service principal that maintains the tables of S3 Tables, as
+# tools/aws/fetch_s3tables_kms_permissions.py copies it.
+def tables_key_source(principal="maintenance.s3tables.amazonaws.com", holds="<table-or-table-bucket-arn>/*",
+                      operation="createTable", actions=("kms:GenerateDataKey", "kms:Decrypt")):
+    return {"maintenance": {"principal": principal, "actions": [*actions]}, "create": {"operation": operation},
+            "context": {"key": "aws:s3:arn", "holds": holds}}
+
+
+TABLES_KEY_OPERATIONS = ("CreateTableBucket", "PutTableBucketEncryption", "CreateTable")
+TABLES_KEY_REFERENCE = [
+    {"Name": "s3tables", "Operations": [{"Name": name} for name in (*TABLES_KEY_OPERATIONS, "GetTableBucket",
+                                                                   "GetTableBucketEncryption")]},
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": [
+            "kms:RequestAlias", "kms:ViaService", *([] if name == "DescribeKey" else [
+                "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"])]}
+        for name in ("DescribeKey", "GenerateDataKey", "Decrypt")]}]
+TABLES_KEY_KMS_MODEL = {
+    "operations": {name: {"input": {"shape": name}} for name in ("DescribeKey", "GenerateDataKey", "Decrypt")},
+    "shapes": {"DescribeKey": {"type": "structure", "members": {"KeyId": {"shape": "KeyId"}}},
+               **{name: {"type": "structure", "members": {"EncryptionContext": {"shape": "Context"}}}
+                  for name in ("GenerateDataKey", "Decrypt")}, "Context": {"type": "map"}, "KeyId": {"type": "string"}}}
+
+
+def tables_key_model(member="encryptionConfiguration"):
+    return {"metadata": {"endpointPrefix": "s3tables"},
+            "operations": {**{name: {"input": {"shape": "Encrypted"}} for name in TABLES_KEY_OPERATIONS},
+                           "GetTableBucket": {"input": {"shape": "Named"}},
+                           # An answer that holds the member names no key.
+                           "GetTableBucketEncryption": {"input": {"shape": "Named"}, "output": {"shape": "Encrypted"}}},
+            "shapes": {"Named": {"type": "structure", "members": {"tableBucketARN": {"shape": "Arn"}}},
+                       "Encrypted": {"type": "structure", "members": {member: {"shape": "Arn"}}},
+                       "Arn": {"type": "string"}}}
+
+
+def tables_key_handlers(create=("kms:DescribeKey",), update=("kms:DescribeKey",)):
+    return {"AWS::S3Tables::TableBucket": {"handlers": {
+        "create": ["s3tables:CreateTableBucket", "s3tables:GetTableBucketEncryption", *create],
+        "update": ["s3tables:PutTableBucketEncryption", "s3tables:GetTableBucket", *update]}}}
+
+
+def s3tables_forwarded(documents=TABLES_KEY_REFERENCE, model=None, handlers=None):
+    return r.s3tables_forwarded(documents, model or tables_key_model(), TABLES_KEY_KMS_MODEL,
+                                handlers or tables_key_handlers())
+
+
+def s3tables_principal_keys(documents=TABLES_KEY_REFERENCE, source=None, model=None):
+    return r.s3tables_principal_keys(documents, source or tables_key_source(), model or tables_key_model(),
+                                     TABLES_KEY_KMS_MODEL)
+
+
+def test_whoever_names_the_key_of_a_table_bucket_describes_it_as_the_handlers_do():
+    use = {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3tables",
+           "undocumented": ["kms:RequestAlias"]}
+    # Not CreateTable, which the handlers of a table bucket don't call, nor an operation that only answers with the key.
+    assert s3tables_forwarded() == {"s3tables": {"CreateTableBucket": [use], "PutTableBucketEncryption": [use]}}
+    assert s3tables_forwarded(TABLES_KEY_REFERENCE[1:]) == {}
+    assert s3tables_forwarded(TABLES_KEY_REFERENCE[:1]) == {}
+
+
+def test_a_new_table_has_the_maintenance_principal_checked_on_its_key():
+    uses = [{"action": action, "type": "key", "viaService": "kms:ViaService", "endpoint": "s3tables",
+             "context": {"member": "EncryptionContext", "pairs": {"aws:s3:arn": "arn"}},
+             "undocumented": ["kms:RequestAlias"]} for action in ("kms:GenerateDataKey", "kms:Decrypt")]
+    found = s3tables_principal_keys()
+    assert found == {"maintenance.s3tables": {"CreateTable": uses}}
+    assert [each for each in r._section_problems({"principalKeys": found}, {})
+            if each.startswith("principalKeys")] == []
+    assert s3tables_principal_keys(TABLES_KEY_REFERENCE[1:]) == {}
+    assert s3tables_principal_keys(TABLES_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_sources_of_s3_tables_give_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())
+    assert {name: [each["action"] for each in uses] for name, uses in vendored["forwarded"]["s3tables"].items()} == {
+        "CreateTableBucket": ["kms:DescribeKey"], "PutTableBucketEncryption": ["kms:DescribeKey"]}
+    assert {principal: {name: [each["action"] for each in uses] for name, uses in operations.items()}
+            for principal, operations in vendored["principalKeys"].items()} == {
+        "maintenance.s3tables": {"CreateTable": r.load_s3tables_kms_permissions()["maintenance"]["actions"]}}
+
+
+def test_the_vendored_s3_tables_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_s3tables_kms_permissions(tmp_path / "s3tables-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"handlers": tables_key_handlers(update=())}, "not the same for the key of a new"),
+    ({"handlers": tables_key_handlers(create=(), update=())}, "not the same for the key of a new"),
+    ({"handlers": tables_key_handlers(update=("kms:DescribeKey", "kms:Decrypt"))}, "not the same for the key of a new"),
+    ({"model": tables_key_model("encryption")}, "names a encryptionConfiguration any more"),
+    ({"documents": [{"Name": "s3tables", "Operations": []}, TABLES_KEY_REFERENCE[1]]},
+     "names a encryptionConfiguration any more"),
+    ({"handlers": tables_key_handlers(("kms:ListKeys",), ("kms:ListKeys",))}, "key alone"),
+])
+def test_handlers_of_a_table_bucket_the_generator_cannot_read_fail_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        s3tables_forwarded(**changed)
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": tables_key_source(principal="metadata.s3.amazonaws.com")}, "not a principal of s3tables"),
+    ({"source": tables_key_source(holds="<table-bucket-name>")}, "not a principal of s3tables with"),
+    ({"source": tables_key_source(operation="makeTable")}, r"of that name are \[\]"),
+    ({"model": tables_key_model("encryption")}, "not one whose request holds a encryptionConfiguration"),
+    ({"source": tables_key_source(actions=["kms:ListKeys"])}, "key alone"),
+])
+def test_a_guide_on_a_tables_key_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        s3tables_principal_keys(**changed)
+
+
 # The Verified Permissions user guide on the key of a policy store, as
 # tools/aws/fetch_verifiedpermissions_kms_permissions.py copies it.
 STORE_PAIR = "aws:verifiedpermissions:policy-store-arn"
@@ -11015,6 +11129,352 @@ def test_the_vendored_dms_key_source_is_required(tmp_path):
 def test_a_dms_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         dms_forwarded(**changed)
+
+
+REDSHIFT_KEY_REFERENCE = [
+    {"Name": "redshift", "Resources": [{"Name": "cluster", "ARNFormats": [
+        "arn:${Partition}:redshift:${Region}:${Account}:cluster:${ClusterName}"]}]},
+    {"Name": "redshift-serverless", "Operations": []},
+    {"Name": "kms", "Actions": [key_action("CreateGrant", "kms:GrantOperations"),
+                                key_action("Decrypt", "kms:EncryptionContext:${EncryptionContextKey}",
+                                           "kms:EncryptionContextKeys"),
+                                key_action("DescribeKey", "kms:RequestAlias")]}]
+REDSHIFT_KEY_ACTIONS = ["kms:CreateGrant", "kms:DescribeKey", "kms:Decrypt"]
+REDSHIFT_CONTEXT = {"aws:redshift:arn": "arn:aws:redshift:region:account_ID:cluster:cluster_name",
+                    "aws:redshift:createtime": "20150206T1832Z"}
+REDSHIFT_KEY_VIA = {"Amazon Redshift": "redshift.AWS_region.amazonaws.com",
+                    "Amazon Redshift Serverless": "redshift-serverless.AWS_region.amazonaws.com"}
+
+
+def redshift_models(endpoint="redshift", asked=("CreateCluster", "ModifyCluster", "CreateSnapshotCopyGrant"),
+                    joining=("CreateIntegration",), naming=("CreateNamespace", "UpdateNamespace"),
+                    serverless="redshift-serverless"):
+    shapes = {"Key": {"members": {"KmsKeyId": {"shape": "String"}}}, "Join": {"members": {"KMSKeyId": {
+        "shape": "String"}}}, "Name": {"members": {"kmsKeyId": {"shape": "String"}}}, "Other": {"members": {}},
+        "String": {}, "Context": {"members": {"EncryptionContext": {"shape": "String"}}}}
+
+    def model(names):
+        return {"metadata": {"endpointPrefix": endpoint},
+                "operations": {name: {"input": {"shape": shape}} for name, shape in names.items()}, "shapes": shapes}
+
+    return {"redshift": model({**dict.fromkeys(("CreateCluster", "ModifyCluster", "CreateIntegration",
+                                                "DescribeClusters"), "Other"), **dict.fromkeys(asked, "Key"),
+                               **dict.fromkeys(joining, "Join")}),
+            "redshift-serverless": {**model({**dict.fromkeys(("CreateNamespace", "GetNamespace"), "Other"),
+                                             **dict.fromkeys(naming, "Name")}),
+                                    "metadata": {"endpointPrefix": serverless}},
+            "kms": model({"Decrypt": "Context", "CreateGrant": "Other", "DescribeKey": "Other"})}.__getitem__
+
+
+def redshift_handlers(create=REDSHIFT_KEY_ACTIONS, update=REDSHIFT_KEY_ACTIONS, join=REDSHIFT_KEY_ACTIONS[:2],
+                      name=(*REDSHIFT_KEY_ACTIONS, "kms:ScheduleKeyDeletion")):
+    return {"AWS::Redshift::Cluster": {"handlers": {
+                "create": ["redshift:CreateCluster", "redshift:DescribeClusters", *create],
+                "update": ["redshift:ModifyCluster", "redshift:DescribeClusters", *update]}},
+            "AWS::Redshift::Integration": {"handlers": {"create": ["redshift:CreateIntegration", *join]}},
+            "AWS::RedshiftServerless::Namespace": {"handlers": {
+                "create": ["redshift-serverless:CreateNamespace", "redshift-serverless:GetNamespace", *name],
+                "update": ["redshift-serverless:UpdateNamespace", *name]}}}
+
+
+def redshift_forwarded(documents=REDSHIFT_KEY_REFERENCE, context=None, via=None, models=None, handlers=None):
+    return r.redshift_forwarded(documents, {"context": {"example": context or REDSHIFT_CONTEXT}},
+                                REDSHIFT_KEY_VIA if via is None else via, models or redshift_models(),
+                                handlers or redshift_handlers())
+
+
+def test_what_redshift_encrypts_needs_what_its_handlers_need_on_the_key():
+    found = redshift_forwarded()
+    grant = {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "redshift",
+             "request": dict.fromkeys([*r.UNDOCUMENTED_GRANT, "Operations"])}
+    describe = {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "redshift",
+                "undocumented": ["kms:RequestAlias"]}
+    decrypt = {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "redshift",
+               "context": {"member": "EncryptionContext", "pairs": {"aws:redshift:arn": "arn",
+                                                                    "aws:redshift:createtime": "undocumented"}},
+               "undocumented": ["kms:EncryptionContext:aws:redshift:createtime"]}
+    # CreateSnapshotCopyGrant names a key too, and no handler that needs anything of AWS KMS calls it.
+    assert found["redshift"] == {"CreateCluster": [grant, describe, decrypt], "CreateIntegration": [grant, describe],
+                                 "ModifyCluster": [grant, describe, decrypt]}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+
+
+def test_a_serverless_namespaces_requests_come_through_its_own_endpoint_with_no_context_a_page_gives():
+    found = redshift_forwarded()["redshift-serverless"]
+    assert set(found) == {"CreateNamespace", "UpdateNamespace"}
+    assert found["CreateNamespace"] == found["UpdateNamespace"]
+    assert {use["action"]: use.get("undocumented") for use in found["CreateNamespace"]} == {
+        "kms:CreateGrant": None, "kms:DescribeKey": ["kms:RequestAlias"],
+        "kms:Decrypt": ["kms:EncryptionContext:*", "kms:EncryptionContextKeys"]}
+    assert {(use["viaService"], use["endpoint"], "context" in use) for use in found["CreateNamespace"]} == {
+        ("kms:ViaService", "redshift-serverless", False)}
+    assert set(redshift_forwarded([REDSHIFT_KEY_REFERENCE[0], REDSHIFT_KEY_REFERENCE[2]])) == {"redshift"}
+    assert redshift_forwarded(REDSHIFT_KEY_REFERENCE[:2]) == redshift_forwarded(REDSHIFT_KEY_REFERENCE[1:]) == {}
+
+
+def test_a_context_whose_every_value_is_known_leaves_none_of_it_unknown():
+    decrypt = redshift_forwarded(context={"aws:redshift:arn": REDSHIFT_CONTEXT["aws:redshift:arn"]})[
+        "redshift"]["CreateCluster"][2]
+    assert decrypt["context"]["pairs"] == {"aws:redshift:arn": "arn"} and "undocumented" not in decrypt
+
+
+def test_the_vendored_table_holds_what_a_redshift_key_needs():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["forwarded"]
+    cluster = ["GenerateDataKey", "CreateGrant", "DescribeKey", "Encrypt", "Decrypt"]
+    assert {name: [use["action"].removeprefix("kms:") for use in uses]
+            for namespace in ("redshift", "redshift-serverless") for name, uses in vendored[namespace].items()} == {
+        "CreateCluster": cluster, "ModifyCluster": cluster, "RestoreFromClusterSnapshot": cluster,
+        "CreateIntegration": ["CreateGrant", "DescribeKey"], "CreateNamespace": cluster, "UpdateNamespace": cluster}
+    assert {namespace: {use["endpoint"] for uses in vendored[namespace].values() for use in uses}
+            for namespace in ("redshift", "redshift-serverless")} == {
+        "redshift": {"redshift"}, "redshift-serverless": {"redshift-serverless"}}
+
+
+def test_the_vendored_redshift_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_redshift_kms_permissions(tmp_path / "redshift-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {"Amazon Redshift": REDSHIFT_KEY_VIA["Amazon Redshift"]}},
+     "gives Amazon Redshift Serverless the ViaService value None"),
+    ({"models": redshift_models(endpoint="warehouse")}, "not the endpoint of its operations"),
+    ({"models": redshift_models(serverless="warehouse")}, "not the endpoint of its operations in the Region, warehouse"),
+    ({"context": {"aws:redshift:arn": "arn:aws:redshift:region:account_ID:snapshot:name"}},
+     "holds no ARN of a cluster"),
+    ({"context": {"aws:redshift:arn": "arn:aws:redshift:region:account_ID:cluster:name:more"}},
+     "holds no ARN of a cluster"),
+    ({"models": redshift_models(asked=())}, "AWS::Redshift::Cluster call names a KmsKeyId"),
+    ({"models": redshift_models(joining=())}, "AWS::Redshift::Integration call names a KMSKeyId"),
+    ({"models": redshift_models(naming=())}, "AWS::RedshiftServerless::Namespace call names a kmsKeyId"),
+    ({"handlers": redshift_handlers(create=(), update=())}, "not the same"),
+    ({"handlers": redshift_handlers(update=REDSHIFT_KEY_ACTIONS[1:])}, "not the same"),
+    ({"handlers": redshift_handlers(join=())}, "needs nothing of AWS KMS any more"),
+    ({"handlers": redshift_handlers(name=("kms:ScheduleKeyDeletion",))}, "share nothing of AWS KMS"),
+    ({"documents": [*REDSHIFT_KEY_REFERENCE[:2],
+                    {"Name": "kms", "Actions": REDSHIFT_KEY_REFERENCE[2]["Actions"][1:]}]}, "CreateGrant"),
+])
+def test_a_redshift_source_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        redshift_forwarded(**changed)
+
+
+SAGEMAKER_KEY_REFERENCE = [
+    {"Name": "sagemaker", "Operations": [], "Actions": [
+        {"Name": "CreateTrainingJob", "Resources": [{"Name": "training-job"}, {"Name": "training-plan"}]}]},
+    {"Name": "kms", "Actions": [key_action("CreateGrant", "kms:GrantOperations"),
+                                key_action("GenerateDataKeyWithoutPlaintext", "kms:EncryptionContextKeys")]}]
+SAGEMAKER_KEY_NEEDS = {"CreateDomain": ["kms:CreateGrant", "kms:GenerateDataKeyWithoutPlainText"],
+                       "CreateEndpoint": ["kms:CreateGrant"], "CreateTrainingJob": ["kms:CreateGrant"]}
+SAGEMAKER_VOLUME_GRANT = {"operation": "CreateTrainingJob", "action": "kms:CreateGrant",
+                          "allows": ["Encrypt", "CreateGrant"]}
+SAGEMAKER_KEY_POLICY = ("<p>The key.</p> <p>The KMS key policy must grant permission to the IAM role that you specify "
+                        "in your <code>CreateEndpoint</code>, <code>UpdateEndpoint</code> requests. More.</p>")
+
+
+def sagemaker_model(signing="sagemaker", documentation=SAGEMAKER_KEY_POLICY,
+                    operations=("CreateDomain", "CreateEndpoint", "CreateTrainingJob", "UpdateEndpoint")):
+    return {"sagemaker": {"metadata": {"endpointPrefix": "api.sagemaker", "signingName": signing},
+                          "operations": {"CreateEndpointConfig": {"input": {"shape": "Config"}},
+                                         **{name: {} for name in operations}},
+                          "shapes": {"Config": {"members": {"KmsKeyId": {"documentation": documentation}}}}},
+            "kms": {"shapes": {"GrantOperation": {"enum": ["Decrypt", "Encrypt", "CreateGrant"]}}}}.__getitem__
+
+
+def sagemaker_source(needs=None, grant=None, roles=("CreateTrainingJob",)):
+    return {"operations": {name: {"actions": actions, "orRole": name in roles}
+                           for name, actions in (SAGEMAKER_KEY_NEEDS if needs is None else needs).items()},
+            "volumeGrant": {**SAGEMAKER_VOLUME_GRANT, **(grant or {})}}
+
+
+def sagemaker_forwarded(documents=SAGEMAKER_KEY_REFERENCE, needs=None, via=None, models=None):
+    return r.sagemaker_forwarded(
+        documents, sagemaker_source(needs),
+        {"Amazon SageMaker AI": "sagemaker.AWS_region.amazonaws.com"} if via is None else via,
+        models or sagemaker_model())
+
+
+def sagemaker_role_keys(documents=SAGEMAKER_KEY_REFERENCE, **source):
+    return r.sagemaker_role_keys(documents, sagemaker_source(**source), sagemaker_model())
+
+
+def test_what_sagemaker_encrypts_needs_what_its_reference_lists_on_the_key():
+    found = sagemaker_forwarded()
+    grant = {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "sagemaker",
+             "request": dict.fromkeys([*r.UNDOCUMENTED_GRANT, "Operations"])}
+    # The Service Reference's spelling, and the update of an endpoint as botocore's words on the key name it.
+    assert found == {"sagemaker": {"CreateDomain": [grant, {
+        "action": "kms:GenerateDataKeyWithoutPlaintext", "type": "key", "viaService": "kms:ViaService",
+        "endpoint": "sagemaker", "undocumented": ["kms:EncryptionContextKeys"]}],
+        "CreateEndpoint": [grant], "UpdateEndpoint": [grant],
+        "CreateTrainingJob": [{**grant, "request": {**grant["request"], "Operations": ["Encrypt", "CreateGrant"]}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert sagemaker_forwarded(SAGEMAKER_KEY_REFERENCE[:1]) == sagemaker_forwarded(SAGEMAKER_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_table_holds_what_a_sagemaker_key_needs():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["forwarded"]["sagemaker"]
+    source = r.load_sagemaker_kms_permissions()["operations"]
+    assert set(vendored) == {*source, "UpdateEndpoint"}
+    assert {name: [use["action"].lower() for use in vendored[name]] for name in source} == {
+        name: [action.lower() for action in row["actions"]] for name, row in source.items()}
+
+
+def test_the_role_of_a_training_job_makes_the_grant_for_its_volume_through_no_service():
+    found = sagemaker_role_keys()
+    assert found == {"sagemaker": {"training-job": [{
+        "action": "kms:CreateGrant", "type": "key", "endpoint": "sagemaker",
+        "request": {**dict.fromkeys(r.UNDOCUMENTED_GRANT), "Operations": ["Encrypt", "CreateGrant"]}}]}}
+    document = anchored()
+    document["roleKeys"] = found
+    assert r.validate(document, []) == []
+    assert sagemaker_role_keys(SAGEMAKER_KEY_REFERENCE[:1]) == sagemaker_role_keys(SAGEMAKER_KEY_REFERENCE[1:]) == {}
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    use, = vendored["roleKeys"]["sagemaker"]["training-job"]
+    caller, = vendored["forwarded"]["sagemaker"]["CreateTrainingJob"]
+    assert use["request"]["Operations"] == r.load_sagemaker_kms_permissions()["volumeGrant"]["allows"]
+    assert caller == {**use, "viaService": "kms:ViaService"}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"roles": ()}, "not a grant its operation needs"),
+    ({"grant": {"action": "kms:RetireGrant"}}, "not a grant its operation needs"),
+    ({"grant": {"allows": ["Encrypt", "Undo"]}}, "not a grant its operation needs"),
+    ({"grant": {"operation": "CreateStudio"}}, "not a grant its operation needs"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateTrainingJob": ["kms:CreateGrant", "kms:Decrypt"]}},
+     "not a grant its operation needs"),
+    ({"documents": [{"Name": "sagemaker", "Operations": []}, SAGEMAKER_KEY_REFERENCE[1]]}, "the resource types"),
+])
+def test_a_grant_for_a_volume_that_its_operation_does_not_need_fails(changed, message):
+    with pytest.raises(ValueError, match=message):
+        sagemaker_role_keys(**changed)
+
+
+def test_the_vendored_sagemaker_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_sagemaker_kms_permissions(tmp_path / "sagemaker-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not one of sagemaker"),
+    ({"models": sagemaker_model(signing="studio")}, "not one of studio"),
+    ({"needs": {}}, "not each an operation"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateStudio": ["kms:CreateGrant"]}}, "not each an operation"),
+    ({"needs": {"CreateDomain": ["kms:CreateGrant"]}}, "not one of the operations the guide lists"),
+    ({"models": sagemaker_model(documentation="<p>The key.</p>")}, "not one of the operations the guide lists"),
+    ({"models": sagemaker_model(operations=("CreateDomain", "CreateEndpoint", "CreateTrainingJob"))},
+     "not one of the operations the guide lists"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateTrainingJob": ["kms:GenerateDataKeyWithoutPlainText"]}},
+     "not a grant its operation needs"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateDomain": ["kms:Sign"]}}, "kms:Sign"),
+])
+def test_a_sagemaker_source_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        sagemaker_forwarded(**changed)
+
+
+BEDROCK_KEY_REFERENCE = [
+    {"Name": "bedrock", "Operations": []},
+    {"Name": "kms", "Actions": [key_action("CreateGrant", "kms:GrantOperations"),
+                                key_action("Decrypt", "kms:EncryptionContext:${EncryptionContextKey}"),
+                                key_action("DescribeKey", "kms:RequestAlias")]}]
+BEDROCK_CREATORS, BEDROCK_USERS = ["kms:Decrypt", "kms:DescribeKey", "kms:CreateGrant"], ["kms:Decrypt"]
+BEDROCK_KEY_SOURCE = {"creators": {"actions": BEDROCK_CREATORS}, "users": {"actions": BEDROCK_USERS}}
+BEDROCK_VIA = {"Amazon Bedrock Model Copy": "bedrock.AWS_region.amazonaws.com"}
+
+
+def bedrock_model(endpoint="bedrock", asked=("CreateGuardrail", "UpdateGuardrail", "CreateAutomatedReasoningPolicy"),
+                  told=("GetGuardrail",)):
+    names = {*asked, *told, "CreateGuardrail", "UpdateGuardrail", "GetGuardrail", "CreateGuardrailVersion",
+             "ListTagsForResource"}
+    return {"metadata": {"endpointPrefix": endpoint},
+            "operations": {name: {"input": {"shape": "Key" if name in asked else "Other"},
+                                  "output": {"shape": "KeyArn" if name in told else "Other"}} for name in names},
+            "shapes": {"Key": {"members": {"kmsKeyId": {"shape": "String"}}}, "Other": {"members": {}}, "String": {},
+                       "KeyArn": {"members": {"kmsKeyArn": {"shape": "String"}}}}}
+
+
+def guardrail_runtime(applying=("ApplyGuardrail",)):
+    names = {"guardrailIdentifier": {"shape": "String"}}
+    return {"operations": {name: {"input": {"shape": "Named" if name in applying else "Naming"}}
+                           for name in (*applying, "Converse")},
+            "shapes": {"Named": {"required": ["guardrailIdentifier"], "members": names}, "Naming": {"members": names},
+                       "String": {}}}
+
+
+def bedrock_handlers(create=BEDROCK_CREATORS, update=BEDROCK_CREATORS, read=BEDROCK_USERS,
+                     version=("bedrock:CreateGuardrailVersion", "kms:CreateGrant")):
+    return {"AWS::Bedrock::Guardrail": {"handlers": {
+                "create": ["bedrock:CreateGuardrail", "bedrock:GetGuardrail", *create],
+                "update": ["bedrock:UpdateGuardrail", "bedrock:GetGuardrail", *update],
+                "read": ["bedrock:GetGuardrail", "bedrock:ListTagsForResource", *read]}},
+            "AWS::Bedrock::GuardrailVersion": {"handlers": {"create": ["bedrock:GetGuardrail", *version]}}}
+
+
+def bedrock_forwarded(documents=BEDROCK_KEY_REFERENCE, source=BEDROCK_KEY_SOURCE, via=None, model=None, runtime=None,
+                      handlers=None):
+    return r.bedrock_forwarded(documents, source, BEDROCK_VIA if via is None else via, model or bedrock_model(),
+                               runtime or guardrail_runtime(), handlers or bedrock_handlers())
+
+
+def test_a_guardrail_operation_needs_what_the_guide_and_its_handler_have_it_need_on_the_key():
+    found = bedrock_forwarded()["bedrock"]
+    assert {name: [use["action"] for use in uses] for name, uses in found.items()} == {
+        "ApplyGuardrail": BEDROCK_USERS, "CreateGuardrail": BEDROCK_CREATORS, "CreateGuardrailVersion":
+        ["kms:CreateGrant"], "GetGuardrail": BEDROCK_USERS, "UpdateGuardrail": BEDROCK_CREATORS}
+    assert found["GetGuardrail"] == [{"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService",
+                                      "endpoint": "bedrock", "undocumented": ["kms:EncryptionContext:*"]}]
+    assert found["CreateGuardrail"][2] == {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService",
+                                           "endpoint": "bedrock", "request": dict.fromkeys(
+                                               [*r.UNDOCUMENTED_GRANT, "Operations"])}
+    # No source says which endpoint the runtime's request comes through.
+    assert found["ApplyGuardrail"] == [{"action": "kms:Decrypt", "type": "key", "endpoint": "bedrock",
+                                        "undocumented": ["kms:EncryptionContext:*", "kms:ViaService"]}]
+    document = anchored()
+    document["forwarded"] = {"bedrock": found}
+    assert r.validate(document, []) == []
+    assert bedrock_forwarded(BEDROCK_KEY_REFERENCE[1:]) == bedrock_forwarded(BEDROCK_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_table_holds_what_a_guardrail_operation_needs_on_the_key():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["forwarded"]["bedrock"]
+    assert {name: [use["action"].removeprefix("kms:") for use in uses] for name, uses in vendored.items()} == {
+        "ApplyGuardrail": ["Decrypt"], "CreateGuardrail": ["Decrypt", "DescribeKey", "GenerateDataKey", "CreateGrant"],
+        "CreateGuardrailVersion": ["CreateGrant", "Decrypt"], "GetGuardrail": ["Decrypt"],
+        "UpdateGuardrail": ["Decrypt", "DescribeKey", "GenerateDataKey", "CreateGrant"]}
+    assert {name for name, uses in vendored.items() for use in uses if "viaService" not in use} == {"ApplyGuardrail"}
+
+
+def test_the_vendored_guardrail_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_bedrock_kms_permissions(tmp_path / "bedrock-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "gives no service the ViaService value of bedrock"),
+    ({"model": bedrock_model(endpoint="models")}, "gives no service the ViaService value of models"),
+    ({"model": bedrock_model(asked=("CreateGuardrail",))}, "not an operation each"),
+    ({"model": bedrock_model(told=())}, "not an operation each"),
+    ({"runtime": guardrail_runtime(applying=())}, "not an operation each"),
+    ({"runtime": guardrail_runtime(applying=("ApplyGuardrail", "InvokeGuardrailChecks"))}, "not an operation each"),
+    ({"handlers": bedrock_handlers(version=("kms:CreateGrant",))}, "not an operation each"),
+    ({"handlers": bedrock_handlers(create=BEDROCK_CREATORS[1:])}, "need something else"),
+    ({"handlers": bedrock_handlers(update=[*BEDROCK_CREATORS, "kms:Encrypt"])}, "need something else"),
+    ({"handlers": bedrock_handlers(read=())}, "need something else"),
+    ({"handlers": bedrock_handlers(version=("bedrock:CreateGuardrailVersion",))}, "need something else"),
+    ({"handlers": bedrock_handlers(version=("bedrock:CreateGuardrailVersion", "kms:Encrypt"))}, "need something else"),
+    ({"source": {**BEDROCK_KEY_SOURCE, "users": {"actions": ["kms:Encrypt"]}}}, "need something else"),
+    ({"documents": [BEDROCK_KEY_REFERENCE[0], {"Name": "kms", "Actions": BEDROCK_KEY_REFERENCE[1]["Actions"][1:]}]},
+     "does not give a key alone"),
+])
+def test_a_guardrails_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        bedrock_forwarded(**changed)
 
 
 MSK_REFERENCE = [

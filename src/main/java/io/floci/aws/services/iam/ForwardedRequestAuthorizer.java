@@ -53,8 +53,12 @@ public class ForwardedRequestAuthorizer {
         record Signer(String authorization) implements Caller {
         }
 
-        /** The role an integration or a task calls the service as. */
-        record Role(String roleArn) implements Caller {
+        /**
+         * The role an integration or a task calls the service as, or, where the request is made {@code directly}, one
+         * whose credentials the service has and sends it with, so that it comes through no service and has none of the
+         * keys of a request made with a forward access session.
+         */
+        record Role(String roleArn, boolean directly) implements Caller {
         }
 
         /**
@@ -78,7 +82,11 @@ public class ForwardedRequestAuthorizer {
         }
 
         static Caller role(String roleArn) {
-            return new Role(roleArn);
+            return new Role(roleArn, false);
+        }
+
+        static Caller directRole(String roleArn) {
+            return new Role(roleArn, true);
         }
 
         static Caller session(CallerContext policies, IamService.CallerArns session) {
@@ -128,16 +136,26 @@ public class ForwardedRequestAuthorizer {
     private final ServiceCallAuthorizer serviceCalls;
     private final IamConditionContextResolver conditions;
     private final ResourceArnBuilder resourceArns;
+    private final ForwardedEncryptionContexts contexts;
 
     @Inject
     public ForwardedRequestAuthorizer(IamEnforcementFilter iamEnforcementFilter,
                                       RoleResourceAccessAuthorizer roleAccess, ServiceCallAuthorizer serviceCalls,
-                                      IamConditionContextResolver conditions, ResourceArnBuilder resourceArns) {
+                                      IamConditionContextResolver conditions, ResourceArnBuilder resourceArns,
+                                      ForwardedEncryptionContexts contexts) {
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.roleAccess = roleAccess;
         this.serviceCalls = serviceCalls;
         this.conditions = conditions;
         this.resourceArns = resourceArns;
+        this.contexts = contexts;
+    }
+
+    public ForwardedRequestAuthorizer(IamEnforcementFilter iamEnforcementFilter,
+                                      RoleResourceAccessAuthorizer roleAccess, ServiceCallAuthorizer serviceCalls,
+                                      IamConditionContextResolver conditions, ResourceArnBuilder resourceArns) {
+        this(iamEnforcementFilter, roleAccess, serviceCalls, conditions, resourceArns,
+                ForwardedEncryptionContexts.none());
     }
 
     /** Whether requests are decided: with IAM enforcement off each one is allowed. */
@@ -157,6 +175,9 @@ public class ForwardedRequestAuthorizer {
      * resource holding it, whoever the caller is: another account's secret names that account's alias. An AWS managed
      * key is decided as any other, by its key policy, which lets the principals of its own account use it through its
      * service and no one else.
+     *
+     * <p>The encryption context the request being served gives, or the one the resource was encrypted with, goes with
+     * them beside the pairs of the table ({@link ForwardedEncryptionContexts}).
      *
      * @param contextValues the encryption context's pairs whose value the table leaves to the service, by key, and the
      *                      parts of the request it does ({@link Forwarded#given}), and no others
@@ -181,13 +202,28 @@ public class ForwardedRequestAuthorizer {
             throw new IllegalStateException("The requests " + uses.stream().map(Forwarded::action).toList()
                     + " take the values " + given + " from their service, not " + contextValues.keySet());
         }
+        Map<String, String> added = contexts.of(uses, holderArn);
         if (!iamEnforcementFilter.enforces()) {
+            contexts.keep(uses, holderArn, added);
             return ALLOWED;
         }
         if (caller == null || caller.namesNobody()) {
             LOG.warnv("IAM enforcement DENY: a request for {0} names no caller", holderArn);
             return new Decision.Refused("The request names no caller.");
         }
+        Map<String, String> values = new HashMap<>(added);
+        values.putAll(contextValues);
+        Decision decision = decided(caller, uses.stream().map(use -> use.adding(added.keySet())).toList(), name,
+                holderArn, holderRegion, values);
+        if (decision instanceof Decision.Allowed) {
+            contexts.keep(uses, holderArn, added);
+        }
+        return decision;
+    }
+
+    /** What is decided of {@code uses}, whose service gives {@code values}, up to the first refused. */
+    private Decision decided(Caller caller, List<Forwarded> uses, String name, String holderArn, String holderRegion,
+                             Map<String, String> values) {
         AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
         String region = holderRegion == null ? holder.region() : holderRegion;
         for (Forwarded use : uses) {
@@ -195,10 +231,13 @@ public class ForwardedRequestAuthorizer {
             if (target.isEmpty()) {
                 return new Decision.NoSuchKey(name);
             }
-            JsonNode request = use.request(holderArn, contextValues);
+            JsonNode request = use.request(holderArn, values);
             Optional<String> refusal = switch (caller) {
                 case Caller.Signer signer -> iamEnforcementFilter.forwardedRefusal(signer.authorization(), use,
                         target.get(), region, request);
+                case Caller.Role role when role.directly() -> roleAccess.refusal(role.roleArn(), use.action(),
+                        target.get(), region, directKeys(use, target.get(), region,
+                                AwsArnUtils.parse(role.roleArn()).accountId(), request), request);
                 case Caller.Role role -> roleAccess.forwardedRefusal(role.roleArn(), use, target.get(),
                         region, request);
                 case Caller.Session session -> roleAccess.forwardedSessionRefusal(session.policies(),
@@ -332,15 +371,22 @@ public class ForwardedRequestAuthorizer {
     }
 
     /**
-     * Why the policy of {@code target} refuses {@code service} the request, which it makes itself: with the keys the
-     * request carries and those the resource gives it, but not those of a request made for a principal.
+     * The keys of a request sent with its sender's own credentials: those it carries and those the resource gives it,
+     * but not those of a request made for a principal.
      */
-    private Optional<String> serviceRefusal(Caller.Service service, Forwarded use, String target, String region,
-                                            String account, JsonNode request) {
+    private Map<String, List<String>> directKeys(Forwarded use, String target, String region, String account,
+                                                 JsonNode request) {
         Map<String, List<String>> keys = conditions.withResourceContext(
                 conditions.carriedConditions(use, request, region, account), use.action(), target);
+        return keys == null ? Map.of() : keys;
+    }
+
+    /** Why the policy of {@code target} refuses {@code service} the request, which it makes itself. */
+    private Optional<String> serviceRefusal(Caller.Service service, Forwarded use, String target, String region,
+                                            String account, JsonNode request) {
         return serviceCalls.authorize(service.principal(), use.action(), target, service.sourceArn(),
-                service.sourceAccount(), keys == null ? Map.of() : keys) == IamPolicyEvaluator.Decision.ALLOW
+                service.sourceAccount(), directKeys(use, target, region, account, request))
+                == IamPolicyEvaluator.Decision.ALLOW
                 ? Optional.empty()
                 : Optional.of(AccessDeniedMessages.notAuthorized(ServicePrincipals.of(service.principal()),
                         use.action(), target, PolicyType.RESOURCE_BASED_POLICY.noAllow(use.action())));

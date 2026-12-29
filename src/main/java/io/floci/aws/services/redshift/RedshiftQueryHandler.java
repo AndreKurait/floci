@@ -70,6 +70,7 @@ public class RedshiftQueryHandler {
     private final RedshiftScheduledActionService scheduledActions;
     private final RedshiftTableRestoreService tableRestores;
     private final RedshiftUsageLimitService usageLimits;
+    private final RedshiftKeyAccess keyAccess;
 
     @Inject
     public RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
@@ -79,7 +80,7 @@ public class RedshiftQueryHandler {
                                 RedshiftResourcePolicies resourcePolicies,
                                 RedshiftScheduledActionService scheduledActions,
                                 RedshiftTableRestoreService tableRestores,
-                                RedshiftUsageLimitService usageLimits) {
+                                RedshiftUsageLimitService usageLimits, RedshiftKeyAccess keyAccess) {
         this.service = service;
         this.credentialBroker = credentialBroker;
         this.config = config;
@@ -90,12 +91,14 @@ public class RedshiftQueryHandler {
         this.scheduledActions = scheduledActions;
         this.tableRestores = tableRestores;
         this.usageLimits = usageLimits;
+        this.keyAccess = keyAccess;
     }
 
     RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
                          EmulatorConfig config, RedshiftIamDbUserResolver iamDbUserResolver,
-                         RegionResolver regionResolver) {
-        this(service, credentialBroker, config, iamDbUserResolver, regionResolver, null, null, null, null, null);
+                         RegionResolver regionResolver, RedshiftKeyAccess keyAccess) {
+        this(service, credentialBroker, config, iamDbUserResolver, regionResolver, null, null, null, null, null,
+                keyAccess);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
@@ -130,6 +133,7 @@ public class RedshiftQueryHandler {
             }
             Boolean publiclyAccessible = booleanParam(params, "PubliclyAccessible");
             RedshiftClusterSettings settings = clusterSettings(params, true);
+            keyAccess.requireForCluster(action, caller, identifier, settings.kmsKeyId(), region);
             Cluster cluster;
             if (manageMasterPassword) {
                 cluster = service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
@@ -339,12 +343,13 @@ public class RedshiftQueryHandler {
             RedshiftClusterSettings settings = clusterSettings(params, true);
             String subnetGroupName = params.getFirst("ClusterSubnetGroupName");
             List<String> vpcSecurityGroupIds = memberList(params, "VpcSecurityGroupIds");
+            String region = regionResolver.resolveRegionFromAuth(authorizationHeader);
+            keyAccess.requireForCluster(action, caller, clusterIdentifier, settings.kmsKeyId(), region);
             Cluster cluster = subnetGroupName == null || subnetGroupName.isBlank()
                     ? service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(), snapshot.cluster(),
                             nodeType, ownerAccount)
                     : service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(), snapshot.cluster(),
-                            ownerAccount, nodeType, subnetGroupName, false, null,
-                            regionResolver.resolveRegionFromAuth(authorizationHeader), caller);
+                            ownerAccount, nodeType, subnetGroupName, false, null, region, caller);
             if (!vpcSecurityGroupIds.isEmpty() || publiclyAccessible != null || !settings.isEmpty()) {
                 cluster = applyToNewCluster(clusterIdentifier, null,
                         vpcSecurityGroupIds.isEmpty() ? null : vpcSecurityGroupIds, null, publiclyAccessible, settings);
@@ -601,6 +606,8 @@ public class RedshiftQueryHandler {
             return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
         }
         case "CreateIntegration" -> {
+            String region = regionResolver.resolveRegionFromAuth(authorizationHeader);
+            keyAccess.requireForIntegration(caller, params.getFirst("KMSKeyId"), region);
             Integration integration = service.createIntegration(
                     params.getFirst("IntegrationName"),
                     params.getFirst("SourceArn"),
@@ -609,7 +616,7 @@ public class RedshiftQueryHandler {
                     params.getFirst("Description"),
                     encryptionContextMap(params),
                     tagMap(params),
-                    regionResolver.resolveRegionFromAuth(authorizationHeader));
+                    region);
             if (zeroEtlConsumer != null && integration.isPollingEnabled()) {
                 zeroEtlConsumer.startPolling(integration);
             }
@@ -763,6 +770,8 @@ public class RedshiftQueryHandler {
                 throw new AwsException("InvalidParameterValue", "SnapshotCopyGrantName is required", 400);
             }
             String kmsKeyId = params.getFirst("KmsKeyId");
+            keyAccess.requireForCopyGrant(caller, name, kmsKeyId,
+                    regionResolver.resolveRegionFromAuth(authorizationHeader));
             SnapshotCopyGrant grant = service.createSnapshotCopyGrant(name, kmsKeyId, parseTags(params));
             String xml = new XmlBuilder()
                     .start("CreateSnapshotCopyGrantResponse")
@@ -1045,6 +1054,8 @@ public class RedshiftQueryHandler {
             String multiAz = params.getFirst("MultiAZ");
             Integer automatedRetention = parseOptionalInteger(params, "AutomatedSnapshotRetentionPeriod");
             RedshiftClusterSettings settings = clusterSettings(params, false);
+            keyAccess.requireForCluster(action, caller, clusterIdentifier, settings.kmsKeyId(),
+                    regionResolver.resolveRegionFromAuth(authorizationHeader));
             Cluster cluster = service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
                     masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
                     multiAz == null ? null : Boolean.valueOf(multiAz), automatedRetention,

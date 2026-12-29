@@ -9,6 +9,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3tables.model.Namespace;
@@ -43,7 +44,9 @@ public class S3TablesService {
     private static final int LIST_PAGE_SIZE = 1000;
     private static final int MAX_LIST_TABLES = 1000;
     private static final String SSE_AES256 = "AES256";
-    private static final String SSE_KMS = "aws:kms";
+    /** What S3 Tables answers any other name of a key with (recorded by AWS's evaluation suite). */
+    private static final String KEY_ARN_ONLY = "The specified KMS key ARN is invalid. Only key ARN format "
+            + "'arn:<partition>:kms:<region>:<account-id>:key/<key-id>' is supported.";
     private static final int MAX_TAGS = 50;
     private static final int TAG_KEY_MAX = 128;
     private static final int TAG_VALUE_MAX = 256;
@@ -58,18 +61,28 @@ public class S3TablesService {
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
     private final IcebergTableMetadataWriter icebergMetadata;
+    private final S3TablesKeys keys;
 
     @Inject
     public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service,
-                           IcebergTableMetadataWriter icebergMetadata) {
+                           IcebergTableMetadataWriter icebergMetadata, S3TablesKeys keys) {
         this.store = factory.create("s3tables", "s3tables.json", new TypeReference<Map<String, TableBucket>>() {});
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
         this.icebergMetadata = icebergMetadata;
+        this.keys = keys;
     }
 
-    public synchronized TableBucket createTableBucket(String name, Object encryptionConfiguration,
+    /** As the method below for nobody, whom IAM enforcement lets name no KMS key. */
+    public TableBucket createTableBucket(String name, Object encryptionConfiguration,
                                          Object storageClassConfiguration, Map<String, String> tags, String region) {
+        return createTableBucket(name, encryptionConfiguration, storageClassConfiguration, tags, region, null);
+    }
+
+    /** Creates a table bucket, {@code caller} using the KMS key its {@code encryptionConfiguration} names. */
+    public synchronized TableBucket createTableBucket(String name, Object encryptionConfiguration,
+                                         Object storageClassConfiguration, Map<String, String> tags, String region,
+                                         Caller caller) {
         validateBucketName(name);
         if (encryptionConfiguration != null) {
             validateEncryption(encryptionConfiguration);
@@ -80,6 +93,8 @@ public class S3TablesService {
         if (findTableBucket(key, arn).isPresent()) {
             throw conflict("The table bucket " + name + " already exists.");
         }
+        S3TablesKeys.keyOf(encryptionConfiguration)
+                .ifPresent(kmsKey -> keys.requireDescribable("CreateTableBucket", caller, kmsKey, arn));
         TableBucket bucket = new TableBucket(name, arn, now(), regionResolver.getAccountId(),
                 encryptionConfiguration, storageClassConfiguration(storageClassConfiguration), tags);
         bucket.setTableBucketId(newId());
@@ -103,9 +118,24 @@ public class S3TablesService {
         return bucketEncryption(getTableBucket(tableBucketArn, region));
     }
 
+    /** As the method below for nobody, whom IAM enforcement lets name no KMS key. */
+    public void putTableBucketEncryption(String tableBucketArn, Object encryptionConfiguration, String region) {
+        putTableBucketEncryption(tableBucketArn, encryptionConfiguration, region, null);
+    }
+
+    /** Changes a table bucket's encryption, {@code caller} using the KMS key it names. */
     public synchronized void putTableBucketEncryption(String tableBucketArn, Object encryptionConfiguration,
-                                                      String region) {
+                                                      String region, Caller caller) {
         validateEncryption(encryptionConfiguration);
+        TableBucket bucket = getTableBucket(tableBucketArn, region);
+        S3TablesKeys.keyOf(encryptionConfiguration).ifPresent(kmsKey ->
+                keys.requireDescribable("PutTableBucketEncryption", caller, kmsKey, bucket.getArn()));
+        setBucketEncryption(bucket, encryptionConfiguration, region);
+    }
+
+    /** Gives a table bucket the encryption back it had before a change is undone, null for none, asking for no key. */
+    public synchronized void restoreTableBucketEncryption(String tableBucketArn, Object encryptionConfiguration,
+                                                          String region) {
         setBucketEncryption(getTableBucket(tableBucketArn, region), encryptionConfiguration, region);
     }
 
@@ -118,12 +148,12 @@ public class S3TablesService {
             throw badRequest("encryptionConfiguration is required.");
         }
         Object algorithm = configuration.get("sseAlgorithm");
-        if (!SSE_AES256.equals(algorithm) && !SSE_KMS.equals(algorithm)) {
+        if (!SSE_AES256.equals(algorithm) && !S3TablesKeys.SSE_KMS.equals(algorithm)) {
             throw badRequest("sseAlgorithm must be AES256 or aws:kms.");
         }
-        if (SSE_KMS.equals(algorithm)
-                && !(configuration.get("kmsKeyArn") instanceof String keyArn && !keyArn.isBlank())) {
-            throw badRequest("kmsKeyArn is required when sseAlgorithm is aws:kms.");
+        if (S3TablesKeys.SSE_KMS.equals(algorithm) && !(configuration.get("kmsKeyArn") instanceof String keyArn
+                && AwsArnUtils.isArnFor(keyArn, "kms", "key"))) {
+            throw badRequest(KEY_ARN_ONLY);
         }
     }
 
@@ -249,6 +279,9 @@ public class S3TablesService {
         if (!"ICEBERG".equals(format)) {
             throw badRequest("format must be ICEBERG.");
         }
+        if (encryptionConfiguration != null) {
+            validateEncryption(encryptionConfiguration);
+        }
         validateCreateTags(tags);
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         Namespace namespace = getNamespace(bucket, namespaceName);
@@ -263,6 +296,8 @@ public class S3TablesService {
                         ? bucket.getStorageClassConfiguration() : storageClassConfiguration), tags);
         table.setNamespaceId(namespace.getNamespaceId());
         table.setTableBucketId(bucket.getTableBucketId());
+        S3TablesKeys.keyOf(encryptionConfiguration == null ? bucketEncryption(bucket) : encryptionConfiguration)
+                .ifPresent(kmsKey -> keys.requireMaintainable(kmsKey, table.getArn()));
         table.setWarehouseLocation(createWarehouse(region));
         try {
             Map<?, ?> iceberg = icebergToWrite(metadata);

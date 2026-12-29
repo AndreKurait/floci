@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.model.ClientVpnEndpoint;
 import io.floci.aws.services.ec2.model.ClientVpnEndpoint.AuthorizationRule;
@@ -79,24 +80,23 @@ class Ec2ClientVpnHandler {
     }
 
     Response describe(MultivaluedMap<String, String> p, String region) {
-        Ec2QueryHandler.checkDryRun(p);
+        Ec2DescribePage page = Ec2QueryHandler.describePage("DescribeClientVpnEndpoints", p);
         List<Map.Entry<String, List<String>>> filters = filters(p, ENDPOINT_FILTERS);
         List<ClientVpnEndpoint> endpoints = clientVpn.describeEndpoints(region, getList(p, "ClientVpnEndpointId"));
-        XmlBuilder xml = startResponse("DescribeClientVpnEndpoints").start("clientVpnEndpoint");
-        for (ClientVpnEndpoint endpoint : endpoints) {
+        PaginatedResult<ClientVpnEndpoint> shown = page.of(endpoints.stream().filter(endpoint -> {
             List<Tag> tags = ec2.resourceTags(region, endpoint.getClientVpnEndpointId());
-            boolean matches = matches(filters, (name, values) -> switch (name) {
+            return matches(filters, (name, values) -> switch (name) {
                 case "endpoint-id" -> Ec2Service.matchesFilterValue(values, endpoint.getClientVpnEndpointId());
                 case "transport-protocol" -> Ec2Service.matchesFilterValue(values, endpoint.getTransportProtocol());
                 default -> Ec2Service.matchesTagFilter(tags, name, values, Ec2Service::matchesFilterValue);
             });
-            if (!matches) {
-                continue;
-            }
+        }).toList(), ClientVpnEndpoint::getClientVpnEndpointId);
+        XmlBuilder xml = startResponse("DescribeClientVpnEndpoints").start("clientVpnEndpoint");
+        for (ClientVpnEndpoint endpoint : shown.items()) {
             endpoint(xml, endpoint, region);
         }
-        xml.end("clientVpnEndpoint");
-        return endResponse(xml, "DescribeClientVpnEndpoints");
+        return endResponse(Ec2QueryHandler.nextToken(xml.end("clientVpnEndpoint"), shown),
+                "DescribeClientVpnEndpoints");
     }
 
     Response modify(MultivaluedMap<String, String> p, String region) {
@@ -131,22 +131,21 @@ class Ec2ClientVpnHandler {
     }
 
     Response describeTargetNetworks(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = Ec2QueryHandler.optionalMaxResults(p);
         answerDryRunBeforeLookup(p);
+        Ec2DescribePage page = Ec2DescribePage.of("DescribeClientVpnTargetNetworks", p, maxResults);
         String id = p.getFirst("ClientVpnEndpointId");
         List<Map.Entry<String, List<String>>> filters = filters(p, TARGET_NETWORK_FILTERS);
         List<TargetNetwork> networks = clientVpn.describeTargetNetworks(region, id, getList(p, "AssociationIds"));
         List<String> securityGroups = clientVpn.require(region, id).getSecurityGroupIds();
+        PaginatedResult<TargetNetwork> shown = page.of(networks.stream().filter(network -> matches(filters,
+                (name, values) -> Ec2Service.matchesFilterValue(values, switch (name) {
+                    case "association-id" -> network.getAssociationId();
+                    case "target-network-id" -> network.getSubnetId();
+                    default -> network.getVpcId();
+                }))).toList(), TargetNetwork::getAssociationId);
         XmlBuilder xml = startResponse("DescribeClientVpnTargetNetworks").start("clientVpnTargetNetworks");
-        for (TargetNetwork network : networks) {
-            boolean matches = matches(filters, (name, values) -> Ec2Service.matchesFilterValue(values,
-                    switch (name) {
-                        case "association-id" -> network.getAssociationId();
-                        case "target-network-id" -> network.getSubnetId();
-                        default -> network.getVpcId();
-                    }));
-            if (!matches) {
-                continue;
-            }
+        for (TargetNetwork network : shown.items()) {
             xml.start("item")
                     .elem("associationId", network.getAssociationId())
                     .elem("clientVpnEndpointId", id)
@@ -156,8 +155,8 @@ class Ec2ClientVpnHandler {
                     .elem("vpcId", network.getVpcId())
                     .end("item");
         }
-        xml.end("clientVpnTargetNetworks");
-        return endResponse(xml, "DescribeClientVpnTargetNetworks");
+        return endResponse(Ec2QueryHandler.nextToken(xml.end("clientVpnTargetNetworks"), shown),
+                "DescribeClientVpnTargetNetworks");
     }
 
     Response disassociate(MultivaluedMap<String, String> p, String region) {
@@ -185,20 +184,20 @@ class Ec2ClientVpnHandler {
     }
 
     Response describeAuthorizationRules(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = Ec2QueryHandler.optionalMaxResults(p);
         answerDryRunBeforeLookup(p);
+        Ec2DescribePage page = Ec2DescribePage.of("DescribeClientVpnAuthorizationRules", p, maxResults);
         String id = p.getFirst("ClientVpnEndpointId");
         List<Map.Entry<String, List<String>>> filters = filters(p, AUTHORIZATION_RULE_FILTERS);
+        PaginatedResult<AuthorizationRule> shown = page.of(clientVpn.describeAuthorizationRules(region, id).stream()
+                .filter(rule -> matches(filters, (name, values) -> Ec2Service.matchesFilterValue(values,
+                        switch (name) {
+                            case "description" -> rule.getDescription();
+                            case "destination-cidr" -> rule.getDestinationCidr();
+                            default -> rule.getGroupId();
+                        }))).toList(), rule -> rule.getDestinationCidr() + " " + rule.getGroupId());
         XmlBuilder xml = startResponse("DescribeClientVpnAuthorizationRules").start("authorizationRule");
-        for (AuthorizationRule rule : clientVpn.describeAuthorizationRules(region, id)) {
-            boolean matches = matches(filters, (name, values) -> Ec2Service.matchesFilterValue(values,
-                    switch (name) {
-                        case "description" -> rule.getDescription();
-                        case "destination-cidr" -> rule.getDestinationCidr();
-                        default -> rule.getGroupId();
-                    }));
-            if (!matches) {
-                continue;
-            }
+        for (AuthorizationRule rule : shown.items()) {
             xml.start("item")
                     .elem("accessAll", rule.isAccessAll())
                     .elem("description", rule.getDescription())
@@ -212,8 +211,8 @@ class Ec2ClientVpnHandler {
             }
             status(xml, "active").end("item");
         }
-        xml.end("authorizationRule");
-        return endResponse(xml, "DescribeClientVpnAuthorizationRules");
+        return endResponse(Ec2QueryHandler.nextToken(xml.end("authorizationRule"), shown),
+                "DescribeClientVpnAuthorizationRules");
     }
 
     Response revoke(MultivaluedMap<String, String> p, String region) {
@@ -233,20 +232,20 @@ class Ec2ClientVpnHandler {
     }
 
     Response describeRoutes(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = Ec2QueryHandler.optionalMaxResults(p);
         answerDryRunBeforeLookup(p);
+        Ec2DescribePage page = Ec2DescribePage.of("DescribeClientVpnRoutes", p, maxResults);
         String id = p.getFirst("ClientVpnEndpointId");
         List<Map.Entry<String, List<String>>> filters = filters(p, ROUTE_FILTERS);
+        PaginatedResult<Route> shown = page.of(clientVpn.describeRoutes(region, id).stream()
+                .filter(route -> matches(filters, (name, values) -> Ec2Service.matchesFilterValue(values,
+                        switch (name) {
+                            case "destination-cidr" -> route.getDestinationCidr();
+                            case "origin" -> route.getOrigin();
+                            default -> route.getTargetSubnet();
+                        }))).toList(), route -> route.getDestinationCidr() + " " + route.getTargetSubnet());
         XmlBuilder xml = startResponse("DescribeClientVpnRoutes").start("routes");
-        for (Route route : clientVpn.describeRoutes(region, id)) {
-            boolean matches = matches(filters, (name, values) -> Ec2Service.matchesFilterValue(values,
-                    switch (name) {
-                        case "destination-cidr" -> route.getDestinationCidr();
-                        case "origin" -> route.getOrigin();
-                        default -> route.getTargetSubnet();
-                    }));
-            if (!matches) {
-                continue;
-            }
+        for (Route route : shown.items()) {
             xml.start("item")
                     .elem("description", route.getDescription())
                     .elem("destinationCidr", route.getDestinationCidr())
@@ -258,8 +257,7 @@ class Ec2ClientVpnHandler {
                     .elem("type", "Nat")
                     .end("item");
         }
-        xml.end("routes");
-        return endResponse(xml, "DescribeClientVpnRoutes");
+        return endResponse(Ec2QueryHandler.nextToken(xml.end("routes"), shown), "DescribeClientVpnRoutes");
     }
 
     Response deleteRoute(MultivaluedMap<String, String> p, String region) {

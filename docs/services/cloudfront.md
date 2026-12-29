@@ -367,6 +367,8 @@ the path:
 
 These operations store what they are given and return it, so code that manages these resources works, but Floci does not act on them: a continuous deployment policy never diverts a primary distribution's requests to its staging distribution, no real-time log or monitoring-subscription metric is delivered, no field is encrypted, and a streaming distribution serves no RTMP. A staging distribution made by `CopyDistribution` still answers on its own domain name, as any enabled distribution does.
 
+`CopyDistribution` gives the copy a configuration of its own: the primary's, with the request's `CallerReference` and `Enabled` (`true` when left out) and `Staging` set. The primary stays as it is, and a later change of the copy stays with the copy. `Staging` and `ContinuousDeploymentPolicyId` are returned with a distribution's configuration.
+
 #### Staging distributions and continuous deployment
 
 | Operation | Method | Path |
@@ -520,8 +522,10 @@ viewer field encryption and profile-reference deletion constraints are outside t
   configured `Origin` header is used for S3 CORS evaluation. AWS-prohibited names, malformed
   values, inconsistent quantities, duplicates, and quota violations are rejected with modeled
   CloudFront errors when the distribution is created or updated.
-- Cache behaviors with enabled `TrustedKeyGroups` require a valid CloudFront signed URL or signed
-  cookie before the origin is contacted. Signed URL parameters take precedence over signed cookies.
+- Cache behaviors with enabled `TrustedKeyGroups` or `TrustedSigners` require a valid CloudFront signed
+  URL or signed cookie before the origin is contacted. Only the keys of a key group can sign: the AWS
+  accounts of `TrustedSigners` have no CloudFront key pairs in Floci, so `ActiveTrustedSigners` lists
+  each with none. Signed URL parameters take precedence over signed cookies.
   Canned and custom policies support SHA-1 or SHA-256 signatures with RSA-2048 or ECDSA P-256 public
   keys. Custom policies enforce resource wildcards, expiration, optional activation time, and
   IPv4 CIDR restrictions on the viewer address described below. Canned resources compare literally, including query strings. Exact custom
@@ -856,8 +860,8 @@ viewer field encryption and profile-reference deletion constraints are outside t
 - `AWS::CloudFront::Distribution` carries the cache behavior members Floci's `CreateDistribution`
   models: `CachePolicyId`, `OriginRequestPolicyId`, `AllowedMethods` and `CachedMethods`,
   `Compress`, `SmoothStreaming`, the TTLs, `FieldLevelEncryptionId`, `RealtimeLogConfigArn`,
-  `TrustedKeyGroups`, legacy `ForwardedValues`, `FunctionAssociations` and
-  `LambdaFunctionAssociations`. Neither path models legacy `TrustedSigners` or `GrpcConfig`.
+  `TrustedKeyGroups`, legacy `TrustedSigners` and `ForwardedValues`, `FunctionAssociations` and
+  `LambdaFunctionAssociations`. Neither path models `GrpcConfig`.
   Function and Lambda@Edge associations get the same checks as in a `CreateDistribution` request:
   each needs an ARN and an event type its kind allows. They are stored and returned, but neither
   kind runs when a viewer request is served. List properties such as `Aliases` can be written as an
@@ -1156,6 +1160,8 @@ signatures must still return 403. Verify those cases through the proxy after con
 - Continuous deployment: a policy never diverts a primary distribution's requests to its staging
   distribution (see [Stored configurations](#stored-configurations))
 - Delivering real-time logs, and encrypting fields with field-level encryption
+- Checking viewer requests against a distribution's `WebACLId` or `Restrictions`, and writing its access logs
+  (`Logging`): these settings are stored and returned, from a request as from a stack
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
 - Anycast IP lists

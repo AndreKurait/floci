@@ -20,6 +20,7 @@ public class CognitoUser {
     private long creationDate;
     private long lastModifiedDate;
     private String passwordHash;
+    private Long passwordSetDate; // null for a permanent password set before this was kept
     private List<String> passwordHistory = new ArrayList<>();
     private boolean temporaryPassword;
     private List<String> groupNames = new ArrayList<>();
@@ -77,6 +78,9 @@ public class CognitoUser {
 
     public String getPasswordHash() { return passwordHash; }
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
+
+    public Long getPasswordSetDate() { return passwordSetDate; }
+    public void setPasswordSetDate(Long passwordSetDate) { this.passwordSetDate = passwordSetDate; }
 
     public List<String> getPasswordHistory() { return passwordHistory; }
     public void setPasswordHistory(List<String> passwordHistory) {

@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
@@ -136,7 +137,7 @@ class RedshiftServerlessJsonHandlerTest {
                         new RedshiftServerlessScheduledActionService(storageFactory, service,
                                 mock(RedshiftServerlessScheduledActionAuthorizer.class), regionResolver)),
                 customDomains, mock(RedshiftServerlessSharedSnapshots.class),
-                mock(RedshiftServerlessTableRestoreService.class));
+                mock(RedshiftServerlessTableRestoreService.class), mock(RedshiftKeyAccess.class));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

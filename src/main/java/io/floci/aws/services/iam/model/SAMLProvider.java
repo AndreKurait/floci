@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -25,6 +26,12 @@ public class SAMLProvider {
     private ContextProvider contextProvider;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String identityCenterInstanceArn;
+    /** Null for {@code Allowed}, the default, and for providers stored before it was kept. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String assertionEncryptionMode;
+    /** The keys encrypted assertions are read with, in the order they were added. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<SAMLPrivateKey> privateKeys = List.of();
 
     public SAMLProvider() {}
 
@@ -49,5 +56,15 @@ public class SAMLProvider {
     public String getIdentityCenterInstanceArn() { return identityCenterInstanceArn; }
     public void setIdentityCenterInstanceArn(String identityCenterInstanceArn) {
         this.identityCenterInstanceArn = identityCenterInstanceArn;
+    }
+    public String getAssertionEncryptionMode() { return assertionEncryptionMode; }
+    public void setAssertionEncryptionMode(String assertionEncryptionMode) {
+        this.assertionEncryptionMode = assertionEncryptionMode;
+    }
+    /** Whether the provider's assertions are taken encrypted only. */
+    public boolean requiresEncryption() { return "Required".equals(assertionEncryptionMode); }
+    public List<SAMLPrivateKey> getPrivateKeys() { return privateKeys; }
+    public void setPrivateKeys(List<SAMLPrivateKey> privateKeys) {
+        this.privateKeys = privateKeys == null ? List.of() : List.copyOf(privateKeys);
     }
 }

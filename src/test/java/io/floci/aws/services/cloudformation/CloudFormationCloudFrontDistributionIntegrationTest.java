@@ -458,12 +458,7 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
         String distributionId = CfnRequests.physicalId(stackName, "Dist", CFN_AUTH);
 
         for (String path : List.of("DefaultCacheBehavior", "CacheBehaviors.Items.CacheBehavior")) {
-            XmlPath config = given()
-            .when()
-                .get("/2020-05-31/distribution/" + distributionId + "/config")
-            .then()
-                .statusCode(200)
-                .extract().xmlPath();
+            XmlPath config = configurationOf(distributionId);
             String prefix = "DistributionConfig." + path + ".";
             assertEquals(CACHING_DISABLED, config.getString(prefix + "CachePolicyId"));
             assertEquals(ALL_VIEWER_EXCEPT_HOST_HEADER, config.getString(prefix + "OriginRequestPolicyId"));
@@ -494,6 +489,51 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
                 .getDefaultCacheBehavior();
         assertEquals(CACHING_DISABLED, behavior.getCachePolicyId());
         assertEquals(List.of("GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"), behavior.getAllowedMethods());
+    }
+
+    @Test
+    void settingsFlociOnlyStoresReachTheDistributionAndLeaveWithTheTemplate() {
+        String stackName = "cfn-cloudfront-stored-" + Long.toString(System.nanoTime(), 36);
+        String acl = "arn:aws:wafv2:us-east-1:000000000000:global/webacl/web/11111111-2222-3333-4444-555555555555";
+        String behavior = "\"DefaultCacheBehavior\": {\"TargetOriginId\": \"origin\","
+                + " \"ViewerProtocolPolicy\": \"allow-all\", \"CachePolicyId\": \"" + CACHING_OPTIMIZED + "\"}";
+        CfnRequests.deploy("CreateStack", stackName, distributionStack(behavior + """
+                , "WebACLId": "%s", "Staging": true, "ContinuousDeploymentPolicyId": "a-policy",
+                "Restrictions": {"GeoRestriction": {"RestrictionType": "whitelist", "Locations": ["DE", "FR"]}},
+                "Logging": {"Bucket": "logs.s3.amazonaws.com", "Prefix": "site/", "IncludeCookies": true}
+                """.formatted(acl)), CFN_AUTH, "CREATE_COMPLETE");
+        String distributionId = CfnRequests.physicalId(stackName, "Dist", CFN_AUTH);
+
+        XmlPath config = configurationOf(distributionId);
+        assertEquals(acl, config.getString("DistributionConfig.WebACLId"));
+        assertEquals("true", config.getString("DistributionConfig.Staging"));
+        assertEquals("a-policy", config.getString("DistributionConfig.ContinuousDeploymentPolicyId"));
+        String restriction = "DistributionConfig.Restrictions.GeoRestriction.";
+        assertEquals("whitelist", config.getString(restriction + "RestrictionType"));
+        assertEquals("2", config.getString(restriction + "Quantity"));
+        assertEquals(List.of("DE", "FR"), config.getList(restriction + "Items.Location"));
+        assertEquals("true", config.getString("DistributionConfig.Logging.Enabled"));
+        assertEquals("true", config.getString("DistributionConfig.Logging.IncludeCookies"));
+        assertEquals("logs.s3.amazonaws.com", config.getString("DistributionConfig.Logging.Bucket"));
+        assertEquals("site/", config.getString("DistributionConfig.Logging.Prefix"));
+
+        CfnRequests.deploy("UpdateStack", stackName, distributionStack(behavior), CFN_AUTH, "UPDATE_COMPLETE");
+
+        config = configurationOf(distributionId);
+        assertEquals("", config.getString("DistributionConfig.WebACLId"));
+        assertEquals("false", config.getString("DistributionConfig.Staging"));
+        assertEquals("", config.getString("DistributionConfig.ContinuousDeploymentPolicyId"));
+        assertEquals("none", config.getString(restriction + "RestrictionType"));
+        assertEquals("false", config.getString("DistributionConfig.Logging.Enabled"));
+    }
+
+    private static XmlPath configurationOf(String distributionId) {
+        return given()
+        .when()
+            .get("/2020-05-31/distribution/" + distributionId + "/config")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath();
     }
 
     @Test

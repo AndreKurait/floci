@@ -3903,10 +3903,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /**
          * {@code <account-id>=<service principal>} entries: ListGrants and ListRetirableGrants list a grant's
          * grantee or retiring principal in that account as that AWS service principal, as KMS lists an AWS
-         * service's grantees (GrantListEntry). Grants, filters and authorization keep the stored principal.
+         * service's grantees (GrantListEntry). Grants, filters and authorization keep the stored principal; a
+         * request the service makes on its own behalf is allowed by such a grant as well.
          * Empty by default.
          */
         Optional<List<String>> listedGranteeServicePrincipals();
+
+        /**
+         * {@code <service>:<Operation>=<member>[.<member>...]} entries: where a JSON request for the operation gives an
+         * encryption context, a map of strings, for the requests its service makes to KMS. Its pairs are compared with
+         * key policies and grant constraints beside those the service sends itself. Empty by default.
+         * Env: FLOCI_SERVICES_KMS_FORWARDED_ENCRYPTION_CONTEXTS
+         */
+        Optional<List<String>> forwardedEncryptionContexts();
 
         /**
          * Refuse direct CreateGrant on AWS-managed keys, matching AWS. Set false only for an explicit emulator

@@ -110,7 +110,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
             when(mock.executeStatement(any(JsonNode.class), anyString(), any(Caller.class)))
                     .thenAnswer(call -> MAPPER.createObjectNode().put("Id", "statement"));
-            when(mock.describeStatement(any(JsonNode.class)))
+            when(mock.describeStatement(any(JsonNode.class), any(Caller.class)))
                     .thenAnswer(call -> MAPPER.createObjectNode().put("Id", "statement"));
         });
     }

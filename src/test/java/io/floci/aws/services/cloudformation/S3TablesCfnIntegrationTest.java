@@ -1,11 +1,14 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -26,8 +29,6 @@ class S3TablesCfnIntegrationTest {
 
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260905/us-east-1/cloudformation/aws4_request";
-    private static final String KMS_KEY_ARN =
-            "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
 
     private static final String TEMPLATE = """
         {
@@ -64,7 +65,6 @@ class S3TablesCfnIntegrationTest {
         }
         """;
 
-    private static final String KMS = "{\"SSEAlgorithm\": \"aws:kms\", \"KMSKeyArn\": \"" + KMS_KEY_ARN + "\"}";
     private static final String AES = "{\"SSEAlgorithm\": \"AES256\"}";
 
     private static final String FAILING_NAMESPACE = """
@@ -82,7 +82,7 @@ class S3TablesCfnIntegrationTest {
     void createUpdateAndDeleteATableBucketWithItsNamespaces() {
         String name = "s3tables-cfn-" + System.nanoTime();
         try {
-            CfnRequests.deploy("CreateStack", name, TEMPLATE.formatted(name, KMS, "v1", ""),
+            CfnRequests.deploy("CreateStack", name, TEMPLATE.formatted(name, underAKey(), "v1", ""),
                     CFN_AUTH, "CREATE_COMPLETE");
             XmlPath created = CfnRequests.describe(name, CFN_AUTH);
             String arn = CfnRequests.output(created, "BucketArn");
@@ -120,7 +120,7 @@ class S3TablesCfnIntegrationTest {
                     CFN_AUTH, "CREATE_COMPLETE");
             String arn = CfnRequests.output(CfnRequests.describe(name, CFN_AUTH), "BucketArn");
 
-            CfnRequests.deploy("UpdateStack", name, TEMPLATE.formatted(name, KMS, "v2", FAILING_NAMESPACE),
+            CfnRequests.deploy("UpdateStack", name, TEMPLATE.formatted(name, underAKey(), "v2", FAILING_NAMESPACE),
                     CFN_AUTH, "UPDATE_ROLLBACK_COMPLETE");
 
             get("/buckets/", arn, "/encryption").statusCode(200)
@@ -322,5 +322,12 @@ class S3TablesCfnIntegrationTest {
         CfnRequests.cfn("DeleteStack", name).header("Authorization", CFN_AUTH)
                 .when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStackDeleted(name, CFN_AUTH);
+    }
+
+    /** The encryption with a new key of the stack's account. */
+    private static String underAKey() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            return "{\"SSEAlgorithm\": \"aws:kms\", \"KMSKeyArn\": \"" + kms.createKey().keyMetadata().arn() + "\"}";
+        }
     }
 }

@@ -9,6 +9,7 @@ import io.floci.aws.services.appsync.graphql.datasource.AppSyncDataSourceAuthori
 import io.floci.aws.services.appsync.graphql.datasource.AppSyncDataSourceInvoker;
 import io.floci.aws.services.appsync.graphql.datasource.AppSyncDataSourceInvokers;
 import io.floci.aws.services.appsync.graphql.datasource.LambdaDataSourceInvoker;
+import io.floci.aws.services.appsync.graphql.datasource.OperationCaller;
 import io.floci.aws.services.appsync.graphql.js.AppSyncJsRuntime;
 import io.floci.aws.services.appsync.graphql.js.JsEvaluation;
 import io.floci.aws.services.appsync.model.DataSource;
@@ -185,7 +186,7 @@ class AppSyncResolverExecutorTest {
 
     private ResolverInvocation invocation(Map<String, Object> arguments, Object source) {
         return new ResolverInvocation(API_ID, "Query", "getThing", arguments, source,
-                null, null, null, null, null, Map.of());
+                null, null, null, null, null, Map.of(), OperationCaller.NOBODY);
     }
 
     @Test

@@ -1743,7 +1743,9 @@ public class CloudFrontController {
             requireWellFormed(body);
             String callerReference = XmlParser.extractFirst(body, "CallerReference", null);
             Map<String, String> tags = parseTags(body);
-            Distribution dist = service.copyDistribution(primaryId, callerReference, tags);
+            // AWS enables the copy unless the request says otherwise, whatever the primary's own setting is.
+            boolean enabled = !Boolean.FALSE.equals(xmlBoolean(XmlParser.extractFirst(body, "Enabled", null)));
+            Distribution dist = service.copyDistribution(primaryId, callerReference, enabled, tags);
             String xml = xmlDistribution(dist);
             return Response.created(URI.create("/2020-05-31/distribution/" + dist.getId()))
                     .type(XML)
@@ -2431,10 +2433,7 @@ public class CloudFrontController {
                 .elem("LastModifiedTime",
                         dist.getLastModifiedTime() != null ? dist.getLastModifiedTime().toString() : "")
                 .raw(xmlActiveTrustedKeyGroups(dist.getConfig()))
-                .start("ActiveTrustedSigners")
-                .elem("Enabled", false)
-                .elem("Quantity", 0)
-                .end("ActiveTrustedSigners")
+                .raw(xmlActiveTrustedSigners(dist.getConfig()))
                 .start("DistributionConfig")
                 .raw(xmlDistributionConfigBody(dist.getConfig()))
                 .end("DistributionConfig")
@@ -2446,7 +2445,8 @@ public class CloudFrontController {
         if (cfg == null) {
             return "";
         }
-        // A multi-tenant distribution has no price class, IPv6 flag or aliases of its own, and AWS leaves them out.
+        // A multi-tenant distribution has no price class, IPv6 flag, aliases or continuous deployment of its own,
+        // and AWS leaves them out.
         boolean multiTenant = "tenant-only".equals(cfg.getConnectionMode());
         XmlBuilder xml = new XmlBuilder()
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
@@ -2457,7 +2457,10 @@ public class CloudFrontController {
                 .elem("PriceClass", multiTenant ? null
                         : cfg.getPriceClass() != null ? cfg.getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", multiTenant ? null : String.valueOf(cfg.isIPV6Enabled()))
-                .elem("WebACLId", cfg.getWebAclId() != null ? cfg.getWebAclId() : "");
+                .elem("WebACLId", cfg.getWebAclId() != null ? cfg.getWebAclId() : "")
+                .elem("ContinuousDeploymentPolicyId", multiTenant ? null
+                        : cfg.getContinuousDeploymentPolicyId() != null ? cfg.getContinuousDeploymentPolicyId() : "")
+                .elem("Staging", multiTenant ? null : String.valueOf(cfg.isStaging()));
 
         List<Origin> origins = cfg.getOrigins();
         xml.raw(xmlQuantityItems("Origins", "Origin", origins != null ? origins.size() : 0,
@@ -2739,7 +2742,7 @@ public class CloudFrontController {
 
         xml.raw(xmlCacheBehaviorTtls(dcb.getMinTTL(), dcb.getDefaultTTL(), dcb.getMaxTTL()));
 
-        xml.raw(xmlTrustedSigners());
+        xml.raw(xmlTrustedSigners(dcb.isTrustedSignersEnabled(), dcb.getTrustedSigners()));
         xml.raw(xmlTrustedKeyGroups(
                 dcb.isTrustedKeyGroupsEnabled(), dcb.getTrustedKeyGroups()));
 
@@ -2771,7 +2774,7 @@ public class CloudFrontController {
 
         xml.raw(xmlCacheBehaviorTtls(cb.getMinTTL(), cb.getDefaultTTL(), cb.getMaxTTL()));
 
-        xml.raw(xmlTrustedSigners());
+        xml.raw(xmlTrustedSigners(cb.isTrustedSignersEnabled(), cb.getTrustedSigners()));
         xml.raw(xmlTrustedKeyGroups(
                 cb.isTrustedKeyGroupsEnabled(), cb.getTrustedKeyGroups()));
 
@@ -2839,16 +2842,23 @@ public class CloudFrontController {
         return xml.end("TrustedKeyGroups").build();
     }
 
-    // AWS always echoes a (usually empty) TrustedSigners object in every cache behavior. Floci models
-    // only the modern TrustedKeyGroups, but the Terraform AWS provider reads TrustedSigners.Items with
-    // no nil guard, so an omitted object segfaults it on read-back. Emit the disabled form AWS returns.
-    private String xmlTrustedSigners() {
-        return new XmlBuilder()
+    // AWS always echoes a (usually empty) TrustedSigners object in every cache behavior, and the
+    // Terraform AWS provider reads TrustedSigners.Items with no nil guard, so an omitted object
+    // segfaults it on read-back. A behavior without signers gets the disabled form AWS returns.
+    private String xmlTrustedSigners(boolean enabled, List<String> accounts) {
+        List<String> signers = accounts != null ? accounts : List.of();
+        XmlBuilder xml = new XmlBuilder()
                 .start("TrustedSigners")
-                .elem("Enabled", false)
-                .elem("Quantity", 0)
-                .end("TrustedSigners")
-                .build();
+                .elem("Enabled", enabled)
+                .elem("Quantity", signers.size());
+        if (!signers.isEmpty()) {
+            xml.start("Items");
+            for (String signer : signers) {
+                xml.elem("AwsAccountNumber", signer);
+            }
+            xml.end("Items");
+        }
+        return xml.end("TrustedSigners").build();
     }
 
     // A custom origin must carry OriginSslProtocols. Floci did not echo it, and the Terraform AWS
@@ -2933,6 +2943,24 @@ public class CloudFrontController {
         return xml.end(wrapper).build();
     }
 
+    /** The accounts the distribution trusts as signers, none of which has a CloudFront key pair in Floci. */
+    private String xmlActiveTrustedSigners(DistributionConfig config) {
+        List<String> accounts = CloudFrontService.activeTrustedSigners(config);
+        XmlBuilder xml = new XmlBuilder()
+                .start("ActiveTrustedSigners")
+                .elem("Enabled", !accounts.isEmpty())
+                .elem("Quantity", accounts.size());
+        if (!accounts.isEmpty()) {
+            xml.start("Items");
+            for (String account : accounts) {
+                xml.start("Signer").elem("AwsAccountNumber", account)
+                        .start("KeyPairIds").elem("Quantity", 0).end("KeyPairIds").end("Signer");
+            }
+            xml.end("Items");
+        }
+        return xml.end("ActiveTrustedSigners").build();
+    }
+
     private String xmlActiveTrustedKeyGroups(DistributionConfig config) {
         List<KeyGroup> groups = service.activeTrustedKeyGroups(config);
         XmlBuilder xml = new XmlBuilder()
@@ -3004,7 +3032,8 @@ public class CloudFrontController {
                         ? d.getConfig().getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", d.getConfig() != null && d.getConfig().isIPV6Enabled())
                 .elem("WebACLId", cfg != null && cfg.getWebAclId() != null
-                        ? cfg.getWebAclId() : "");
+                        ? cfg.getWebAclId() : "")
+                .elem("Staging", cfg != null && cfg.isStaging());
 
         List<Origin> origins = cfg != null ? cfg.getOrigins() : null;
         xml.raw(xmlQuantityItems("Origins", "Origin",
@@ -4066,6 +4095,8 @@ public class CloudFrontController {
         List<String> allowedMethods = new ArrayList<>();
         List<String> cachedMethods = new ArrayList<>();
         List<String> trustedKeyGroups = new ArrayList<>();
+        boolean inTrustedSigners = false;
+        List<String> trustedSigners = new ArrayList<>();
         boolean inForwardedValues = false;
         boolean inForwardedCookies = false;
         boolean inForwardedCookieNames = false;
@@ -4132,7 +4163,9 @@ public class CloudFrontController {
                     }
                     case "Enabled" -> {
                         if (inTrustedKeyGroups) {
-                            trustedKeyGroupsEnabled = parseTrustedKeyGroupsEnabled(r.getElementText());
+                            trustedKeyGroupsEnabled = parseSignersEnabled("TrustedKeyGroups", r.getElementText());
+                        } else if (inTrustedSigners) {
+                            target.setTrustedSignersEnabled(parseSignersEnabled("TrustedSigners", r.getElementText()));
                         }
                     }
                     case "Quantity" -> {
@@ -4147,6 +4180,12 @@ public class CloudFrontController {
                     case "KeyGroup" -> {
                         if (inTrustedKeyGroups) {
                             trustedKeyGroups.add(r.getElementText());
+                        }
+                    }
+                    case "TrustedSigners" -> inTrustedSigners = true;
+                    case "AwsAccountNumber" -> {
+                        if (inTrustedSigners) {
+                            trustedSigners.add(r.getElementText());
                         }
                     }
                     case "AllowedMethods" -> inAllowedMethods = true;
@@ -4224,6 +4263,7 @@ public class CloudFrontController {
                     case "Cookies" -> inForwardedCookies = false;
                     case "ForwardedValues" -> inForwardedValues = false;
                     case "TrustedKeyGroups" -> inTrustedKeyGroups = false;
+                    case "TrustedSigners" -> inTrustedSigners = false;
                     case "LambdaFunctionAssociations" -> inLambdaAssociations = false;
                     case "FunctionAssociations" -> inFunctionAssociations = false;
                     case "LambdaFunctionAssociation" -> {
@@ -4261,6 +4301,9 @@ public class CloudFrontController {
         if (!trustedKeyGroups.isEmpty()) {
             target.setTrustedKeyGroups(trustedKeyGroups);
         }
+        if (!trustedSigners.isEmpty()) {
+            target.setTrustedSigners(trustedSigners);
+        }
         validateAssociationsQuantity(lambdaAssociationsQuantity, lambdaAssociations.size());
         validateAssociationsQuantity(functionAssociationsQuantity, functionAssociations.size());
         CloudFrontService.validateLambdaFunctionAssociations(lambdaAssociations);
@@ -4282,12 +4325,12 @@ public class CloudFrontController {
         }
     }
 
-    private static boolean parseTrustedKeyGroupsEnabled(String value) {
+    private static boolean parseSignersEnabled(String member, String value) {
         if (!"true".equalsIgnoreCase(value)
                 && !"false".equalsIgnoreCase(value)) {
             throw new AwsException(
                     "InvalidArgument",
-                    "TrustedKeyGroups Enabled must be true or false.",
+                    member + " Enabled must be true or false.",
                     400);
         }
         return Boolean.parseBoolean(value);

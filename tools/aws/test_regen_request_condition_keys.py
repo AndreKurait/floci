@@ -206,6 +206,55 @@ def test_a_key_a_page_gives_the_caller_s_account_or_the_key_of_each_pair_is_read
         "kms:Encrypt": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"]}
 
 
+def test_a_key_a_page_equates_with_a_global_key_is_taken_where_listed_and_read_from_no_member(monkeypatch, tmp_path):
+    page = tmp_path / "equated.json"
+    page.write_text(json.dumps({"keys": [{"key": "ec2:Region", "equals": "aws:RequestedRegion", "sentences": []}]}))
+    fetcher = type("Fetcher", (), {"OUTPUT": page})
+    monkeypatch.setattr(r, "EQUATED_KEY_FETCHERS", (fetcher,))
+    r.equated_keys.cache_clear()
+    try:
+        assert r.equated_keys() == {"ec2:Region": "aws:RequestedRegion"}
+        # No member of its name is looked for, on any operation.
+        assert r.page_reads("ec2", "ec2:Region", "DescribeInstances")
+        model = {"metadata": {"protocol": "ec2"}, "operations": {
+            "DescribeInstances": {"input": {"shape": "DescribeInput"}}},
+            "shapes": {"DescribeInput": {"type": "structure", "members": {"DryRun": {"shape": "Boolean"}}},
+                       "Boolean": {"type": "boolean"}}}
+        reference = {"Name": "ec2", "Resources": [{"Name": "instance"}], "Actions": [
+            {"Name": "DescribeInstances", "ActionConditionKeys": ["ec2:Region"], "Resources": []},
+            # An action not listing the key does not take it.
+            {"Name": "RunInstances", "ActionConditionKeys": [], "Resources": [{"Name": "instance"}]}]}
+        assert action_keys("ec2", reference, {"ec2": model}) == {"ec2:DescribeInstances": ["ec2:Region"]}
+    finally:
+        r.equated_keys.cache_clear()
+
+
+def test_a_key_two_pages_equate_with_two_global_keys_is_refused(monkeypatch, tmp_path):
+    pages = []
+    for name, equals in (("one.json", "aws:RequestedRegion"), ("two.json", "aws:SourceIp")):
+        page = tmp_path / name
+        page.write_text(json.dumps({"keys": [{"key": "ec2:Region", "equals": equals, "sentences": []}]}))
+        pages.append(type("Fetcher", (), {"OUTPUT": page}))
+    monkeypatch.setattr(r, "EQUATED_KEY_FETCHERS", tuple(pages))
+    r.equated_keys.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="ec2:Region is equated with aws:RequestedRegion and with aws:SourceIp"):
+            r.equated_keys()
+    finally:
+        r.equated_keys.cache_clear()
+
+
+def test_the_vendored_table_gives_every_ec2_action_the_region_it_is_called_in_as_ec2_region():
+    document = json.loads(OUTPUT.read_text())
+    assert document["equatedKeys"] == {"ec2:Region": "aws:RequestedRegion"}
+    ec2 = [action for action in document["actions"] if action.startswith("ec2:")]
+    assert len(ec2) > 800 and all("ec2:Region" in document["actions"][action] for action in ec2)
+    assert not any("ec2:Region" in keys for action, keys in document["actions"].items()
+                   if not action.startswith("ec2:"))
+    # The Region is no member's.
+    assert not any("ec2:Region" in keys for keys in document["members"].values())
+
+
 def test_the_vendored_table_reads_the_attestation_keys_from_the_document_of_a_recipient():
     document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     read = {action: {key: paths for key, paths in keys.items() if key.startswith("kms:RecipientAttestation")}
@@ -4452,8 +4501,119 @@ def test_a_key_of_what_the_resources_a_request_names_are_configured_with_is_read
     with pytest.raises(ValueError, match="has no ARN format"):
         r.named_record_keys({"glue:Make": [key]}, None)
     named["names"] = {"Make": "Connections.Listed"}
-    with pytest.raises(ValueError, match="no list of strings"):
+    with pytest.raises(ValueError, match="no string and no list of strings"):
         r.named_record_keys({"glue:Make": [key]}, None)
+
+
+def test_a_key_a_request_says_itself_is_read_from_the_record_only_where_a_request_names_one(monkeypatch):
+    key, named = "organizations:PolicyType", {"names": {"Attach": "PolicyId"}, "type": "policy", "member": "Type",
+                                              "vpc": False, "refused": True}
+    monkeypatch.setitem(r.SERVICES, "organizations", {
+        **r.NO_SERVICE, "models": {key: "organizations"}, "namedRecords": {key: named},
+        "request": {key: {"Create": ("Type",)}}})
+    model = {"metadata": {"protocol": "json"}, "operations": {"Attach": {"input": {"shape": "In"}}},
+             "shapes": {"In": {"type": "structure", "members": {"PolicyId": {"shape": "Id"}}}, "Id": {"type": "string"}}}
+    monkeypatch.setattr(r, "_model", lambda data, client: model)
+    asked = {"organizations:Attach": [key], "organizations:Create": [key]}
+    assert r.named_record_keys(asked, None) == {"organizations:Attach": {key: {
+        "names": "PolicyId", "type": "policy", "member": "Type", "vpc": False, "refused": True}}}
+
+
+def test_a_request_on_a_policy_of_an_organization_has_the_type_of_the_policy():
+    document = json.loads(OUTPUT.read_text())
+    key = "organizations:PolicyType"
+    for operation, member in (("CreatePolicy", "Type"), ("ListPolicies", "Filter"), ("EnablePolicyType", "PolicyType")):
+        assert document["members"][f"organizations:{operation}"] == {key: [member]}
+        assert f"organizations:{operation}" not in document["namedRecordKeys"]
+    for operation, names in (("AttachPolicy", "PolicyId"), ("DeletePolicy", "PolicyId"), ("TagResource", "ResourceId")):
+        assert f"organizations:{operation}" not in document["members"]
+        assert document["namedRecordKeys"][f"organizations:{operation}"] == {
+            key: {"names": names, "type": "policy", "member": "Type", "vpc": False, "refused": True}}
+        unread = {action: read for action, read in document["namedRecordKeys"].items()
+                  if action != f"organizations:{operation}"}
+        assert any("does not give organizations:PolicyType" in problem
+                   for problem in r.validate({**document, "namedRecordKeys": unread}))
+    refused = {**document["namedRecordKeys"], "organizations:AttachPolicy": {
+        key: {**document["namedRecordKeys"]["organizations:AttachPolicy"][key], "refused": False}}}
+    assert any("namedRecordKeys is not" in problem
+               for problem in r.validate({**document, "namedRecordKeys": refused}))
+
+
+def test_a_key_that_is_its_caller_is_read_from_the_record_only_where_a_request_may_name_one(monkeypatch):
+    key, named = "redshift-data:owner", {"names": {"Run": "SessionId"}, "type": "session", "member": "OwnerUserId",
+                                         "vpc": False, "refused": True}
+    monkeypatch.setitem(r.SERVICES, "redshift-data", {
+        **r.NO_SERVICE, "models": {key: "redshift-data"}, "namedRecords": {key: named},
+        "callerUsers": {key: {"Run": None, "List": "RoleLevel"}}})
+    model = {"metadata": {"protocol": "json"},
+             "operations": {"Run": {"input": {"shape": "In"}}, "List": {"input": {"shape": "Listing"}}},
+             "shapes": {"In": {"type": "structure", "members": {"SessionId": {"shape": "Id"}}}, "Id": {"type": "string"},
+                        "Listing": {"type": "structure", "members": {"RoleLevel": {"shape": "Flag"}}},
+                        "Flag": {"type": "boolean"}}}
+    monkeypatch.setattr(r, "_model", lambda data, client: model)
+    asked = {"redshift-data:Run": [key], "redshift-data:List": [key]}
+    # A service that refuses a request naming none it has finds it by that name, so that its type needs no ARN format.
+    assert r.named_record_keys(asked, None) == {"redshift-data:Run": {key: {
+        "names": "SessionId", "type": "session", "member": "OwnerUserId", "vpc": False, "refused": True}}}
+    assert r.caller_user_keys(asked, None) == {"redshift-data:Run": {key: {}},
+                                               "redshift-data:List": {key: {"roleLevel": "RoleLevel"}}}
+    model["shapes"]["Flag"]["type"] = "string"
+    with pytest.raises(ValueError, match="which is no boolean in its JSON body"):
+        r.caller_user_keys(asked, None)
+
+
+def test_a_request_on_an_identity_store_a_user_or_a_group_has_its_region_and_issuers():
+    document = json.loads(OUTPUT.read_text())
+    named = document["namedRecordKeys"]
+    region = {"identitystore:PrimaryRegion": {"names": "IdentityStoreId", "type": "Identitystore",
+                                              "member": "PrimaryRegion", "vpc": False, "refused": True}}
+    assert named["identitystore:CreateUser"] == named["identitystore:ListGroups"] == region
+    for kind in ("User", "Group"):
+        issuers = {f"identitystore:{kind}ExternalIdIssuers": {
+            "names": f"{kind}Id", "type": kind, "member": "ExternalIds.Issuer", "vpc": False, "refused": True}}
+        for verb in ("Delete", "Describe", "Update"):
+            assert named[f"identitystore:{verb}{kind}"] == region | issuers
+    assert not any("ReservedUserId" in key for keys in named.values() for key in keys)
+    for action in ("identitystore:UpdateUser", "identitystore:CreateGroup"):
+        unread = {other: read for other, read in named.items() if other != action}
+        assert any("does not give the identitystore keys" in problem
+                   for problem in r.validate({**document, "namedRecordKeys": unread}))
+
+
+def test_a_request_on_a_statement_or_a_session_of_the_data_api_has_whose_it_is():
+    document = json.loads(OUTPUT.read_text())
+    statement, session = "redshift-data:statement-owner-iam-userid", "redshift-data:session-owner-iam-userid"
+    assert {action: keys for action, keys in document["callerUserKeys"].items()
+            if action.startswith("redshift-data:")} == {
+        "redshift-data:BatchExecuteStatement": {session: {}}, "redshift-data:ExecuteStatement": {session: {}},
+        "redshift-data:ListSessions": {session: {"roleLevel": "RoleLevel"}},
+        "redshift-data:ListStatements": {statement: {"roleLevel": "RoleLevel"}}}
+    for operation, key, name, kind in (("DescribeStatement", statement, "Id", "statement"),
+                                       ("ExecuteStatement", session, "SessionId", "session")):
+        assert document["namedRecordKeys"][f"redshift-data:{operation}"] == {
+            key: {"names": name, "type": kind, "member": "OwnerUserId", "vpc": False, "refused": True}}
+        unread = {action: read for action, read in document["namedRecordKeys"].items()
+                  if action != f"redshift-data:{operation}"}
+        assert any("does not give the redshift-data owner keys" in problem
+                   for problem in r.validate({**document, "namedRecordKeys": unread}))
+    owned = document["callerUserKeys"]
+    assert any("does not give the redshift-data owner keys" in problem for problem in r.validate(
+        {**document, "callerUserKeys": {**owned, "redshift-data:ListStatements": {statement: {}}}}))
+    for wrong in ({"redshift-data:ListTables": {statement: {}}},
+                  {"redshift-data:ListStatements": {statement: {"by": "Id"}}}):
+        assert any("callerUserKeys is not" in problem
+                   for problem in r.validate({**document, "callerUserKeys": {**owned, **wrong}}))
+
+
+def test_a_request_within_a_connect_instance_has_the_instance_s_id_and_what_its_path_names():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    assert members["connect:DescribeInstance"] == {"connect:InstanceId": ["/InstanceId"]}
+    assert members["connect:UpdateInstanceAttribute"] == {
+        "connect:AttributeType": ["/AttributeType"], "connect:InstanceId": ["/InstanceId"]}
+    assert members["connect:AssociateInstanceStorageConfig"]["connect:StorageResourceType"] == ["ResourceType"]
+    assert members["connect:DisassociateInstanceStorageConfig"]["connect:StorageResourceType"] == ["?resourceType"]
+    assert document["addressForms"]["connect:InstanceId"] == "arnId"
 
 
 def test_a_job_s_network_is_that_of_the_connections_its_request_names():

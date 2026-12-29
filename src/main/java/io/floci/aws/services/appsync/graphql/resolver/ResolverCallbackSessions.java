@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync.graphql.resolver;
 
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.services.appsync.graphql.datasource.OperationCaller;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.security.SecureRandom;
@@ -41,10 +42,12 @@ public class ResolverCallbackSessions {
         private final String accountId;
         private final String region;
         private final Map<String, Object> requestHeaders;
+        private final OperationCaller caller;
         private final List<AppSyncResolverError> appendedErrors = new CopyOnWriteArrayList<>();
 
         private Session(Map<String, Session> owner, String token, String apiId, Object identity, String authType,
-                        String accountId, String region, Map<String, Object> requestHeaders) {
+                        String accountId, String region, Map<String, Object> requestHeaders,
+                        OperationCaller caller) {
             this.owner = owner;
             this.token = token;
             this.apiId = apiId;
@@ -53,6 +56,7 @@ public class ResolverCallbackSessions {
             this.accountId = accountId;
             this.region = region;
             this.requestHeaders = Map.copyOf(requestHeaders);
+            this.caller = caller;
         }
 
         public String token() {
@@ -83,6 +87,10 @@ public class ResolverCallbackSessions {
             return requestHeaders;
         }
 
+        public OperationCaller caller() {
+            return caller;
+        }
+
         /** Errors from {@code util.appendError}, which are reported beside the data rather than instead of it. */
         public void appendErrors(List<AppSyncResolverError> errors) {
             if (errors != null && !errors.isEmpty()) {
@@ -101,11 +109,12 @@ public class ResolverCallbackSessions {
     }
 
     public Session open(String apiId, Object identity, String authType, String accountId, String region,
-                        Map<String, Object> requestHeaders) {
+                        Map<String, Object> requestHeaders, OperationCaller caller) {
         byte[] bytes = new byte[TOKEN_BYTES];
         random.nextBytes(bytes);
         String token = Base64Url.encode(bytes);
-        Session session = new Session(sessions, token, apiId, identity, authType, accountId, region, requestHeaders);
+        Session session = new Session(sessions, token, apiId, identity, authType, accountId, region, requestHeaders,
+                caller);
         sessions.put(token, session);
         return session;
     }

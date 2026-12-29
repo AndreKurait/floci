@@ -12254,6 +12254,886 @@
         }
       ]
     },
+    "bedrock": {
+      "ApplyGuardrail": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias",
+            "kms:ViaService"
+          ]
+        }
+      ],
+      "CreateGuardrail": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "CreateGuardrailVersion": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "GetGuardrail": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateGuardrail": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ]
+    },
+    "redshift": {
+      "CreateCluster": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreateIntegration": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "ModifyCluster": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "RestoreFromClusterSnapshot": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:redshift:arn": "arn",
+              "aws:redshift:createtime": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:aws:redshift:createtime",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    },
+    "redshift-serverless": {
+      "CreateNamespace": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateNamespace": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "redshift-serverless",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    },
+    "sagemaker": {
+      "CreateAutoMLJob": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "CreateAutoMLJobV2": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "CreateDomain": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreateEndpoint": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "CreateHyperParameterTuningJob": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "CreateInferenceRecommendationsJob": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreateNotebookInstance": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "CreateProcessingJob": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "CreateTrainingJob": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKeyWithoutPlaintext",
+              "CreateGrant"
+            ]
+          }
+        }
+      ],
+      "CreateTransformJob": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "DeleteNotebookInstance": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "StartNotebookInstance": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "UpdateEndpoint": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ]
+    },
     "dms": {
       "CreateEndpoint": [
         {
@@ -13533,6 +14413,30 @@
         }
       ]
     },
+    "s3tables": {
+      "CreateTableBucket": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3tables",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "PutTableBucketEncryption": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3tables",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {
@@ -13881,6 +14785,30 @@
           ]
         }
       ]
+    },
+    "sagemaker": {
+      "training-job": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "endpoint": "sagemaker",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKeyWithoutPlaintext",
+              "CreateGrant"
+            ]
+          }
+        }
+      ]
     }
   },
   "atRestKeys": {
@@ -14071,6 +14999,48 @@
           },
           "undocumented": [
             "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    }
+  },
+  "principalKeys": {
+    "maintenance.s3tables": {
+      "CreateTable": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3tables",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3tables",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
             "kms:RequestAlias"
           ]
         }

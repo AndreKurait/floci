@@ -12,6 +12,10 @@ what the caller asked for nor what AWS answers.
 
 ## Supported Operations
 
+Every operation reads a member sent as `null` as one left out, in nested structures too: `UpdateService` with a null
+`desiredCount` keeps the count, and `CreateCluster` with a null `clusterName` creates `default`. A null in a list stays.
+A null value in a map, such as a Docker label, is left out as well, which is Floci's own choice.
+
 ### Clusters
 
 | Operation | Description |
@@ -524,15 +528,19 @@ Service reconciliation calculates the provider split for the desired task count 
 using the current deployment's running tasks. Scale-out and stopped-task replacement account for
 existing provider counts; tasks from a previous deployment do not cover the new deployment's targets.
 
-With no launch type, no strategy and no cluster default, a task keeps Floci's `FARGATE` default: a
-local cluster has no container instances, so an EC2 default would have nowhere to place it.
+With no launch type, no strategy and no cluster default, a task and a service are `EC2`.
 
-A `REPLICA` service task placed on the `EC2` launch type, or on a capacity provider other than
-`FARGATE` and `FARGATE_SPOT`, runs on an `ACTIVE` container instance of the cluster: the one
-running the fewest tasks, among the instances registered for that capacity provider when any are,
-otherwise among those registered for none. `DescribeTasks` then reports its
-`containerInstanceArn`. A cluster with no container instance to offer still runs the task, without
-one, where AWS would leave it unplaced. Placement constraints and strategies are not evaluated.
+A task placed on the `EC2` launch type, or on a capacity provider other than `FARGATE` and
+`FARGATE_SPOT`, runs on an `ACTIVE` container instance of the cluster, and `DescribeTasks` reports
+its `containerInstanceArn`. `RunTask` with the launch type takes the instances in turn. A service,
+and any task of a capacity provider, takes the one running the fewest tasks: for a capacity
+provider, among the instances registered for it when there are any, otherwise among those
+registered for none. Placement constraints and strategies are not evaluated.
+
+In a cluster without a container instance, `RunTask` with the `EC2` launch type fails with
+`No Container Instances were found in your cluster.`, and an `EC2` service waits until one
+registers. A task of a capacity provider still runs, without an instance, where AWS would leave it
+unplaced.
 
 #### Task metadata endpoint
 

@@ -1,8 +1,10 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -16,6 +18,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -66,13 +69,15 @@ public class BedrockRuntimeController {
     @POST
     @Blocking
     @Path("/{modelId:.+}/converse")
-    public Response converse(@PathParam("modelId") String modelId, @Context HttpHeaders headers, String body) {
+    public Response converse(@PathParam("modelId") String modelId, @Context HttpHeaders headers,
+            @Context UriInfo uriInfo, String body) {
         ObjectNode request = readRequest(modelId, body);
 
         JsonNode messages = validateMessages(request);
         ConverseToolValidator.validate(request);
 
-        ObjectNode response = service.buildConverseResponse(modelId, request, regionResolver.resolveRegion(headers));
+        ObjectNode response = service.buildConverseResponse(modelId, request, regionResolver.resolveRegion(headers),
+                caller(headers, uriInfo));
         LOG.debugv("Bedrock Converse: modelId={0}, messages={1}", modelId, messages.size());
         return Response.ok(response).build();
     }
@@ -81,13 +86,14 @@ public class BedrockRuntimeController {
     @Blocking
     @Path("/{modelId:.+}/invoke")
     @Consumes(MediaType.WILDCARD)
-    public Response invokeModel(@PathParam("modelId") String modelId, @Context HttpHeaders headers, byte[] body) {
+    public Response invokeModel(@PathParam("modelId") String modelId, @Context HttpHeaders headers,
+            @Context UriInfo uriInfo, byte[] body) {
         InvokeModelRequestShapes.checkTrace("InvokeModel", headers.getHeaderString(TRACE_HEADER));
         if (modelId == null || modelId.isBlank()) {
             throw invalid("modelId is required.");
         }
         // Bedrock InvokeModel bodies are model-specific opaque blobs; do not parse.
-        InvokeModelResult result = service.buildInvokeModelResponse(modelId, body, guardrailHeaders(headers),
+        InvokeModelResult result = service.buildInvokeModelResponse(modelId, body, guardrailHeaders(headers, uriInfo),
                 () -> regionResolver.resolveRegion(headers));
         LOG.debugv("Bedrock InvokeModel: modelId={0}, bodyBytes={1}",
                 modelId, body == null ? 0 : body.length);
@@ -110,10 +116,10 @@ public class BedrockRuntimeController {
     @Path("/{modelId:.+}/invoke-with-response-stream")
     @Consumes(MediaType.WILDCARD)
     public Response invokeModelWithResponseStream(@PathParam("modelId") String modelId, @Context HttpHeaders headers,
-            byte[] body) {
+            @Context UriInfo uriInfo, byte[] body) {
         InvokeModelRequestShapes.checkTrace("InvokeModelWithResponseStream", headers.getHeaderString(TRACE_HEADER));
         Consumer<OutputStream> stream = service.buildInvokeModelWithResponseStreamResponse(modelId, body,
-                guardrailHeaders(headers), () -> regionResolver.resolveRegion(headers));
+                guardrailHeaders(headers, uriInfo), () -> regionResolver.resolveRegion(headers));
         LOG.debugv("Bedrock InvokeModelWithResponseStream: modelId={0}, bodyBytes={1}",
                 modelId, body == null ? 0 : body.length);
         return Response.ok(streaming(stream))
@@ -127,14 +133,14 @@ public class BedrockRuntimeController {
     @Path("/{modelId:.+}/converse-stream")
     @Consumes(MediaType.WILDCARD)
     public Response converseStream(@PathParam("modelId") String modelId, @Context HttpHeaders headers,
-            String body) {
+            @Context UriInfo uriInfo, String body) {
         ObjectNode request = readRequest(modelId, body);
 
         JsonNode messages = validateMessages(request);
         ConverseToolValidator.validate(request);
 
         Consumer<OutputStream> stream = service.buildConverseStreamResponse(modelId, request,
-                regionResolver.resolveRegion(headers));
+                regionResolver.resolveRegion(headers), caller(headers, uriInfo));
         LOG.debugv("Bedrock Converse Stream: modelId={0}, messages={1}", modelId, messages.size());
         return Response.ok(streaming(stream))
                 .header("Content-Type", "application/vnd.amazon.eventstream")
@@ -152,9 +158,16 @@ public class BedrockRuntimeController {
         return Response.ok(response).build();
     }
 
-    private static InvokeModelGuard.Headers guardrailHeaders(HttpHeaders headers) {
+    private static InvokeModelGuard.Headers guardrailHeaders(HttpHeaders headers, UriInfo uriInfo) {
         return new InvokeModelGuard.Headers(headers.getHeaderString(GUARDRAIL_IDENTIFIER_HEADER),
-                headers.getHeaderString(GUARDRAIL_VERSION_HEADER), headers.getHeaderString(TRACE_HEADER));
+                headers.getHeaderString(GUARDRAIL_VERSION_HEADER), headers.getHeaderString(TRACE_HEADER),
+                caller(headers, uriInfo));
+    }
+
+    /** Who the key of a guardrail is used as: whoever made the request, with a signature or an API key. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     private static GenericEntity<StreamingOutput> streaming(Consumer<OutputStream> stream) {

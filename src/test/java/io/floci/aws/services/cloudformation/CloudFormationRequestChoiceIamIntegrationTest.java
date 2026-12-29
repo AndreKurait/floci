@@ -2,7 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.RdsMockEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
@@ -21,7 +21,7 @@ import static org.hamcrest.Matchers.containsString;
 
 /** Where one of several requests changes a property, a stack needs the right to the one it makes, and to no other. */
 @QuarkusTest
-@TestProfile(IamEnforcementProfile.class)
+@TestProfile(RdsMockEnforcementProfile.class)
 class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforcementFixture {
 
     /**

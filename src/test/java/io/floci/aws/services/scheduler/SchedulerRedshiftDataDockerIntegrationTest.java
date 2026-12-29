@@ -118,7 +118,7 @@ class SchedulerRedshiftDataDockerIntegrationTest {
         dispatcherFor(scheduleName).tick(fireAt);
 
         String statementId = RestAssuredJsonUtils.awsAction("RedshiftData", "ListStatements",
-                        "{\"StatementName\":\"" + statementName + "\"}")
+                        "{\"StatementName\":\"" + statementName + "\",\"Status\":\"ALL\"}")
                 .then().statusCode(200).extract().path("Statements[0].Id");
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                 assertEquals("FINISHED", RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement",

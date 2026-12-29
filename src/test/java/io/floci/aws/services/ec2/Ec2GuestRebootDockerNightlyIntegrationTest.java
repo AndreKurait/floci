@@ -11,10 +11,11 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -52,13 +53,16 @@ class Ec2GuestRebootDockerNightlyIntegrationTest {
         assumeTrue(DockerAvailability.answers(dockerClient), "Docker must be available for EC2 guest reboot tests");
     }
 
-    // The guest counts its boots, and UserData notes the count it finds: it has to stay "1" after the second boot.
-    @Test
-    void anInstanceWhoseGuestRebootsKeepsRunningInItsContainer(@TempDir Path directory) throws Exception {
+    // The guest counts its boots, and UserData notes the count it finds: it has to stay "1" after a further boot. Every
+    // boot between the first and the last ends at once, so the next reboot comes while Floci still finishes this one.
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3})
+    void anInstanceWhoseGuestRebootsKeepsRunningInItsContainer(int boots, @TempDir Path directory) throws Exception {
         Files.writeString(directory.resolve("Dockerfile"), """
                 FROM %s
-                ENTRYPOINT ["sh", "-c", "trap 'exit 129' HUP; echo boot >> /root/boots; while :; do sleep 1; done"]
-                """.formatted(TestImages.PYTHON_ALPINE));
+                ENTRYPOINT ["sh", "-c", "trap 'exit 129' HUP; echo boot >> /root/boots; n=$(wc -l < /root/boots); \
+                [ $n -eq 1 ] || [ $n -ge %d ] || exit 129; while :; do sleep 1; done"]
+                """.formatted(TestImages.PYTHON_ALPINE, boots));
         String image = dockerClient.buildImageCmd(directory.toFile()).start().awaitImageId();
         when(images.resolveImage(anyString()))
                 .thenReturn(new ResolvedAmiImage(image, ResolvedAmiImage.IMAGE_RUNTIME, false, null));
@@ -82,7 +86,7 @@ class Ec2GuestRebootDockerNightlyIntegrationTest {
                         .untilAsserted(() -> {
                             seen.add(described(ids).getState().getName());
                             assertEquals(Set.of("running"), seen);
-                            assertEquals("2", inGuest(container, "wc -l < /root/boots"));
+                            assertEquals(String.valueOf(boots), inGuest(container, "wc -l < /root/boots"));
                         });
                 assertEquals("1", inGuest(container, "cat /root/user-data"), "UserData ran again");
                 Instance rebooted = described(ids);

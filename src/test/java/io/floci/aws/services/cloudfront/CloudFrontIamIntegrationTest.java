@@ -501,7 +501,7 @@ class CloudFrontIamIntegrationTest {
         String primary = created.xmlPath().getString("Distribution.Id");
         String arn = "arn:aws:cloudfront::000000000000:distribution/" + primary;
         String copy = "<CopyDistributionRequest><CallerReference>" + reference
-                + "-copy</CallerReference></CopyDistributionRequest>";
+                + "-copy</CallerReference><Enabled>false</Enabled></CopyDistributionRequest>";
         String path = API + "/distribution/" + primary + "/copy";
         String reading = "[\"cloudfront:CopyDistribution\",\"cloudfront:GetDistribution\"]";
         List<String> made = new ArrayList<>(List.of(primary));

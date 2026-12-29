@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync.graphql.resolver;
 
 import io.floci.aws.services.appsync.graphql.GraphqlValues;
+import io.floci.aws.services.appsync.graphql.datasource.OperationCaller;
 
 import java.util.List;
 import java.util.Map;
@@ -12,11 +13,13 @@ import java.util.Map;
  * @param identity the caller's AppSync identity, or null for an auth mode that has none (API key)
  * @param authType the AppSync auth mode name that authorised the request
  * @param requestHeaders the client's headers from the original GraphQL request
+ * @param caller who the operation runs for, as a data source that uses its caller's credentials calls as
  */
 public record ResolverInvocation(String apiId, String typeName, String fieldName,
                                  Map<String, Object> arguments, Object source, List<Object> path,
                                  Map<String, Object> variables, List<String> selectionSetList,
-                                 Object identity, String authType, Map<String, Object> requestHeaders) {
+                                 Object identity, String authType, Map<String, Object> requestHeaders,
+                                 OperationCaller caller) {
 
     public ResolverInvocation {
         // Normalised here rather than at each read: the callback may omit any of them, and every

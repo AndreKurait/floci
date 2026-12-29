@@ -357,8 +357,8 @@ public class AppSyncResolverExecutor {
         private Invocation invokeDataSource(DataSource dataSource, Object request, boolean vtl) {
             try {
                 Object result = vtl
-                        ? dataSourceInvokers.invokeVtl(dataSource, request, regionOf(dataSource))
-                        : dataSourceInvokers.invoke(dataSource, request, regionOf(dataSource));
+                        ? dataSourceInvokers.invokeVtl(dataSource, request, regionOf(dataSource), invocation.caller())
+                        : dataSourceInvokers.invoke(dataSource, request, regionOf(dataSource), invocation.caller());
                 return new Invocation(result, null);
             } catch (AwsException e) {
                 // What the store or function answered: the resolver sees it as ctx.error and decides.

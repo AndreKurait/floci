@@ -100,7 +100,7 @@ public final class IamAuthorizedActions {
     private static final String CONTEXT_GIVEN_OR_NONE = "givenOrNone";
     private static final String CONTEXT_UNDOCUMENTED = "undocumented";
     /** The condition keys on what a pair of an encryption context holds, whatever the pair's key. */
-    private static final String KMS_CONTEXT_PAIRS = "kms:EncryptionContext:*";
+    private static final String KMS_CONTEXT_PAIR = "kms:EncryptionContext:";
     private static final String CREATE_GRANT = "kms:CreateGrant";
 
     /** The member naming who a grant is for: one principal, or null in the file where AWS's pages do not say. */
@@ -182,6 +182,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
                  Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
                  Map<String, List<Forwarded>> roleKeys, Map<String, List<Forwarded>> atRestKeys,
+                 Map<String, List<Forwarded>> principalKeys,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
@@ -717,6 +718,25 @@ public final class IamAuthorizedActions {
                 default -> Optional.ofNullable(values.get(part.group())).filter(value -> !value.isBlank()).orElseThrow(
                         () -> new IllegalStateException("The request gives no " + part.group() + " of " + text));
             }));
+        }
+
+        /**
+         * This request, its encryption context also holding a pair under each of {@code keys} whose value the service
+         * gives ({@link #given}). A key the service sends itself, in whichever case, stays the service's. A request
+         * without a context of its own, or with one its caller provides, is left as it is.
+         */
+        Forwarded adding(Set<String> keys) {
+            if (keys.isEmpty() || context == null || context.provided()) {
+                return this;
+            }
+            Map<String, String> pairs = new HashMap<>(
+                    context.pairs().isEmpty() ? Map.of(context.key(), CONTEXT_ARN) : context.pairs());
+            Set<String> own = Set.copyOf(pairs.keySet());
+            keys.stream().filter(key -> own.stream().noneMatch(key::equalsIgnoreCase))
+                    .forEach(key -> pairs.put(key, CONTEXT_GIVEN));
+            return new Forwarded(action, type, viaService, endpoint, source, unless, when,
+                    new ForwardedContext(context.member(), null, null, null, false, Map.copyOf(pairs)), calledVia,
+                    members, lists, unknown);
         }
 
         /** This request, the pairs of its context that the operation's caller provides being those of {@code keys}. */
@@ -2481,6 +2501,22 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests {@code operation}, as {@code CreateTable}, has its service check {@code principal} for, a service
+     * principal of the service's own without its DNS suffix ({@code maintenance.s3tables}), on the customer managed key
+     * of what the operation makes. The key's policy alone gives them.
+     *
+     * @throws IllegalStateException when the file gives the two none: the key would be used unchecked
+     */
+    public static List<Forwarded> principalKey(String principal, String operation) {
+        List<Forwarded> requests = Holder.TABLE.principalKeys().getOrDefault(principal + ":" + operation, List.of());
+        if (requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + principal + " no request on a key of "
+                    + operation);
+        }
+        return requests;
+    }
+
+    /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
      */
@@ -3134,6 +3170,7 @@ public final class IamAuthorizedActions {
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
                 forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
                 forwarded(document.path("roleKeys")), forwarded(document.path("atRestKeys")),
+                forwarded(document.path("principalKeys")),
                 heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
@@ -4239,8 +4276,10 @@ public final class IamAuthorizedActions {
         use.path("undocumented").forEach(key -> unknown.add(JsonNodes.asText(key, "")));
         String prefix = action.substring(0, action.indexOf(':') + 1);
         ForwardedContext context = forwardedContext(use.path("context"));
-        boolean contextHolds = context == null || !context.pairs().containsValue(CONTEXT_UNDOCUMENTED)
-                || unknown.contains(KMS_CONTEXT_PAIRS);
+        // The condition key on a pair no page gives the value of is unknown, by itself or as one of all.
+        boolean contextHolds = context == null || unknown.contains(KMS_CONTEXT_PAIR + "*")
+                || context.pairs().entrySet().stream().allMatch(pair -> !CONTEXT_UNDOCUMENTED.equals(pair.getValue())
+                        || unknown.contains(KMS_CONTEXT_PAIR + pair.getKey()));
         boolean undocumentedHolds = !use.has("undocumented")
                 || (viaService == null) == unknown.contains(prefix + "ViaService") && !unknown.isEmpty()
                 && unknown.stream().allMatch(key -> key.startsWith(prefix) && key.length() > prefix.length());

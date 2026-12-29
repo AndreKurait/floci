@@ -2,7 +2,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -32,10 +35,15 @@ public class SageMakerCfnProvisioner extends InPlaceCfnLifecycle {
     private static final Duration STARTUP = Duration.ofMinutes(30);
 
     private final SageMakerService sageMaker;
+    private final SageMakerKeyAccess keys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public SageMakerCfnProvisioner(SageMakerService sageMaker) {
+    public SageMakerCfnProvisioner(SageMakerService sageMaker, SageMakerKeyAccess keys,
+                                   CfnOperationCaller operationCaller) {
         this.sageMaker = sageMaker;
+        this.keys = keys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -99,13 +107,20 @@ public class SageMakerCfnProvisioner extends InPlaceCfnLifecycle {
         ObjectNode request = take(values, "EndpointConfigName");
         if (creates) {
             request.put("EndpointName", name(r, text(values, "EndpointName"), ctx)).set("Tags", list(tags));
-            r.setPhysicalId(text(sageMaker.createEndpoint(request, ctx.region()), "EndpointArn"));
+            r.setPhysicalId(text(sageMaker.createEndpoint(request, ctx.region(), keyUse("CreateEndpoint", ctx)),
+                    "EndpointArn"));
             awaitInService(r.getPhysicalId(), ctx.region());
         } else {
-            change(r, r.getPhysicalId(), tags, ctx, () -> converge(r.getPhysicalId(), request, ctx.region()));
+            change(r, r.getPhysicalId(), tags, ctx, () -> converge(r.getPhysicalId(), request, ctx.region(),
+                    keyUse("UpdateEndpoint", ctx)));
         }
         r.getAttributes().put("EndpointArn", r.getPhysicalId());
         r.getAttributes().put("EndpointName", AwsArnUtils.afterLastSlash(r.getPhysicalId()));
+    }
+
+    /** Whoever the stack acts as is asked for the key of an endpoint's volumes, but where a rollback puts one back. */
+    private KeyUse keyUse(String operation, ProvisionContext ctx) {
+        return ctx.restoresPrevious() ? KeyUse.UNASKED : keys.by(operationCaller.caller(ctx.region()), operation);
     }
 
     private static String name(StackResource r, String declared, ProvisionContext ctx) {
@@ -113,12 +128,12 @@ public class SageMakerCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     /** Starts the endpoint's container again when it is to run another configuration, or does not run. */
-    private void converge(String arn, JsonNode wanted, String region) {
+    private void converge(String arn, JsonNode wanted, String region, KeyUse keyUse) {
         JsonNode endpoint = describe(arn, region);
         String config = text(wanted, "EndpointConfigName");
         if (!config.equals(text(endpoint, "EndpointConfigName"))
                 || !"InService".equals(text(endpoint, "EndpointStatus"))) {
-            sageMaker.updateEndpoint(named("EndpointName", arn).put("EndpointConfigName", config), region);
+            sageMaker.updateEndpoint(named("EndpointName", arn).put("EndpointConfigName", config), region, keyUse);
             awaitInService(arn, region);
         }
     }
@@ -176,7 +191,7 @@ public class SageMakerCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         if (ENDPOINT.equals(resourceType)) {
-            converge(physicalId, held, region);
+            converge(physicalId, held, region, KeyUse.UNASKED);
         }
     }
 

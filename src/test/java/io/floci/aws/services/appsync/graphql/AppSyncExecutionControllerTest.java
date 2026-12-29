@@ -22,6 +22,7 @@ import io.floci.aws.services.appsync.model.FunctionConfiguration;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.appsync.model.Resolver;
 import io.floci.aws.services.appsync.model.ResolverKind;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
@@ -93,7 +94,8 @@ class AppSyncExecutionControllerTest {
                 new RegionResolver("cn-north-1", "000000000000"),
                 resolverExecutor,
                 callbackSessions,
-                reachableEndpoint);
+                reachableEndpoint,
+                new CurrentVertxRequest());
 
         jsonHeaders = mock(HttpHeaders.class);
         lenient().when(jsonHeaders.getHeaderString(HttpHeaders.CONTENT_TYPE)).thenReturn("application/json");

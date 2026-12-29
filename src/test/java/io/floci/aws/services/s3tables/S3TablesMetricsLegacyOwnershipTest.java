@@ -92,6 +92,7 @@ class S3TablesMetricsLegacyOwnershipTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<TableBucket>create(anyString(), anyString(), any()))
                 .thenReturn(new AccountAwareStorageBackend<>(backend, null, CALLER));
-        return new S3TablesService(factory, new RegionResolver(REGION, CALLER), mock(S3Service.class), mock(IcebergTableMetadataWriter.class));
+        return new S3TablesService(factory, new RegionResolver(REGION, CALLER),
+                mock(S3Service.class), mock(IcebergTableMetadataWriter.class), mock(S3TablesKeys.class));
     }
 }

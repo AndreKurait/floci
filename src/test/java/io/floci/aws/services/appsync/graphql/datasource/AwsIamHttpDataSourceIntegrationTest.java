@@ -246,7 +246,7 @@ class AwsIamHttpDataSourceIntegrationTest {
 
     private Map<?, ?> invoke(String method, String path, Map<String, Object> params) {
         return (Map<?, ?>) RequestScopes.callAs(ACCOUNT, API_REGION, () -> invokers.invoke(source,
-                Map.of("method", method, "resourcePath", path, "params", params), API_REGION));
+                Map.of("method", method, "resourcePath", path, "params", params), API_REGION, OperationCaller.NOBODY));
     }
 
     private void assertSessionWasRemoved() {

@@ -634,6 +634,24 @@ class CloudFrontServiceTest {
     }
 
     @Test
+    void aRefusedCopyLeavesThePrimaryAsItWas() {
+        CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
+        Distribution primary = distribution(true, List.of("primary.example.test"));
+        primary.getConfig().setCallerReference("the-primary");
+        String id = service.createDistribution(primary, Map.of()).getId();
+
+        try (Response refused = new CloudFrontController(service).copyDistribution(id,
+                "<CopyDistributionRequest><CallerReference>the-copy</CallerReference></CopyDistributionRequest>")) {
+            assertEquals(409, refused.getStatus());
+        }
+
+        DistributionConfig kept = service.getDistribution(id).getConfig();
+        assertEquals("the-primary", kept.getCallerReference());
+        assertFalse(kept.isStaging());
+        assertEquals(1, service.listDistributions(null, LIST_MAX_ITEMS).size());
+    }
+
+    @Test
     void associateAliasTransfersOwnershipAtomically() {
         CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
         Distribution owner = service.createDistribution(

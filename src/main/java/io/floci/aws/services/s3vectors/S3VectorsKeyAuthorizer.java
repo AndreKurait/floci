@@ -24,8 +24,8 @@ import java.util.UUID;
  * The customer managed AWS KMS key a vector bucket or an index is encrypted with. The S3 user guide lists what it needs
  * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-data-encryption.html">Required KMS
  * permissions</a>): the caller's {@code kms:GenerateDataKey} to create something under the key and {@code kms:Decrypt}
- * for every operation on vectors, and {@code kms:Decrypt} for the service principal that maintains an index, which only
- * the key's policy gives. Both come from the generated table ({@link IamAuthorizedActions#forwarded},
+ * for every operation on vectors, and {@code kms:Decrypt} for the service principal that maintains an index, which the
+ * key's policy or a grant gives. Both come from the generated table ({@link IamAuthorizedActions#forwarded},
  * {@link IamAuthorizedActions#grantedTo}). The guide names the keys of the requests' encryption context and not what
  * they hold, so a policy that limits a value of it refuses the request.
  *
@@ -85,7 +85,7 @@ public class S3VectorsKeyAuthorizer {
 
     /**
      * Requires that S3 Vectors can maintain the new index {@code indexArn} under {@code key}, its own or its bucket's:
-     * AWS KMS has the key enabled, and its policy lets the service principal use it for the index.
+     * AWS KMS has the key enabled, and its policy or a grant lets the service principal use it for the index.
      *
      * @throws AwsException {@code AccessDeniedException} otherwise
      */

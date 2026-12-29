@@ -335,6 +335,54 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("elasticache:ModifyReplicationGroup"));
     }
 
+    /**
+     * The Bedrock user guide lists the permissions of those who create and manage a guardrail under a customer managed
+     * key and of those who use one, and the handlers of the guardrail and its version which of them each needs.
+     */
+    @Test
+    void theOperationsOnAGuardrailUnderAKeyNeedWhatTheGuideListsForThem() {
+        for (String operation : List.of("CreateGuardrail", "UpdateGuardrail")) {
+            assertEquals(List.of("kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey", "kms:CreateGrant"),
+                    keyActions("bedrock:" + operation));
+        }
+        assertEquals(List.of("kms:CreateGrant", "kms:Decrypt"), keyActions("bedrock:CreateGuardrailVersion"));
+        assertEquals(List.of("kms:Decrypt"), keyActions("bedrock:GetGuardrail"));
+        assertEquals(List.of("kms:Decrypt"), keyActions("bedrock:ApplyGuardrail"));
+        assertEquals(List.of(), keyActions("bedrock:DeleteGuardrail"));
+    }
+
+    /** SageMaker's API permissions reference, and for an update of an endpoint botocore's words on the key. */
+    @Test
+    void theOperationsThatGiveSageMakerAKeyNeedWhatItsReferenceLists() {
+        Map<String, List<String>> expected = Map.of(
+                "CreateDomain", List.of("kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey",
+                        "kms:GenerateDataKeyWithoutPlaintext"),
+                "CreateEndpoint", List.of("kms:CreateGrant"), "UpdateEndpoint", List.of("kms:CreateGrant"),
+                "CreateTrainingJob", List.of("kms:CreateGrant"),
+                "CreateNotebookInstance", List.of("kms:DescribeKey", "kms:CreateGrant"),
+                "StartNotebookInstance", List.of("kms:DescribeKey", "kms:CreateGrant"),
+                "DeleteNotebookInstance", List.of("kms:DescribeKey"));
+        expected.forEach((operation, actions) -> {
+            List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("sagemaker:" + operation);
+            assertEquals(actions, uses.stream().map(IamAuthorizedActions.Forwarded::action).toList(), operation);
+            assertTrue(uses.stream().allMatch(use -> "sagemaker".equals(use.endpoint())), operation);
+        });
+    }
+
+    /** AWS's handlers of a Redshift cluster, an integration and a serverless namespace need these on the key. */
+    @Test
+    void theOperationsThatGiveRedshiftAKeyNeedTheKeyActionsOfItsHandlers() {
+        List<String> ofACluster = List.of("kms:GenerateDataKey", "kms:CreateGrant", "kms:DescribeKey", "kms:Encrypt",
+                "kms:Decrypt");
+        for (String operation : List.of("redshift:CreateCluster", "redshift:ModifyCluster",
+                "redshift:RestoreFromClusterSnapshot", "redshift-serverless:CreateNamespace",
+                "redshift-serverless:UpdateNamespace")) {
+            assertEquals(ofACluster, keyActions(operation), operation);
+        }
+        assertEquals(List.of("kms:CreateGrant", "kms:DescribeKey"), keyActions("redshift:CreateIntegration"));
+        assertEquals(List.of(), keyActions("redshift:CreateSnapshotCopyGrant"));
+    }
+
     /** The DMS user guide allows these to whoever uses DMS with a custom KMS key, its wildcard spelled out. */
     @Test
     void theOperationsThatGiveDmsAKeyNeedTheKeyActionsOfItsGuide() {
@@ -389,12 +437,41 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleKey("pipes:other"));
     }
 
+    /** SageMaker "calls CreateGrant directly with the execution role, not through another AWS service", says AWS. */
+    @Test
+    void theRoleOfATrainingJobMakesTheGrantOfItsVolumeThroughNoService() {
+        IamAuthorizedActions.Forwarded role = IamAuthorizedActions.roleKey("sagemaker:training-job").getFirst();
+        IamAuthorizedActions.Forwarded caller =
+                IamAuthorizedActions.forwarded("sagemaker:CreateTrainingJob").getFirst();
+        assertEquals("kms:CreateGrant", role.action());
+        assertNull(role.viaService());
+        assertFalse(role.unknown().contains("kms:ViaService"));
+        assertEquals("kms:ViaService", caller.viaService());
+        assertEquals(List.of("Encrypt", "Decrypt", "ReEncryptFrom", "ReEncryptTo", "GenerateDataKeyWithoutPlaintext",
+                "CreateGrant"), role.members().get("Operations"));
+        assertEquals(role.members(), caller.members());
+    }
+
     /** The AgentCore guide's key policy allows these to "the gateway service role". AWS names the first in a refusal. */
     @Test
     void theRoleOfAGatewayNeedsTheKeyActionsOfTheAgentCoreGuide() {
         assertEquals(List.of("kms:GenerateDataKey", "kms:DescribeKey", "kms:Decrypt", "kms:CreateGrant"),
                 IamAuthorizedActions.roleKey("bedrock-agentcore:gateway").stream()
                         .map(IamAuthorizedActions.Forwarded::action).toList());
+    }
+
+    /** The Amazon S3 user guide: the maintenance principal "needs" these two "permissions on the key" of a table. */
+    @Test
+    void theMaintenancePrincipalOfS3TablesNeedsTheKeyActionsOfTheS3Guide() {
+        List<IamAuthorizedActions.Forwarded> uses =
+                IamAuthorizedActions.principalKey("maintenance.s3tables", "CreateTable");
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.principalKey("maintenance.s3tables", "CreateNamespace"));
+        assertEquals(List.of("kms:DescribeKey"), keyActions("s3tables:CreateTableBucket"));
+        assertEquals(List.of("kms:DescribeKey"), keyActions("s3tables:PutTableBucketEncryption"));
+        assertEquals(List.of(), keyActions("s3tables:CreateTable"));
     }
 
     private static List<String> keyActions(String operation) {
@@ -2083,8 +2160,12 @@ class IamAuthorizedActionsTest {
         expected.putObject("EncryptionContext").put("aws:backup:backup-vault", "");
         assertEquals(expected, use.request("arn:aws:backup:us-west-2:111122223333:backup-vault:v", Map.of()));
         assertEquals(Set.of("kms:EncryptionContext:*"), use.unknown());
-        assertThrows(IllegalStateException.class,
-                () -> IamAuthorizedActions.parse(json(table.formatted("kms:EncryptionContextKeys"))));
+        String own = "kms:EncryptionContext:aws:backup:backup-vault";
+        assertEquals(Set.of(own), IamAuthorizedActions.parse(json(table.formatted(own))).forwarded()
+                .get("backup:CreateBackupVault").getFirst().unknown());
+        for (String other : List.of("kms:EncryptionContextKeys", "kms:EncryptionContext:aws:backup:other")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(table.formatted(other))));
+        }
     }
 
     /** A service's principal is given only where AWS documents that {@code aws:CalledVia} names it. */

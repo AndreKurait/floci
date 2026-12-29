@@ -149,6 +149,17 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "ExternalId"));
     }
 
+    /** Amazon Connect takes the ARN of an instance as an InstanceId, and its key holds the ID in it. */
+    @Test
+    void anInstanceIsReadByItsIdWhereARequestGivesItsArn() {
+        String id = "00fbeee1-123e-111e-93e3-11111bfbfcc1";
+        for (String given : List.of(id, AwsArnUtils.Arn.of("connect", "us-east-1", "111122223333", "instance/" + id)
+                .toString())) {
+            assertEquals(Map.of("connect:InstanceId", List.of(id)), IamConditionContextResolver.requestConditions(
+                    "connect:DescribeInstance", member -> "/InstanceId".equals(member) ? given : null));
+        }
+    }
+
     /** CloudWatch takes PutInsightRule as a Query request too, its rule's definition a JSON document in a parameter. */
     @Test
     void aFormParameterHoldingADocumentIsReadAtThePathInIt() {
@@ -5561,7 +5572,9 @@ class IamConditionContextResolverTest {
     @Test
     void anEc2RequestHasTheRegionCalledUnderItsOwnKeyToo() {
         String group = "arn:aws:ec2:eu-west-2:000000000000:security-group/sg-1";
-        for (String action : List.of("ec2:DescribeInstances", "ec2:DeleteSecurityGroup")) {
+        // The Service Reference does not list the last one yet.
+        for (String action : List.of("ec2:DescribeInstances", "ec2:DeleteSecurityGroup",
+                "ec2:CreateSecondaryNetworkAcl")) {
             assertEquals(List.of("eu-west-2"), IamConditionContextResolver.withGlobalContext(null, group, "eu-west-2",
                     "000000000000", "000000000000", action).get("ec2:Region"), action);
         }
@@ -5570,6 +5583,63 @@ class IamConditionContextResolverTest {
                 "000000000000", "ec2:CreateTags").get("ec2:Region"));
         assertFalse(IamConditionContextResolver.withGlobalContext(null, group, "eu-west-2", "000000000000",
                 "000000000000", "tag:TagResources").containsKey("ec2:Region"));
+    }
+
+    /**
+     * A key that holds whose something is has the caller's own aws:userid on a request for the caller's own. All that a
+     * role owns is no one session's, so a session's request for that has no value.
+     */
+    @ParameterizedTest
+    @CsvSource({"User, redshift-data:ListStatements, statement, true",
+            "AssumedRole, redshift-data:ListStatements, statement, false",
+            "AssumedRole, redshift-data:ListSessions, session, false",
+            "AssumedRole, redshift-data:ExecuteStatement, session, true",
+            "User, redshift-data:DescribeTable, session, false",
+            "User, redshift-data:DescribeStatement, statement, false"})
+    void aRequestForTheCallersOwnHasTheCallerAsTheOwner(String type, String action, String of, boolean given) {
+        String key = "redshift-data:" + of + "-owner-iam-userid";
+        Map<String, List<String>> caller = Map.of("aws:userid", List.of("AROA:alice"), "aws:PrincipalType",
+                List.of(type));
+        assertEquals(given ? List.of("AROA:alice") : null, IamConditionContextResolver.withGlobalContext(caller, "*",
+                "eu-west-2", "000000000000", "000000000000", action).get(key));
+        // What the request names has its owner already, and an account's root or a service has no aws:userid to give.
+        Map<String, List<String>> named = new HashMap<>(caller);
+        named.put(key, List.of("AROA:bob"));
+        assertEquals(List.of("AROA:bob"), IamConditionContextResolver.withGlobalContext(named, "*", "eu-west-2",
+                "000000000000", "000000000000", action).get(key));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, "*", "eu-west-2", "000000000000",
+                "000000000000", action).containsKey(key));
+    }
+
+    @Test
+    void anEc2ActionCarriesTheRegionItIsCalledInUnderTheKeyItsGuideEquatesWithTheGlobalOne() {
+        // "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys."
+        String instance = "arn:aws:ec2:eu-central-1:000000000000:instance/i-1";
+        Map<String, List<String>> frankfurt = IamConditionContextResolver.withGlobalContext(
+                null, instance, "eu-central-1", "000000000000", "000000000000", "ec2:TerminateInstances");
+        Map<String, List<String>> london = IamConditionContextResolver.withGlobalContext(
+                null, instance, "eu-west-2", "000000000000", "000000000000", "ec2:TerminateInstances");
+
+        assertEquals(List.of("eu-central-1"), frankfurt.get("ec2:Region"));
+        assertEquals(List.of("eu-west-2"), london.get("ec2:Region"));
+        // The guide's example, with ec2:Region in place of aws:RequestedRegion.
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
+                 {"Effect":"Deny","Action":"ec2:*","Resource":"*",
+                  "Condition":{"StringNotEquals":{"ec2:Region":"eu-central-1"}}}]}""";
+        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "ec2:TerminateInstances",
+                instance, frankfurt));
+        assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), "ec2:TerminateInstances",
+                instance, london));
+        // An action of another service does not take it, nor does a context built for no action or no Region.
+        String function = "arn:aws:lambda:eu-west-2:000000000000:function:f";
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, function, "eu-west-2", "000000000000",
+                "000000000000", "lambda:InvokeFunction").containsKey("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, instance, "eu-west-2", "000000000000",
+                "000000000000").containsKey("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, instance, null, "000000000000",
+                "000000000000", "ec2:TerminateInstances").containsKey("ec2:Region"));
     }
 
     @Test

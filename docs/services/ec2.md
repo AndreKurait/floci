@@ -52,6 +52,7 @@ and deleting the interface removes its indexed tags.
 A batch containing an unauthorized instance is denied in full, including when another instance in that batch is allowed.
 These checks also apply in EC2 mock mode.
 Target members and resource-tag condition keys come from generated AWS model and Service Reference data.
+Every EC2 action carries `ec2:Region`, the Region the request is made in, as `aws:RequestedRegion` does, so a policy can restrict EC2 to a Region with either key, as the [EC2 User Guide's example](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html#iam-example-region) does.
 Malformed percent escapes in a form body are rejected with a client error before authorization uses any partially decoded parameters.
 See the [AWS EC2 authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ec2.html) for supported resource types and condition keys.
 
@@ -187,6 +188,10 @@ user data trusted for that host. Security-group enforcement disables privileged 
 A guest that shuts itself down (`shutdown -h now` or `poweroff` under the `systemd` guest runtime) exits its container. Floci then applies the instance's `InstanceInitiatedShutdownBehavior`, from `RunInstances`, its launch template or `ModifyInstanceAttribute`: `stop` (the default) moves it to `stopped`, and `terminate` to `terminated`, deleting its `DeleteOnTermination` volumes as `TerminateInstances` does. Either way `DescribeInstances` reports the state reason `Client.InstanceInitiatedShutdown`, until the instance is started again. An instance launched through CloudFormation, Auto Scaling or `CreateFleet` always stops, whatever shutdown behavior it was given. A reboot, or Floci stopping its containers when it shuts down, is not a guest shutdown. An instance whose container kept running across a Floci restart is watched again once it is next started.
 
 A guest that reboots itself exits its container, too, with code 129: Linux ends the first process of a PID namespace as `SIGHUP` would when the guest calls `reboot`. Floci then starts the same container again, and the instance stays `running` with its addresses and volumes. A guest whose first process is no init can ask for the same by exiting with 129. As on AWS, the guest's role needs no permission for it.
+
+Linux lets only a process with the capability `CAP_SYS_BOOT` call `reboot`. A guest of the `systemd-v1` runtime and a privileged one have it, any other gets it with `floci.services.ec2.cap-add: [SYS_BOOT]`; without it the call fails, and only the exit with 129 is left.
+
+A guest that reboots again before it has run for 10 seconds, or that Docker can't start again, is started again after a pause of 1 second, which doubles each time. After five starts in a row Floci gives up and the instance stops, with the state reason of a guest shutdown. It never terminates for this, whatever its `InstanceInitiatedShutdownBehavior`, so its volumes stay. Until then the instance is `running`, and an Auto Scaling group keeps it.
 
 Terminated instances normally remain queryable for 1 hour before being pruned.
 Instances retained by a successful `RunInstances` client token remain available for replay until storage is reset.
@@ -1463,6 +1468,66 @@ with an OR, as the [Filter](https://docs.aws.amazon.com/AWSEC2/latest/APIReferen
 reference describes. A name given twice counts as two filters, so `tag-key` with `Env` and
 `tag-key` with `Team` find only the resources that carry both tag keys, and two `vpc-id` filters
 naming different VPCs find nothing.
+
+### Paging
+
+These actions answer in pages of `MaxResults`, in the order of the IDs, and go on with `NextToken`, which the last page
+doesn't have. Without either, or with `NextToken` alone, everything that is left comes in one answer;
+DescribeInstanceTypes goes on in pages of 100, as AWS does. The versions of a launch template come newest first in
+pages.
+
+| Action | `MaxResults` | A list of IDs with `MaxResults` |
+|---|---|---|
+| DescribeVpcs, DescribeSubnets | 5 to 1000 | `InvalidParameterCombination` |
+| DescribeRouteTables | 5 to 100 | `InvalidParameterCombination` |
+| DescribeSecurityGroups | 5 to 1000 | `InvalidParameterCombination`; group names are answered |
+| DescribeInstanceStatus | 5 or more, a page has at most 1000 | `InvalidParameterCombination` |
+| DescribeSnapshots | 5 or more, a page has at most 1000 | answered |
+| DescribeSecurityGroupRules, DescribeInternetGateways, DescribeNetworkAcls, DescribeVpcPeeringConnections, DescribeClientVpnEndpoints, DescribeClientVpnTargetNetworks, DescribeSpotInstanceRequests | 5 to 1000 | answered |
+| DescribeHosts | 5 to 500 | answered |
+| DescribeCapacityReservations | 1 to 1000 | answered |
+| DescribeNatGateways | 5 to 1000, otherwise `InvalidParameter` | answered |
+| DescribeVpcEndpoints, DescribeImages, DescribeFlowLogs, DescribePrefixLists, DescribeIamInstanceProfileAssociations | a page has at most 1000 | answered |
+| DescribeVolumesModifications | 5 or more, a page has at most 500 | answered |
+| DescribeTransitGateways, DescribeTransitGatewayAttachments, DescribeTransitGatewayVpcAttachments, DescribeTransitGatewayPeeringAttachments, DescribeTransitGatewayConnects, DescribeTransitGatewayRouteTables | up to 1000 | answered |
+| DescribeIpams, DescribeIpamScopes, DescribeIpamPools | 1 to 1000, otherwise `InvalidMaxResults` | answered |
+| DescribeManagedPrefixLists, DescribeAddressesAttribute | 1 to 100, otherwise `InvalidMaxResults` | answered |
+| DescribeLaunchTemplates | 1 to 200 | answered |
+| DescribeLaunchTemplateVersions | 1 to 200 | |
+| DescribeInstanceTypes | 5 to 100, otherwise `InvalidMaxResults` | |
+| GetManagedPrefixListEntries | 1 to 1000, otherwise `InvalidMaxResults` | |
+| GetSecurityGroupsForVpc, DescribeClientVpnAuthorizationRules, DescribeClientVpnRoutes | 5 to 1000 | |
+| GetIpamPoolAllocations | 1000 to 100000, otherwise `InvalidMaxResults` | |
+| GetIpamPoolCidrs | 1 to 1000, otherwise `InvalidMaxResults` | |
+| DescribeIpamByoasn | 1 to 100, otherwise `InvalidMaxResults` | |
+| DescribeVpcEndpointServices | a page has at most 1000 | |
+| DescribeVpcEndpointConnections | 5 or more, a page has at most 1000 | |
+| GetTransitGatewayRouteTableAssociations, GetTransitGatewayRouteTablePropagations, SearchTransitGatewayRoutes | up to 1000 | |
+
+The actions with an empty last column have no list of IDs, or answer names and version numbers with `MaxResults`.
+A page size outside the range is `InvalidParameterValue` where the table names no other code. So is a token the action
+didn't issue, which DescribeLaunchTemplates and DescribeLaunchTemplateVersions refuse with `InvalidPaginationToken` and
+DescribeFlowLogs with `InvalidParameter`. A `MaxResults` that isn't an integer is refused before `DryRun` is answered,
+one outside the range after it. `SearchTransitGatewayRoutes` reports `additionalRoutesAvailable` while there is a next
+page.
+
+Where the limits of the actions with an empty last column come from:
+
+- AWS's own answers, recorded in its [evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276):
+  DescribeInstanceTypes, DescribeLaunchTemplateVersions, GetSecurityGroupsForVpc, GetIpamPoolAllocations and
+  GetManagedPrefixListEntries, which takes up to 1000 although its reference page says 100.
+- The EC2 API Reference alone: DescribeClientVpnAuthorizationRules, DescribeClientVpnRoutes, DescribeIpamByoasn,
+  GetIpamPoolCidrs, DescribeVpcEndpointConnections and DescribeVpcEndpointServices. The message of a refusal is worded
+  as that of a related action.
+- GetTransitGatewayRouteTableAssociations, GetTransitGatewayRouteTablePropagations and SearchTransitGatewayRoutes are
+  documented as 5 to 1000. A size below 5 is answered here, as AWS answers it for DescribeTransitGatewayAttachments,
+  which is documented the same way.
+
+The [EC2 API Reference](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/Query-Requests.html) says that a list of
+IDs with `MaxResults` fails for every describe action. AWS answers some of them all the same, DescribeLaunchTemplates,
+DescribeFlowLogs, DescribeHosts and DescribeAddressesAttribute among them, so the actions listed as answered are those
+not known to refuse it. Of the other actions that answer in pages, DescribeInstances, DescribeNetworkInterfaces and
+DescribeFleets refuse it too, and DescribeVolumes answers it.
 
 ### Instances
 
@@ -3007,7 +3072,7 @@ For a specified template, `DescribeLaunchTemplateVersions` returns all stored ve
 ascending numeric order by default. `LaunchTemplateVersion.N` selects explicit version numbers,
 `$Latest`, or `$Default`; the legacy `Versions.N` spelling is also accepted. Without an explicit
 version list, `MinVersion` is exclusive and `MaxVersion` inclusive. Explicit versions take
-precedence over the range. Filtering, pagination, and listing across all templates are unchanged.
+precedence over the range. In [pages](#paging) the newest version comes first.
 
 `CreateLaunchTemplateVersion` accepts two members outside `LaunchTemplateData` itself:
 

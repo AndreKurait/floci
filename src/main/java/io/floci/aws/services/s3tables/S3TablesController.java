@@ -1,9 +1,11 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
@@ -22,6 +24,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -45,10 +48,18 @@ public class S3TablesController {
 
     @PUT
     @Path("/buckets")
-    public Response createTableBucket(@Context HttpHeaders headers, Map<String, Object> request) {
+    public Response createTableBucket(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                      Map<String, Object> request) {
         TableBucket bucket = service.createTableBucket(string(request, "name"), request.get("encryptionConfiguration"),
-                request.get("storageClassConfiguration"), tags(request.get("tags")), region(headers));
+                request.get("storageClassConfiguration"), tags(request.get("tags")), region(headers),
+                signer(headers, uriInfo));
         return Response.ok(Map.of("arn", bucket.getArn())).build();
+    }
+
+    /** Who signed the request, as whom AWS KMS is asked for a key. */
+    private static Caller signer(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     @GET
@@ -75,11 +86,12 @@ public class S3TablesController {
 
     @PUT
     @Path("/buckets/{tableBucketARN}/encryption")
-    public Response putTableBucketEncryption(@Context HttpHeaders headers,
+    public Response putTableBucketEncryption(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                              @Encoded @PathParam("tableBucketARN") String tableBucketArn,
                                              Map<String, Object> request) {
         service.putTableBucketEncryption(decode(tableBucketArn),
-                request == null ? null : request.get("encryptionConfiguration"), region(headers));
+                request == null ? null : request.get("encryptionConfiguration"), region(headers),
+                signer(headers, uriInfo));
         return Response.ok().build();
     }
 

@@ -160,9 +160,9 @@ class CognitoSesIdentityAccessTest {
                 .thenReturn(Decision.DENY);
         CognitoService service = new CognitoService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
-                null, new RegionResolver("us-east-1", ACCOUNT), null, mock(AcmService.class), null, null, null,
-                Clock.systemUTC(), true, null, null, null, access, () -> null);
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                "http://localhost:4566", null, new RegionResolver("us-east-1", ACCOUNT), null, mock(AcmService.class),
+                null, null, null, Clock.systemUTC(), true, null, null, null, access, () -> null);
         Map<String, Object> create = new HashMap<>(sending("COGNITO_DEFAULT", identity("us-east-1")));
         create.put("PoolName", "refused");
         assertThrows(AwsException.class, () -> service.createUserPool(create, "us-east-1"));

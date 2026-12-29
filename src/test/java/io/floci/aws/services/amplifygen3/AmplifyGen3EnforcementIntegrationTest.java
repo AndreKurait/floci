@@ -301,6 +301,49 @@ class AmplifyGen3EnforcementIntegrationTest {
                 .header("x-amzn-errortype", startsWith("ValidationException"));
     }
 
+    /** A browser opens the link without AWS credentials, so only who may start the flow gets one that works. */
+    @Test
+    void aGitAccountIsConnectedByTheLinkOfWhoMayStartTheFlow() {
+        String key = user();
+        String page = "/_floci/amplifygen3/git-connections?state=";
+        String start = "{\"Provider\":\"GITHUB\",\"RedirectUrl\":"
+                + "\"https://us-east-1.console.aws.amazon.com/amplify/home\"}";
+
+        policy(statement("Allow", "amplifygen3:ListGitConnections", "*"));
+        gen3(key).when().get("/git-connections/connections").then().statusCode(200);
+        refused(gen3(key).body(start).when().post("/git-connections/authorization/start").then());
+
+        policy(statement("Allow", "amplifygen3:StartAuthorizationFlow", "*"));
+        refused(gen3(key).when().get("/git-connections/connections").then());
+        String link = gen3(key).body(start).when().post("/git-connections/authorization/start").then().statusCode(200)
+                .extract().path("GitProviderAuthorizationUrl");
+        given().port(endpoint.getPort()).when().get(link.substring(link.indexOf(page))).then().statusCode(200);
+        given().port(endpoint.getPort()).when().get(page + "another").then().statusCode(400);
+        given().port(endpoint.getPort()).formParam("token", "secret").when().post(page + "another").then()
+                .statusCode(400);
+    }
+
+    /** A Git provider has no AWS credentials, so its delivery gets as far as the check of the webhook's secret. */
+    @Test
+    void aDeliveryIsUnsignedAndAcceptingAForkNeedsTheRightOnItsEnvironment() {
+        given().port(endpoint.getPort()).contentType("application/json").body("{}").when()
+                .post("/_floci/amplifygen3/git-webhooks?t=none").then().statusCode(404)
+                .body("message", equalTo("Webhook not found"));
+
+        String app = app("dev");
+        String key = user();
+        String path = "/apps/" + app + "/fork-pr-authorizations";
+        String commit = "{\"EnvironmentName\":\"preview\",\"CommitSha\":\"" + "a".repeat(40) + "\"}";
+        String action = "amplifygen3:AcceptForkPullRequestDeployment";
+
+        policy(statement("Allow", action, ARNS + app + "/environment/production"));
+        refused(gen3(key).body(commit).when().post(path).then());
+
+        policy(statement("Allow", action, ARNS + app + "/environment/preview"));
+        gen3(key).body(commit).when().post(path).then().statusCode(404)
+                .header("x-amzn-errortype", startsWith("ResourceNotFoundException"));
+    }
+
     private String user() {
         iam = auth(ACCOUNT, "iam");
         user = uniqueName("gen3-user");

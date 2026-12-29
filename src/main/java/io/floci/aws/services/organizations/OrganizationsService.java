@@ -1470,6 +1470,15 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 .map(OrganizationPolicy::getArn);
     }
 
+    /** The type of the policy {@code policyArn} names in the caller's organization; empty for none. */
+    public Optional<String> findPolicyType(String callerAccountId, String policyArn) {
+        return findOrganizationForAccount(callerAccountId).stream()
+                .flatMap(organization -> policiesIn(organization).stream())
+                .filter(policy -> policyArn.equals(policy.getArn()))
+                .findFirst()
+                .map(OrganizationPolicy::getType);
+    }
+
     /**
      * The ARN of the account, root, OU, policy or resource policy of the caller's organization with that id, for a
      * request that may name any of them; empty for none.

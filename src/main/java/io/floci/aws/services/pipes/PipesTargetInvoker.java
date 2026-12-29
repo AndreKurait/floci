@@ -326,8 +326,11 @@ public class PipesTargetInvoker {
         JsonNode sqsParams = tp == null ? MissingNode.getInstance() : tp.path("SqsQueueParameters");
         String groupId = resolveDynamicParameter(text(sqsParams, "MessageGroupId"), event,
                 "target parameter MessageGroupId");
-        String dedupId = resolveDynamicParameter(text(sqsParams, "MessageDeduplicationId"), event,
-                "target parameter MessageDeduplicationId");
+        // A standard queue takes none. A pipe stored before CreatePipe and UpdatePipe refused one for it may hold one.
+        String dedupId = queueUrl.endsWith(".fifo")
+                ? resolveDynamicParameter(text(sqsParams, "MessageDeduplicationId"), event,
+                        "target parameter MessageDeduplicationId")
+                : null;
         sqsService.sendMessage(queueUrl, payload, null, groupId, dedupId, AwsArnUtils.regionOrDefault(arn, region));
         LOG.debugv("Pipe delivered to SQS: {0}", arn);
     }

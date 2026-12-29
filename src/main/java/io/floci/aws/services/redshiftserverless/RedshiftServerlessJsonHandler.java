@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.TableRestoreStatus;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
@@ -52,6 +53,7 @@ public class RedshiftServerlessJsonHandler {
     private final RedshiftServerlessCustomDomainService customDomains;
     private final RedshiftServerlessSharedSnapshots sharedSnapshots;
     private final RedshiftServerlessTableRestoreService tableRestores;
+    private final RedshiftKeyAccess keyAccess;
 
     @Inject
     public RedshiftServerlessJsonHandler(RedshiftServerlessService service, ObjectMapper objectMapper,
@@ -60,7 +62,8 @@ public class RedshiftServerlessJsonHandler {
                                          RedshiftServerlessAdminJsonHandler admin,
                                          RedshiftServerlessCustomDomainService customDomains,
                                          RedshiftServerlessSharedSnapshots sharedSnapshots,
-                                         RedshiftServerlessTableRestoreService tableRestores) {
+                                         RedshiftServerlessTableRestoreService tableRestores,
+                                         RedshiftKeyAccess keyAccess) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.iamDbUserResolver = iamDbUserResolver;
@@ -69,6 +72,7 @@ public class RedshiftServerlessJsonHandler {
         this.customDomains = customDomains;
         this.sharedSnapshots = sharedSnapshots;
         this.tableRestores = tableRestores;
+        this.keyAccess = keyAccess;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -131,6 +135,7 @@ public class RedshiftServerlessJsonHandler {
     }
 
     private Response handleCreateNamespace(JsonNode request, String region, Caller caller) {
+        keyAccess.requireForNamespace("CreateNamespace", caller, ServerlessSupport.text(request, "kmsKeyId"), region);
         Namespace namespace = service.createNamespace(
                 ServerlessSupport.text(request, "namespaceName"),
                 ServerlessSupport.text(request, "adminUsername"),
@@ -164,6 +169,7 @@ public class RedshiftServerlessJsonHandler {
     }
 
     private Response handleUpdateNamespace(JsonNode request, String region, Caller caller) {
+        keyAccess.requireForNamespace("UpdateNamespace", caller, ServerlessSupport.text(request, "kmsKeyId"), region);
         Namespace namespace = service.updateNamespace(
                 ServerlessSupport.text(request, "namespaceName"),
                 ServerlessSupport.text(request, "adminUsername"),

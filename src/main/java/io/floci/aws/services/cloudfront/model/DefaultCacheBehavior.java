@@ -29,6 +29,9 @@ public class DefaultCacheBehavior implements CacheBehaviorSettings {
     // Explicit enablement controls signature enforcement.
     private Boolean trustedKeyGroupsEnabled;
     private List<String> trustedKeyGroups;
+    // The AWS accounts whose own CloudFront key pairs may sign requests, "self" for the distribution's.
+    private Boolean trustedSignersEnabled;
+    private List<String> trustedSigners;
 
     public DefaultCacheBehavior() {}
 
@@ -94,4 +97,16 @@ public class DefaultCacheBehavior implements CacheBehaviorSettings {
 
     public List<String> getTrustedKeyGroups() { return trustedKeyGroups; }
     public void setTrustedKeyGroups(List<String> trustedKeyGroups) { this.trustedKeyGroups = trustedKeyGroups; }
+
+    public boolean isTrustedSignersEnabled() {
+        return trustedSignersEnabled != null
+                ? trustedSignersEnabled
+                : trustedSigners != null && !trustedSigners.isEmpty();
+    }
+    public void setTrustedSignersEnabled(boolean trustedSignersEnabled) {
+        this.trustedSignersEnabled = trustedSignersEnabled;
+    }
+
+    public List<String> getTrustedSigners() { return trustedSigners; }
+    public void setTrustedSigners(List<String> trustedSigners) { this.trustedSigners = trustedSigners; }
 }

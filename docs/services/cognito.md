@@ -493,6 +493,13 @@ further divergences, both deliberate:
   marks as required, or the request fails with `InvalidParameterException`. A user with a password
   may leave required attributes out, as on AWS. A passkey does not make a pool passwordless here,
   as on AWS.
+- **Expiry:** a temporary password, from an invitation or from `AdminSetUserPassword` without
+  `Permanent`, signs in for the days in the password policy's `TemporaryPasswordValidityDays` (7 by
+  default). After that the right password fails with `NotAuthorizedException` (`Temporary password
+  has expired and must be reset by an administrator.`) until an administrator resends the invitation
+  or sets another password. A pool with only the older
+  `AdminCreateUserConfig.UnusedAccountValidityDays` uses that. For a user stored by a release that
+  did not keep the date of the password, the days count from the first start after the update.
 - **Invitation:** without `MessageAction`, the invitation goes to each of `DesiredDeliveryMediums`
   (`SMS`, the default, or `EMAIL`; any other value is refused) that the user has an `email` or
   `phone_number` for. Email goes through Floci's SES (readable at `/_aws/ses`) from the pool's
@@ -518,7 +525,7 @@ further divergences, both deliberate:
 Where AWS documents no outcome, Floci picks one: a requested medium the user has no attribute for is
 skipped, since AWS requires the attribute but documents no error for its absence; a template's
 `{####}` is left empty for a user without a password; and `RESEND` without `TemporaryPassword` in a
-passwordless pool generates a password. `TemporaryPasswordValidityDays` is not enforced.
+passwordless pool generates a password.
 
 ### User Operations
 
@@ -584,7 +591,7 @@ which a pre token generation trigger leaves when it suppresses every scope.
 | AdminInitiateAuth | Starts an admin authentication flow for a user pool user. |
 | RespondToAuthChallenge | Responds to supported Cognito auth challenges, including TOTP setup and software-token MFA. |
 | AdminRespondToAuthChallenge | Responds to a challenge from `AdminInitiateAuth`, with the same challenges `RespondToAuthChallenge` supports. |
-| GetTokensFromRefreshToken | Issues new access and ID tokens from a refresh token. A client with a secret has to present it in `ClientSecret`; otherwise the call fails with `NotAuthorizedException`. A client's `RefreshTokenRotation` setting is stored but not applied, so no new refresh token is issued. |
+| GetTokensFromRefreshToken | Issues new access and ID tokens from a refresh token. A client with a secret has to present it in `ClientSecret`; otherwise the call fails with `NotAuthorizedException`. A client with `RefreshTokenRotation` gets a new refresh token too. See [Refresh token rotation](#refresh-token-rotation). |
 | RevokeToken | Revokes a refresh token. The client must have token revocation enabled and, when it has a secret, present it. Only refresh tokens can be revoked. |
 | AssociateSoftwareToken | Creates a TOTP secret for a user identified by an MFA setup session or access token. |
 | VerifySoftwareToken | Verifies the TOTP code and registers the user's authenticator. |
@@ -608,6 +615,23 @@ after completion.
 
 Completing `MFA_SETUP` turns software-token MFA on for the user and, when no other factor is
 preferred, makes it the preferred one, so `GetUser` and `AdminGetUser` report it.
+
+#### Refresh token rotation
+
+With `RefreshTokenRotation` `{"Feature": "ENABLED"}` on an app client, each `GetTokensFromRefreshToken` and each
+`refresh_token` grant at the token endpoint answers with a new refresh token beside the ID and access tokens, and the
+one it was sent is spent:
+
+- A spent refresh token fails with `RefreshTokenReuseException` (`Refresh token reuse detected`), at the token
+  endpoint with `invalid_grant`. The latest one of the sign-in stays good.
+- For `RetryGracePeriodSeconds`, 0 to 60 and 0 when left out, after its first use a spent token can be sent again. The
+  refresh token that a retry gets takes the place of what the first try got, which is then refused.
+- A new refresh token expires when the first one of the sign-in would have, however often it is rotated.
+- Revoking any refresh token of a sign-in, spent or not, revokes them all with the ID and access tokens.
+- `InitiateAuth` and `AdminInitiateAuth` with `REFRESH_TOKEN_AUTH` fail with `UnsupportedOperationException`. A client
+  that lists `ALLOW_REFRESH_TOKEN_AUTH` can't turn rotation on: that is an `InvalidParameterException`.
+- A refresh that fails, for example in the pre token generation trigger, doesn't spend the token.
+- A token that was spent stays spent when the client turns rotation off.
 
 #### MFA preferences
 
@@ -783,7 +807,8 @@ and the sign-in has to start again. A per-client `AuthSessionValidity` is not su
 An app client only accepts the flows in its `ExplicitAuthFlows`: `ALLOW_USER_PASSWORD_AUTH`,
 `ALLOW_USER_SRP_AUTH`, `ALLOW_CUSTOM_AUTH`, `ALLOW_USER_AUTH`, `ALLOW_ADMIN_USER_PASSWORD_AUTH` and
 `ALLOW_REFRESH_TOKEN_AUTH`, or the legacy `USER_PASSWORD_AUTH`, `ADMIN_NO_SRP_AUTH` and
-`CUSTOM_AUTH_FLOW_ONLY`. Any other flow fails with `InvalidParameterException`.
+`CUSTOM_AUTH_FLOW_ONLY`. Any other flow fails with `InvalidParameterException`. `REFRESH_TOKEN_AUTH` is
+answered whether or not `ALLOW_REFRESH_TOKEN_AUTH` is listed, as on AWS.
 
 A client created without `ExplicitAuthFlows`, or with it cleared to an empty list, stores and describes an
 empty list, matching AWS. It is enforced as if it had `ALLOW_REFRESH_TOKEN_AUTH`, `ALLOW_USER_SRP_AUTH` and
@@ -1095,8 +1120,8 @@ client-credentials flow:
 - `POST /cognito-idp/oauth2/token` with `grant_type=refresh_token` and a `refresh_token` renews a
   session as `GetTokensFromRefreshToken` does, firing the pre token generation trigger with
   `TokenGeneration_RefreshTokens`. It accepts a refresh token from managed login or from a
-  sign-in through the API, and, as on AWS, it requires neither `ALLOW_REFRESH_TOKEN_AUTH`, which
-  `InitiateAuth` `REFRESH_TOKEN_AUTH` requires, nor any OAuth setting on the client. A public
+  sign-in through the API, and, as on AWS, it requires neither `ALLOW_REFRESH_TOKEN_AUTH` nor any
+  OAuth setting on the client. A public
   client sends `client_id`, and a `client_secret` it sends
   in the body is ignored. A client with a secret sends `client_secret` in the body or Basic
   credentials; a Basic header names the client whatever the body's `client_id` says. The access
@@ -1105,8 +1130,8 @@ client-credentials flow:
   `iat`, as it does from `InitiateAuth` `REFRESH_TOKEN_AUTH` and `GetTokensFromRefreshToken`. A
   `scope` parameter is ignored. The answer has `access_token`,
   `expires_in`, `token_type`, and an `id_token` exactly when the original sign-in issued one. It
-  has no `refresh_token`: refresh token rotation is not implemented, whatever the client's
-  `RefreshTokenRotation` says. Errors are 400 without a `WWW-Authenticate` header, as on AWS:
+  has a `refresh_token` only on a client with [refresh token rotation](#refresh-token-rotation), and
+  a rotated-out one gets `invalid_grant`. Errors are 400 without a `WWW-Authenticate` header, as on AWS:
   - `{"error":"invalid_request"}` for a request without `grant_type`, as for every grant.
   - `{"error":"invalid_client"}` for a missing or unknown client, a malformed Basic header, Basic
     credentials of a public client with an empty secret, or, on a custom domain, a client of

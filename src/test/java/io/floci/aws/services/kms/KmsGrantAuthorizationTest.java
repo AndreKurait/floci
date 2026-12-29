@@ -4,6 +4,8 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.kms.model.KmsGrant;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
@@ -30,7 +32,6 @@ class KmsGrantAuthorizationTest {
 
     @Test
     void anEncryptionContextConstraintIsMetExactlyForEqualsAndAsASubsetForSubset() {
-        // "The pairs can appear in any order, but the keys and values in each pair cannot vary."
         KmsGrant equals = grant(List.of("Decrypt"), Map.of("EncryptionContextEquals", Map.of("Dept", "IT")));
         KmsGrant subset = grant(List.of("Decrypt"), Map.of("EncryptionContextSubset", Map.of("Dept", "IT")));
         Map<String, List<String>> exact = context(Map.of("Dept", "IT"));
@@ -39,10 +40,31 @@ class KmsGrantAuthorizationTest {
         assertTrue(KmsGrantAuthorization.allows(equals, "kms:Decrypt", exact, null));
         assertFalse(KmsGrantAuthorization.allows(equals, "kms:Decrypt", more, null));
         assertTrue(KmsGrantAuthorization.allows(subset, "kms:Decrypt", more, null));
-        for (Map<String, List<String>> unmet : List.of(Map.<String, List<String>>of(), context(Map.of("Dept", "it")),
-                context(Map.of("dept", "IT")))) {
+        for (Map<String, List<String>> unmet : List.of(Map.<String, List<String>>of(), context(Map.of("Dept", "it")))) {
             assertFalse(KmsGrantAuthorization.allows(equals, "kms:Decrypt", unmet, null), unmet.toString());
             assertFalse(KmsGrantAuthorization.allows(subset, "kms:Decrypt", unmet, null), unmet.toString());
+        }
+    }
+
+    /**
+     * GrantConstraints: "in a grant constraint, the key in each key-value pair is not case sensitive, but the value is
+     * case sensitive". The grant's own check and the one for another account's key agree.
+     */
+    @ParameterizedTest
+    @CsvSource({"dept, IT, true, true", "DEPT, IT, true, true", "dept, it, false, false", "dep, IT, false, false"})
+    void aConstrainedKeyIsMetInAnyLetterCaseAndItsValueInItsOwnAlone(String key, String value, boolean alone,
+                                                                     boolean withAnother) {
+        for (String type : List.of("EncryptionContextEquals", "EncryptionContextSubset")) {
+            Map<String, Object> constraints = Map.of(type, Map.of("Dept", "IT"));
+            KmsGrant grant = grant(List.of("Decrypt"), constraints);
+            Map<String, String> pair = Map.of(key, value);
+            Map<String, String> more = Map.of(key, value, "Purpose", "Test");
+            boolean moreMet = withAnother && "EncryptionContextSubset".equals(type);
+
+            assertEquals(alone, KmsGrantAuthorization.allows(grant, "kms:Decrypt", context(pair), null), type);
+            assertEquals(moreMet, KmsGrantAuthorization.allows(grant, "kms:Decrypt", context(more), null), type);
+            assertEquals(alone, KmsService.satisfiesConstraints(constraints, pair), type);
+            assertEquals(moreMet, KmsService.satisfiesConstraints(constraints, more), type);
         }
     }
 

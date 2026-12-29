@@ -6,9 +6,6 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
-import com.github.dockerjava.api.model.Mount;
-import com.github.dockerjava.api.model.MountType;
-import com.github.dockerjava.api.model.VolumeOptions;
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
@@ -753,11 +750,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             codeVolume = codeVolumes.reserve(fn, image);
             reservedCodeVolume = codeVolume;
             if (codeVolume != null) {
-                // The volume holds the code by now, so Docker need not look for files of the image's to put there, and
-                // functions that start at once don't wait for each other's create.
-                specBuilder.withMount(new Mount().withType(MountType.VOLUME).withSource(codeVolume.name())
-                        .withTarget(TASK_DIR).withReadOnly(true)
-                        .withVolumeOptions(new VolumeOptions().withNoCopy(true)));
+                // It holds the code by now, so functions that start at once don't wait for each other's create.
+                specBuilder.withPreparedVolume(codeVolume.name(), TASK_DIR, true);
             }
         }
 

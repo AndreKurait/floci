@@ -727,6 +727,11 @@ public class RoleResourceAccessAuthorizer {
             if (partKeys != null) {
                 requestKeys.putAll(partKeys);
             }
+            // The keys that hold what the resources a whole request names have, which its members do not give.
+            if (check.part() == null && request.body() != null) {
+                requestKeys.putAll(conditionContext.conditionsOfNamed(check.action(), request.body(),
+                        List.of(check.resource()), region, accountId));
+            }
             requestKeys.putAll(check.context());
             for (String key : ownKeys) {
                 if (each.containsKey(key)) {
@@ -1209,6 +1214,15 @@ public class RoleResourceAccessAuthorizer {
     static IamService.CallerArns serviceSession(IamRole role, IamService iamService) {
         return serviceSession(role, iamService.organizationContextOf(AwsArnUtils.parse(role.getArn()).accountId())
                 .orElse(null));
+    }
+
+    /**
+     * The {@code aws:userid} of the session of the role {@code roleArn} names that a service makes a request as
+     * ({@link #serviceSession(IamRole)}), for what such a request makes to say whose it is. Empty for no role.
+     */
+    public static Optional<String> serviceUserId(String roleArn, IamService iamService) {
+        return role(roleArn, iamService).map(role -> serviceSession(role,
+                (PrincipalOrganization.OrganizationContext) null).userId());
     }
 
     /** {@link #serviceSession(IamRole)} in the organization {@code organization} names, or in none when it is null. */

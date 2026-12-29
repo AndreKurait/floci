@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -29,8 +30,23 @@ public class RequestContext {
     private String verifiedToken;
     /** The account of the registered credential an identity lookup was signed with; only the signature filter sets it. */
     private String verifiedAccountId;
+    /** The API key IAM decides this request for; null for a request made with none. */
+    private PresentedApiKey apiKey;
     private String forwardedVia;
     private Set<String> servedScopes;
+    private GivenEncryptionContext givenEncryptionContext;
+
+    /**
+     * The encryption context the request gives for its service's requests to AWS KMS, null without the setting, outside
+     * a request and once it is answered.
+     */
+    public GivenEncryptionContext getGivenEncryptionContext() {
+        return givenEncryptionContext;
+    }
+
+    void setGivenEncryptionContext(GivenEncryptionContext given) {
+        givenEncryptionContext = given;
+    }
 
     public String getVerifiedAccountId() {
         return verifiedAccountId;
@@ -66,6 +82,31 @@ public class RequestContext {
     /** Only the signature filter in this package records a successful verification. */
     void recordVerifiedSignature(String accessKey) {
         signatureVerifiedAccessKeyId = accessKey;
+    }
+
+    /**
+     * An API key a request carries as its bearer token, read once: the {@code Authorization} header it came in, the ID
+     * of the credential it stands for and the account it acts in.
+     */
+    public record PresentedApiKey(String authorization, String credentialId, String accountId) {
+    }
+
+    /**
+     * The API key {@code authorization} carries, when it is this request's header and {@link IamEnforcementFilter}
+     * decided the request for a key read from it, so what a handler checks next is checked for the same principal.
+     */
+    public Optional<PresentedApiKey> apiKey(String authorization) {
+        return apiKey != null && apiKey.authorization().equals(authorization) ? Optional.of(apiKey) : Optional.empty();
+    }
+
+    /** Whether {@code credentialId} is the ID of the credential this request's own API key stands for. */
+    boolean carriesApiKeyOf(String credentialId) {
+        return apiKey != null && apiKey.credentialId().equals(credentialId);
+    }
+
+    /** Only the enforcement filter in this package records a key it found usable, in the request's own account. */
+    void recordApiKey(String authorization, String credentialId) {
+        apiKey = new PresentedApiKey(authorization, credentialId, accountId);
     }
 
     public VerifiedRequestCredential getVerifiedSession() {

@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamService;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -24,6 +25,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -416,11 +418,11 @@ class RedshiftDataSessionServiceTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void ordinaryRequestsDoNotResolveSessionCaller(boolean batch) throws Exception {
+    void ordinaryRequestsAreTheCallersAndOpenNoSession(boolean batch) throws Exception {
         RequestContext context = new RequestContext();
         context.setAccessKeyId("caller-key");
         IamService iam = mock(IamService.class);
-        when(iam.resolveCallerArn("caller-key")).thenReturn(Optional.of("caller-arn"));
+        signedAs(iam, "caller-key", "caller-arn", "caller-arn");
         try (Fixture fixture = new Fixture(context, iam)) {
             for (boolean token : new boolean[]{false, true}) {
                 ObjectNode request = fixture.request("SELECT 1").put("SessionKeepAliveSeconds", 0);
@@ -430,12 +432,15 @@ class RedshiftDataSessionServiceTest {
                 if (batch) {
                     request.remove("Sql");
                     request.putArray("Sqls").add("SELECT 1");
-                    fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER);
-                } else {
-                    fixture.service.executeStatement(request, "us-east-1", SIGNER);
                 }
+                ObjectNode made = batch ? fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER)
+                        : fixture.service.executeStatement(request, "us-east-1", SIGNER);
+                assertFalse(made.hasNonNull("SessionId"), made.toString());
+                assertEquals(new RedshiftDataOwner("caller-arn", "caller-arn", null),
+                        fixture.statements.getForAccount("000000000000", made.path("Id").asString()).owner);
             }
-            verifyNoInteractions(iam);
+            assertEquals(0, fixture.service.listSessions(fixture.mapper.createObjectNode(), "us-east-1", SIGNER)
+                    .path("Sessions").size());
         }
     }
 
@@ -475,8 +480,8 @@ class RedshiftDataSessionServiceTest {
         RequestContext context = new RequestContext();
         context.setAccessKeyId("owner");
         IamService iam = mock(IamService.class);
-        when(iam.resolveCallerArn("owner")).thenReturn(Optional.of("owner-principal"));
-        when(iam.resolveCallerArn("other")).thenReturn(Optional.of("other-principal"));
+        signedAs(iam, "owner", "owner-principal", "owner-principal");
+        signedAs(iam, "other", "other-principal", "other-principal");
         try (Fixture fixture = new Fixture(context, iam)) {
             ObjectNode request = fixture.request("SELECT 1").put("ClientToken", "retained-replay")
                     .put("SessionKeepAliveSeconds", 60);
@@ -535,6 +540,150 @@ class RedshiftDataSessionServiceTest {
         }
     }
 
+    /** "By default, users with the same IAM role as the runner ... can act on the same statement", and no others. */
+    @Test
+    void aStatementIsWhoeverHoldsItsRolesAlone() throws Exception {
+        RequestContext context = signedBy("alice");
+        IamService iam = signers();
+        roleSession(iam, "alice", "analysts", "alice");
+        roleSession(iam, "bob", "analysts", "bob");
+        roleSession(iam, "carol", "auditors", "carol");
+        try (Fixture fixture = new Fixture(context, iam)) {
+            ObjectNode request = fixture.request("unused");
+            request.remove("Sql");
+            request.putArray("Sqls").add("SELECT 1").add("SELECT 2");
+            String id = fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER).path("Id").asString();
+            ObjectNode own = fixture.mapper.createObjectNode().put("RoleLevel", false);
+
+            assertEquals(List.of(id), listed(fixture, own));
+            for (String key : List.of("alice", "bob")) {
+                context.setAccessKeyId(key);
+                assertEquals(List.of(id), listed(fixture, fixture.mapper.createObjectNode()), key);
+                assertEquals(List.of(id), listed(fixture, fixture.mapper.createObjectNode().putNull("RoleLevel")), key);
+                for (String named : List.of(id, id + ":2")) {
+                    ObjectNode statement = fixture.mapper.createObjectNode().put("Id", named);
+                    assertEquals("FINISHED", fixture.service.describeStatement(statement).path("Status").asString());
+                }
+                ObjectNode second = fixture.mapper.createObjectNode().put("Id", id + ":2");
+                assertEquals(1, fixture.service.getStatementResult(second).path("Records").size());
+                assertEquals(1, fixture.service.getStatementResultV2(second).path("Records").size());
+            }
+            assertEquals(List.of(), listed(fixture, own));
+
+            for (String key : List.of("carol", "starter")) {
+                context.setAccessKeyId(key);
+                assertEquals(List.of(), listed(fixture, fixture.mapper.createObjectNode()), key);
+                assertReachesNone(fixture, id, SIGNER);
+                assertReachesNone(fixture, id + ":2", SIGNER);
+            }
+            assertReachesNone(fixture, id, Caller.role(ROLE));
+            assertEquals(List.of(), listed(fixture, fixture.mapper.createObjectNode(), Caller.role(ROLE)));
+            // The account's own credentials, which are no IAM identity's, act on all the account's statements.
+            context.setAccessKeyId("000000000000");
+            assertEquals(List.of(id), listed(fixture, fixture.mapper.createObjectNode()));
+            assertEquals("FINISHED", fixture.service.describeStatement(
+                    fixture.mapper.createObjectNode().put("Id", id)).path("Status").asString());
+        }
+    }
+
+    /**
+     * The account's root acts on all the account's statements, by a session of its credentials too. Where IAM is
+     * enforced a key it resolves to nobody was somebody's when the request was let in, and reaches none of them.
+     */
+    @ParameterizedTest
+    @CsvSource({"root-session, true, true", "root-session, false, true", "000000000000, true, true",
+            "test, true, true", "ASIAGONE, true, false", "ASIAGONE, false, true"})
+    void theAccountsOwnCredentialsReachEveryStatementAndAKeyOfNobodysNone(String accessKey, boolean enforced,
+                                                                          boolean reaches) throws Exception {
+        RequestContext context = signedBy("alice");
+        IamService iam = signers();
+        roleSession(iam, "alice", "analysts", "alice");
+        signedAs(iam, "root-session", "arn:aws:iam::000000000000:root", "arn:aws:iam::000000000000:root");
+        try (Fixture fixture = new Fixture(context, iam, enforced)) {
+            String id = fixture.service.executeStatement(fixture.request("SELECT 1"), "us-east-1", SIGNER).path("Id")
+                    .asString();
+            context.setAccessKeyId(accessKey);
+
+            assertEquals(reaches ? List.of(id) : List.of(), listed(fixture, fixture.mapper.createObjectNode()));
+            if (reaches) {
+                assertEquals("FINISHED", fixture.service.describeStatement(
+                        fixture.mapper.createObjectNode().put("Id", id)).path("Status").asString());
+            } else {
+                assertReachesNone(fixture, id, SIGNER);
+            }
+        }
+    }
+
+    /** "Anyone who is allowed to assume the role is able to submit queries to the database session." */
+    @Test
+    void aSessionIsSharedByTheSessionsOfItsRole() throws Exception {
+        RequestContext context = signedBy("alice");
+        IamService iam = signers();
+        roleSession(iam, "alice", "analysts", "alice");
+        roleSession(iam, "bob", "analysts", "bob");
+        roleSession(iam, "carol", "auditors", "carol");
+        try (Fixture fixture = new Fixture(context, iam)) {
+            String session = fixture.service.executeStatement(fixture.request("CREATE LOCAL TEMPORARY TABLE staging"
+                    + "(id integer)").put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId")
+                    .asString();
+            context.setAccessKeyId("bob");
+            ObjectNode used = fixture.service.executeStatement(fixture.reuse(session, "SELECT id FROM staging"),
+                    "us-east-1", SIGNER);
+
+            assertEquals("FINISHED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
+                    .put("Id", used.path("Id").asString())).path("Status").asString());
+            assertEquals(Optional.of("AROA-analysts:alice"), recorded(fixture, "session", session));
+            assertEquals(Optional.of("AROA-analysts:bob"), recorded(fixture, "statement", used.path("Id").asString()));
+            assertEquals(Optional.empty(), recorded(fixture, "session", UUID.randomUUID().toString()));
+            assertEquals(Optional.empty(), fixture.service.find("session", List.of(session), "eu-west-1"));
+            context.setAccessKeyId("carol");
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> fixture.service
+                    .executeStatement(fixture.reuse(session, "SELECT 2"), "us-east-1", SIGNER)).getErrorCode());
+            verify(fixture.factory).open(any());
+        }
+    }
+
+    private static Optional<String> recorded(Fixture fixture, String type, String id) {
+        return fixture.service.find(type, List.of(id), "us-east-1")
+                .flatMap(found -> fixture.service.recorded(found, "OwnerUserId"));
+    }
+
+    private static List<String> listed(Fixture fixture, ObjectNode request) {
+        return listed(fixture, request, SIGNER);
+    }
+
+    private static List<String> listed(Fixture fixture, ObjectNode request, Caller caller) {
+        return fixture.service.listStatements(request, caller).path("Statements").valueStream()
+                .map(statement -> statement.path("Id").asString()).toList();
+    }
+
+    private static void assertReachesNone(Fixture fixture, String id, Caller caller) {
+        RedshiftDataJsonHandler handler = new RedshiftDataJsonHandler(fixture.service);
+        for (String operation : List.of("DescribeStatement", "GetStatementResult", "GetStatementResultV2",
+                "CancelStatement")) {
+            AwsException refused = assertThrows(AwsException.class, () -> handler.handle(operation,
+                    fixture.mapper.createObjectNode().put("Id", id), "us-east-1", caller), operation);
+            assertEquals("ResourceNotFoundException", refused.getErrorCode(), operation);
+            assertEquals("Statement " + id + " was not found.", refused.getMessage(), operation);
+        }
+    }
+
+    private static void roleSession(IamService iam, String accessKey, String role, String session) {
+        String arn = "arn:aws:sts::000000000000:assumed-role/" + role + "/" + session;
+        String principal = "arn:aws:iam::000000000000:role/" + role;
+        when(iam.resolveCallerArn(accessKey)).thenReturn(Optional.of(arn));
+        when(iam.resolveCallerArns(accessKey)).thenReturn(Optional.of(new IamService.CallerArns(arn, principal,
+                IamService.CallerArns.TYPE_ASSUMED_ROLE, "AROA-" + role + ":" + session, null, false, Map.of(), null,
+                null, null)));
+    }
+
+    /** Has {@code iam} know {@code accessKey} as that caller's, whose principal has no {@code aws:userid}. */
+    static void signedAs(IamService iam, String accessKey, String caller, String principal) {
+        when(iam.resolveCallerArn(accessKey)).thenReturn(Optional.of(caller));
+        when(iam.resolveCallerArns(accessKey)).thenReturn(Optional.of(new IamService.CallerArns(caller, principal,
+                IamService.CallerArns.TYPE_USER, null, null, false, Map.of(), null, null, null)));
+    }
+
     private static ObjectNode batch(Fixture fixture, String session) {
         ObjectNode batch = fixture.reuse(session, "unused");
         batch.remove("Sql");
@@ -550,8 +699,7 @@ class RedshiftDataSessionServiceTest {
 
     private static IamService signers() {
         IamService iam = mock(IamService.class);
-        when(iam.resolveCallerArn("starter")).thenReturn(Optional.of("arn:aws:iam::000000000000:user/starter"));
-        when(iam.resolvePrincipalArn("starter")).thenReturn(Optional.of("arn:aws:iam::000000000000:user/starter"));
+        signedAs(iam, "starter", "arn:aws:iam::000000000000:user/starter", "arn:aws:iam::000000000000:user/starter");
         return iam;
     }
 
@@ -587,6 +735,10 @@ class RedshiftDataSessionServiceTest {
         }
 
         private Fixture(RequestContext context, IamService iam) throws Exception {
+            this(context, iam, false);
+        }
+
+        private Fixture(RequestContext context, IamService iam, boolean enforced) throws Exception {
             Driver.load();
             when(resolver.resolve(any(), any(), any(), any())).thenAnswer(invocation -> {
                 ObjectNode request = invocation.getArgument(0);
@@ -599,7 +751,7 @@ class RedshiftDataSessionServiceTest {
             });
             when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
             service = new RedshiftDataService(resolver, factory, statements, mapper, null, executor, null,
-                    context, iam, receipts);
+                    context, iam, receipts, new RedshiftDataSessions(), null, () -> enforced);
         }
 
         private ObjectNode request(String sql) {

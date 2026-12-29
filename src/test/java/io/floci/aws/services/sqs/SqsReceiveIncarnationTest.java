@@ -37,7 +37,7 @@ class SqsReceiveIncarnationTest {
             service.deleteQueue(url, REGION);
             Queue replacement = service.createQueue(name(fifo), attributes(fifo), REGION);
             assertEquals(url, replacement.getQueueUrl());
-            Message sent = service.sendMessage(url, "replacement", null, "group", "replacement", REGION);
+            Message sent = service.sendMessage(url, "replacement", null, "group", fifo ? "replacement" : null, REGION);
             storage.release();
             assertTrue(oldReceive.get(2, TimeUnit.SECONDS).isEmpty(),
                     "A receive holding deleted metadata must not claim the replacement's message");
@@ -62,7 +62,8 @@ class SqsReceiveIncarnationTest {
         try {
             Queue queue = service.createQueue(name(fifo), attributes(fifo), REGION);
             Queue other = service.createQueue("other-" + name(fifo), attributes(fifo), REGION);
-            Message sent = service.sendMessage(queue.getQueueUrl(), "retained", null, "group", "retained", REGION);
+            Message sent = service.sendMessage(queue.getQueueUrl(), "retained", null,
+                    "group", fifo ? "retained" : null, REGION);
             storage.parkNextRead();
             Future<List<Message>> receive = executor.submit(
                     () -> service.receiveMessage(queue.getQueueUrl(), 1, 30, 0, REGION));
@@ -88,7 +89,8 @@ class SqsReceiveIncarnationTest {
         ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         try {
             Queue queue = service.createQueue(name(fifo), attributes(fifo), REGION);
-            Message sent = service.sendMessage(queue.getQueueUrl(), "retained", null, "group", "retained", REGION);
+            Message sent = service.sendMessage(queue.getQueueUrl(), "retained", null,
+                    "group", fifo ? "retained" : null, REGION);
             storage.parkNextRead();
             Future<List<Message>> receive = executor.submit(
                     () -> service.receiveMessage(queue.getQueueUrl(), 1, 30, 0, REGION));

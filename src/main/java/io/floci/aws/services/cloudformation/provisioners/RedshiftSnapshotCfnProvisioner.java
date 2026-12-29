@@ -1,7 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Snapshot;
@@ -23,10 +25,15 @@ public class RedshiftSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String SCHEDULE = "AWS::Redshift::SnapshotSchedule";
 
     private final RedshiftService redshift;
+    private final CfnOperationCaller operationCaller;
+    private final RedshiftKeyAccess keyAccess;
 
     @Inject
-    public RedshiftSnapshotCfnProvisioner(RedshiftService redshift) {
+    public RedshiftSnapshotCfnProvisioner(RedshiftService redshift, CfnOperationCaller operationCaller,
+                                          RedshiftKeyAccess keyAccess) {
         this.redshift = redshift;
+        this.operationCaller = operationCaller;
+        this.keyAccess = keyAccess;
     }
 
     @Override
@@ -91,6 +98,8 @@ public class RedshiftSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
                        ProvisionContext ctx) {
         String name = text(values, "SnapshotCopyGrantName");
         if (creates) {
+            keyAccess.requireForCopyGrant(operationCaller.caller(ctx.region()), name, text(values, "KmsKeyId"),
+                    ctx.region());
             create(GRANT, name, "SnapshotCopyGrantAlreadyExistsFault",
                     () -> redshift.createSnapshotCopyGrant(name, text(values, "KmsKeyId"), tags));
             r.setPhysicalId(arn(RedshiftResourceType.SNAPSHOT_COPY_GRANT, name, ctx));

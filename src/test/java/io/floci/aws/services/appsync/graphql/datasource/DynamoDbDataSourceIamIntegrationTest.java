@@ -122,7 +122,8 @@ class DynamoDbDataSourceIamIntegrationTest {
     @SuppressWarnings("unchecked")
     private Object invoke(String request) {
         Map<String, Object> parsed = JacksonConfig.jsonMapper().readValue(request, Map.class);
-        return RequestScopes.callAs(ACCOUNT, REGION, () -> invokers.invoke(source, parsed, REGION));
+        return RequestScopes.callAs(ACCOUNT, REGION,
+                () -> invokers.invoke(source, parsed, REGION, OperationCaller.NOBODY));
     }
 
     private void dynamoDb(String action, String body) {

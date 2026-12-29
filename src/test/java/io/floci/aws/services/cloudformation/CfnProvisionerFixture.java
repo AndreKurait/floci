@@ -37,6 +37,7 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsJsonHandler;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bedrock.BedrockService;
+import io.floci.aws.services.bedrock.GuardrailKeyAccess;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreCredentialProviderService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreGatewayRuleService;
@@ -511,6 +512,7 @@ import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftScheduledActionService;
 import io.floci.aws.services.redshift.RedshiftService;
@@ -536,6 +538,7 @@ import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
 import io.floci.aws.services.s3vectors.S3VectorsLogging;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.sagemaker.SageMakerDomainService;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess;
 import io.floci.aws.services.sagemaker.SageMakerModelPackageGroupService;
 import io.floci.aws.services.sagemaker.SageMakerNotebookService;
 import io.floci.aws.services.sagemaker.SageMakerService;
@@ -811,7 +814,7 @@ final class CfnProvisionerFixture {
                         mock(S3VectorsLogging.class), mock(CfnOperationCaller.class)));
             }
             if (s3TablesService != null) {
-                discovered.add(new S3TablesCfnProvisioner(s3TablesService));
+                discovered.add(new S3TablesCfnProvisioner(s3TablesService, mock(CfnOperationCaller.class)));
             }
             if (s3Service != null) {
                 discovered.add(new S3CfnProvisioner(s3Service));
@@ -926,8 +929,10 @@ final class CfnProvisionerFixture {
                     mock(CloudFrontService.class)));
             discovered.add(new GlobalAcceleratorCfnProvisioner(mock(GlobalAcceleratorService.class)));
             discovered.add(new NetworkFirewallCfnProvisioner(mock(NetworkFirewallService.class)));
-            discovered.add(new SageMakerCfnProvisioner(mock(SageMakerService.class)));
-            discovered.add(new SageMakerDomainCfnProvisioner(mock(SageMakerDomainService.class)));
+            discovered.add(new SageMakerCfnProvisioner(mock(SageMakerService.class), mock(SageMakerKeyAccess.class),
+                    mock(CfnOperationCaller.class)));
+            discovered.add(new SageMakerDomainCfnProvisioner(mock(SageMakerDomainService.class),
+                    mock(SageMakerKeyAccess.class), mock(CfnOperationCaller.class)));
             discovered.add(new SageMakerNamedResourceCfnProvisioner(mock(SageMakerNotebookService.class),
                     mock(SageMakerModelPackageGroupService.class), mock(CfnOperationCaller.class), access));
             discovered.add(new DmsCfnProvisioner(mock(DmsService.class), mock(DmsKeyAccess.class),
@@ -1369,11 +1374,13 @@ final class CfnProvisionerFixture {
             }
             if (redshiftService != null) {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
-                        mock(RedshiftResourcePolicies.class)));
+                        mock(RedshiftResourcePolicies.class), mock(RedshiftKeyAccess.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
                 discovered.add(new RedshiftIntegrationCfnProvisioner(redshiftService,
-                        mock(RedshiftDynamoDbZeroEtlConsumer.class)));
-                discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService));
+                        mock(RedshiftDynamoDbZeroEtlConsumer.class), mock(CfnOperationCaller.class),
+                        mock(RedshiftKeyAccess.class)));
+                discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
+                        mock(RedshiftKeyAccess.class)));
             }
             if (redshiftScheduledActionService != null) {
                 discovered.add(new RedshiftScheduledActionCfnProvisioner(redshiftScheduledActionService,
@@ -1383,7 +1390,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new RedshiftServerlessSnapshotCfnProvisioner(redshiftServerlessService));
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService,
                         mock(CfnOperationCaller.class), mock(RedshiftServerlessSnapshotCopyService.class),
-                        mock(RedshiftResourcePolicies.class), mock(RedshiftServerlessSharedSnapshots.class)));
+                        mock(RedshiftResourcePolicies.class), mock(RedshiftServerlessSharedSnapshots.class),
+                        mock(RedshiftKeyAccess.class)));
             }
             if (codeBuildService != null) {
                 discovered.add(new CodeBuildSourceCredentialCfnProvisioner(codeBuildService));
@@ -1410,7 +1418,8 @@ final class CfnProvisionerFixture {
             }
             if (bedrockService != null) {
                 discovered.add(new BedrockCfnProvisioner(bedrockService));
-                discovered.add(new BedrockGuardrailCfnProvisioner(bedrockService, CfnResourceAccesses.unchecked()));
+                discovered.add(new BedrockGuardrailCfnProvisioner(bedrockService, CfnResourceAccesses.unchecked(),
+                        mock(GuardrailKeyAccess.class), mock(CfnOperationCaller.class)));
             }
             if (bedrockAgentCoreControlService != null && bedrockAgentCoreMemoryService != null) {
                 discovered.add(new BedrockAgentCoreCfnProvisioner(bedrockAgentCoreControlService,

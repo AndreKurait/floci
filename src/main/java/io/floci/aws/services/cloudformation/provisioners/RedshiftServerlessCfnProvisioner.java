@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.NamespaceUpdateSnapshot;
@@ -86,17 +87,20 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     private final RedshiftServerlessSnapshotCopyService snapshotCopies;
     private final RedshiftResourcePolicies resourcePolicies;
     private final RedshiftServerlessSharedSnapshots sharedSnapshots;
+    private final RedshiftKeyAccess keyAccess;
 
     @Inject
     public RedshiftServerlessCfnProvisioner(RedshiftServerlessService service, CfnOperationCaller operationCaller,
                                             RedshiftServerlessSnapshotCopyService snapshotCopies,
                                             RedshiftResourcePolicies resourcePolicies,
-                                            RedshiftServerlessSharedSnapshots sharedSnapshots) {
+                                            RedshiftServerlessSharedSnapshots sharedSnapshots,
+                                            RedshiftKeyAccess keyAccess) {
         this.service = service;
         this.operationCaller = operationCaller;
         this.snapshotCopies = snapshotCopies;
         this.resourcePolicies = resourcePolicies;
         this.sharedSnapshots = sharedSnapshots;
+        this.keyAccess = keyAccess;
     }
 
     /** One snapshot copy configuration as a template or the service states it. */
@@ -284,6 +288,10 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         String finalSnapshotName = ctx.resolveOptional(props, "FinalSnapshotName");
         Integer finalSnapshotRetention = integer(props, "FinalSnapshotRetentionPeriod", ctx);
         String resourcePolicy = namespaceResourcePolicy(props, ctx);
+        if (!inPlace || !ctx.leaves(NAMESPACE, props, "KmsKeyId")) {
+            keyAccess.requireForNamespace(inPlace ? "UpdateNamespace" : "CreateNamespace",
+                    operationCaller.caller(ctx.region()), kmsKeyId, ctx.region());
+        }
 
         Namespace namespace;
         if (inPlace) {

@@ -381,6 +381,15 @@ Unsupported trust conditions fail closed, and a DynamoDB operation the data sour
 field before any request is sent. This is not a complete
 emulation of AWS STS AssumeRole credentials.
 
+With `useCallerCredentials` in its `dynamodbConfig`, a DynamoDB data source is called as the caller of the GraphQL
+operation: the policies of the user or role that signed the request decide each DynamoDB request, `kms:Decrypt` on the
+table's customer managed key among them, whatever the data source's role may or may not do. A caller they refuse gets
+`DynamoDB:DynamoDbException` with a message that names it. The requests are made for the caller, so they have
+`aws:ViaAWSService` true and the `aws:SourceIp` of the caller's own request. A mutation an EventBridge rule sends has
+the target's role as its caller. The data source still needs a `serviceRoleArn` that trusts AppSync. An operation
+authorized by an API key, a token or a Lambda function has no IAM credentials to use, and its field fails with
+`AccessDeniedException`; what AWS answers there is not known.
+
 The GraphQL engine runs in the `floci-sidecar-graphql` container, so the sidecar walks the query and
 Floci owns the resolvers. `POST /v1/execute` carries a `resolve` block naming every coordinate the
 query touches that has a resolver, plus a callback URL and a token minted for that one operation.

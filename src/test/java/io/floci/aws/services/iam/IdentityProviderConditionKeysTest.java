@@ -95,7 +95,8 @@ class IdentityProviderConditionKeysTest {
     void theOtherKindsProviderDecidesNothing() {
         String metadata = SamlMetadata.forEntity("https://idp.example.com");
         String another = "arn:aws:sso:::instance/ssoins-abcdef1234567890";
-        saml.create("aws", ACCOUNT, "idp", metadata, Map.of(), new ContextProvider("sub", null, null, null), another);
+        saml.create("aws", ACCOUNT, "idp", metadata, Map.of(), new ContextProvider("sub", null, null, null), another,
+                SAMLProviderService.EncryptionChange.NONE);
         List<String> hashes = SAMLProviderService.SAMLMetadata.signingKeyHashes(metadata);
 
         for (String change : List.of("Update", "Delete")) {
@@ -191,7 +192,7 @@ class IdentityProviderConditionKeysTest {
         }
         listed.remove("iam:RequestIdentityCenterInstanceArn");
         saml.create("aws", ACCOUNT, "all", SamlMetadata.forEntity("https://idp.example.com"), Map.of(),
-                new ContextProvider("sub", null, null, null), INSTANCE);
+                new ContextProvider("sub", null, null, null), INSTANCE, SAMLProviderService.EncryptionChange.NONE);
         boolean oidc = action.contains("OpenID");
         Map<String, List<String>> made = of(action, "Url", "https://idp.example.com",
                 "SAMLMetadataDocument", SamlMetadata.forEntity("https://idp.example.com"),

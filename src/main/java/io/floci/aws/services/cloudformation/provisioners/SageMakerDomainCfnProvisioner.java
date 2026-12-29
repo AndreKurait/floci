@@ -1,7 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sagemaker.SageMakerDomainService;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -21,10 +23,15 @@ public class SageMakerDomainCfnProvisioner extends InPlaceCfnLifecycle {
     private static final char SEPARATOR = '|';
 
     private final SageMakerDomainService studio;
+    private final SageMakerKeyAccess keys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public SageMakerDomainCfnProvisioner(SageMakerDomainService studio) {
+    public SageMakerDomainCfnProvisioner(SageMakerDomainService studio, SageMakerKeyAccess keys,
+                                         CfnOperationCaller operationCaller) {
         this.studio = studio;
+        this.keys = keys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -63,7 +70,8 @@ public class SageMakerDomainCfnProvisioner extends InPlaceCfnLifecycle {
             request.setAll(take(values, "DomainName", "AuthMode", "KmsKeyId", "DomainSettings"));
             request.set("Tags", list(tags));
             create(DOMAIN, text(values, "DomainName"), "ResourceInUse",
-                    () -> r.setPhysicalId(text(studio.createDomain(request, region), "DomainId")));
+                    () -> r.setPhysicalId(text(studio.createDomain(request, region,
+                            keys.by(operationCaller.caller(region), "CreateDomain")), "DomainId")));
         } else {
             ObjectNode settings = structure(values, "DomainSettings");
             rename(settings, "RStudioServerProDomainSettings", "RStudioServerProDomainSettingsForUpdate");

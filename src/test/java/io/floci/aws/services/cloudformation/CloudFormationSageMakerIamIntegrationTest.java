@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.sagemaker.SageMakerDomainService;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
 import io.floci.aws.services.sagemaker.SageMakerModelPackageGroupService;
 import io.floci.aws.services.sagemaker.SageMakerNotebookService;
 import io.floci.aws.testing.CfnStackWaits;
@@ -69,8 +70,8 @@ class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcemen
     void aProfileIsMadeOnlyByWhoMayPassItsRole() {
         String role = role("user");
         String domain = RequestScopes.callAs(account, REGION, () -> studio.createDomain(mapper.readTree("""
-                {"DomainName": "given", "AuthMode": "IAM", "DefaultUserSettings": {}}"""), REGION))
-                .path("DomainId").asString();
+                {"DomainName": "given", "AuthMode": "IAM", "DefaultUserSettings": {}}"""), REGION,
+                KeyUse.UNASKED)).path("DomainId").asString();
         String template = resource("AWS::SageMaker::UserProfile", """
                 "DomainId": "%s", "UserProfileName": "ada", "UserSettings": {"ExecutionRole": "%s"}"""
                 .formatted(domain, role));

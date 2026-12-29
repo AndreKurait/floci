@@ -220,9 +220,8 @@ final class CognitoAuthFlowHandler {
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
-                if (refreshGated(client)) {
-                    requireFlowEnabled(client, authFlow, "ALLOW_REFRESH_TOKEN_AUTH");
-                }
+                // AWS answers this flow without ALLOW_REFRESH_TOKEN_AUTH too.
+                CognitoRefreshTokenRotation.requireOff(client);
                 yield handleRefreshToken(pool, client, authParameters, clientMetadata);
             }
             case "USER_SRP_AUTH" -> {
@@ -275,9 +274,7 @@ final class CognitoAuthFlowHandler {
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
-                if (refreshGated(client)) {
-                    requireAdminFlowEnabled(client, "ALLOW_REFRESH_TOKEN_AUTH");
-                }
+                CognitoRefreshTokenRotation.requireOff(client);
                 yield handleRefreshToken(pool, client, authParameters, clientMetadata);
             }
             case "ADMIN_USER_SRP_AUTH", "USER_SRP_AUTH" -> {
@@ -331,14 +328,6 @@ final class CognitoAuthFlowHandler {
     private static List<String> enabledAuthFlows(UserPoolClient client) {
         List<String> enabled = client.getExplicitAuthFlows();
         return enabled == null || enabled.isEmpty() ? CognitoService.DEFAULT_EXPLICIT_AUTH_FLOWS : enabled;
-    }
-
-    /**
-     * True when refresh has to be listed explicitly via {@code ALLOW_REFRESH_TOKEN_AUTH}: the client
-     * uses any {@code ALLOW_} value. Clients with only legacy values were never gated for refresh.
-     */
-    private static boolean refreshGated(UserPoolClient client) {
-        return enabledAuthFlows(client).stream().anyMatch(flow -> flow.startsWith("ALLOW_"));
     }
 
     private static AwsException unsupportedAuthFlow(String authFlow) {
@@ -842,6 +831,7 @@ final class CognitoAuthFlowHandler {
             }
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
         return user;
     }
 
@@ -883,6 +873,7 @@ final class CognitoAuthFlowHandler {
         // Check revocation before issuing new tokens
         service.validateRefreshTokenNotRevoked(refreshTokenUuid, pool.getId(), username, iat);
         service.requireNotIssuedBeforeDelete(pool.getId(), username, iat);
+        service.requireNotRotatedOut(parts);
 
         CognitoUser user;
         try {
@@ -1223,6 +1214,7 @@ final class CognitoAuthFlowHandler {
             }
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
         return user;
     }
 
@@ -1967,6 +1959,7 @@ final class CognitoAuthFlowHandler {
             customAuthSessions.remove(session);
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
 
         Map<String, Object> defineResp = defineAuthChallenge(pool, client, user, state);
         if (Boolean.TRUE.equals(defineResp.get("failAuthentication"))) {

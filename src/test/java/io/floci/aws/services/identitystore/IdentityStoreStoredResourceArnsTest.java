@@ -10,6 +10,8 @@ import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -23,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Identity Store answers IAM with the group and the user of a membership its id names, and with the group, user or
- * membership a lookup's members find, as its handlers find them.
+ * membership a lookup's members find, as its handlers find them, and with what a condition key of its own holds.
  */
 class IdentityStoreStoredResourceArnsTest {
 
@@ -80,6 +82,58 @@ class IdentityStoreStoredResourceArnsTest {
                                 "AlternateIdentifier.UniqueAttribute.AttributePath",
                                 "AlternateIdentifier.UniqueAttribute.AttributeValue"),
                         List.of(STORE, "displayName", "Admins"), REGION));
+    }
+
+    @Test
+    void aStoresPrimaryRegionIsItsInstances() {
+        SsoInstance instance = new SsoInstance("arn:aws:sso:::instance/ssoins-1234567890abcdef", STORE, "org",
+                "111122223333", "eu-central-1", 0L, "ACTIVE", null, false, null);
+        Mockito.when(ssoAdmin.instanceOfIdentityStore(STORE)).thenReturn(Optional.of(instance));
+        for (String name : List.of(STORE, "arn:aws:identitystore::111122223333:identitystore/" + STORE)) {
+            assertEquals(Optional.of(List.of("eu-central-1")), stored.recordedOf("Identitystore", name,
+                    "PrimaryRegion", mapper.createObjectNode(), REGION));
+        }
+        // A store no instance holds was enabled in no Region.
+        assertEquals(Optional.of(List.of()), stored.recordedOf("Identitystore", "d-0000000000", "PrimaryRegion",
+                mapper.createObjectNode(), REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"User", "Group"})
+    void theIssuersOfAnIdentityAreItsIdentifiersAndUnknownToAnUpdateOfThem(String type) {
+        String arn = "arn:aws:identitystore::111122223333:identitystore/" + STORE;
+        Mockito.when(ssoAdmin.identityStoreArn(STORE, GLOBAL_PARTITION, REGION)).thenReturn(arn);
+        String id = "User".equals(type) ? user.userId() : group.groupId();
+        ObjectNode adopted = update(type, id, "externalIds", "[{\"Issuer\":\"https://one\",\"Id\":\"1\"}]");
+        assertEquals(Optional.of(List.of()), issuers(type, id, mapper.createObjectNode()));
+        assertEquals(Optional.empty(), issuers(type, id, adopted));
+
+        if ("User".equals(type)) {
+            service.updateUser(adopted);
+        } else {
+            service.updateGroup(adopted);
+        }
+        Optional<List<String>> one = Optional.of(List.of(arn + "/provisioningtenant/https://one"));
+        assertEquals(one, issuers(type, id, mapper.createObjectNode()));
+        assertEquals(one, issuers(type, id, adopted));
+        assertEquals(one, issuers(type, id, update(type, id, "displayName", "\"Other\"")));
+        // An update the store refuses changes nothing.
+        assertEquals(one, issuers(type, id, update(type, id, "noSuchAttribute", "\"x\"")));
+        for (String value : List.of("[]", "[{\"Issuer\":\"https://two\",\"Id\":\"1\"}]")) {
+            assertEquals(Optional.empty(), issuers(type, id, update(type, id, "externalIds", value)), value);
+        }
+        assertEquals(Optional.of(List.of()), issuers(type, "1234567890-missing", mapper.createObjectNode()));
+    }
+
+    private Optional<List<String>> issuers(String type, String id, ObjectNode request) {
+        return stored.recordedOf(type, id, "ExternalIds.Issuer", request, REGION);
+    }
+
+    private ObjectNode update(String type, String id, String path, String value) {
+        ObjectNode request = mapper.createObjectNode().put("IdentityStoreId", STORE).put(type + "Id", id);
+        request.putArray("Operations").addObject().put("AttributePath", path)
+                .set("AttributeValue", mapper.readTree(value));
+        return request;
     }
 
     @Test

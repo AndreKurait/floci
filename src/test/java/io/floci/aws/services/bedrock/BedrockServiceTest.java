@@ -9,6 +9,7 @@ import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
 import io.floci.aws.services.bedrockruntime.ApplyGuardrailService;
 import io.floci.aws.services.bedrockruntime.GuardrailSemanticChecks;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.core.storage.InMemoryStorage;
@@ -507,14 +508,15 @@ class BedrockServiceTest {
 
     @Test
     void createRejectsAKmsKeyThatDoesNotResolve() {
-        doThrow(new AwsException("NotFoundException", "Key not found: missing", 404))
-                .when(kmsService).describeKey("missing", REGION);
+        doThrow(new AwsException("NotFoundException", "Key not found: " + KEY_ID, 404))
+                .when(kmsService).describeKey(KEY_ID, REGION);
         ObjectNode request = createRequest("kms-missing");
-        request.put("kmsKeyId", "missing");
+        request.put("kmsKeyId", KEY_ID);
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.createGuardrail(request, REGION));
         assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("The kmsKeyId provided is invalid.", error.getMessage());
         assertEquals(400, error.getHttpStatus());
     }
 
@@ -598,7 +600,7 @@ class BedrockServiceTest {
         BedrockService spied = spy(service);
         String own = spied.createGuardrail(createRequest("same-id"), REGION).getGuardrailArn();
         GuardrailSemanticChecks classifier = mock(GuardrailSemanticChecks.class);
-        ApplyGuardrailService runtime = new ApplyGuardrailService(spied, classifier);
+        ApplyGuardrailService runtime = new ApplyGuardrailService(spied, mock(GuardrailKeyAccess.class), classifier);
         ObjectNode request = mapper.createObjectNode().put("source", "INPUT");
         request.putArray("content").addObject().putObject("text").put("text", "hi");
 
@@ -610,7 +612,7 @@ class BedrockServiceTest {
         refusals.forEach((foreign, message) -> {
             clearInvocations(spied);
             AwsException refused = assertThrows(AwsException.class,
-                    () -> runtime.requireGuardrail(REGION, foreign, "DRAFT", false, false));
+                    () -> runtime.requireGuardrail(REGION, Caller.signer(null), foreign, "DRAFT", false, false));
             assertEquals("ValidationException", refused.getErrorCode());
             assertEquals(message, refused.getMessage(), foreign);
             assertEquals(message, assertThrows(AwsException.class,

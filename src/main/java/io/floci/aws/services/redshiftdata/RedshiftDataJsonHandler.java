@@ -35,6 +35,11 @@ public class RedshiftDataJsonHandler {
             }
 
             @Override
+            public Optional<String> recorded(String found, String member) {
+                return service.recorded(found, member);
+            }
+
+            @Override
             public List<String> through(String member, String value, String region) {
                 return service.through(member, value, region, caller);
             }
@@ -43,18 +48,18 @@ public class RedshiftDataJsonHandler {
 
     /**
      * @param caller who makes the request, its signer or the role a service makes it as: the secret is read as it, and
-     *               the database user AWS derives from an IAM identity and the sessions are its own
+     *               the database user AWS derives from an IAM identity, the statements and the sessions are its own
      */
     public Response handle(String action, JsonNode request, String region, Caller caller) {
         return switch (action) {
             case "ExecuteStatement" -> Response.ok(service.executeStatement(request, region, caller)).build();
             case "BatchExecuteStatement" -> Response.ok(service.batchExecuteStatement(request, region, caller)).build();
-            case "DescribeStatement" -> Response.ok(service.describeStatement(request)).build();
-            case "GetStatementResult" -> Response.ok(service.getStatementResult(request)).build();
-            case "GetStatementResultV2" -> Response.ok(service.getStatementResultV2(request)).build();
-            case "ListStatements" -> Response.ok(service.listStatements(request)).build();
+            case "DescribeStatement" -> Response.ok(service.describeStatement(request, caller)).build();
+            case "GetStatementResult" -> Response.ok(service.getStatementResult(request, caller)).build();
+            case "GetStatementResultV2" -> Response.ok(service.getStatementResultV2(request, caller)).build();
+            case "ListStatements" -> Response.ok(service.listStatements(request, caller)).build();
             case "ListSessions" -> Response.ok(service.listSessions(request, region, caller)).build();
-            case "CancelStatement" -> Response.ok(service.cancelStatement(request)).build();
+            case "CancelStatement" -> Response.ok(service.cancelStatement(request, caller)).build();
             case "ListDatabases" -> Response.ok(service.listDatabases(request, region, caller)).build();
             case "ListSchemas" -> Response.ok(service.listSchemas(request, region, caller)).build();
             case "ListTables" -> Response.ok(service.listTables(request, region, caller)).build();

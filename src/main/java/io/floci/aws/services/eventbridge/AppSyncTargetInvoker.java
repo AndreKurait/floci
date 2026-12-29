@@ -105,7 +105,7 @@ public class AppSyncTargetInvoker {
                     AppSyncAuth.AUTH_TYPE_IAM, AuthenticationType.AWS_IAM, Set.of(), api, null, endpoint.region(), accountId);
             try {
                 Map<String, Object> result = execution.executeServiceMutation(apiId, operation, variables, auth,
-                        field -> authorizer.refusal(
+                        target.getRoleArn(), field -> authorizer.refusal(
                         target.getRoleArn(), accountId, EVENTS, ruleArn, List.of(new Permission(
                                 IamAuthorizedActions.graphqlAction(),
                                 IamAuthValidator.fieldArn(endpoint.region(), accountId, apiId,

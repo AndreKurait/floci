@@ -10,10 +10,12 @@ import java.util.Map;
  * role or a StackSet execution role may read when a resource names an {@code ssm-secure} dynamic reference: the one
  * place CloudFormation accepts one is the master password of an RDS DB instance or cluster, and no database container
  * starts under {@code floci.services.rds.mock=true}. {@code CloudFormationReadEnforcementIntegrationTest} relies on
- * both settings. DocumentDB and Neptune start none either, as pulling an image can take longer than a test waits for
- * its stack. Load balancers forward here ({@code floci.services.elbv2.mock=false}), which
- * {@code ElbV2LambdaTargetPermissionIntegrationTest} relies on. Quarkus builds the application once per distinct
- * profile class, so a class that needs only one of these belongs under {@link IamEnforcementProfile} or
+ * both settings, and so do {@code CloudFormationRequestChoiceIamIntegrationTest} and
+ * {@code CloudFormationRollbackRequestsIamIntegrationTest}, whose stacks change databases. DocumentDB and Neptune start
+ * none either, as pulling an image can take longer than a test waits for its stack. Load balancers forward here
+ * ({@code floci.services.elbv2.mock=false}), which {@code ElbV2LambdaTargetPermissionIntegrationTest} relies on.
+ * Quarkus builds the application once per distinct profile class, so a class that needs only one of these belongs
+ * under {@link IamEnforcementProfile} or
  * {@link RdsMockProfile}.
  */
 public class RdsMockEnforcementProfile implements QuarkusTestProfile {
