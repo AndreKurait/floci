@@ -1,6 +1,9 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.Session;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -9,7 +12,9 @@ import io.floci.aws.testing.SqsTestQueue;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -21,6 +26,8 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import software.amazon.awssdk.services.sqs.model.SqsException;
 
 import java.net.URI;
 import java.time.Duration;
@@ -33,7 +40,11 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -93,7 +104,12 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         ownerRequest(allowed, queue, "").statusCode(200).body(containsString(queue.url()));
         jsonOwnerRequest(allowed, queueName(queue), "").statusCode(200).body("QueueUrl", is(queue.url()));
         ownerRequest(denied, queue, "").statusCode(403);
-        jsonOwnerRequest(denied, queueName(queue), "").statusCode(403).body("__type", is("AccessDeniedException"));
+        jsonOwnerRequest(denied, queueName(queue), "").statusCode(403)
+                .header("Content-Length", notNullValue())
+                .header("x-amzn-query-error", "AccessDenied;Sender")
+                .body("__type", is("com.amazon.coral.service#AccessDeniedException"))
+                .body("Message", containsString("is not authorized to perform: sqs:"))
+                .body("message", nullValue());
     }
 
     @Test
@@ -103,7 +119,7 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         ownerRequest(allowed, queue, "not-an-account").statusCode(400)
                 .body(containsString("AWS.SimpleQueueService.NonExistentQueue"));
         jsonOwnerRequest(allowed, queueName(queue), "not-an-account").statusCode(400)
-                .body("__type", is("QueueDoesNotExist"));
+                .body("__type", is("com.amazonaws.sqs#QueueDoesNotExist"));
     }
 
     @ParameterizedTest
@@ -122,7 +138,8 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         String caller = user(OTHER, READ_ONLY);
         String name = OWNER + "/" + queueName(queue);
         if (json) {
-            jsonOwnerRequest(caller, name, OTHER).statusCode(400).body("__type", is("QueueDoesNotExist"));
+            jsonOwnerRequest(caller, name, OTHER).statusCode(400)
+                    .body("__type", is("com.amazonaws.sqs#QueueDoesNotExist"));
         } else {
             given().port(baseUri.getPort()).header("Authorization", auth(caller, "sqs"))
                     .contentType("application/x-www-form-urlencoded")
@@ -144,6 +161,7 @@ class SqsQueuePolicyEnforcementIntegrationTest {
                     .body("__type", is("com.amazon.coral.service#SerializationException"));
         }
         jsonOwnerRequest(caller, queueName(queue), 451).statusCode(400)
+                .header("x-amzn-query-error", "MalformedInput;Sender")
                 .body("Message", is("NUMBER_VALUE cannot be converted to String"));
         jsonOwnerRequest(caller, queueName(queue), Map.of()).statusCode(400)
                 .body("Message", is("Start of structure or map found where not expected"));
@@ -176,6 +194,26 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         queue.addPermission("from-other", OTHER, "SendMessage");
         send(accessKey, queue).statusCode(200);
         assertEquals("hello", queue.receive().getFirst().getBody());
+    }
+
+    /** SQS dead-letters a message without asking the target queue's policy, so that must not reach another account. */
+    @Test
+    void aRedrivePolicySendsNothingToAnotherAccountsQueue() {
+        SqsTestQueue queue = queue();
+        SqsTestQueue source = SqsTestQueue.create(sqsService, OTHER, REGION, "sqs-redrive-");
+        cleanup.register(source::delete);
+        try (SqsClient client = AwsTestClients.create(SqsClient.builder(), OTHER, Region.of(REGION), baseUri)) {
+            client.setQueueAttributes(request -> request.queueUrl(source.url()).attributes(
+                    Map.of(QueueAttributeName.REDRIVE_POLICY,
+                            "{\"deadLetterTargetArn\":\"" + queue.arn() + "\",\"maxReceiveCount\":\"1\"}")));
+            client.sendMessage(request -> request.queueUrl(source.url()).messageBody("unasked"));
+            for (int receive = 1; receive <= 2; receive++) {
+                client.receiveMessage(request -> request.queueUrl(source.url()).visibilityTimeout(0));
+            }
+        }
+
+        assertEquals(List.of(), queue.receive());
+        assertEquals("unasked", source.receive().getFirst().getBody());
     }
 
     @Test
@@ -225,6 +263,49 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         send(accessKey, queue).statusCode(200);
     }
 
+    /**
+     * AWS's evaluation suite records it for SQS: the policy shows a deleted role by its unique ID, and a role made
+     * again under the same name isn't granted what the policy granted the one before.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:iam::%s:role/%s", "arn:aws:sts::%s:assumed-role/%s/sx"})
+    void aRoleMadeAgainUnderItsNameIsNotGrantedWhatThePolicyGrantedTheOneBefore(String principalForm) {
+        SqsTestQueue queue = queue();
+        String name = EnforcementFixtures.uniqueName("sqs-again-");
+        String principal = principalForm.formatted(OWNER, name);
+        String session = principal.endsWith("/sx") ? ":sx" : "";
+        Session before = roleSession(name);
+        String id = roleId(name);
+        String policy = policy("Allow", principal, queue.arn());
+        queue.setPolicy(policy);
+        send(before, queue).statusCode(200);
+        assertEquals(policy, shownPolicy(queue));
+
+        EnforcementFixtures.removeRole(baseUri.getPort(), auth(OWNER, "iam"), name);
+        assertEquals(id + session, principalOf(shownPolicy(queue)));
+        Session again = roleSession(name);
+
+        send(again, queue).statusCode(403);
+        assertEquals(id + session, principalOf(shownPolicy(queue)));
+        queue.setPolicy(policy);
+        send(again, queue).statusCode(200);
+    }
+
+    @Test
+    void aUserMadeAgainUnderItsNameIsNotGrantedWhatThePolicyGrantedTheOneBefore() {
+        SqsTestQueue queue = queue();
+        String name = EnforcementFixtures.uniqueName("sqs-again-");
+        String before = user(OWNER, name, READ_ONLY);
+        queue.setPolicy(policy("Allow", "arn:aws:iam::" + OWNER + ":user/" + name, queue.arn()));
+        send(before, queue).statusCode(200);
+
+        EnforcementFixtures.removeUser(baseUri.getPort(), auth(OWNER, "iam"), name);
+        String again = user(OWNER, name, READ_ONLY);
+
+        send(again, queue).statusCode(403);
+        assertTrue(principalOf(shownPolicy(queue)).startsWith("AIDA"), shownPolicy(queue));
+    }
+
     @Test
     void aQueuePolicyDenyRefusesAUserAllowedTheAction() {
         SqsTestQueue queue = queue();
@@ -235,6 +316,110 @@ class SqsQueuePolicyEnforcementIntegrationTest {
 
         queue.setPolicy(policy("Deny", "arn:aws:iam::" + OWNER + ":user/" + name, queue.arn()));
         send(accessKey, queue).statusCode(403);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GetQueueUrl", "CreateQueue"})
+    void queryNameOperationsHonorScopedAllows(String operation) {
+        SqsTestQueue allowed = queue();
+        SqsTestQueue denied = queue();
+        String accessKey = user(OWNER, identityPolicy("Allow", operation, allowed.arn()));
+
+        nameRequest(accessKey, operation, allowed, denied.url()).statusCode(200);
+        nameRequest(accessKey, operation, denied, allowed.url()).statusCode(403);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GetQueueUrl", "CreateQueue"})
+    void queryNameOperationsHonorScopedDenies(String operation) {
+        SqsTestQueue allowed = queue();
+        SqsTestQueue denied = queue();
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"sqs:%s","Resource":"*"},
+                 {"Effect":"Deny","Action":"sqs:%s","Resource":"%s"}]}
+                """.formatted(operation, operation, denied.arn());
+        String accessKey = user(OWNER, policy);
+
+        nameRequest(accessKey, operation, allowed, denied.url()).statusCode(200);
+        nameRequest(accessKey, operation, denied, allowed.url()).statusCode(403);
+    }
+
+    @Test
+    void legacyQueryGetQueueUrlHonorsTheNamedQueuePolicy() {
+        SqsTestQueue allowed = queue();
+        SqsTestQueue denied = queue();
+        String accessKey = user(OWNER, identityPolicy("Allow", "GetQueueUrl", allowed.arn()));
+        for (SqsTestQueue queue : new SqsTestQueue[]{allowed, denied}) {
+            given().port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
+                    .queryParam("Action", "GetQueueUrl").queryParam("Version", "2012-11-05")
+                    .queryParam("QueueName", queueName(queue))
+                    .get("/").then().statusCode(queue == allowed ? 200 : 403);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
+    void sdkJsonNameOperationsHonorScopedAllowsAndDenies(String region) {
+        SqsTestQueue allowed = queue(region);
+        SqsTestQueue denied = queue(region);
+        String name = "sqs-name-sdk-" + UUID.randomUUID();
+        String authorization = auth(OWNER, region, "iam");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), authorization, name);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":["sqs:GetQueueUrl","sqs:CreateQueue"],"Resource":"%s"}]}
+                """.formatted(allowed.arn());
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), authorization, name, "p", policy);
+        try (SqsClient client = SqsClient.builder().endpointOverride(baseUri).region(Region.of(region))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(credentials.accessKeyId(), credentials.secretAccessKey())))
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10)))
+                .build()) {
+            assertEquals(allowed.url(), client.getQueueUrl(request -> request.queueName(queueName(allowed))).queueUrl());
+            assertEquals(allowed.url(), client.createQueue(request -> request.queueName(queueName(allowed))).queueUrl());
+            assertDenied(assertThrows(SqsException.class, () ->
+                    client.getQueueUrl(request -> request.queueName(queueName(denied)))));
+            assertDenied(assertThrows(SqsException.class, () ->
+                    client.createQueue(request -> request.queueName(queueName(denied)))));
+
+            EnforcementFixtures.putUserPolicy(baseUri.getPort(), authorization, name, "p", """
+                    {"Version":"2012-10-17","Statement":[
+                     {"Effect":"Allow","Action":"sqs:*","Resource":"*"},
+                     {"Effect":"Deny","Action":["sqs:GetQueueUrl","sqs:CreateQueue"],"Resource":"%s"}]}
+                    """.formatted(denied.arn()));
+            assertEquals(allowed.url(), client.getQueueUrl(request -> request.queueName(queueName(allowed))).queueUrl());
+            assertDenied(assertThrows(SqsException.class, () ->
+                    client.getQueueUrl(request -> request.queueName(queueName(denied)))));
+            assertDenied(assertThrows(SqsException.class, () ->
+                    client.createQueue(request -> request.queueName(queueName(denied)))));
+        }
+    }
+
+    private static void assertDenied(SqsException error) {
+        assertEquals(403, error.statusCode());
+        // The SDK takes the Query code of the x-amzn-query-error header, as with AWS.
+        assertEquals("AccessDenied", error.awsErrorDetails().errorCode());
+    }
+
+    private static String identityPolicy(String effect, String operation, String arn) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"%s","Action":"sqs:%s","Resource":"%s"}]}
+                """.formatted(effect, operation, arn);
+    }
+
+    private static String queueName(SqsTestQueue queue) {
+        return queue.url().substring(queue.url().lastIndexOf('/') + 1);
+    }
+
+    private ValidatableResponse nameRequest(String accessKey, String operation, SqsTestQueue queue, String decoyUrl) {
+        return given().port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
+                .contentType("application/x-www-form-urlencoded")
+                .queryParam("QueueName", "url-query-decoy")
+                .formParam("Action", operation).formParam("Version", "2012-11-05")
+                .formParam("QueueName", queueName(queue)).formParam("QueueUrl", decoyUrl)
+                .post("/").then();
     }
 
     private ValidatableResponse ownerRequest(String accessKey, SqsTestQueue queue) {
@@ -259,10 +444,6 @@ class SqsQueuePolicyEnforcementIntegrationTest {
                 .post("/").then();
     }
 
-    private static String queueName(SqsTestQueue queue) {
-        return queue.url().substring(queue.url().lastIndexOf('/') + 1);
-    }
-
     private static String policy(String effect, String principal, String queueArn) {
         return """
                 {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"%s"},
@@ -271,7 +452,11 @@ class SqsQueuePolicyEnforcementIntegrationTest {
     }
 
     private SqsTestQueue queue() {
-        SqsTestQueue queue = SqsTestQueue.create(sqsService, OWNER, REGION, "sqs-policy-");
+        return queue(REGION);
+    }
+
+    private SqsTestQueue queue(String region) {
+        SqsTestQueue queue = SqsTestQueue.create(sqsService, OWNER, region, "sqs-policy-");
         cleanup.register(queue::delete);
         return queue;
     }
@@ -287,8 +472,36 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         return credentials.accessKeyId();
     }
 
+    /** A session named {@code sx} of a new role {@code name}, whose own policy doesn't allow a send. */
+    private Session roleSession(String name) {
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), OWNER, "/", name, READ_ONLY);
+        return EnforcementFixtures.assumeRole(baseUri.getPort(), OWNER, roleArn);
+    }
+
+    private String roleId(String name) {
+        return EnforcementFixtures.query(baseUri.getPort(), auth(OWNER, "iam"), "GetRole", "RoleName", name)
+                .statusCode(200).extract().xmlPath().getString("GetRoleResponse.GetRoleResult.Role.RoleId");
+    }
+
+    private String shownPolicy(SqsTestQueue queue) {
+        return RequestScopes.callAs(OWNER, () -> sqsService
+                .getQueueAttributes(queue.url(), List.of("Policy"), REGION).get("Policy"));
+    }
+
+    private static String principalOf(String policy) {
+        return JsonPath.from(policy).getString("Statement[0].Principal.AWS");
+    }
+
     private ValidatableResponse send(String accessKey, SqsTestQueue queue) {
-        return given().port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
+        return send(given(), accessKey, queue);
+    }
+
+    private ValidatableResponse send(Session session, SqsTestQueue queue) {
+        return send(given().header("X-Amz-Security-Token", session.sessionToken()), session.accessKeyId(), queue);
+    }
+
+    private ValidatableResponse send(RequestSpecification request, String accessKey, SqsTestQueue queue) {
+        return request.port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "SendMessage").formParam("Version", "2012-11-05")
                 .formParam("QueueUrl", queue.url()).formParam("MessageBody", "hello")

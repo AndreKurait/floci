@@ -130,7 +130,7 @@ class WafV2IntegrationTest {
                 .body("LockToken", equalTo(webAclLockToken));
         waf("GetWebACL", request.formatted(webAclId, webAclArn.replace(webAclId, unknownId))).statusCode(400)
                 .body("__type", equalTo("WAFNonexistentItemException"))
-                .body("message", equalTo("AWS WAF couldn’t perform the operation because your resource doesn’t exist."));
+                .body("Message", equalTo("AWS WAF couldn’t perform the operation because your resource doesn’t exist."));
     }
 
     @Test
@@ -696,7 +696,7 @@ class WafV2IntegrationTest {
     private static void refused(ValidatableResponse response) {
         response.statusCode(400)
                 .body("__type", equalTo("WAFAssociatedItemException"))
-                .body("message", equalTo(IN_USE_MESSAGE));
+                .body("Message", equalTo(IN_USE_MESSAGE));
     }
 
     private record Created(String type, String name, String id, String arn, String lockToken) {

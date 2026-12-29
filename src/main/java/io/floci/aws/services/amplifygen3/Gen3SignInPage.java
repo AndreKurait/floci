@@ -9,10 +9,12 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -60,8 +62,7 @@ final class Gen3SignInPage {
         ObjectNode config = AmplifyGen3Service.object();
         config.put("page", path.substring(ROOT.length() + 1)).put("lang", language(request))
                 .put("appName", Gen3AuthSettings.appName(settings)).put("key", request.getParam("key"))
-                .put("to", Base64.getUrlEncoder().withoutPadding()
-                        .encodeToString(redirect(request).getBytes(StandardCharsets.UTF_8)))
+                .put("to", inLink(redirect(request)))
                 .put("passkey", Gen3AuthSettings.takesPasskeysOn(settings, url));
         config.set("methods", methods);
         String nonce = UUID.randomUUID().toString();
@@ -84,6 +85,25 @@ final class Gen3SignInPage {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    /**
+     * The request for {@link #RETURN} as {@code auth-server.mjs} gets it: with the address that was read and checked
+     * here, and no other of that name, which it could read in its place.
+     */
+    static String returnUri(HttpServerRequest request) {
+        StringBuilder uri = new StringBuilder(RETURN).append('?');
+        for (Map.Entry<String, String> each : request.params()) {
+            if (!each.getKey().equalsIgnoreCase("to")) {
+                uri.append(URLEncoder.encode(each.getKey(), StandardCharsets.UTF_8)).append('=')
+                        .append(URLEncoder.encode(each.getValue(), StandardCharsets.UTF_8)).append('&');
+            }
+        }
+        return uri.append("to=").append(inLink(redirect(request))).toString();
+    }
+
+    private static String inLink(String address) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(address.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String language(HttpServerRequest request) {

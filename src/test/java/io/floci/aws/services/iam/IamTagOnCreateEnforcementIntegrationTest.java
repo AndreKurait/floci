@@ -27,12 +27,15 @@ import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.written;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -439,6 +442,88 @@ class IamTagOnCreateEnforcementIntegrationTest {
         refused(runInstances(user, "instance", "red", "volume", "blue").then(), "ec2:RunInstances");
     }
 
+    /**
+     * The EC2 User Guide's policy requiring a tag of a launch's instances and volumes: "The tag must be applied to
+     * both instances and volumes." So a launch that tags one of them alone is refused on the other.
+     */
+    @Test
+    void aLaunchHasToTagEachResourceItsPolicyWantsTagged() {
+        User user = user("tag-both");
+        String account = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":";
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":["
+                + "\"arn:aws:ec2:us-east-1::image/*\",\"" + account + "subnet/*\","
+                + "\"" + account + "network-interface/*\",\"" + account + "security-group/*\","
+                + "\"" + account + "key-pair/*\"]},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":["
+                + "\"" + account + "volume/*\",\"" + account + "instance/*\"],"
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"team\",\"webserver\"]}}},"
+                + createTagsFor("RunInstances"));
+        refused(runInstances(user, "instance", "blue").then(), "ec2:RunInstances");
+        refused(runInstances(user, "volume", "blue").then(), "ec2:RunInstances");
+        terminateLater(runInstances(user, "instance", "blue", "volume", "red"));
+    }
+
+    /**
+     * The ElastiCache User Guide's policy for creating clusters with a Project tag alone
+     * (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/IAM.ConditionKeys.html) asks for the tag on the cluster
+     * and allows what the cluster is made with in a statement of its own. The replication group a read replica is made
+     * in never has the tag, so a statement requiring it doesn't allow that. The request asks for two nodes of an engine
+     * that has one, which ElastiCache refuses once the request is allowed.
+     */
+    @Test
+    void theElastiCacheGuidesPolicyCreatesClustersOnlyWithTheirTag() {
+        User user = user("tag-cache");
+        String create = "\"elasticache:CreateCacheCluster\"";
+        String cache = "\"arn:aws:elasticache:*:*:";
+        String tagged = "{\"Effect\":\"Allow\",\"Action\":[" + create + ",\"elasticache:AddTagsToResource\"],"
+                + "\"Resource\":%s,\"Condition\":{\"StringEquals\":{\"aws:RequestTag/Project\":"
+                + "[\"Dev\",\"Prod\",\"QA\"]}}}";
+        user.policy("{\"Effect\":\"Allow\",\"Action\":[" + create + "],\"Resource\":[" + cache + "parametergroup:*\","
+                + cache + "subnetgroup:*\"," + cache + "securitygroup:*\"," + cache + "replicationgroup:*\"]},"
+                + "{\"Effect\":\"Deny\",\"Action\":[" + create + "],\"Resource\":[" + cache + "cluster:*\"],"
+                + "\"Condition\":{\"Null\":{\"aws:RequestTag/Project\":\"true\"}}},"
+                + tagged.formatted(cache + "cluster:*\""));
+        refused(createReadReplica(user, null).then(), "elasticache:CreateCacheCluster");
+        refused(createReadReplica(user, "Other").then(), "elasticache:CreateCacheCluster");
+        createReadReplica(user, "Dev").then().statusCode(400).body(containsString("NumCacheNodes should be 1"));
+
+        user.policy(tagged.formatted("\"*\""));
+        createReadReplica(user, "Dev").then().statusCode(403).body(containsString("not authorized to perform: "
+                + "elasticache:CreateCacheCluster on resource: arn:aws:elasticache:us-east-1:" + ACCOUNT
+                + ":replicationgroup:tag-cache"));
+    }
+
+    /**
+     * The Service Reference gives CreateSecurityGroup the keys for a request's tags on the group alone, and the VPC
+     * User Guide's policy requiring a tag asks for it there and allows the VPC in a statement of its own. So a
+     * condition on the tag is met by the group, never by the VPC it is made in.
+     */
+    @Test
+    void theVpcOfASecurityGroupTakesNoneOfTheTagsOfItsCreate() {
+        User user = user("tag-group");
+        String vpc = admin("ec2").formParam("Action", "CreateVpc").formParam("CidrBlock", "10.21.0.0/16").post("/")
+                .then().statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteVpc").formParam("VpcId", vpc).post("/"));
+        String tagged = "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/Stack\":\"test\"},"
+                + "\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":\"Stack\"}}";
+        String create = "{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateSecurityGroup\",\"Resource\":\"%s\",%s}";
+        String tagging = createTagsFor("CreateSecurityGroup");
+
+        user.policy(create.formatted("*", tagged) + "," + tagging);
+        createSecurityGroup(user, vpc, "test").then().statusCode(403)
+                .body(containsString("not authorized to perform: ec2:CreateSecurityGroup on resource: "
+                        + "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/" + vpc));
+
+        String guide = create.formatted("arn:aws:ec2:*:*:security-group/*", tagged) + "," + tagging + ","
+                + on("Allow", "ec2:CreateSecurityGroup", "arn:aws:ec2:*:*:vpc/*");
+        user.policy(guide);
+        refused(createSecurityGroup(user, vpc, "prod").then(), "ec2:CreateSecurityGroup");
+        deleteSecurityGroupLater(createSecurityGroup(user, vpc, "test"));
+
+        user.policy(guide + "," + create.formatted("arn:aws:ec2:*:*:vpc/*", tagged).replace("Allow", "Deny"));
+        deleteSecurityGroupLater(createSecurityGroup(user, vpc, "test"));
+    }
+
     /** The create's own action is checked with each resource's tags apart too. */
     @Test
     void theCreatesOwnActionIsCheckedWithEachResourcesTagsApart() {
@@ -549,7 +634,8 @@ class IamTagOnCreateEnforcementIntegrationTest {
     @Test
     void aFunctionCreatedWithTagsNeedsTagResourceOverItsRestRoute() {
         String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "tag-fn-" + suffix(),
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
+                TRUST, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
         User user = user("tag-function");
         String name = "tag-fn-" + suffix();
         String body = """
@@ -570,7 +656,8 @@ class IamTagOnCreateEnforcementIntegrationTest {
     @Test
     void aFunctionsTagsAreCheckedOnTheFunctionItCreates() {
         String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "tag-fn-" + suffix(),
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
+                TRUST, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
         User user = user("tag-function-scoped");
         String name = "tag-fn-" + suffix();
         String function = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:" + name;
@@ -756,6 +843,8 @@ class IamTagOnCreateEnforcementIntegrationTest {
         String group = "tag-group-" + suffix();
         String groupArn = "arn:aws:codedeploy:us-east-1:000000000000:deploymentgroup:"
                 + application + "/" + group;
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "tag-group-" + suffix(),
+                TRUST.replace("lambda", "codedeploy"), EnforcementFixtures.policyOf(allow("ec2:DescribeInstances")));
         cleanup.register(() -> admin("codedeploy").header("X-Amz-Target", "CodeDeploy_20141006.DeleteApplication")
                 .contentType("application/x-amz-json-1.1").body("{\"applicationName\":\"" + application + "\"}").post("/"));
         admin("codedeploy").header("X-Amz-Target", "CodeDeploy_20141006.CreateApplication")
@@ -771,9 +860,9 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 .body("{\"ResourceArn\":\"" + groupArn + "\",\"TagKeys\":[\"team\"]}").post("/"));
         String create = """
                 {"applicationName":"%s","deploymentGroupName":"%s",
-                 "serviceRoleArn":"arn:aws:iam::000000000000:role/codedeploy",
+                 "serviceRoleArn":"%s",
                  "tags":[{"Key":"team","Value":"red"}]}
-                """.formatted(application, group);
+                """.formatted(application, group, role);
         user.policy(allow("codedeploy:CreateDeploymentGroup") + "," + allow("iam:PassRole"));
         refusedJson(user.json("codedeploy", "CodeDeploy_20141006.CreateDeploymentGroup", "1.1")
                 .body(create).post("/").then(), "codedeploy:TagResource");
@@ -848,6 +937,323 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
         user.policy(allow("securityhub:EnableSecurityHub"));
         user.rest("securityhub", "ap-southeast-1").body(hub(null)).post("/accounts").then().statusCode(200);
+    }
+
+    /**
+     * What a create makes has its tags as its own: the AWS evaluation suite records a Deny on {@code aws:ResourceTag}
+     * refusing a CreateStateMachine that carries the tag, and another tag passing
+     * (check_create_state_machine_request_tags_evaluated_as_resource_tag). A policy may require one so as well, for
+     * the create and for its tagging action.
+     */
+    @Test
+    void aStateMachineIsCheckedWithTheTagsOfItsCreateAsItsOwn() {
+        User user = user("tag-machine");
+        String role = "tag-machine-" + suffix();
+        admin("iam").formParam("Action", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", TRUST.replace("lambda.", "states.")).post("/").then()
+                .statusCode(200);
+        deleteRoleLater(role);
+        String create = """
+                {"name":"tag-machine-%s","roleArn":"arn:aws:iam::%s:role/%s",
+                 "definition":"{\\"StartAt\\":\\"S\\",\\"States\\":{\\"S\\":{\\"Type\\":\\"Succeed\\"}}}",
+                 "tags":[{"key":"team","value":"%s"}]}""";
+
+        user.policy(allow("states:CreateStateMachine") + "," + allow("states:TagResource") + ","
+                + allow("iam:PassRole") + "," + onTeam("Deny", "states:CreateStateMachine", "red"));
+        refusedJson(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "red")).then(),
+                "states:CreateStateMachine");
+        deleteStateMachineLater(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "blue")));
+
+        user.policy(onTeam("Allow", "states:CreateStateMachine", "blue") + "," + allow("states:TagResource") + ","
+                + allow("iam:PassRole"));
+        refusedJson(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "red")).then(),
+                "states:CreateStateMachine");
+        deleteStateMachineLater(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "blue")));
+
+        user.policy(allow("states:CreateStateMachine") + "," + onTeam("Allow", "states:TagResource", "blue") + ","
+                + allow("iam:PassRole"));
+        refusedJson(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "red")).then(),
+                "states:TagResource");
+        deleteStateMachineLater(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "blue")));
+    }
+
+    /**
+     * A secret has them under Secrets Manager's own key too: AWS's managed policy AmazonRedshiftQueryEditor allows
+     * CreateSecret and TagResource only where {@code secretsmanager:ResourceTag/RedshiftQueryOwner} is the caller's id.
+     * One made again is there already, with the tag it has.
+     */
+    @Test
+    void theManagedPolicyForTheRedshiftQueryEditorCreatesASecretOnlyWithItsOwnersTag() {
+        User user = user("tag-secret");
+        String owner = admin("iam").formParam("Action", "GetUser").formParam("UserName", user.name()).post("/").then()
+                .statusCode(200).extract().xmlPath().getString("GetUserResponse.GetUserResult.User.UserId");
+        attachPolicy(user, "arn:aws:iam::aws:policy/AmazonRedshiftQueryEditor");
+        String create = "secretsmanager:CreateSecret";
+        String own = "tag-secret-" + suffix();
+        refusedJson(createSecret(user, own, "RedshiftQueryOwner", "another").then(), create);
+        refusedJson(createSecret(user, own, "team", owner).then(), create);
+        createSecret(user, own, "RedshiftQueryOwner", owner).then().statusCode(200);
+        createSecret(user, own, "RedshiftQueryOwner", owner).then().statusCode(400)
+                .body(containsString("ResourceExistsException"));
+
+        String others = "tag-secret-" + suffix();
+        admin("secretsmanager").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "secretsmanager.CreateSecret").body(secret(others, "team", "red")).post("/")
+                .then().statusCode(200);
+        deleteSecretLater(others);
+        refusedJson(createSecret(user, others, "RedshiftQueryOwner", owner).then(), create);
+
+        user.policy(allow(create) + "," + allow("secretsmanager:TagResource") + ","
+                + onTeam("Deny", create, "red").replace("aws:ResourceTag", "secretsmanager:ResourceTag"));
+        refusedJson(createSecret(user, "tag-secret-" + suffix(), "team", "red").then(), create);
+        createSecret(user, "tag-secret-" + suffix(), "team", "blue").then().statusCode(200);
+    }
+
+    /** AWS's managed policy for Systems Manager's quick setup allows CreateRole and TagRole under both keys. */
+    @Test
+    void theManagedPolicyForQuickSetupCreatesARoleOnlyWithItsTag() {
+        User user = user("tag-setup");
+        attachPolicy(user, "arn:aws:iam::aws:policy/AWSQuickSetupSSMManageResourcesExecutionPolicy");
+        String role = "AWS-QuickSetup-SSM-EnableExplorer-" + suffix();
+        refused(createRole(user, role, "QuickSetupDocument", "other").then(), "iam:CreateRole");
+        createRole(user, role, "QuickSetupDocument", "AWSQuickSetupType-SSM").then().statusCode(200);
+        deleteRoleLater(role);
+    }
+
+    /**
+     * No page of AWS's says that its own key holds the tags of a CreateUser as it does those of a CreateRole, so an
+     * Allow on it doesn't let the request through, and a Deny on it refuses.
+     */
+    @Test
+    void anOwnKeyAwsDoesNotSayACreateHasOpensNothingAndItsDenyApplies() {
+        User user = user("tag-user");
+        String made = "tag-user-made-" + suffix();
+        String onItsOwnKey = onTeam("Allow", "iam:CreateUser", "blue").replace("aws:ResourceTag", "iam:ResourceTag");
+        user.policy(onItsOwnKey + "," + allow("iam:TagUser"));
+        refused(createUser(user, made, "blue").then(), "iam:CreateUser");
+
+        user.policy(allow("iam:CreateUser") + "," + allow("iam:TagUser") + ","
+                + onItsOwnKey.replace("Allow", "Deny"));
+        refused(createUser(user, made, "blue").then(), "iam:CreateUser");
+        createUser(user, made, "red").then().statusCode(200);
+        cleanup.register(() -> admin("iam").formParam("Action", "DeleteUser").formParam("UserName", made).post("/"));
+    }
+
+    private void attachPolicy(User user, String arn) {
+        admin("iam").formParam("Action", "AttachUserPolicy").formParam("UserName", user.name())
+                .formParam("PolicyArn", arn).post("/").then().statusCode(200);
+        cleanup.register(() -> admin("iam").formParam("Action", "DetachUserPolicy").formParam("UserName", user.name())
+                .formParam("PolicyArn", arn).post("/"));
+    }
+
+    private static Response createRole(User user, String role, String key, String value) {
+        return user.query("iam", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", TRUST).formParam("Tags.member.1.Key", key)
+                .formParam("Tags.member.1.Value", value).post("/");
+    }
+
+    private static Response createUser(User user, String made, String team) {
+        return user.query("iam", "CreateUser").formParam("UserName", made).formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", team).post("/");
+    }
+
+    /** What CreateSecret answers {@code user} for the secret {@code name}, deleted afterwards where it is made. */
+    private Response createSecret(User user, String name, String key, String value) {
+        Response answer = user.json("secretsmanager", "secretsmanager.CreateSecret", "1.1")
+                .body(secret(name, key, value)).post("/");
+        if (answer.statusCode() == 200) {
+            deleteSecretLater(name);
+        }
+        return answer;
+    }
+
+    private static String secret(String name, String key, String value) {
+        return "{\"Name\":\"" + name + "\",\"SecretString\":\"value\",\"Tags\":[{\"Key\":\"" + key + "\",\"Value\":\""
+                + value + "\"}]}";
+    }
+
+    private void deleteSecretLater(String name) {
+        cleanup.register(() -> admin("secretsmanager").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "secretsmanager.DeleteSecret")
+                .body("{\"SecretId\":\"" + name + "\",\"ForceDeleteWithoutRecovery\":true}").post("/"));
+    }
+
+    /**
+     * A queue and a topic have the tags of their create as their own too. One made again is there already, with the
+     * tags it has: a policy requiring one doesn't let the request bring it, and one refusing it doesn't refuse a
+     * request that names it for a resource without it.
+     */
+    @ParameterizedTest
+    @CsvSource({"sqs, CreateQueue, QueueName, Tag.1., sqs:TagQueue",
+            "sns, CreateTopic, Name, Tags.member.1., sns:TagResource"})
+    void aResourceMadeAgainIsCheckedWithTheTagsItHas(String service, String create, String name, String tag,
+                                                     String tagging) {
+        User user = user("tag-again-" + service);
+        String action = service + ":" + create;
+        String made = "tag-again-" + suffix();
+        String untagged = "tag-again-" + suffix();
+        makeLater(service, create, name, admin(service).formParam("Action", create), untagged).statusCode(200);
+
+        user.policy(allow(action) + "," + allow(tagging) + "," + onTeam("Deny", action, "red"));
+        refused(makeLater(service, create, name, tagged(user, service, create, tag, "red"), made), action);
+
+        user.policy(onTeam("Allow", action, "blue") + "," + onTeam("Allow", tagging, "blue"));
+        refused(makeLater(service, create, name, tagged(user, service, create, tag, "red"), made), action);
+        makeLater(service, create, name, tagged(user, service, create, tag, "blue"), made).statusCode(200);
+        refused(makeLater(service, create, name, tagged(user, service, create, tag, "blue"), untagged), action);
+        user.policy(allow(action) + "," + onTeam("Allow", tagging, "blue"));
+        refused(makeLater(service, create, name, tagged(user, service, create, tag, "blue"), untagged), tagging);
+    }
+
+    private static RequestSpecification tagged(User user, String service, String create, String tag, String team) {
+        return user.query(service, create).formParam(tag + "Key", "team").formParam(tag + "Value", team);
+    }
+
+    /** What {@code request} answers for the queue or topic {@code called}, deleted afterwards where it is made. */
+    private ValidatableResponse makeLater(String service, String create, String name, RequestSpecification request,
+                                          String called) {
+        Response answer = request.formParam(name, called).post("/");
+        if (answer.statusCode() == 200) {
+            String member = "sqs".equals(service) ? "QueueUrl" : "TopicArn";
+            String id = answer.xmlPath().getString(create + "Response." + create + "Result." + member);
+            cleanup.register(() -> admin(service).formParam("Action", create.replace("Create", "Delete"))
+                    .formParam(member, id).post("/"));
+        }
+        return answer.then();
+    }
+
+    /**
+     * "If you are updating an existing rule, any tags you specify in the PutRule operation are ignored": they are a
+     * new rule's own alone, as they are a new bus's.
+     */
+    @ParameterizedTest
+    @CsvSource({"CreateEventBus, DeleteEventBus, Description", "PutRule, DeleteRule, ScheduleExpression"})
+    void aBusOrARuleIsCheckedWithTheTagsOfItsRequestAsItsOwnOnlyWhereItIsMade(String create, String delete,
+                                                                              String member) {
+        User user = user("tag-" + create);
+        String action = "events:" + create;
+        String made = "tag-event-" + suffix();
+        String untagged = "tag-event-" + suffix();
+        for (String name : List.of(made, untagged)) {
+            cleanup.register(() -> admin("events").header("X-Amz-Target", "AWSEvents." + delete)
+                    .contentType("application/x-amz-json-1.1").body("{\"Name\":\"" + name + "\"}").post("/"));
+        }
+        String untaggedBody = "{\"Name\":\"%s\",\"" + member + "\":\"rate(1 day)\"}";
+        String body = untaggedBody.replace("}", ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"%s\"}]}");
+        admin("events").header("X-Amz-Target", "AWSEvents." + create).contentType("application/x-amz-json-1.1")
+                .body(untaggedBody.formatted(untagged)).post("/").then().statusCode(200);
+
+        user.policy(onTeam("Allow", action, "blue") + "," + onTeam("Allow", "events:TagResource", "blue"));
+        refusedJson(user.json("events", "AWSEvents." + create, "1.1").body(body.formatted(made, "red")).post("/")
+                .then(), action);
+        user.json("events", "AWSEvents." + create, "1.1").body(body.formatted(made, "blue")).post("/").then()
+                .statusCode(200);
+        refusedJson(user.json("events", "AWSEvents." + create, "1.1").body(body.formatted(untagged, "blue")).post("/")
+                .then(), action);
+
+        user.policy(allow(action) + "," + allow("events:TagResource") + "," + onTeam("Deny", action, "red"));
+        refusedJson(user.json("events", "AWSEvents." + create, "1.1").body(body.formatted("tag-event-" + suffix(),
+                "red")).post("/").then(), action);
+    }
+
+    /**
+     * PutMetricAlarm "creates or updates an alarm": the tags it carries are not those of an alarm that is there
+     * already, so they don't meet a policy requiring one of it. A new alarm is made with them, so they meet it, and a
+     * Deny on one refuses it.
+     */
+    @Test
+    void anAlarmIsCheckedWithTheTagsOfAPutAsItsOwnOnlyWhereThePutMakesIt() {
+        User user = user("tag-put-alarm");
+        String untagged = "tag-put-alarm-" + suffix();
+        String blue = "tag-put-alarm-" + suffix();
+        for (String alarm : List.of(untagged, blue)) {
+            putAlarm(admin("monitoring").formParam("Action", "PutMetricAlarm"), alarm,
+                    alarm.equals(blue) ? "blue" : null).then().statusCode(200);
+            cleanup.register(() -> admin("monitoring").formParam("Action", "DeleteAlarms")
+                    .formParam("AlarmNames.member.1", alarm).post("/"));
+        }
+
+        user.policy(onTeam("Allow", "cloudwatch:PutMetricAlarm", "blue") + "," + allow("cloudwatch:TagResource"));
+        refused(putAlarm(user.query("monitoring", "PutMetricAlarm"), untagged, "blue").then(),
+                "cloudwatch:PutMetricAlarm");
+        putAlarm(user.query("monitoring", "PutMetricAlarm"), blue, "blue").then().statusCode(200);
+        String made = "tag-put-alarm-" + suffix();
+        refused(putAlarm(user.query("monitoring", "PutMetricAlarm"), made, "red").then(),
+                "cloudwatch:PutMetricAlarm");
+        putAlarm(user.query("monitoring", "PutMetricAlarm"), made, "blue").then().statusCode(200);
+        cleanup.register(() -> admin("monitoring").formParam("Action", "DeleteAlarms")
+                .formParam("AlarmNames.member.1", made).post("/"));
+
+        user.policy(allow("cloudwatch:PutMetricAlarm") + "," + allow("cloudwatch:TagResource") + ","
+                + onTeam("Deny", "cloudwatch:PutMetricAlarm", "red"));
+        refused(putAlarm(user.query("monitoring", "PutMetricAlarm"), "tag-put-alarm-" + suffix(), "red").then(),
+                "cloudwatch:PutMetricAlarm");
+    }
+
+    /**
+     * CopyDBParameterGroup is checked on the group it copies, and its tags on the copy, by the name the request gives
+     * it: a grant to tag the source doesn't let it tag the copy, and the copy has the tags as its own.
+     */
+    @Test
+    void aCopyIsTaggedOnTheCopyNotItsSource() {
+        User user = user("tag-copy");
+        String groups = "arn:aws:rds:us-east-1:" + ACCOUNT + ":pg:";
+        String source = "tag-copy-source-" + suffix();
+        String copy = "tag-copy-" + suffix();
+        admin("rds").formParam("Action", "CreateDBParameterGroup").formParam("DBParameterGroupName", source)
+                .formParam("DBParameterGroupFamily", "postgres15").formParam("Description", "source").post("/").then()
+                .statusCode(200);
+        for (String group : List.of(source, copy)) {
+            cleanup.register(() -> admin("rds").formParam("Action", "DeleteDBParameterGroup")
+                    .formParam("DBParameterGroupName", group).post("/"));
+        }
+        String copying = on("Allow", "rds:CopyDBParameterGroup", groups + source);
+
+        user.policy(copying + "," + on("Allow", "rds:AddTagsToResource", groups + source));
+        refused(copyParameterGroup(user, source, copy, "blue"), "rds:AddTagsToResource");
+
+        user.policy(copying + "," + onTeam("Allow", "rds:AddTagsToResource", "blue"));
+        refused(copyParameterGroup(user, source, copy, "red"), "rds:AddTagsToResource");
+        user.policy(copying + "," + on("Allow", "rds:AddTagsToResource", groups + copy));
+        copyParameterGroup(user, source, copy, "blue").statusCode(200);
+    }
+
+    private static ValidatableResponse copyParameterGroup(User user, String source, String copy, String team) {
+        return user.query("rds", "CopyDBParameterGroup").formParam("SourceDBParameterGroupIdentifier", source)
+                .formParam("TargetDBParameterGroupIdentifier", copy)
+                .formParam("TargetDBParameterGroupDescription", "copy").formParam("Tags.Tag.1.Key", "team")
+                .formParam("Tags.Tag.1.Value", team).post("/").then();
+    }
+
+    /**
+     * CreateLogAnomalyDetector is checked on the log groups it reads, and its tags on the detector it answers the ARN
+     * of, as the Service Reference has {@code logs:TagResource} act on one: a grant on the log groups doesn't let it
+     * tag a detector.
+     */
+    @Test
+    void anAnomalyDetectorIsTaggedOnItsOwnArnNotItsLogGroups() {
+        User user = user("tag-anomalies");
+        String group = "tag-anomalies-" + suffix();
+        String logs = "arn:aws:logs:us-east-1:" + ACCOUNT + ":";
+        admin("logs").header("X-Amz-Target", "Logs_20140328.CreateLogGroup")
+                .contentType("application/x-amz-json-1.1").body("{\"logGroupName\":\"" + group + "\"}").post("/")
+                .then().statusCode(200);
+        cleanup.register(() -> admin("logs").header("X-Amz-Target", "Logs_20140328.DeleteLogGroup")
+                .contentType("application/x-amz-json-1.1").body("{\"logGroupName\":\"" + group + "\"}").post("/"));
+        String create = "{\"logGroupArnList\":[\"" + logs + "log-group:" + group + "\"],\"tags\":{\"team\":\"blue\"}}";
+
+        user.policy(on("Allow", "logs:CreateLogAnomalyDetector", logs + "log-group:*") + ","
+                + on("Allow", "logs:TagResource", logs + "log-group:*"));
+        refusedJson(user.json("logs", "Logs_20140328.CreateLogAnomalyDetector", "1.1").body(create).post("/").then(),
+                "logs:TagResource");
+
+        user.policy(on("Allow", "logs:CreateLogAnomalyDetector", logs + "log-group:*") + ","
+                + on("Allow", "logs:TagResource", logs + "anomaly-detector:*"));
+        String detector = user.json("logs", "Logs_20140328.CreateLogAnomalyDetector", "1.1").body(create).post("/")
+                .then().statusCode(200).extract().path("anomalyDetectorArn");
+        cleanup.register(() -> admin("logs").header("X-Amz-Target", "Logs_20140328.DeleteLogAnomalyDetector")
+                .contentType("application/x-amz-json-1.1").body("{\"anomalyDetectorArn\":\"" + detector + "\"}")
+                .post("/"));
     }
 
     /**
@@ -1215,6 +1621,33 @@ class IamTagOnCreateEnforcementIntegrationTest {
         return request.post("/").then();
     }
 
+    /** A statement of {@code effect} for {@code action} on what is tagged {@code team} with {@code value}. */
+    private static String onTeam(String effect, String action, String value) {
+        return on(effect, action, "*").replace("}", ",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\""
+                + value + "\"}}}");
+    }
+
+    private static Response createStateMachine(User user, String create) {
+        return user.json("states", "AWSStepFunctions.CreateStateMachine", "1.0").body(create).post("/");
+    }
+
+    private void deleteStateMachineLater(Response created) {
+        String arn = created.then().statusCode(200).extract().path("stateMachineArn");
+        cleanup.register(() -> admin("states").header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")
+                .contentType("application/x-amz-json-1.0").body("{\"stateMachineArn\":\"" + arn + "\"}").post("/"));
+    }
+
+    /** A Query PutMetricAlarm of {@code alarm} tagging it with the {@code team} given, or with no tags. */
+    private static Response putAlarm(RequestSpecification put, String alarm, String team) {
+        if (team != null) {
+            put = put.formParam("Tags.member.1.Key", "team").formParam("Tags.member.1.Value", team);
+        }
+        return put.formParam("AlarmName", alarm).formParam("MetricName", "Errors")
+                .formParam("Namespace", "Tag/OnCreate").formParam("Statistic", "Sum").formParam("Period", "60")
+                .formParam("EvaluationPeriods", "1").formParam("Threshold", "1")
+                .formParam("ComparisonOperator", "GreaterThanThreshold").post("/");
+    }
+
     /** A deny of {@code action} for a request tagging {@code team} with {@code value}. */
     private static String denyTeam(String action, String value) {
         return "{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
@@ -1244,7 +1677,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     private static String changeSet(String team) {
         return "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateProduct\",\"Entity\":"
-                + "{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},\"DetailsDocument\":"
+                + "{\"Type\":\"SaaSProduct@1.0\"},\"DetailsDocument\":"
                 + "{\"ProductTitle\":\"Tagged\"}}],\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
                 + "\"}]}";
     }
@@ -1271,9 +1704,147 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 typesAndTeams).post("/");
     }
 
+    /** A cluster of the replication group {@code tag-cache} with the tag {@code Project}, or none where it is null. */
+    private static Response createReadReplica(User user, String project) {
+        RequestSpecification create = user.query("elasticache", "CreateCacheCluster")
+                .formParam("CacheClusterId", "tag-cache-" + suffix()).formParam("ReplicationGroupId", "tag-cache")
+                .formParam("Engine", "redis").formParam("NumCacheNodes", "2");
+        return (project == null ? create : create.formParam("Tags.Tag.1.Key", "Project")
+                .formParam("Tags.Tag.1.Value", project)).post("/");
+    }
+
+    /** A security group of {@code vpc} with the tag {@code Stack}. */
+    private static Response createSecurityGroup(User user, String vpc, String stack) {
+        return user.query("ec2", "CreateSecurityGroup").formParam("GroupName", "tagged-" + suffix())
+                .formParam("GroupDescription", "tagged").formParam("VpcId", vpc)
+                .formParam("TagSpecification.1.ResourceType", "security-group")
+                .formParam("TagSpecification.1.Tag.1.Key", "Stack").formParam("TagSpecification.1.Tag.1.Value", stack)
+                .post("/");
+    }
+
+    private void deleteSecurityGroupLater(Response created) {
+        String group = created.then().statusCode(200).extract().path("CreateSecurityGroupResponse.groupId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteSecurityGroup").formParam("GroupId", group)
+                .post("/"));
+    }
+
     private static Response createVpc(User user, String... typesAndTeams) {
         return tagSpecifications(user.query("ec2", "CreateVpc").formParam("CidrBlock", "10.20.0.0/16"), typesAndTeams)
                 .post("/");
+    }
+
+    @Test
+    void elbRequestTagsGuardAllowsTheTaggedCreate() {
+        User user = user("elb-request-tags");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticloadbalancing:CreateTargetGroup\","
+                + "\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:RequestTag/team\":\"false\"}}},"
+                + allow("elasticloadbalancing:AddTags"));
+        String name = "triage-elb-" + suffix();
+        user.query("elasticloadbalancing", "CreateTargetGroup").formParam("Version", "2015-12-01")
+                .formParam("Name", name + "-no").formParam("Protocol", "HTTP").formParam("Port", 8080)
+                .formParam("VpcId", "vpc-1").formParam("TargetType", "ip")
+                .post("/").then().statusCode(403);
+        Response created = user.query("elasticloadbalancing", "CreateTargetGroup")
+                .formParam("Version", "2015-12-01").formParam("Name", name).formParam("Protocol", "HTTP")
+                .formParam("Port", 8080).formParam("VpcId", "vpc-1").formParam("TargetType", "ip")
+                .formParam("Tags.member.1.Key", "team").formParam("Tags.member.1.Value", "blue").post("/");
+        deleteElbGroupLater(created);
+    }
+
+    @Test
+    void elbTargetGroupArnScopesRegistration() {
+        String first = createElbGroup();
+        String second = createElbGroup();
+        User user = user("elb-resource-arn");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticloadbalancing:RegisterTargets\","
+                + "\"Resource\":\"" + first + "\"}");
+        user.query("elasticloadbalancing", "RegisterTargets").formParam("Version", "2015-12-01")
+                .formParam("TargetGroupArn", first).formParam("Targets.member.1.Id", "127.0.0.1")
+                .formParam("Targets.member.1.Port", 8080).post("/").then().statusCode(200);
+        user.query("elasticloadbalancing", "RegisterTargets").formParam("Version", "2015-12-01")
+                .formParam("TargetGroupArn", second).formParam("Targets.member.1.Id", "127.0.0.1")
+                .formParam("Targets.member.1.Port", 8080).post("/").then().statusCode(403);
+    }
+
+    @Test
+    void elbResourceTagsAllowTargetDeregistration() {
+        String group = createElbGroup();
+        String storedTag = admin("elasticloadbalancing").formParam("Action", "DescribeTags")
+                .formParam("Version", "2015-12-01").formParam("ResourceArns.member.1", group).post("/")
+                .then().statusCode(200).extract().xmlPath().getString(
+                        "DescribeTagsResponse.DescribeTagsResult.TagDescriptions.member.Tags.member.Value");
+        assertEquals("blue", storedTag);
+        User user = user("elb-resource-tags");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticloadbalancing:DeregisterTargets\","
+                + "\"Resource\":\"" + group + "\"}");
+        user.query("elasticloadbalancing", "DeregisterTargets").formParam("Version", "2015-12-01")
+                .formParam("TargetGroupArn", group).formParam("Targets.member.1.Id", "127.0.0.1")
+                .formParam("Targets.member.1.Port", 8080).post("/").then().statusCode(200);
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticloadbalancing:DeregisterTargets\","
+                + "\"Resource\":\"" + group + "\",\"Condition\":{\"StringEquals\":{"
+                + "\"aws:ResourceTag/team\":\"blue\"}}}");
+        user.query("elasticloadbalancing", "DeregisterTargets").formParam("Version", "2015-12-01")
+                .formParam("TargetGroupArn", group).formParam("Targets.member.1.Id", "127.0.0.1")
+                .formParam("Targets.member.1.Port", 8080).post("/").then().statusCode(200);
+    }
+
+    @Test
+    void elbResourceTagConditionRejectsAChangedTag() {
+        String group = createElbGroup();
+        admin("elasticloadbalancing").formParam("Action", "AddTags").formParam("Version", "2015-12-01")
+                .formParam("ResourceArns.member.1", group).formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", "red").post("/").then().statusCode(200);
+        User user = user("elb-red-tags");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticloadbalancing:DeregisterTargets\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"blue\"}}}");
+
+        user.query("elasticloadbalancing", "DeregisterTargets").formParam("Version", "2015-12-01")
+                .formParam("TargetGroupArn", group).formParam("Targets.member.1.Id", "127.0.0.1")
+                .formParam("Targets.member.1.Port", 8080).post("/").then().statusCode(403);
+    }
+
+    @Test
+    void elbTagMutationRequiresEveryResourceTagToMatch() {
+        String blue = createElbGroup();
+        String red = createElbGroup();
+        admin("elasticloadbalancing").formParam("Action", "AddTags").formParam("Version", "2015-12-01")
+                .formParam("ResourceArns.member.1", red).formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", "red").post("/").then().statusCode(200);
+        User user = user("elb-multiple-tags");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticloadbalancing:AddTags\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"blue\"}}}");
+        user.query("elasticloadbalancing", "AddTags").formParam("Version", "2015-12-01")
+                .formParam("ResourceArns.member.1", blue).formParam("Tags.member.1.Key", "accepted")
+                .formParam("Tags.member.1.Value", "yes").post("/").then().statusCode(200);
+
+        user.query("elasticloadbalancing", "AddTags").formParam("Version", "2015-12-01")
+                .formParam("ResourceArns.member.1", blue).formParam("ResourceArns.member.2", red)
+                .formParam("Tags.member.1.Key", "rejected").formParam("Tags.member.1.Value", "yes")
+                .post("/").then().statusCode(403);
+        for (String arn : List.of(blue, red)) {
+            List<String> storedKeys = admin("elasticloadbalancing").formParam("Action", "DescribeTags")
+                    .formParam("Version", "2015-12-01").formParam("ResourceArns.member.1", arn)
+                    .post("/").then().statusCode(200).extract().xmlPath().getList(
+                            "DescribeTagsResponse.DescribeTagsResult.TagDescriptions.member.Tags.member.Key",
+                            String.class);
+            assertFalse(storedKeys.contains("rejected"));
+        }
+    }
+
+    private String createElbGroup() {
+        return deleteElbGroupLater(admin("elasticloadbalancing").formParam("Action", "CreateTargetGroup")
+                .formParam("Version", "2015-12-01").formParam("Name", "triage-elb-" + suffix())
+                .formParam("Protocol", "HTTP").formParam("Port", 8080).formParam("VpcId", "vpc-1")
+                .formParam("TargetType", "ip").formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", "blue").post("/"));
+    }
+
+    private String deleteElbGroupLater(Response created) {
+        String arn = created.then().statusCode(200).extract().xmlPath().getString(
+                "CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+        cleanup.register(() -> admin("elasticloadbalancing").formParam("Action", "DeleteTargetGroup")
+                .formParam("Version", "2015-12-01").formParam("TargetGroupArn", arn).post("/"));
+        return arn;
     }
 
     private static RequestSpecification tagSpecifications(RequestSpecification request, String... typesAndTeams) {
@@ -1345,10 +1916,6 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     private static RequestSpecification admin(String service, String region) {
         return given().header("Authorization", auth(ADMIN, region, service));
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     /** An IAM user whose one inline policy each test replaces. */

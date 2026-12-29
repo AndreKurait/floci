@@ -20,29 +20,19 @@ record Ec2CreateVolumeInputs(String availabilityZone, String volumeType, String 
                              String kmsKeyId) {
 
     /**
-     * The parameters {@code p} sends. A {@code Size} or {@code Iops} that is not a number throws
-     * {@link NumberFormatException}, and a {@code Throughput} that is not one a {@code ValidationException}, in that
-     * order, as the handler answers them.
+     * The parameters {@code p} sends, a blank number as one it leaves out.
+     *
+     * @throws AwsException for a number that is none, as the handler answers it
      */
     static Ec2CreateVolumeInputs from(MultivaluedMap<String, String> p) {
         String sizeParameter = p.getFirst("Size");
-        int size = sizeParameter != null ? Integer.parseInt(sizeParameter) : 0;
+        Integer size = Ec2QueryHandler.parseOptionalInt(sizeParameter);
         String encrypted = p.getFirst("Encrypted");
-        String iops = p.getFirst("Iops");
-        Integer iopsValue = iops != null ? Integer.valueOf(iops) : null;
-        return new Ec2CreateVolumeInputs(p.getFirst("AvailabilityZone"), p.getFirst("VolumeType"), sizeParameter,
-                size, encrypted == null || encrypted.isBlank() ? null : "true".equalsIgnoreCase(encrypted), iopsValue,
-                throughput(p.getFirst("Throughput")), p.getFirst("SnapshotId"), p.getFirst("KmsKeyId"));
-    }
-
-    private static Integer throughput(String throughput) {
-        if (throughput == null) {
-            return null;
-        }
-        try {
-            return Integer.parseInt(throughput);
-        } catch (NumberFormatException e) {
-            throw new AwsException("ValidationException", "Invalid Throughput value: " + throughput, 400);
-        }
+        return new Ec2CreateVolumeInputs(p.getFirst("AvailabilityZone"), p.getFirst("VolumeType"),
+                size != null ? sizeParameter : null, size != null ? size : 0,
+                encrypted == null || encrypted.isBlank() ? null : "true".equalsIgnoreCase(encrypted),
+                Ec2QueryHandler.parseOptionalInt(p.getFirst("Iops")),
+                Ec2QueryHandler.parseOptionalInt(p.getFirst("Throughput")), p.getFirst("SnapshotId"),
+                p.getFirst("KmsKeyId"));
     }
 }

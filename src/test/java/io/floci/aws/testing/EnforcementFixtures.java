@@ -121,9 +121,9 @@ public final class EnforcementFixtures {
      */
     public record MfaDevice(String serialNumber, String seed) {
 
-        /** A code for the current time step, which authenticates once and is then spent. */
-        public String codeNow() {
-            return Totp.codeAt(seed, Totp.stepAt(Instant.now()));
+        /** The code after the ones the device was enabled with, which authenticates once and is then spent. */
+        public String nextCode() {
+            return VirtualMfaFixtures.nextCode(seed);
         }
     }
 
@@ -245,6 +245,15 @@ public final class EnforcementFixtures {
         iam(port, authorization, "PutRolePolicy", "RoleName", roleName, "PolicyName", "p",
                 "PolicyDocument", policy).statusCode(200);
         return "arn:aws:iam::" + account + ":role" + path + roleName;
+    }
+
+    /**
+     * Creates, in {@code account}, a role Lambda can assume, as a function's execution role has to be under IAM
+     * enforcement, registering its {@link #removeRole} with {@code cleanup}, and returns its ARN.
+     */
+    public static String createLambdaRole(PartitionCleanup cleanup, int port, String account) {
+        return createRole(cleanup, port, account, "/", "lambda-exec-" + UUID.randomUUID().toString().substring(0, 8),
+                IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
     }
 
     /** The temporary credentials of a role session, which a request signs with and sends as its token. */
@@ -399,6 +408,12 @@ public final class EnforcementFixtures {
         iam(port, authorization, "DeletePolicy", "PolicyArn", policyArn).statusCode(200);
     }
 
+    /** The unique ID of a role, which another one made under its name does not have. */
+    public static String roleId(int port, String authorization, String roleName) {
+        return iam(port, authorization, "GetRole", "RoleName", roleName).statusCode(200).extract().xmlPath()
+                .getString("GetRoleResponse.GetRoleResult.Role.RoleId");
+    }
+
     /**
      * Deletes a role, and first what IAM wants gone before it will: any instance profile holding
      * it, then its managed attachments and its inline policies. Each of those is refused with its
@@ -492,6 +507,38 @@ public final class EnforcementFixtures {
     public static void removeByArn(int port, String authorization, String action,
                                    String parameter, String arn) {
         iam(port, authorization, action, parameter, arn);
+    }
+
+    /**
+     * Creates an S3 bucket with versioning enabled in the account {@code authorization} signs for, registering its
+     * deletion with {@code cleanup}.
+     *
+     * @param authorization an S3-scoped header for the account the bucket belongs to
+     */
+    public static void createVersionedBucket(PartitionCleanup cleanup, int port, String authorization,
+                                             String bucket) {
+        createBucket(cleanup, port, authorization, bucket);
+        enableVersioning(port, authorization, bucket);
+    }
+
+    /** Creates an S3 bucket, removed with its objects by {@code cleanup}. */
+    public static void createBucket(PartitionCleanup cleanup, int port, String authorization, String bucket) {
+        s3(port, authorization).when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> removeBucket(port, authorization, bucket));
+    }
+
+    /** As {@link #createBucket}, for a bucket with the policy {@code document}. */
+    public static void createBucketWithPolicy(PartitionCleanup cleanup, int port, String authorization, String bucket,
+                                              String document) {
+        createBucket(cleanup, port, authorization, bucket);
+        s3(port, authorization).body(document).put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    /** Enables versioning on a bucket, which replication needs on the source and the destination. */
+    public static void enableVersioning(int port, String authorization, String bucket) {
+        s3(port, authorization).contentType("application/xml")
+                .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
     }
 
     /**
@@ -643,6 +690,15 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * A queue policy that lets EventBridge deliver {@code ruleArn}'s events, which a rule's queue target needs when the
+     * target names no execution role, and IAM enforcement checks.
+     */
+    public static String eventBridgeDeliveryPolicy(String ruleArn) {
+        return queueSendPolicy("{\"Service\":\"events.amazonaws.com\"}",
+                condition("ArnEquals", "aws:SourceArn", ruleArn));
+    }
+
+    /**
      * A queue policy allowing {@code principal}, a statement's Principal as JSON, to send to the queue under
      * {@code condition}, a Condition block as JSON, or unconditionally when it is null.
      */
@@ -706,7 +762,7 @@ public final class EnforcementFixtures {
 
     /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
     public static String uniqueName(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+        return UniqueNames.Hex8.unique(prefix);
     }
 
     /** An assume-role trust policy allowing {@code principal} (a statement's Principal as JSON) to call {@code sts:AssumeRole}. */

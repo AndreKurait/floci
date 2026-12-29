@@ -265,6 +265,34 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
+    void aGlueRequestNamingAConnectionIsCheckedForPassingIt() {
+        // "PassConnection: Grants permission to pass glue connection name in input for APIs that require them", on the
+        // connection.
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["glue:CreateDatabase","glue:DeleteDatabase"],"Resource":"*"},
+                  {"Effect":"Allow","Action":"glue:PassConnection",
+                   "Resource":"arn:aws:glue:us-east-1:%s:connection/mine-*"}
+                ]}""".formatted(ACCOUNT_ID));
+        String federated = """
+                {"DatabaseInput":{"Name":"%s","FederatedDatabase":{"Identifier":"%s","ConnectionName":"%s"}}}""";
+        glue(accessKeyId, "CreateDatabase", federated.formatted("theirs_" + suffix, "store", "theirs-" + suffix))
+                .statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body(containsString("glue:PassConnection"))
+                .body(containsString("connection/theirs-" + suffix));
+        glue(accessKeyId, "CreateDatabase", federated.formatted("mine_" + suffix, "store", "mine-" + suffix))
+                .statusCode(200);
+        glue(accessKeyId, "CreateDatabase", """
+                {"DatabaseInput":{"Name":"plain_%s"}}""".formatted(suffix))
+                .statusCode(200);
+        for (String made : List.of("mine_", "plain_")) {
+            glue(accessKeyId, "DeleteDatabase", "{\"Name\":\"%s\"}".formatted(made + suffix)).statusCode(200);
+        }
+    }
+
+    @Test
     void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNames() {
         // InvokeModel's API reference: "This operation requires permission for the bedrock:InvokeModel action on both
         // the inference target and the project", and the user guide: the Invoke API doesn't require a project
@@ -411,6 +439,29 @@ class IamAuthorizedActionEnforcementIntegrationTest {
         converse(applyOnly, "converse-stream", guardrailConfig(guardrail.replace("gr1", "gr2"), "1"))
                 .statusCode(200);
         invokeModel(applyOnly, "gr2", "1").statusCode(200);
+    }
+
+    @Test
+    void aGuardrailOfAnotherAccountIsCheckedOnTheArnTheRequestNames() {
+        // Never on the caller's own guardrail of the same ID: a grant on that one does not reach another account's.
+        String own = "arn:aws:bedrock:us-east-1:%s:guardrail/gr1".formatted(ACCOUNT_ID);
+        String foreign = "arn:aws:bedrock:us-east-1:111122223333:guardrail/gr1";
+        String ownOnly = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
+                   "Resource":"*"},
+                  {"Effect":"Allow","Action":["bedrock:ApplyGuardrail","bedrock:GetGuardrail"],"Resource":"%s"}
+                ]}""".formatted(own));
+
+        converse(ownOnly, "converse", guardrailConfig(own, "1")).statusCode(200);
+        for (ValidatableResponse refused : List.of(
+                converse(ownOnly, "converse", guardrailConfig(foreign, "1")),
+                converse(ownOnly, "converse-stream", guardrailConfig(foreign, "DRAFT")),
+                invokeModel(ownOnly, foreign, "1"))) {
+            refused.statusCode(403)
+                    .body(containsString("bedrock:ApplyGuardrail"))
+                    .body(containsString(foreign));
+        }
     }
 
     @Test
@@ -664,7 +715,10 @@ class IamAuthorizedActionEnforcementIntegrationTest {
         .then();
     }
 
-    /** A user allowed both inference actions only when the request's guardrail matches {@code value}. */
+    /**
+     * A user allowed both inference actions only when the request's guardrail matches {@code value}, and allowed to
+     * apply any guardrail.
+     */
     private String guardedBy(String operator, String value) {
         return userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
@@ -732,6 +786,17 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                         """.formatted(members))
         .when()
                 .post("/model/" + model + "/" + operationPath)
+        .then();
+    }
+
+    private static ValidatableResponse glue(String accessKeyId, String operation, String body) {
+        return given()
+                .header("Authorization", auth(accessKeyId, "glue"))
+                .header("X-Amz-Target", "AWSGlue." + operation)
+                .contentType("application/x-amz-json-1.1")
+                .body(body)
+        .when()
+                .post("/")
         .then();
     }
 

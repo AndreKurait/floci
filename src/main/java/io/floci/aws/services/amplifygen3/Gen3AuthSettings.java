@@ -10,6 +10,7 @@ import com.networknt.schema.SpecVersion;
 import com.networknt.schema.ValidationMessage;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -36,6 +37,7 @@ import java.util.stream.Collectors;
  */
 final class Gen3AuthSettings {
 
+    private static final Logger LOG = Logger.getLogger(Gen3AuthSettings.class);
     private static final String SCHEMA = "amplifygen3/auth-config.schema.json";
     /** A secret variable of the environment, the only form a secret has. */
     static final Pattern REFERENCE = Pattern.compile("\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)}");
@@ -223,13 +225,9 @@ final class Gen3AuthSettings {
 
     /** Whether a page of the backend itself can ask for a passkey. */
     static boolean takesPasskeysOn(JsonNode settings, String url) {
-        if (!isOn(settings, "passkey")) {
-            return false;
-        }
-        RelyingParty party = RelyingParty.of(settings, url);
         String host = URI.create(url).getHost();
-        return party.origins().contains(RelyingParty.origin(url))
-                && (host.equals(party.rpId()) || host.endsWith("." + party.rpId()));
+        return passkeysOf(settings, url).filter(party -> party.origins().contains(RelyingParty.origin(url))
+                && (host.equals(party.rpId()) || host.endsWith("." + party.rpId()))).isPresent();
     }
 
     /**
@@ -244,14 +242,29 @@ final class Gen3AuthSettings {
                 plugins.set(name, settings.path("plugins").path(name).deepCopy());
             }
         }
-        if (isOn(settings, "passkey")) {
-            RelyingParty party = RelyingParty.of(settings, url);
+        passkeysOf(settings, url).ifPresent(party -> {
             ObjectNode passkey = plugins.putObject("passkey").put("rpId", party.rpId());
             if (party.isSet()) {
                 party.origins().forEach(passkey.putArray("origins")::add);
             }
-        }
+        });
         return plugins;
+    }
+
+    /**
+     * Where the passkeys of a deployed branch work, empty while they are off. A branch that was deployed before its
+     * settings were checked for them can have some that say no single place. It keeps its other ways to sign in.
+     */
+    private static Optional<RelyingParty> passkeysOf(JsonNode settings, String url) {
+        if (!isOn(settings, "passkey")) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(RelyingParty.of(settings, url));
+        } catch (IllegalArgumentException e) {
+            LOG.warnv("The backend {0} has no passkeys until it is deployed again: {1}", url, e.getMessage());
+            return Optional.empty();
+        }
     }
 
     /**
@@ -371,14 +384,11 @@ final class Gen3AuthSettings {
             String id = provider.path("providerId").stringValue("");
             oauth.addObject().put("id", id).put("name", provider.path("name").stringValue(id));
         }
-        boolean passkey = isOn(settings, "passkey");
+        Optional<RelyingParty> passkeys = passkeysOf(settings, url);
         methods.put("magicLink", isOn(settings, "magicLink")).put("emailOtp", isOn(settings, "emailOtp"))
-                .put("passkey", passkey).putNull("passkeyRelyingParty");
-        if (passkey) {
-            RelyingParty party = RelyingParty.of(settings, url);
-            party.origins().forEach(methods.putObject("passkeyRelyingParty").put("rpId", party.rpId())
-                    .putArray("origins")::add);
-        }
+                .put("passkey", passkeys.isPresent()).putNull("passkeyRelyingParty");
+        passkeys.ifPresent(party -> party.origins().forEach(methods.putObject("passkeyRelyingParty")
+                .put("rpId", party.rpId()).putArray("origins")::add));
         boolean twoFactor = isOn(settings, "twoFactor");
         methods.putObject("twoFactor").put("totp", twoFactor).put("emailOtp", twoFactor
                 && settings.path("plugins").path("twoFactor").path("otp").path("enabled").asBoolean(false));

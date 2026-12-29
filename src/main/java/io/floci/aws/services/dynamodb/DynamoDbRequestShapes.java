@@ -142,7 +142,7 @@ public final class DynamoDbRequestShapes {
      */
     static JsonNode withoutNullMembers(String action, JsonNode request) {
         String input = Holder.MODEL.operations().get(action);
-        if (input == null || SEARCH_VECTORS.equals(action)
+        if (request == null || input == null || SEARCH_VECTORS.equals(action)
                 || !anyStructure(input, request, DynamoDbRequestShapes::holdsNullMember)) {
             return request;
         }

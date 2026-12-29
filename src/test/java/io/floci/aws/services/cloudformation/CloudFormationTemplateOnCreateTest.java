@@ -152,6 +152,7 @@ class CloudFormationTemplateOnCreateTest {
             releaseFirst.countDown();
             releaseSecond.countDown();
             pool.shutdownNow();
+            service.stop();
         }
     }
 
@@ -195,6 +196,7 @@ class CloudFormationTemplateOnCreateTest {
             assertTrue(provisioning.tryAcquire(threads, 30, TimeUnit.SECONDS), "not every operation thread is held");
         } catch (Exception | Error e) {
             release.countDown();
+            service.stop();
             throw e;
         }
         return new HeldOperations(service, release, runs);
@@ -238,8 +240,12 @@ class CloudFormationTemplateOnCreateTest {
         @Override
         public void close() throws Exception {
             release.countDown();
-            for (Future<?> run : runs) {
-                run.get(30, TimeUnit.SECONDS);
+            try {
+                for (Future<?> run : runs) {
+                    run.get(30, TimeUnit.SECONDS);
+                }
+            } finally {
+                service.stop();
             }
         }
     }
