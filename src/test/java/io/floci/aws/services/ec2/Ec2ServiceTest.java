@@ -5169,6 +5169,47 @@ class Ec2ServiceTest {
         verify(containerManager, never()).stop(instance);
     }
 
+    /** The guest asked for a reboot, so Floci's failure to give it one must not delete its volumes. */
+    @Test
+    void aGuestGivenUpAfterItsRestartsStopsEvenWhenItsShutdownBehaviorIsTerminate() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        AmiImageResolver images = mock(AmiImageResolver.class);
+        when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+        Ec2Service service = new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class),
+                images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.247.0.0/24"),
+                null);
+        service.modifyInstanceAttribute(region, instance.getInstanceId(), "instanceInitiatedShutdownBehavior",
+                "terminate");
+
+        service.stopGivenUpGuest(instance);
+
+        verify(containerManager).stop(instance);
+        verify(containerManager, never()).terminate(eq(instance), any());
+        assertEquals("Client.InstanceInitiatedShutdown",
+                describedInstance(service, region, instance.getInstanceId()).getStateReasonCode());
+    }
+
+    /** Auto Scaling replaces an instance whose guest does not run, but not one whose guest may be rebooting. */
+    @Test
+    void theGuestOfAnInstanceIsNotKnownToBeGoneBeforeItsExitIsHandled() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        AmiImageResolver images = mock(AmiImageResolver.class);
+        when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+        Ec2Service service = new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class),
+                images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.246.0.0/24"),
+                null);
+        when(containerManager.probeContainer(anyString())).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        when(containerManager.isExitUnhandled(instance)).thenReturn(true);
+        assertEquals(ContainerLiveness.UNKNOWN, service.instanceContainerLiveness(instance.getInstanceId()));
+        when(containerManager.isExitUnhandled(instance)).thenReturn(false);
+        assertEquals(ContainerLiveness.NOT_RUNNING, service.instanceContainerLiveness(instance.getInstanceId()));
+    }
+
     /** Ec2Service in container mode, with a container manager whose containers answer on loopback. */
     @Test
     void attachingAndDetachingAnInterfaceGivesImdsTheInstancesCurrentInterfaces() {
@@ -11969,6 +12010,7 @@ class Ec2ServiceTest {
         verify(containers).setGuestShutdownHandler(any());
         verify(containers).setVpcDomainName(any());
         verify(containers).setGuestRebootHandler(any());
+        verify(containers).setGuestGivenUpHandler(any());
         verify(containers).setNamespaceListener(any());
         if (enabled) {
             verify(containers).restoreMetadataRegistration(instance);

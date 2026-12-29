@@ -2795,6 +2795,228 @@ class Ec2ContainerManagerTest {
         assertEquals(List.of(), shutDown);
     }
 
+    /** A guest that ends once more before Floci is done with its restart: Docker tells of that exit afterwards, too. */
+    @ParameterizedTest
+    @ValueSource(ints = {129, 130})
+    void aGuestThatEndsAgainWhileItsRestartIsFinishedIsSeen(int secondExit) throws Exception {
+        LaunchHarness harness = launchHarness();
+        RestartableGuest guest = new RestartableGuest(harness);
+        AtomicBoolean endsAgain = new AtomicBoolean();
+        harness.manager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
+            @Override
+            public void namespaceReady(Instance instance, boolean mayHoldRoutes) {
+                if (endsAgain.compareAndSet(true, false)) {
+                    guest.end(secondExit);
+                }
+            }
+
+            @Override
+            public void namespaceGone(Instance instance) {
+            }
+
+            @Override
+            public void namespaceRestarting(Instance instance) {
+            }
+        });
+        Instance instance = launchRunningInstance(harness, "i-endsagain", guest.watches);
+
+        endsAgain.set(true);
+        guest.end(129);
+
+        if (secondExit == 129) {
+            awaitUntil(() -> guest.starts.get() == 2 && guest.watches.size() == 3, Duration.ofSeconds(5));
+            assertTrue(harness.manager.isContainerRunning(instance));
+            assertEquals(List.of(), guest.shutDown);
+        } else {
+            awaitUntil(() -> !guest.shutDown.isEmpty(), Duration.ofSeconds(5));
+            assertEquals(List.of(instance), guest.shutDown);
+            assertEquals(1, guest.starts.get());
+        }
+        assertEquals(List.of(), guest.givenUp);
+    }
+
+    /** Neither a guest that reboots at once each time nor a container Docker cannot start is started for ever. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aGuestThatKeepsEndingIsStartedMoreAndMoreSlowlyAndThenGivenUp(boolean dockerCannotStart) throws Exception {
+        List<Long> pauses = new CopyOnWriteArrayList<>();
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), null, millis -> {
+            if (Thread.currentThread().getName().startsWith("ec2-guest-restart-")) {
+                pauses.add(millis);
+            }
+        });
+        RestartableGuest guest = new RestartableGuest(harness);
+        guest.onStart = () -> {
+            if (dockerCannotStart) {
+                throw new IllegalStateException("cannot start");
+            }
+            guest.end(129);
+        };
+        Instance instance = launchRunningInstance(harness, "i-keepsending", guest.watches);
+
+        guest.end(129);
+        awaitUntil(() -> !guest.givenUp.isEmpty(), Duration.ofSeconds(10));
+
+        assertEquals(List.of(instance), guest.givenUp);
+        assertEquals(List.of(1000L, 2000L, 4000L, 8000L), pauses);
+        assertEquals(5, guest.starts.get());
+        assertEquals(List.of(), guest.shutDown);
+        awaitUntil(() -> !harness.manager.isExitUnhandled(instance), Duration.ofSeconds(5));
+    }
+
+    @Test
+    void aGuestThatRunsForAWhileBetweenItsRebootsIsNeverGivenUp() throws Exception {
+        LaunchHarness harness = launchHarness();
+        RestartableGuest guest = new RestartableGuest(harness);
+        launchRunningInstance(harness, "i-oftenrebooted", guest.watches);
+
+        for (int reboot = 1; reboot <= 2 * Ec2GuestExits.QUICK_RESTARTS; reboot++) {
+            harness.time.advance(Ec2GuestExits.STEADY);
+            guest.end(129);
+            int watches = reboot + 1;
+            awaitUntil(() -> guest.watches.size() == watches, Duration.ofSeconds(5));
+            assertEquals(reboot, guest.starts.get());
+        }
+
+        assertEquals(List.of(), guest.givenUp);
+    }
+
+    /** A stop that comes while the guest's reboot is under way ends with the instance stopped and its guest left alone. */
+    @Test
+    void aStopDuringTheRestartOfARebootedGuestStopsIt() throws Exception {
+        LaunchHarness harness = launchHarness();
+        RestartableGuest guest = new RestartableGuest(harness);
+        Instance instance = launchRunningInstance(harness, "i-stopinreboot", guest.watches);
+        guest.onStart = () -> harness.manager.stop(instance);
+
+        guest.end(129);
+        awaitUntil(() -> "stopped".equals(instance.getState().getName()), Duration.ofSeconds(5));
+
+        assertEquals(1, guest.starts.get());
+        assertEquals(1, guest.stops.get(), "the guest the restart brought back is stopped");
+        assertEquals(List.of(), guest.shutDown);
+        assertEquals(List.of(), guest.givenUp);
+    }
+
+    /** Neither a stop nor a reboot through the API lets the start that was waiting out its pause happen as well. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aGuestWaitingForItsNextStartIsNotStartedAfterAStopOrASecondTimeAfterAReboot(boolean stop) throws Exception {
+        CountDownLatch pausing = new CountDownLatch(1);
+        CountDownLatch mayGoOn = new CountDownLatch(1);
+        AtomicReference<Thread> restarting = new AtomicReference<>();
+        ExecutorService executor = Executors.newCachedThreadPool();
+        LaunchHarness harness = launchHarness(executor, Duration.ofMinutes(30), null, millis -> {
+            if (Thread.currentThread().getName().startsWith("ec2-guest-restart-")) {
+                restarting.set(Thread.currentThread());
+                pausing.countDown();
+                mayGoOn.await();
+            }
+        });
+        RestartableGuest guest = new RestartableGuest(harness);
+        Instance instance = launchRunningInstance(harness, "i-pausing", guest.watches);
+        guest.onStart = () -> {
+            if (guest.starts.get() == 1) {
+                guest.end(129);
+            }
+        };
+        guest.end(129);
+        assertTrue(pausing.await(5, TimeUnit.SECONDS));
+        assertTrue(harness.manager.isExitUnhandled(instance));
+
+        if (stop) {
+            harness.manager.stop(instance);
+            awaitUntil(() -> "stopped".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        } else {
+            harness.manager.reboot(instance);
+            awaitUntil(() -> guest.watches.size() == 3, Duration.ofSeconds(5));
+        }
+        mayGoOn.countDown();
+        assertTrue(restarting.get().join(Duration.ofSeconds(5)));
+        executor.shutdown();
+        assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+
+        assertEquals(stop ? 1 : 2, guest.starts.get());
+        assertEquals(stop ? "stopped" : "running", instance.getState().getName());
+        assertEquals(List.of(), guest.givenUp);
+    }
+
+    /** What keeps Auto Scaling from replacing the instance; a watch Docker cut off must not keep it for ever. */
+    @Test
+    void anExitCountsAsUnhandledUntilItsWatchHasToldOfItButNotForLong() throws Exception {
+        LaunchHarness harness = launchHarness();
+        RestartableGuest guest = new RestartableGuest(harness);
+        Instance instance = launchRunningInstance(harness, "i-unhandled", guest.watches);
+
+        guest.exitCode.set(130);
+        assertTrue(harness.manager.isExitUnhandled(instance));
+        harness.time.advance(Ec2GuestExits.UNHANDLED);
+        assertFalse(harness.manager.isExitUnhandled(instance));
+
+        guest.end(130);
+        assertEquals(List.of(instance), guest.shutDown);
+        assertFalse(harness.manager.isExitUnhandled(instance));
+    }
+
+    /** One guest's container as Docker shows it: it answers a wait for a stopped container at once. */
+    private static final class RestartableGuest {
+        private final List<ResultCallback<WaitResponse>> watches = new CopyOnWriteArrayList<>();
+        private final AtomicReference<Integer> exitCode = new AtomicReference<>();
+        private final AtomicInteger starts = new AtomicInteger();
+        private final AtomicInteger stops = new AtomicInteger();
+        private final List<Instance> shutDown = new CopyOnWriteArrayList<>();
+        private final List<Instance> givenUp = new CopyOnWriteArrayList<>();
+        private volatile Runnable onStart = () -> { };
+
+        private RestartableGuest(LaunchHarness harness) {
+            harness.manager.setGuestShutdownHandler(shutDown::add);
+            harness.manager.setGuestGivenUpHandler(givenUp::add);
+            doAnswer(invocation -> exitCode.get() == null)
+                    .when(harness.lifecycleManager).isContainerRunning(TEST_CONTAINER_ID);
+            WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
+            when(harness.streamingDockerClient.waitContainerCmd(TEST_CONTAINER_ID)).thenReturn(wait);
+            when(wait.exec(any())).thenAnswer(invocation -> {
+                ResultCallback<WaitResponse> watch = invocation.getArgument(0);
+                watches.add(watch);
+                Integer ended = exitCode.get();
+                if (ended != null) {
+                    watch.onNext(exitStatus(ended));
+                }
+                return watch;
+            });
+            RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+            when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+            when(restart.exec()).thenAnswer(invocation -> {
+                starts.incrementAndGet();
+                exitCode.set(null);
+                try {
+                    onStart.run();
+                } catch (RuntimeException failure) {
+                    exitCode.set(128);
+                    throw failure;
+                }
+                return null;
+            });
+            StartContainerCmd start = mock(StartContainerCmd.class);
+            when(harness.dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenReturn(start);
+            when(start.exec()).thenThrow(new IllegalStateException("cannot start"));
+            StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+            when(harness.dockerClient.stopContainerCmd(TEST_CONTAINER_ID)).thenReturn(stop);
+            when(stop.exec()).thenAnswer(invocation -> {
+                if (exitCode.get() == null) {
+                    stops.incrementAndGet();
+                    end(143);
+                }
+                return null;
+            });
+        }
+
+        private void end(int code) {
+            exitCode.set(code);
+            watches.forEach(watch -> watch.onNext(exitStatus(code)));
+        }
+    }
+
     @Test
     void aGuestShutdownIsReportedWhenDockerAnswersOnlyOnASecondCheck() throws Exception {
         LaunchHarness harness = launchHarness();
@@ -2850,8 +3072,6 @@ class Ec2ContainerManagerTest {
         harness.manager.reboot(instance);
         awaitUntil(() -> exitWatches.size() == 2, Duration.ofSeconds(5));
         liveness.set(ContainerLiveness.NOT_RUNNING);
-        // The reboot has still work to do once it watches again. Until its end the container counts as running, and an
-        // exit as the reboot's own.
         awaitUntil(() -> harness.manager.probeContainer(TEST_CONTAINER_ID) == ContainerLiveness.NOT_RUNNING,
                 Duration.ofSeconds(5));
         exitWatches.getLast().onNext(exitStatus(130));
@@ -4984,6 +5204,8 @@ class Ec2ContainerManagerTest {
         assertEquals(List.of("i-slow", "i-quick"), group.get());
 
         started.remove("guest-slow");
+        assertEquals(ContainerLiveness.UNKNOWN, ec2.instanceContainerLiveness("i-slow"), "it may be rebooting");
+        harness.time.advance(Ec2GuestExits.UNHANDLED);
         assertEquals(ContainerLiveness.NOT_RUNNING, ec2.instanceContainerLiveness("i-slow"));
     }
 

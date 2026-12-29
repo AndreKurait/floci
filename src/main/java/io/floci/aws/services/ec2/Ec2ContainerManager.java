@@ -93,6 +93,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -286,9 +287,11 @@ public class Ec2ContainerManager {
     private final LongSupplier nanoTime;
     private volatile Consumer<Instance> guestShutdownHandler = instance -> { };
     private volatile Consumer<Instance> guestRebootHandler = this::reboot;
+    private volatile Consumer<Instance> guestGivenUpHandler = instance -> { };
     private volatile NamespaceListener namespaceListener;
     /** Containers Floci itself is stopping or restarting while their instance stays running. */
     private final Set<String> flociStoppedContainers = ConcurrentHashMap.newKeySet();
+    private final Ec2GuestExits guestExits;
     /** Instances whose service-network lookup failed and is retried on the next address read. */
     private final Set<String> serviceNetworkRetries = ConcurrentHashMap.newKeySet();
     /** The latest service-network lookup started per instance; only that one may publish. */
@@ -737,6 +740,7 @@ public class Ec2ContainerManager {
         this.pause = pause;
         this.clock = clock;
         this.nanoTime = nanoTime;
+        this.guestExits = new Ec2GuestExits(nanoTime);
         this.terminationRetries = new SweepWorker("ec2-termination-retry", TERMINATION_RETRY_SWEEP_SECONDS, false,
                 this::retryPendingTerminations, terminationRetryScheduler, clock);
         this.containerBuilder = containerBuilder;
@@ -2207,27 +2211,39 @@ public class Ec2ContainerManager {
      * own shutdown marks the container instead, and a container running again after a reboot is no exit.
      */
     private void watchForGuestShutdown(Instance instance, String containerId) {
-        flociStoppedContainers.remove(containerId);
-        ContainerExitWatcher.watch(dockerClient, lifecycleManager.getStreamingDockerClient(), containerId,
-                exitCode -> onContainerExit(instance, containerId, exitCode));
+        watchForGuestShutdown(instance, containerId, guestExits.expect(containerId, true));
     }
 
-    private void onContainerExit(Instance instance, String containerId, int exitCode) {
+    private void watchForGuestShutdown(Instance instance, String containerId, Ec2GuestExits.Watch watch) {
+        flociStoppedContainers.remove(containerId);
+        ContainerExitWatcher.watch(dockerClient, lifecycleManager.getStreamingDockerClient(), containerId,
+                exitCode -> {
+                    if (guestExits.isCurrent(containerId, watch)
+                            && !restartsAfterExit(instance, containerId, watch, exitCode)) {
+                        guestExits.handled(containerId, watch);
+                    }
+                });
+    }
+
+    /** Whether the guest is to start again, which then handles its exit; any other exit has been handled. */
+    private boolean restartsAfterExit(Instance instance, String containerId, Ec2GuestExits.Watch watch, int exitCode) {
         if (flociStoppedContainers.contains(containerId) || apiReboots.containsKey(containerId)
                 || guestReboots.isRebooting(containerId)) {
-            return;
+            return false;
         }
+        InstanceState running;
         synchronized (instance) {
             if (!containerId.equals(instance.getDockerContainerId()) || !"running".equals(stateName(instance))) {
-                return;
+                return false;
             }
+            running = instance.getState();
         }
         // Only a container Docker reports stopped is a shutdown; one running again after a reboot is
         // not. The watch has reported its one exit, so a failed inspect is tried again, not dropped.
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
         for (int attempt = 1; liveness == ContainerLiveness.UNKNOWN && attempt < EXIT_PROBE_ATTEMPTS; attempt++) {
             if (!pause(EXIT_PROBE_FIRST_RETRY_MILLIS << (attempt - 1))) {
-                return;
+                return false;
             }
             liveness = lifecycleManager.probeContainer(containerId);
         }
@@ -2236,37 +2252,86 @@ public class Ec2ContainerManager {
                 LOG.warnv("EC2 instance {0}: Docker could not confirm its container {1} stopped after it "
                         + "exited, so a shutdown from its guest is not applied", instance.getInstanceId(), containerId);
             }
-            return;
+            return false;
         }
         if (systemdV1.hasGuest(instance)) {
             try {
                 if (Ec2GuestReboots.requestedReboot(dockerClient.inspectContainerCmd(containerId).exec())) {
                     guestReboots.watch(instance);
-                    return;
+                    return false;
                 }
             } catch (DockerException failure) {
                 LOG.warnv(failure, "Could not distinguish reboot from shutdown for EC2 instance {0}",
                         instance.getInstanceId());
-                return;
+                return false;
             }
         } else if (Ec2GuestReboots.isRebootExit(exitCode)) {
             LOG.infov("EC2 instance {0} rebooted from its guest", instance.getInstanceId());
-            try {
-                guestRebootHandler.accept(instance);
-            } catch (Exception e) {
-                LOG.warnv("Could not reboot EC2 instance {0} as its guest asked: {1}",
-                        instance.getInstanceId(), e.getMessage());
-            }
-            return;
+            restartGuest(instance, containerId, running, watch);
+            return true;
         }
         LOG.infov("EC2 instance {0} shut down from its guest (container exit code {1})",
                 instance.getInstanceId(), String.valueOf(exitCode));
         try {
-            guestShutdownHandler.accept(instance);
+            (watch.started() ? guestShutdownHandler : guestGivenUpHandler).accept(instance);
         } catch (Exception e) {
             LOG.warnv("Could not apply the shutdown behavior of EC2 instance {0}: {1}",
                     instance.getInstanceId(), e.getMessage());
         }
+        return false;
+    }
+
+    /**
+     * Starts a guest again that rebooted itself, or that a reboot could not start. One that keeps ending gets a longer
+     * pause each time and is then given up. A stop, a termination or a start meanwhile ends that.
+     */
+    private void restartGuest(Instance instance, String containerId, InstanceState running, Ec2GuestExits.Watch watch) {
+        OptionalLong pause = guestExits.pauseBeforeRestart(containerId, watch);
+        Runnable restart = () -> {
+            try {
+                // A reboot asked for during the pause starts the guest as well.
+                if (instance.getState() != running || !containerId.equals(instance.getDockerContainerId())
+                        || !guestExits.isCurrent(containerId, watch) || apiReboots.containsKey(containerId)) {
+                    return;
+                }
+                if (pause.isEmpty()) {
+                    LOG.warnv("EC2 instance {0} is stopped: its guest ended after each of {1} restarts",
+                            instance.getInstanceId(), String.valueOf(Ec2GuestExits.QUICK_RESTARTS));
+                    guestExits.forgetRestarts(instance);
+                    guestGivenUpHandler.accept(instance);
+                } else {
+                    guestRebootHandler.accept(instance);
+                }
+            } catch (Exception e) {
+                LOG.warnv("Could not reboot EC2 instance {0} as its guest asked: {1}",
+                        instance.getInstanceId(), e.getMessage());
+            } finally {
+                guestExits.handled(containerId, watch);
+            }
+        };
+        long millis = pause.orElse(0);
+        if (millis == 0) {
+            restart.run();
+            return;
+        }
+        // Neither Docker's callback thread nor a lifecycle worker is held for the pause.
+        Thread.ofVirtual().name("ec2-guest-restart-" + instance.getInstanceId()).start(() -> {
+            if (pause(millis)) {
+                restart.run();
+            } else {
+                guestExits.handled(containerId, watch);
+            }
+        });
+    }
+
+    /**
+     * Whether the end of the running instance's guest, whose container Docker shows stopped, is still to be handled: it
+     * may be a reboot, after which the same instance goes on.
+     */
+    boolean isExitUnhandled(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        return containerId != null && "running".equals(stateName(instance))
+                && !guestReboots.recoveryFailed(containerId) && guestExits.isUnhandled(containerId);
     }
 
     /** Called when an instance's guest shuts itself down, so its shutdown behavior can be applied. */
@@ -2277,6 +2342,11 @@ public class Ec2ContainerManager {
     /** Called when an instance's guest reboots itself, so its container starts again as after RebootInstances. */
     void setGuestRebootHandler(Consumer<Instance> guestRebootHandler) {
         this.guestRebootHandler = guestRebootHandler;
+    }
+
+    /** Called when an instance's guest could not be kept running, so that the instance stops. */
+    void setGuestGivenUpHandler(Consumer<Instance> guestGivenUpHandler) {
+        this.guestGivenUpHandler = guestGivenUpHandler;
     }
 
     void setPersister(Consumer<Instance> persister) {
@@ -3815,6 +3885,7 @@ public class Ec2ContainerManager {
                 metadataServer.resumeDns(instance, dnsSuspension);
             }
             persist(instance);
+            guestExits.forgetRestarts(instance);
             watchForGuestShutdown(instance, containerId);
             networkReady(instance, helperNamespace);
             if (postStart != null) {
@@ -4618,6 +4689,7 @@ public class Ec2ContainerManager {
      */
     public void terminate(Instance instance, Runnable afterTeardown) {
         guestReboots.forget(instance);
+        guestExits.forgetRestarts(instance);
         TerminationCleanup cleanup = terminationCleanup(instance, afterTeardown);
         if (cleanup == null) {
             return;
@@ -5117,6 +5189,9 @@ public class Ec2ContainerManager {
      * <p>The instance stays running throughout, as on AWS: Auto Scaling must not replace it in the
      * moment between Docker's stop and start, and a reboot that fails after Docker stopped the
      * container starts it again.
+     *
+     * <p>The guest is watched again only once the reboot is through. Docker tells of an exit that came before, too, so
+     * a guest that ends again meanwhile is seen then.
      */
     public void reboot(Instance instance, Runnable postReboot) {
         Runnable callbackCompleted = admitCallback(true);
@@ -5130,6 +5205,12 @@ public class Ec2ContainerManager {
         // spaces are keyed by account, so the default account would find no subnet at all.
         String accountId = instance.getOwnerId() != null ? instance.getOwnerId() : regionResolver.getAccountId();
         apiReboots.merge(containerId, 1, Integer::sum);
+        AtomicBoolean counted = new AtomicBoolean(true);
+        Runnable uncount = () -> {
+            if (counted.compareAndSet(true, false)) {
+                apiReboots.computeIfPresent(containerId, (id, count) -> count > 1 ? count - 1 : null);
+            }
+        };
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
             if (instance.getState() != expected || expected == null || !"running".equals(expected.getName())
                     || !containerId.equals(instance.getDockerContainerId())) {
@@ -5139,6 +5220,7 @@ public class Ec2ContainerManager {
             networkRestarting(instance);
             boolean protectedWorkload = true;
             boolean restarted = false;
+            ContainerLiveness guest = ContainerLiveness.UNKNOWN;
             try {
                 if (labelledGuestVm(containerId)) {
                     // Docker's default 10 seconds would cut the guest's power-down short.
@@ -5147,6 +5229,7 @@ public class Ec2ContainerManager {
                     dockerClient.restartContainerCmd(containerId).exec();
                 }
                 restarted = true;
+                guest = ContainerLiveness.RUNNING;
                 guestReboots.forget(instance);
                 releaseNativeGuest(instance, containerId);
                 refreshStartedContainerAddresses(instance, containerId, protectedNamespace(instance));
@@ -5159,36 +5242,56 @@ public class Ec2ContainerManager {
                 LOG.debugv(e, "Interrupted address refresh after rebooting EC2 container {0}", containerId);
             } catch (Exception e) {
                 LOG.warnv("Error rebooting EC2 container {0}: {1}", containerId, e.getMessage());
-                startAfterFailedReboot(instance, containerId, expected);
-            } finally {
-                watchForGuestShutdown(instance, containerId);
-                protectedWorkload = isProtected(containerId);
-                // Even a restart that reported an error may have given the container a new namespace; it is
-                // programmed again. The instance stays running throughout, so others keep their routes through it,
-                // as on AWS.
-                if (namespaceListener != null) {
-                    networkReady(instance, protectedWorkload);
+                if (!restarted || systemdV1.hasGuest(instance)) {
+                    guest = startAfterFailedReboot(instance, containerId, expected);
                 }
-                if (instance.getState() == expected && "running".equals(expected.getName())) {
-                    setUpGuestWhileRunning(instance, containerId, expected, restarted && !protectedWorkload);
+            } finally {
+                try {
+                    protectedWorkload = isProtected(containerId);
+                    // Even a restart that reported an error may have given the container a new namespace; it is
+                    // programmed again. The instance stays running throughout, so others keep their routes through it,
+                    // as on AWS.
+                    if (namespaceListener != null) {
+                        networkReady(instance, protectedWorkload);
+                    }
+                    if (instance.getState() == expected && "running".equals(expected.getName())) {
+                        setUpGuestWhileRunning(instance, containerId, expected, restarted && !protectedWorkload);
+                    }
+                } finally {
+                    // Expected before the reboot stops counting, so that no moment is left in which the guest's end
+                    // looks like that of an instance that has failed.
+                    Ec2GuestExits.Watch watch = guestExits.expect(containerId, guest == ContainerLiveness.RUNNING);
+                    uncount.run();
+                    if (guest == ContainerLiveness.NOT_RUNNING && !systemdV1.hasGuest(instance)) {
+                        restartGuest(instance, containerId, expected, watch);
+                    } else {
+                        watchForGuestShutdown(instance, containerId, watch);
+                    }
                 }
             }
-        }), callbackCompleted).whenComplete((ignored, failure) ->
-                apiReboots.computeIfPresent(containerId, (id, count) -> count > 1 ? count - 1 : null));
+        }), callbackCompleted).whenComplete((ignored, failure) -> uncount.run());
     }
 
-    /** A failed reboot must not leave the guest stopped, which Auto Scaling would take for a dead instance. */
-    private void startAfterFailedReboot(Instance instance, String containerId, InstanceState expected) {
-        if (instance.getState() != expected || lifecycleManager.isContainerRunning(containerId)) {
-            return;
+    /**
+     * A failed reboot must not leave the guest stopped, which Auto Scaling would take for a dead instance.
+     *
+     * @return whether the guest runs now
+     */
+    private ContainerLiveness startAfterFailedReboot(Instance instance, String containerId, InstanceState expected) {
+        if (instance.getState() != expected) {
+            return ContainerLiveness.UNKNOWN;
         }
         try {
-            dockerClient.startContainerCmd(containerId).exec();
-            releaseNativeGuest(instance, containerId);
-            LOG.infov("Started EC2 container {0} again after its reboot failed", containerId);
+            if (!lifecycleManager.isContainerRunning(containerId)) {
+                dockerClient.startContainerCmd(containerId).exec();
+                releaseNativeGuest(instance, containerId);
+                LOG.infov("Started EC2 container {0} again after its reboot failed", containerId);
+            }
+            return ContainerLiveness.RUNNING;
         } catch (RuntimeException failure) {
             LOG.warnv("Could not start EC2 container {0} again after its reboot failed: {1}",
                     containerId, failure.getMessage());
+            return lifecycleManager.probeContainer(containerId);
         }
     }
 
