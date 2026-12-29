@@ -5,6 +5,7 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.FlociSidecarManager;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -35,15 +36,17 @@ public class Gen3AuthSidecar extends FlociSidecarManager {
     private final EmulatorConfig config;
     private final BackendNetworks backendNetworks;
     private final EmbeddedDnsServer dns;
+    private final ContainerReachableEndpoint floci;
 
     @Inject
     public Gen3AuthSidecar(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                            EmulatorConfig config, ObjectMapper objectMapper, BackendNetworks backendNetworks,
-                           EmbeddedDnsServer dns) {
+                           EmbeddedDnsServer dns, ContainerReachableEndpoint floci) {
         super(SIDECAR, containerBuilder, lifecycleManager, config, objectMapper);
         this.config = config;
         this.backendNetworks = backendNetworks;
         this.dns = dns;
+        this.floci = floci;
     }
 
     @Override
@@ -54,6 +57,23 @@ public class Gen3AuthSidecar extends FlociSidecarManager {
     @Override
     protected Optional<String> configuredUrl() {
         return config.services().amplifygen3().authUrl();
+    }
+
+    /**
+     * Floci as the sidecar reaches it: at Floci's address on the network of the databases once its own container is
+     * there, and otherwise, as with a sidecar that the settings name, where every container does.
+     */
+    String flociUrl() {
+        if (configuredUrl().filter(url -> !url.isBlank()).isPresent()
+                || !backendNetworks.joinsBackendNetwork(Optional.empty())) {
+            return floci.baseUrl();
+        }
+        return "http://" + flociAddress(backendNetworks.network(AmplifyGen3Service.SERVICE)) + ":" + floci.port();
+    }
+
+    private String flociAddress(String network) {
+        return backendNetworks.flociAddressOn(network).orElseThrow(() -> new IllegalStateException("Floci has no address"
+                + " on Amplify Gen 3's backend network " + network + " for the sign-in of the backends to reach it at"));
     }
 
     /**
@@ -70,9 +90,7 @@ public class Gen3AuthSidecar extends FlociSidecarManager {
                     .withJoinedNetwork(backendNetworks.publishingNetwork(service));
             if (dns.getServerIp().isPresent()) {
                 // The address other containers ask Floci's DNS server at is on neither network.
-                container.withResolverOnLocalAddress(backendNetworks.flociAddressOn(network).orElseThrow(
-                        () -> new IllegalStateException("Floci has no address on Amplify Gen 3's backend network "
-                                + network + " for the sign-in of the backends to resolve names at")));
+                container.withResolverOnLocalAddress(flociAddress(network));
             }
         } else {
             container.withLabels(BackendNetworks.memberLabels(service));
@@ -83,7 +101,9 @@ public class Gen3AuthSidecar extends FlociSidecarManager {
 
     @Override
     protected ContainerBuilder.Builder customize(ContainerBuilder.Builder container) {
-        return container.withWorkingDir("/auth")
+        // It asks Floci's user pools for the tokens of the users who sign in with one.
+        return container.withHostDockerInternalOnLinux()
+                .withWorkingDir("/auth")
                 .withEntrypoint(List.of("node"))
                 .withCmd(List.of("--input-type=module", "-e", script()))
                 .withInit();

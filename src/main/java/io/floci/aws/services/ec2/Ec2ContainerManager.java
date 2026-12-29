@@ -239,6 +239,10 @@ public class Ec2ContainerManager {
     /** Inspects tried, the delay doubling from the first, before an exited container is left unconfirmed. */
     private static final int EXIT_PROBE_ATTEMPTS = 5;
     private static final long EXIT_PROBE_FIRST_RETRY_MILLIS = 200;
+    /** Docker's own time from the stop signal of a restart to the kill. */
+    private static final int DOCKER_STOP_SECONDS = 10;
+    /** What a guest may take to end once Docker has killed it. */
+    private static final int KILLED_GUEST_SECONDS = 5;
 
     private final Ec2ContainerPause pause;
     private final ContainerBuilder containerBuilder;
@@ -5333,8 +5337,10 @@ public class Ec2ContainerManager {
             boolean protectedWorkload = true;
             boolean restarted = false;
             ContainerLiveness guest = ContainerLiveness.UNKNOWN;
+            boolean guestVm = labelledGuestVm(containerId);
+            String previousStart = containerStartedAt(containerId);
             try {
-                if (labelledGuestVm(containerId)) {
+                if (guestVm) {
                     // Docker's default 10 seconds would cut the guest's power-down short.
                     dockerClient.restartContainerCmd(containerId).withTimeout(guestVmStopSeconds()).exec();
                 } else {
@@ -5354,7 +5360,11 @@ public class Ec2ContainerManager {
                 LOG.debugv(e, "Interrupted address refresh after rebooting EC2 container {0}", containerId);
             } catch (Exception e) {
                 LOG.warnv("Error rebooting EC2 container {0}: {1}", containerId, e.getMessage());
-                if (!restarted || systemdV1.hasGuest(instance)) {
+                if (!restarted && startedAgainAfterFailedReboot(instance, containerId, expected, previousStart,
+                        guestVm ? guestVmStopSeconds() : DOCKER_STOP_SECONDS)) {
+                    // Its watch tells of the new guest's end too when that has come already.
+                    guest = ContainerLiveness.RUNNING;
+                } else if (!restarted || systemdV1.hasGuest(instance)) {
                     guest = startAfterFailedReboot(instance, containerId, expected);
                 }
             } finally {
@@ -5401,6 +5411,55 @@ public class Ec2ContainerManager {
         Ec2GuestExits.Watch watch = guestExits.expect(containerId, started);
         uncount.run();
         watchForGuestShutdown(instance, containerId, watch);
+    }
+
+    /**
+     * Whether Docker has started the container anew although its restart reported an error. While the old guest still
+     * runs, Docker may be stopping it for that restart, and an end it causes is not the guest's: this waits until the
+     * old guest has ended or the time Docker gives it to stop is over.
+     */
+    private boolean startedAgainAfterFailedReboot(Instance instance, String containerId, InstanceState expected,
+                                                  String previousStart, int stopSeconds) {
+        long since = nanoTime.getAsLong();
+        long graceNanos = TimeUnit.SECONDS.toNanos(stopSeconds + KILLED_GUEST_SECONDS);
+        long delayMillis = EXIT_PROBE_FIRST_RETRY_MILLIS;
+        while (instance.getState() == expected) {
+            try {
+                InspectContainerResponse.ContainerState state =
+                        dockerClient.inspectContainerCmd(containerId).exec().getState();
+                if (state != null) {
+                    if (previousStart != null && state.getStartedAt() != null
+                            && !previousStart.equals(state.getStartedAt())) {
+                        return true;
+                    }
+                    if (Boolean.FALSE.equals(state.getRunning())) {
+                        return false;
+                    }
+                }
+            } catch (NotFoundException gone) {
+                return false;
+            } catch (RuntimeException e) {
+                LOG.debugv(e, "Could not inspect EC2 container {0} after its reboot failed; retrying", containerId);
+            }
+            long leftMillis = TimeUnit.NANOSECONDS.toMillis(graceNanos - (nanoTime.getAsLong() - since));
+            if (leftMillis <= 0 || !pause(Math.min(delayMillis, leftMillis))) {
+                return false;
+            }
+            delayMillis = Math.min(delayMillis * 2, TimeUnit.SECONDS.toMillis(1));
+        }
+        return false;
+    }
+
+    /** When Docker last started the container, or null where it does not say. */
+    private String containerStartedAt(String containerId) {
+        try {
+            InspectContainerResponse.ContainerState state =
+                    dockerClient.inspectContainerCmd(containerId).exec().getState();
+            return state == null ? null : state.getStartedAt();
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "Could not read the start time of EC2 container {0} before its reboot", containerId);
+            return null;
+        }
     }
 
     /**

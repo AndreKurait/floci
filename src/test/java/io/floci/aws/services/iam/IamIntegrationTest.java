@@ -1755,7 +1755,7 @@ class IamIntegrationTest {
 
             given()
                 .formParam("Action", "ListRoles")
-                .formParam("MaxItems", "1000")
+                .formParam("MaxItems", 1000)
                 .header("Authorization", IAM_AUTH)
             .when().post("/").then()
                 .statusCode(200)
