@@ -1104,20 +1104,19 @@ public class KmsService implements ResourceProvider {
 
     /**
      * A key whose material was never imported, or was deleted or expired while it sat pending
-     * deletion, has nothing to come back to: it returns to PendingImport rather than to a usable
-     * state that no cryptographic operation could actually serve.
+     * deletion, has nothing to come back to: it returns to PendingImport. Every other key comes back
+     * Disabled, whatever its state was before, and is used again after an EnableKey.
      */
     public void cancelKeyDeletion(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:CancelKeyDeletion");
-            if (lacksImportedKeyMaterial(key)) {
-                key.setKeyState(PENDING_IMPORT);
-                key.setEnabled(false);
-            } else {
-                key.setKeyState("Enabled");
+            if (!isPendingDeletion(key)) {
+                throw new AwsException("KMSInvalidStateException", key.getArn() + " is not pending deletion.", 400);
             }
+            key.setKeyState(lacksImportedKeyMaterial(key) ? PENDING_IMPORT : "Disabled");
+            key.setEnabled(false);
             key.setDeletionDate(0);
             key.setPendingDeletionWindowInDays(null);
             keyStore.put(region + "::" + key.getKeyId(), key);

@@ -61,7 +61,7 @@ A `KeyPolicy` the stack's caller could not replace through `PutKeyPolicy` is ref
 | `DeleteAlias` | Remove an alias |
 | `ListAliases` | List all aliases |
 | `ScheduleKeyDeletion` | Mark a key for deletion |
-| `CancelKeyDeletion` | Cancel pending deletion |
+| `CancelKeyDeletion` | Cancel pending deletion, which leaves the key disabled |
 | `TagResource` | Tag a key |
 | `UntagResource` | Remove tags |
 | `ListResourceTags` | List tags |
@@ -218,8 +218,8 @@ ciphertext produced under it decrypts again only once the same material has been
 
 A key in `PendingImport` rejects cryptographic operations, `EnableKey` and `DisableKey` with
 `KMSInvalidStateException`. `CancelKeyDeletion` on a key whose material was never imported, or was
-deleted or expired while it was pending deletion, returns it to `PendingImport` rather than to a
-usable state it could not serve. `DeleteImportedKeyMaterial` on a key that holds no material
+deleted or expired while it was pending deletion, returns it to `PendingImport` rather than to
+`Disabled`. `DeleteImportedKeyMaterial` on a key that holds no material
 succeeds, as it does on AWS. `ImportKeyMaterial` and `DeleteImportedKeyMaterial` return a
 `KeyMaterialId`, derived from the key id and the material as AWS derives it. Re-importing
 requires the same material the key was first given; different material is rejected with
@@ -376,6 +376,8 @@ tag key returned, even if that tag has since been removed.
 `ScheduleKeyDeletion` takes a `PendingWindowInDays` of 7 to 30 days, and reads 30 when the request gives none, as its [API reference](https://docs.aws.amazon.com/kms/latest/APIReference/API_ScheduleKeyDeletion.html) says: "If you include a value, it must be between 7 and 30, inclusive. If you do not include a value, it defaults to 30." botocore's model gives the member a range of 1 to 365, so those sentences are vendored by `tools/aws/fetch_kms_parameter_windows.py` and read by `tools/aws/regen_kms_shapes.py` into `kms-request-shapes.json`. A value within the model's range but outside the window is refused with `ValidationException` ("PendingWindowInDays must be between 7 and 30"), the same text for both ends, as AWS answers it. A value outside the model's range is refused as the model refuses it ("1 validation error detected: Value '0' at 'pendingWindowInDays' failed to satisfy constraint: Member must have value greater than or equal to 1"), and one that is not an integer, a fraction or a string, with `SerializationException`, as `Limit` is. A refused request leaves the key as it was.
 
 A multi-Region primary key that still has replicas goes to `PendingReplicaDeletion` instead: the response has no `DeletionDate`, and `DescribeKey` gives the waiting period as `PendingDeletionWindowInDays`. Floci keeps a key whose waiting period has ended, so the primary stays in that state until `CancelKeyDeletion`.
+
+A key whose deletion is scheduled reads `Enabled` as `false`. `CancelKeyDeletion` leaves the key `Disabled`, also one that was enabled before, as its [API reference](https://docs.aws.amazon.com/kms/latest/APIReference/API_CancelKeyDeletion.html) says: "When this operation succeeds, the key state of the KMS key is `Disabled`. To enable the KMS key, use EnableKey." On a key that is not pending deletion it is refused with `KMSInvalidStateException` ("arn:aws:kms:us-east-1:000000000000:key/... is not pending deletion."), as AWS answers it, and the key keeps its state.
 
 `GetKeyPolicy` and `PutKeyPolicy` take the key policy names botocore's model documents for their `PolicyName`, `default` and `AWS_RAM`, and read `default` when the request gives none. A key holds one policy, its `default`. Floci shares no key through RAM, so `GetKeyPolicy` naming `AWS_RAM` is answered `NotFoundException` ("No such policy exists"), as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-viewing.html) says GetKeyPolicy answers a key with no such policy. `PutKeyPolicy` can set only `default`, as the model says, and naming `AWS_RAM` is refused with `ValidationException` ("The AWS_RAM policy can only be managed by the RAM service."), as its [API reference](https://docs.aws.amazon.com/kms/latest/APIReference/API_PutKeyPolicy.html) says. A `PolicyName` that is not a string is refused with `SerializationException`, as `Marker` is. Any other name is refused with `ValidationException` ("Invalid policy name"), as AWS answers it on `PutKeyPolicy`; `GetKeyPolicy` answers it the same way, Floci's reading where no source gives that operation's answer.
 

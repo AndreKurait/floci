@@ -1182,19 +1182,45 @@ class KmsServiceTest {
         kmsService.cancelKeyDeletion(keyId, REGION);
 
         KmsKey restored = kmsService.describeKey(keyId, REGION);
-        assertEquals("Enabled", restored.getKeyState());
+        assertEquals("Disabled", restored.getKeyState());
+        assertFalse(restored.isEnabled());
         assertNull(restored.getPendingDeletionWindowInDays());
     }
 
-    @Test
-    void cancelKeyDeletion() {
-        KmsKey key = kmsService.createKey(null, REGION);
-        kmsService.scheduleKeyDeletion(key.getKeyId(), 7, REGION);
-        kmsService.cancelKeyDeletion(key.getKeyId(), REGION);
+    // Catches: a key that is used again without an EnableKey, or one disabled before that comes back half enabled.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancellingADeletionLeavesTheKeyDisabled(boolean enabledBefore) {
+        String keyId = kmsService.createKey(null, REGION).getKeyId();
+        if (!enabledBefore) {
+            kmsService.disableKey(keyId, REGION);
+        }
+        kmsService.scheduleKeyDeletion(keyId, 7, REGION);
 
-        KmsKey updated = kmsService.describeKey(key.getKeyId(), REGION);
-        assertEquals("Enabled", updated.getKeyState());
+        kmsService.cancelKeyDeletion(keyId, REGION);
+
+        KmsKey updated = kmsService.describeKey(keyId, REGION);
+        assertEquals("Disabled", updated.getKeyState());
+        assertFalse(updated.isEnabled());
         assertEquals(0, updated.getDeletionDate());
+        byte[] plaintext = "data".getBytes(StandardCharsets.UTF_8);
+        AwsException refused = assertThrows(AwsException.class, () -> kmsService.encrypt(keyId, plaintext, REGION));
+        assertEquals("DisabledException", refused.getErrorCode());
+        kmsService.enableKey(keyId, REGION);
+        assertNotNull(kmsService.encrypt(keyId, plaintext, REGION));
+    }
+
+    // Catches: a cancel that disables a key whose deletion nobody scheduled.
+    @Test
+    void aKeyThatIsNotPendingDeletionHasNoDeletionToCancel() {
+        KmsKey key = kmsService.createKey(null, REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> kmsService.cancelKeyDeletion(key.getKeyId(), REGION));
+
+        assertEquals("KMSInvalidStateException", refused.getErrorCode());
+        assertEquals(key.getArn() + " is not pending deletion.", refused.getMessage());
+        assertEquals("Enabled", kmsService.describeKey(key.getKeyId(), REGION).getKeyState());
     }
 
     /** The keys a test created. ListKeys also returns the region's AWS managed keys. */
@@ -3595,7 +3621,7 @@ class KmsServiceTest {
         }
 
         @Test
-        void cancellingDeletionRestoresAKeyThatStillHasItsMaterial() throws Exception {
+        void cancellingDeletionLeavesAKeyThatStillHasItsMaterialToBeEnabled() throws Exception {
             KmsKey key = externalSymmetricKey();
             importInto(key, material(32, (byte) 5), OAEP_SHA_256);
             kmsService.scheduleKeyDeletion(key.getKeyId(), 7, REGION);
@@ -3603,8 +3629,9 @@ class KmsServiceTest {
             kmsService.cancelKeyDeletion(key.getKeyId(), REGION);
 
             KmsKey restored = kmsService.describeKey(key.getKeyId(), REGION);
-            assertEquals("Enabled", restored.getKeyState());
-            assertTrue(restored.isEnabled());
+            assertEquals("Disabled", restored.getKeyState());
+            assertFalse(restored.isEnabled());
+            kmsService.enableKey(key.getKeyId(), REGION);
             assertNotNull(kmsService.encrypt(key.getKeyId(), "hello".getBytes(StandardCharsets.UTF_8), REGION));
         }
 
