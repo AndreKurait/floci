@@ -262,7 +262,8 @@ class VpcRouteChangeTest {
     /**
      * Runs {@code script} in a namespace that has {@code routes}, where {@code ip} refuses lines that begin with
      * {@code refused}, or {@code nft} everything. No program but these two starts: one that fails in front of a pipe
-     * would go unseen.
+     * would go unseen. Nor does the script {@code read} a list: BusyBox's shell forgets the part of a line that it has
+     * when a child ends while it waits for the rest, and goes on as if the line began there.
      */
     private Run run(String script, String routes, String refused) throws Exception {
         Path calls = directory.resolve("calls");
@@ -273,14 +274,14 @@ class VpcRouteChangeTest {
                     case "$*" in
                         "-4 route show table main proto 186") printf '%s' "$FLOCI_TEST_ROUTES" ;;
                         "-4 -batch -")
-                            while IFS= read -r line; do
+                            while IFS= command read -r line; do
                                 [ -n "$line" ] || continue
                                 printf '%s\\n' "$line" >> "$FLOCI_TEST_CALLS"
                                 case "$line" in "$FLOCI_TEST_REFUSED"*) return 42 ;; esac
                             done ;;
                         "-4 -force -batch -")
                             count=0 result=0
-                            while IFS= read -r line; do
+                            while IFS= command read -r line; do
                                 count=$((count + 1))
                                 printf '%s\\n' "$line" >> "$FLOCI_TEST_CALLS"
                                 case "$FLOCI_TEST_REFUSED" in
@@ -309,6 +310,10 @@ class VpcRouteChangeTest {
                 cat() {
                     printf '> cat\\n' >> "$FLOCI_TEST_CALLS"
                     return 1
+                }
+                read() {
+                    printf '> read\\n' >> "$FLOCI_TEST_CALLS"
+                    command read "$@"
                 }
                 """;
         ProcessBuilder builder = new ProcessBuilder(VpcRoutingCommands.shell(stubs + script))
