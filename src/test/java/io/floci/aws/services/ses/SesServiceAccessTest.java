@@ -115,12 +115,23 @@ class SesServiceAccessTest {
     void sesOwnAwsManagedKeyNeedsNothingToStoreWith() {
         when(kms.findKeyArnOfAccount("arn:aws:kms:us-east-1:111122223333:alias/aws/ses", ACCOUNT, REGION))
                 .thenReturn(Optional.of(KEY));
-        when(kms.isAwsManagedKeyOf(KEY, "ses")).thenReturn(true);
+        when(kms.isAwsManagedKeyOf(KEY, "ses", ACCOUNT)).thenReturn(true);
 
         assertTrue(access.mayStoreWithKey("arn:aws:kms:us-east-1:111122223333:alias/aws/ses", ACCOUNT, REGION,
                 List.of("kms:GenerateDataKey"), RULE, ACCOUNT));
 
         verify(calls, never()).authorize(any(), any(), any(), any(), any());
+    }
+
+    // Catches: SES's managed key of any account taken for the one of the account SES stores for.
+    @Test
+    void sesAwsManagedKeyOfAnotherAccountMustAllowSesLikeAnyOther() {
+        String theirs = "arn:aws:kms:us-east-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(kms.findKeyArnOfAccount(theirs, ACCOUNT, REGION)).thenReturn(Optional.of(theirs));
+        when(kms.isAwsManagedKeyOf(theirs, "ses", "444455556666")).thenReturn(true);
+        when(calls.authorize("ses", "kms:GenerateDataKey", theirs, RULE, ACCOUNT)).thenReturn(Decision.DENY);
+
+        assertFalse(access.mayStoreWithKey(theirs, ACCOUNT, REGION, List.of("kms:GenerateDataKey"), RULE, ACCOUNT));
     }
 
     @Test

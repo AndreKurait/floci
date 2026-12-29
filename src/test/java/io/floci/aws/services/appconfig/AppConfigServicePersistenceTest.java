@@ -13,6 +13,7 @@ import io.floci.aws.services.appconfig.model.DeploymentSummary;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.Monitor;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -24,6 +25,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -44,7 +46,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -53,6 +57,9 @@ class AppConfigServicePersistenceTest {
     private static final String ALARM_ARN = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:configuration-errors";
     private static final String SECOND_ALARM_ARN = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:configuration-latency";
     private static final String ALARM_ROLE_ARN = "arn:aws:iam::000000000000:role/appconfig-alarm-monitor";
+    private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/version";
+    private static final String OTHER_KEY = "arn:aws:kms:us-east-1:000000000000:key/deployment";
+    private static final String KEY_ALIAS = "arn:aws:kms:us-east-1:000000000000:alias/settings";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TempDir
@@ -86,6 +93,61 @@ class AppConfigServicePersistenceTest {
         } finally {
             second.shutdownAll();
         }
+    }
+
+    // Catches: a restart that forgets which key decrypts a version, or which deployment the environment serves.
+    @Test
+    void theKeysOfAVersionAndOfTheActiveDeploymentOutliveARestart() {
+        RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
+        Caller caller = Caller.role("arn:aws:iam::000000000000:role/reader");
+        AppConfigKeys keys = mock(AppConfigKeys.class);
+        when(keys.encryptVersion(eq(KEY_ALIAS), anyString(), eq(caller))).thenReturn(KEY);
+        when(keys.encryptDeployment(eq(KEY_ALIAS), anyString(), eq(caller))).thenReturn(OTHER_KEY);
+        StorageFactory storage = newFactory();
+        String app;
+        String env;
+        String profile;
+        try {
+            AppConfigService service = keyed(storage, regions, keys);
+            app = service.createApplication(Map.of("Name", "keyed")).getId();
+            env = service.createEnvironment(app, Map.of("Name", "local")).getId();
+            profile = service.createConfigurationProfile(app, Map.of("Name", "settings", "LocationUri", "hosted",
+                    "KmsKeyIdentifier", "alias/settings")).getId();
+            service.createHostedConfigurationVersion(app, profile, new byte[]{1}, "text/plain", null, null, null,
+                    caller);
+            Map<String, Object> request = Map.of("ConfigurationProfileId", profile, "ConfigurationVersion", "1",
+                    "DeploymentStrategyId", service.createDeploymentStrategy(Map.of("Name", "now")).getId(),
+                    "KmsKeyIdentifier", "alias/settings");
+            service.startDeployment(app, env, request, caller);
+            service.startDeployment(app, env, request, caller);
+            service.stopDeployment(app, env, 2, true);
+        } finally {
+            storage.shutdownAll();
+        }
+        storage = newFactory();
+        try {
+            AppConfigService service = keyed(storage, regions, keys);
+            clearInvocations(keys);
+            assertEquals(KEY_ALIAS, service.getHostedConfigurationVersionById(app, profile, 1, caller).getKmsKeyArn());
+            String arn = "arn:aws:appconfig:us-east-1:000000000000:application/" + app;
+            verify(keys).decryptVersion(KEY, arn + "/configurationprofile/" + profile + "/hostedconfigurationversion/1",
+                    caller);
+            assertEquals("1", service.getActiveVersion(app, env, profile, caller));
+            verify(keys).decryptDeployment(OTHER_KEY, arn + "/environment/" + env + "/deployment/1", caller);
+
+            // A service nobody gave the checks serves neither.
+            AppConfigService unchecked = keyed(storage, regions, null);
+            assertThrows(NullPointerException.class,
+                    () -> unchecked.getHostedConfigurationVersionById(app, profile, 1, caller));
+            assertThrows(NullPointerException.class, () -> unchecked.getActiveVersion(app, env, profile, caller));
+        } finally {
+            storage.shutdownAll();
+        }
+    }
+
+    private static AppConfigService keyed(StorageFactory storage, RegionResolver regions, AppConfigKeys keys) {
+        return new AppConfigService(storage, regions, Clock.systemUTC(), mock(AppConfigAlarmMonitor.class),
+                mock(AppConfigS3Source.class), 1.0, mock(AppConfigLambdaValidator.class), keys);
     }
 
     @Test

@@ -167,7 +167,7 @@ class CloudFormationBucketPolicyPutBackFailureTest {
 
         deploy(template("b", MOVED_POLICY, "2013-02-01", "bad"));
 
-        assertReportsOnlyTheMovedPolicy();
+        assertReportsOnlyTheMovedPolicy(", and it is not known what value it had.");
         assertEquals(OTHERS_POLICY, held.get("b"));
         assertEquals(MOVED_POLICY, held.get("a"));
     }
@@ -188,7 +188,7 @@ class CloudFormationBucketPolicyPutBackFailureTest {
 
         deploy(template("b", MOVED_POLICY, "2013-02-01", "bad"));
 
-        assertReportsOnlyTheMovedPolicy();
+        assertReportsOnlyTheMovedPolicy(", and it is not known what value it had.");
         assertEquals(OTHERS_POLICY, held.get("b"));
         assertEquals(failed, held.get("a"));
     }
@@ -226,7 +226,7 @@ class CloudFormationBucketPolicyPutBackFailureTest {
 
         deploy(template("b", MOVED_POLICY, "2013-02-01", "bad"));
 
-        assertReportsOnlyTheMovedPolicy();
+        assertReportsOnlyTheMovedPolicy(" and no longer resolves to the value it was last written with.");
         assertEquals(OTHERS_POLICY, held.get("b"));
     }
 
@@ -756,10 +756,10 @@ class CloudFormationBucketPolicyPutBackFailureTest {
         assertEquals("a", stack().getResources().get("Moved").getPhysicalId());
     }
 
-    private void assertReportsOnlyTheMovedPolicy() {
+    private void assertReportsOnlyTheMovedPolicy(String why) {
         assertEquals("UPDATE_ROLLBACK_FAILED", stack().getStatus());
         assertEquals("The following resource(s) failed to roll back: [Moved].", stack().getStatusReason());
-        assertEquals("Rollback is not implemented for AWS::S3::BucketPolicy",
+        assertEquals("Not rolled back: Bucket reads a dynamic reference (secretsmanager)" + why,
                 stack().getResources().get("Moved").getStatusReason());
     }
 

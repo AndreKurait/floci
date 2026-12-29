@@ -2,12 +2,14 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.scheduler.model.AwsVpcConfiguration;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.EcsParameters;
@@ -153,12 +155,13 @@ public class SchedulerController {
     @POST
     @Path("/schedules/{name}")
     public Response createSchedule(@Context HttpHeaders headers,
+                                   @Context UriInfo uriInfo,
                                    @PathParam("name") String name,
                                    String body) {
         String region = regionResolver.resolveRegion(headers);
         ScheduleRequest req = parseScheduleRequest(readBody(body));
         req.setName(name);
-        Schedule schedule = schedulerService.createSchedule(req, region);
+        Schedule schedule = schedulerService.createSchedule(req, region, caller(headers, uriInfo));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ScheduleArn", schedule.getArn());
         return Response.ok(response).build();
@@ -169,10 +172,11 @@ public class SchedulerController {
     @GET
     @Path("/schedules/{name}")
     public Response getSchedule(@Context HttpHeaders headers,
+                                @Context UriInfo uriInfo,
                                 @PathParam("name") String name,
                                 @QueryParam("groupName") String groupName) {
         String region = regionResolver.resolveRegion(headers);
-        Schedule schedule = schedulerService.getSchedule(name, groupName, region);
+        Schedule schedule = schedulerService.getSchedule(name, groupName, region, caller(headers, uriInfo));
         return Response.ok(buildScheduleResponse(schedule)).build();
     }
 
@@ -181,12 +185,13 @@ public class SchedulerController {
     @PUT
     @Path("/schedules/{name}")
     public Response updateSchedule(@Context HttpHeaders headers,
+                                   @Context UriInfo uriInfo,
                                    @PathParam("name") String name,
                                    String body) {
         String region = regionResolver.resolveRegion(headers);
         ScheduleRequest req = parseScheduleRequest(readBody(body));
         req.setName(name);
-        Schedule schedule = schedulerService.updateSchedule(req, region);
+        Schedule schedule = schedulerService.updateSchedule(req, region, caller(headers, uriInfo));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ScheduleArn", schedule.getArn());
         return Response.ok(response).build();
@@ -229,6 +234,12 @@ public class SchedulerController {
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
+
+    /** The signer of the request, whom Scheduler asks AWS KMS as for a schedule's customer managed key. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+    }
 
     private Map<String, Object> buildGroupResponse(ScheduleGroup group) {
         Map<String, Object> response = new HashMap<>();

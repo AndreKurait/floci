@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationService;
@@ -123,7 +124,7 @@ class CfnEarlierUndoTest {
         Schedule schedule = new Schedule();
         schedule.setName("two");
         schedule.setGroupName("default");
-        when(schedules.createSchedule(any(), eq(REGION))).thenReturn(schedule);
+        when(schedules.createSchedule(any(), eq(REGION), any())).thenReturn(schedule);
         when(stackSets.createStackSet(eq("two"), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
                 anyBoolean(), any(), any())).thenReturn(stackSet("two"));
         when(stackSets.mutateStackSetResource(any(), any())).thenAnswer(invocation -> {
@@ -330,7 +331,8 @@ class CfnEarlierUndoTest {
             case "AWS::SES::ConfigurationSetEventDestination" ->
                     new SesEventDestinationCfnProvisioner(configurationSets);
             case "AWS::SES::ReceiptRule" -> new SesReceiptRuleCfnProvisioner(receiptRules, identities);
-            case "AWS::Scheduler::Schedule" -> new SchedulerScheduleCfnProvisioner(schedules);
+            case "AWS::Scheduler::Schedule" -> new SchedulerScheduleCfnProvisioner(schedules,
+                    mock(CfnOperationCaller.class));
             case "AWS::Cognito::UserPoolResourceServer" -> new CognitoResourceServerCfnProvisioner(cognito);
             case "AWS::Cognito::UserPoolIdentityProvider" -> new CognitoIdentityProviderCfnProvisioner(cognito);
             case "AWS::SSM::PatchBaseline" ->

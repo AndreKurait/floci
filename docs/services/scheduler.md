@@ -45,7 +45,8 @@ to ten of them. An expression that Scheduler cannot read returns a `ValidationEx
 A `Target.RoleArn` of another account returns HTTP 403 with `AccessDeniedException`.
 A `Target.RoleArn` of another partition than the schedule's Region returns a `ValidationException`. With IAM
 enforcement on, so does a role that does not exist or that does not trust `scheduler.amazonaws.com`. An
-`UpdateSchedule` that keeps the schedule's role does not check it again.
+`UpdateSchedule` that keeps the schedule's role does not check it again. A `KmsKeyArn` is checked too: see
+[Customer managed keys](#kms-keys).
 
 An error names its type in the `x-amzn-ErrorType` header, such as
 `ValidationException:http://internal.amazon.com/coral/com.amazonaws.chronos/`, and gives its text in the
@@ -216,8 +217,9 @@ queue with the message attributes
 `EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`, `IS_PAYLOAD_TRUNCATED`,
 `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and `TARGET_ARN`. When SQS refused the
 target's message with `InvalidMessageContents`, or would refuse the request as a message body, the
-body is `{}` and `CONTAINS_INVALID_PAYLOAD` and `IS_PAYLOAD_TRUNCATED` are `true`. They are `false`
-otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
+body is `{}` and `CONTAINS_INVALID_PAYLOAD` and `IS_PAYLOAD_TRUNCATED` are `true`. When the schedule's
+[customer managed key](#kms-keys) could not decrypt its payload, the body is `{}` and `IS_PAYLOAD_TRUNCATED` alone is
+`true`. They are `false` otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
 `MaximumRetryAttempts` is 0, as
 [AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
 for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. With IAM enforcement on, the message
@@ -237,6 +239,39 @@ ARN as `EventBusName`, and ECS `Cluster`, `Count`, `StartedBy` and
 capitalized and in alphabetical order. Non-JSON input of
 a universal target is encoded as a JSON string field.
 
+## Customer managed keys {#kms-keys}
+
+`CreateSchedule` and `UpdateSchedule` store the `KmsKeyArn` a schedule is encrypted under, and `GetSchedule` returns it.
+An `UpdateSchedule` without `KmsKeyArn` takes the key away. The key has to be an enabled symmetric encryption key of the
+schedule's Region. One that is disabled, is asymmetric or is for message authentication codes is a
+`ValidationException` that says so, and one that does not exist, is pending deletion or is of another Region is a
+`ValidationException` that begins `Unable to access the KMS key`. While a schedule's key is disabled or pending
+deletion, `GetSchedule` is refused the same way and no occurrence reaches its target. All of this holds with IAM
+enforcement on or off.
+
+With IAM enforcement enabled, the [user guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/encryption-rest.html)
+says who needs which permission on the key:
+
+| Operation | Who | Needs on the key |
+|---|---|---|
+| `CreateSchedule`, `UpdateSchedule` with a `KmsKeyArn` | the caller | `kms:DescribeKey` and `kms:GenerateDataKey` |
+| `GetSchedule` of a schedule with a key | the caller | `kms:Decrypt` |
+| Each delivery | the target's `RoleArn` | `kms:Decrypt` |
+
+- `kms:GenerateDataKey` and `kms:Decrypt` carry the schedule's ARN as the encryption context, under
+  `kms:EncryptionContext:aws:scheduler:schedule:arn`.
+- The caller's requests have `kms:ViaService` `scheduler.<Region>.amazonaws.com` and `aws:CalledVia`
+  `scheduler.amazonaws.com`. A delivery's has neither, as Scheduler makes it with the role's own session: the guide's
+  AWS CloudTrail event of one names no service that invoked it.
+- A caller who may not use the key gets the text of a key that does not exist, and nothing is stored or changed.
+- `ListSchedules` returns nothing the key encrypts and asks for no permission on it.
+- A role that may not decrypt fails the delivery with KMS's error, such as `AccessDeniedException`. It is not retried.
+  The dead-letter message gives that error with an empty body, as neither the target nor the queue may get a payload the
+  role cannot read. AWS does not document that body, so it is Floci's choice.
+- A Step Functions task that calls Scheduler is checked as the state machine's role.
+- A schedule stored before Floci checked its key can name one that does not exist. With IAM enforcement off it can still
+  be read and delivered.
+
 ## CloudFormation
 
 `AWS::Scheduler::Schedule` creates a real schedule. `Ref` returns its name and
@@ -248,7 +283,9 @@ The group must already exist or be declared as an `AWS::Scheduler::ScheduleGroup
 
 The displaced schedule stays until the stack update commits, then is deleted.
 `UpdateReplacePolicy: Retain` keeps a schedule displaced by a name replacement;
-it does not retain the old address of a group move. A failed stack update restores
+it does not retain the old address of a group move. A `KmsKeyArn` is [checked](#kms-keys) as the caller of the stack
+operation, or as the stack's service role when it has one. Putting a schedule back after a failed update asks nobody for
+its former key. A failed stack update restores
 the original schedule configuration and removes a replacement or group-move destination.
 During a group move the old schedule is disabled before creating the destination,
 so the stored schedules are not both enabled. A rollback disables the destination

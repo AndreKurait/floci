@@ -7372,8 +7372,13 @@
             "action": "acm:RequestCertificate",
             "call": "acm:RequestCertificate",
             "conditions": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn",
+              "DomainName": "DomainName",
               "KeyAlgorithm": "KeyAlgorithm",
-              "Options.Export": "CertificateExport"
+              "Options.CertificateTransparencyLoggingPreference": "CertificateTransparencyLoggingPreference",
+              "Options.Export": "CertificateExport",
+              "SubjectAlternativeNames[]": "SubjectAlternativeNames",
+              "ValidationMethod": "ValidationMethod"
             },
             "requestTags": true
           }

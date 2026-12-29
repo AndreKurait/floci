@@ -178,7 +178,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteOptionGroup` | Delete an option group |
 | `CreateDBSnapshot` | Create a snapshot of a DB instance |
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
-| `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and KMS key |
+| `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and [KMS key](#kms-keys) |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
 | `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`); an Aurora cluster's snapshot is refused, and so is an `Engine` that is not compatible with the snapshot's |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
@@ -205,7 +205,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DescribeDBClusterSnapshots` | List cluster snapshots, filtered by `DBClusterSnapshotIdentifier`, `DBClusterIdentifier` and `SnapshotType` |
 | `CreateDBClusterSnapshot` | Take a manual snapshot of an available cluster, with its data and `Tags` |
 | `DeleteDBClusterSnapshot` | Delete an available cluster snapshot and its data; the response carries `Status` `deleted` |
-| `CopyDBClusterSnapshot` | Copy an available cluster snapshot (by identifier or same-region ARN) to a new manual one with its data; `CopyTags` and `Tags`; the copy reports `SourceDBClusterSnapshotArn` |
+| `CopyDBClusterSnapshot` | Copy an available cluster snapshot (by identifier or same-region ARN) to a new manual one with its data; `CopyTags` and `Tags`, and a [KMS key](#kms-keys) of its own for an encrypted one; the copy reports `SourceDBClusterSnapshotArn` |
 | `RestoreDBClusterFromSnapshot` | Create a cluster from a cluster snapshot's settings and data; `Engine` must match the snapshot's |
 | `RestoreDBClusterToPointInTime` | Create a cluster from a source cluster at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBClusterAutomatedBackups` | List the Region's retained cluster automated backups; see [Automated backups](#automated-backups) |
@@ -259,7 +259,7 @@ usual default, a 30-minute window starting where the given one ends); a window g
 checked against the instance's other window. Modifications apply immediately —
 `PendingModifiedValues` is not modeled.
 
-The `KmsKeyId` of a DB cluster is stored and returned as the request gives it, and not looked up. A snapshot has the key
+The `KmsKeyId` of a DB cluster is [looked up](#kms-keys) and returned as the key's ARN too. A snapshot has the key
 of its cluster, and `RestoreDBClusterFromSnapshot` and `RestoreDBClusterToPointInTime` give the new cluster the key of
 its source or that of their own `KmsKeyId`. With one, a cluster from an unencrypted snapshot is encrypted, and the point
 in time of an unencrypted cluster is refused with `InvalidParameterCombination`.
@@ -475,6 +475,32 @@ With IAM enforcement on, a policy can condition on the DB instance a request ask
 `rds:Vpc`, and on a resource's tags by its own key (`rds:db-tag/<key>`, `rds:pg-tag/<key>`). The tags a
 request gives are read as `rds:req-tag/<key>` beside `aws:RequestTag/<key>`, on the actions AWS lists the key for. See
 [IAM](iam.md) for where each value comes from.
+
+## Customer managed keys {#kms-keys}
+
+`CreateDBInstance`, `CreateDBCluster`, `RestoreDBClusterFromSnapshot`, `RestoreDBClusterToPointInTime`,
+`CopyDBSnapshot`, `CopyDBClusterSnapshot` and `StartDBInstanceAutomatedBackupsReplication` take the key for the storage
+of what they make in `KmsKeyId`, as a key ID, a key ARN, an alias or an alias ARN. An alias stands for the key it names
+at the time: the ARN of that key is stored and returned, and stays when the alias moves. The key has to be an enabled
+symmetric encryption key of the request's Region. For any other the request is refused with `KMSKeyNotAccessibleFault`
+(400), "The specified KMS key [...] does not exist, is not enabled or you do not have permissions to access it.", and
+makes nothing. `CopyDBSnapshot` calls it "The target KMS key" and `CopyDBClusterSnapshot` "Specified KMS key", as AWS
+does. `CopyDBClusterSnapshot` takes no key for a snapshot that is not encrypted and refuses one with
+`InvalidParameterCombination`.
+
+With IAM enforcement on, the caller also needs `kms:DescribeKey` and `kms:CreateGrant` on a customer managed key, as
+the user guides of [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html)
+and [Amazon Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Overview.Encryption.Keys.html) say, and
+one who lacks either is answered with the same fault. A database of a stack needs them of whoever the stack acts as.
+Both requests carry `kms:ViaService` as `rds.<region>.amazonaws.com`, and the one for the grant carries
+`kms:GrantIsForAWSResource`. The guides don't say what the grant holds, so Floci creates none on the key, and a policy
+that limits `kms:CreateGrant` by its principals, operations or encryption context refuses the request. The AWS managed
+key `aws/rds` needs neither permission.
+
+Floci does not encrypt the data it stores, so a key disabled later does not stop a database. A cluster stored by an
+earlier Floci version keeps its key as the request gave it. A DB instance that is a read replica or restored has the key
+of its source. The key of a managed master password has
+[permissions of its own](#managed-passwords-under-iam-enforcement).
 
 ## Boolean parameters
 

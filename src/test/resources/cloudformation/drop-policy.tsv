@@ -234,7 +234,7 @@ AWS::EC2::Instance	PrivateIpAddress	create-only	a drop differs from the declared
 AWS::EC2::Instance	PropagateTagsToVolumeOnCreation	keep:read only when an instance launches
 AWS::EC2::Instance	RamdiskId	keep:no AWS page says what an instance whose RAM disk is no longer declared boots, so it stays
 AWS::EC2::Instance	SecurityGroupIds	keep:only a declared set is applied
-AWS::EC2::Instance	SecurityGroups	create-only	currently read only to reject instance-level group names with NetworkInterfaces; names are not applied to native instance groups
+AWS::EC2::Instance	SecurityGroups	create-only	a drop is a change of the declared value, so the instance is replaced
 AWS::EC2::Instance	SourceDestCheck	default:true
 AWS::EC2::Instance	SsmAssociations	clear	only the associations the stack made
 AWS::EC2::Instance	SubnetId	create-only

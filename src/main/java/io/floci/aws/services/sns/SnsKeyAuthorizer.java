@@ -90,13 +90,13 @@ public class SnsKeyAuthorizer {
     /**
      * Why SNS may not replay the messages of the topic {@code topicArn} names that it archived under {@code key}: the
      * key's policy does not allow SNS the actions of a publish, which are those the guide's "Grant decrypt permissions
-     * to Amazon SNS" gives it, or the key is not enabled. The AWS managed key is SNS's own, whose policy nobody can
-     * change, and only has to be enabled.
+     * to Amazon SNS" gives it, or the key is not enabled. The AWS managed key of the topic's account is SNS's own,
+     * whose policy nobody can change, and only has to be enabled.
      */
     public Optional<String> archiveRefusal(String topicArn, String key) {
         AwsArnUtils.Arn topic = AwsArnUtils.parse(topicArn);
         boolean ownKey = kmsService.findKeyArnOfAccount(key, topic.accountId(), topic.region())
-                .filter(arn -> kmsService.isAwsManagedKeyOf(arn, "sns")).isPresent();
+                .filter(arn -> kmsService.isAwsManagedKeyOf(arn, "sns", topic.accountId())).isPresent();
         Optional<AwsException> refusal = ownKey ? usableRefusal(key, topicArn)
                 : refusal(Caller.service("sns", topicArn, topic.accountId()), key, topicArn);
         return refusal.map(AwsException::getMessage);

@@ -1337,9 +1337,12 @@ PAGES = {
         "page": TEMPLATE.format("secretsmanager-rotationschedule"), "reads": ROTATED_AT_ONCE},
     ("AWS::SecretsManager::RotationSchedule", UPDATE): {
         "page": TEMPLATE.format("secretsmanager-rotationschedule"), "reads": ROTATED_AT_ONCE},
-    # "Allow export of your certificate by specifying the ENABLED option."
+    # "Allow export of your certificate by specifying the ENABLED option." and "You can opt out of certificate
+    # transparency logging by specifying the DISABLED option."
     ("AWS::CertificateManager::Certificate", CREATE): {
-        "page": TEMPLATE.format("certificatemanager-certificate"), "reads": {"Options.Export": "CertificateExport"}},
+        "page": TEMPLATE.format("certificatemanager-certificate"), "reads": {
+            "Options.CertificateTransparencyLoggingPreference": "CertificateTransparencyLoggingPreference",
+            "Options.Export": "CertificateExport"}},
     ("AWS::Neptune::DBCluster", UPDATE): reference("rds", by(
         "rds:ModifyDBCluster", "DBPort", "EnableCloudwatchLogsExports", "IamAuthEnabled",
         "ServerlessScalingConfiguration"), **CLUSTER_ROLES),

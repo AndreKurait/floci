@@ -13,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateTagSpecificationRequest;
@@ -21,6 +22,7 @@ import software.amazon.awssdk.services.ec2.model.RequestLaunchTemplateData;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -28,6 +30,8 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -218,6 +222,73 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         deploy("UpdateStack", keeping, launch(named, "5", ""), "UPDATE_COMPLETE");
     }
 
+    /** By the names of groups of the default VPC, or references to groups the stack makes there. */
+    @Test
+    void anInstanceHasTheGroupsItNamesAndIsCheckedOnThem() {
+        String web = ec2.createSecurityGroup(request -> request.groupName(named("web")).description("web")).groupId();
+        String usual = ec2.describeSecurityGroups(request -> request.filters(filter -> filter.name("group-name")
+                .values("default"))).securityGroups().stream().filter(group -> !vpc.equals(group.vpcId()))
+                .findFirst().orElseThrow().groupId();
+        String named = resource("AWS::EC2::Instance", "\"ImageId\":\"" + IMAGE + "\",\"SecurityGroups\":[\""
+                + named("web") + "\"]");
+        assertCreateRefused(launcher(statement("Deny", RUN, arn("security-group/" + web))), named, RUN,
+                arn("security-group/" + web));
+        deleteStack(root);
+        deploy("CreateStack", launcher(statement("Deny", RUN, arn("security-group/" + usual))), named,
+                "CREATE_COMPLETE");
+        assertEquals(Set.of(web), groupsHeld());
+        deleteStack(root);
+
+        deploy("CreateStack", root, named.replace("\"SecurityGroups\"", "\"SubnetId\":\"" + subnet
+                + "\",\"SecurityGroups\""), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("The parameter groupName cannot be used with the parameter subnet"));
+        deleteStack(root);
+
+        String made = """
+                {"Resources":{"Open":{"Type":"AWS::EC2::SecurityGroup","Properties":{"GroupDescription":"open"}},
+                 "Own":{"Type":"AWS::EC2::Instance","Properties":{"ImageId":"%s","SecurityGroups":[{"Ref":"Open"}%s]}}}}
+                """;
+        deploy("CreateStack", root, made.formatted(IMAGE, ""), "CREATE_COMPLETE");
+        Set<String> open = groupsHeld();
+        assertEquals(1, open.size());
+        assertThat(open, not(hasItem(usual)));
+        String before = instances().getFirst();
+        deploy("UpdateStack", root, made.formatted(IMAGE, ",\"" + named("web") + "\""), "UPDATE_COMPLETE");
+        assertThat(instances(), not(hasItem(before)));
+        assertEquals(Stream.concat(open.stream(), Stream.of(web)).collect(Collectors.toSet()), groupsHeld());
+    }
+
+    /** A launch template of a stack names groups too, or refers to them, and its instance is launched with them. */
+    @Test
+    void aTemplateOfAStackGivesItsInstanceTheGroupsItNames() {
+        String web = ec2.createSecurityGroup(request -> request.groupName(named("web")).description("web")).groupId();
+        String made = """
+                {"Resources":{"Open":{"Type":"AWS::EC2::SecurityGroup","Properties":{"GroupDescription":"open"}},
+                 "Of":{"Type":"AWS::EC2::LaunchTemplate","Properties":{"LaunchTemplateData":{"ImageId":"%s",
+                   "SecurityGroups":["%s"%s]}}},
+                 "Own":{"Type":"AWS::EC2::Instance","Properties":{"LaunchTemplate":{"LaunchTemplateId":{"Ref":"Of"},
+                   "Version":{"Fn::GetAtt":["Of","LatestVersionNumber"]}}}}}}
+                """;
+        deploy("CreateStack", root, made.formatted(IMAGE, named("web"), ""), "CREATE_COMPLETE");
+        assertEquals(Set.of(web), groupsHeld());
+        deploy("UpdateStack", root, made.formatted(IMAGE, named("web"), ",{\"Ref\":\"Open\"}"), "UPDATE_COMPLETE");
+        assertThat(groupsHeld(), hasItem(web));
+        assertEquals(2, groupsHeld().size());
+        deleteStack(root);
+
+        String own = arn("security-group/" + web);
+        assertCreateRefused(launcher(allow("ec2:CreateLaunchTemplate", "ec2:DeleteLaunchTemplate", "ec2:CreateTags",
+                "ec2:CreateSecurityGroup", "ec2:DeleteSecurityGroup", "ec2:DescribeSecurityGroups"),
+                statement("Deny", RUN, own)), made.formatted(IMAGE, named("web"), ""), RUN, own);
+    }
+
+    private Set<String> groupsHeld() {
+        return ec2.describeInstances(request -> request.instanceIds(instances())).reservations().getFirst()
+                .instances().getFirst().securityGroups().stream().map(GroupIdentifier::groupId)
+                .collect(Collectors.toSet());
+    }
+
     /** By the profile a stack's instance names, or its template does. */
     @Test
     void aLaunchIsCheckedOnTheProfileOfItsInstance() {
@@ -269,6 +340,26 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: " + replace));
         deploy("UpdateStack", changer, launch(named, "1", profile.formatted(other)), "UPDATE_COMPLETE");
+    }
+
+    /** An instance without a profile has no {@code ec2:InstanceProfile}, in a stack's request as in a direct one. */
+    @Test
+    void anInstanceIsDeletedOnlyWhereItHasTheProfileThePolicyNames() {
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        String web = profile("web");
+        String terminate = "ec2:TerminateInstances";
+        Map<String, String> caller = caller(STACKS_ONLY, conditional("Allow", "instance/*", "ArnLike",
+                "ec2:InstanceProfile", "arn:aws:iam::" + account + ":instance-profile/*").replace(RUN, terminate));
+        deploy("CreateStack", root, launch(named, "1", ""), "CREATE_COMPLETE");
+
+        cfn("DeleteStack", caller).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + terminate));
+
+        deleteStack(root);
+        deploy("CreateStack", root, launch(named, "1", ",\"IamInstanceProfile\":\"" + web + "\""),
+                "CREATE_COMPLETE");
+        deleteStack(caller);
     }
 
     /** The name of an instance profile holding a role of that name. */

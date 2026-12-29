@@ -215,14 +215,14 @@ public class RdsQueryHandler {
                 case "DeleteOptionGroup" -> handleDeleteOptionGroup(params, region);
                 case "CreateDBSnapshot" -> handleCreateDbSnapshot(params, region);
                 case "DeleteDBSnapshot" -> handleDeleteDbSnapshot(params, region);
-                case "CopyDBSnapshot" -> handleCopyDbSnapshot(params, region);
+                case "CopyDBSnapshot" -> handleCopyDbSnapshot(params, region, caller);
                 case "ModifyDBSnapshot" -> handleModifyDbSnapshot(params, region);
                 case "RestoreDBInstanceFromDBSnapshot" -> handleRestoreDbInstanceFromDbSnapshot(params, region);
                 case "RestoreDBInstanceToPointInTime" -> handleRestoreDbInstanceToPointInTime(params, region);
                 case "DescribeDBInstanceAutomatedBackups" -> handleDescribeDbInstanceAutomatedBackups(params, region);
                 case "DeleteDBInstanceAutomatedBackup" -> handleDeleteDbInstanceAutomatedBackup(params, region);
                 case "StartDBInstanceAutomatedBackupsReplication" ->
-                        handleStartDbInstanceAutomatedBackupsReplication(params, region);
+                        handleStartDbInstanceAutomatedBackupsReplication(params, region, caller);
                 case "StopDBInstanceAutomatedBackupsReplication" ->
                         handleStopDbInstanceAutomatedBackupsReplication(params, region);
                 case "DescribeDBSnapshots" -> handleDescribeDbSnapshots(params, region);
@@ -244,9 +244,9 @@ public class RdsQueryHandler {
                 case "DescribeDBClusterSnapshots" -> handleDescribeDbClusterSnapshots(params, region);
                 case "CreateDBClusterSnapshot" -> handleCreateDbClusterSnapshot(params, region);
                 case "DeleteDBClusterSnapshot" -> handleDeleteDbClusterSnapshot(params, region);
-                case "CopyDBClusterSnapshot" -> handleCopyDbClusterSnapshot(params, region);
-                case "RestoreDBClusterFromSnapshot" -> handleRestoreDbClusterFromSnapshot(params, region);
-                case "RestoreDBClusterToPointInTime" -> handleRestoreDbClusterToPointInTime(params, region);
+                case "CopyDBClusterSnapshot" -> handleCopyDbClusterSnapshot(params, region, caller);
+                case "RestoreDBClusterFromSnapshot" -> handleRestoreDbClusterFromSnapshot(params, region, caller);
+                case "RestoreDBClusterToPointInTime" -> handleRestoreDbClusterToPointInTime(params, region, caller);
                 case "DescribeDBClusterAutomatedBackups" -> handleDescribeDbClusterAutomatedBackups(params, region);
                 case "DeleteDBClusterAutomatedBackup" -> handleDeleteDbClusterAutomatedBackup(params, region);
                 case "DescribeDBClusterSnapshotAttributes" -> handleDescribeDbClusterSnapshotAttributes(params, region);
@@ -1694,7 +1694,7 @@ public class RdsQueryHandler {
             // authorization decision on the new cluster, finds them.
             Map<String, String> tags = parseTags(params);
             String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
-            String kmsKeyId = params.getFirst("KmsKeyId");
+            String kmsKeyId = service.newClusterKeyArn(id, params.getFirst("KmsKeyId"), region, caller);
             String replicationSource = params.getFirst("ReplicationSourceIdentifier");
             boolean replica = replicationSource != null && !replicationSource.isBlank();
             if (express) {
@@ -1729,7 +1729,7 @@ public class RdsQueryHandler {
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
                         requestedPort, protectedCluster, tags, caller, masterAuthentication);
             }
-            if (kmsKeyId != null && !kmsKeyId.isBlank()) {
+            if (kmsKeyId != null) {
                 cluster = service.setNewDbClusterKmsKeyId(region, id, kmsKeyId);
             }
             // Checks that need the stored cluster; a refusal deletes the cluster this request created.
@@ -2578,7 +2578,7 @@ public class RdsQueryHandler {
                 "DeleteDBSnapshot", AwsNamespaces.RDS, dbSnapshotXml(snapshot))).build();
     }
 
-    private Response handleCopyDbSnapshot(MultivaluedMap<String, String> params, String region) {
+    private Response handleCopyDbSnapshot(MultivaluedMap<String, String> params, String region, Caller caller) {
         String sourceId = params.getFirst("SourceDBSnapshotIdentifier");
         String targetId = params.getFirst("TargetDBSnapshotIdentifier");
         Response missing = firstMissingParam(
@@ -2590,7 +2590,7 @@ public class RdsQueryHandler {
         Boolean copyTags = parseOptionalBoolean(params, "CopyTags");
         DbSnapshot snapshot = service.copyDbSnapshot(
                 sourceId, targetId, Boolean.TRUE.equals(copyTags), parseTags(params),
-                params.getFirst("OptionGroupName"), params.getFirst("KmsKeyId"), region);
+                params.getFirst("OptionGroupName"), params.getFirst("KmsKeyId"), region, caller);
         return Response.ok(AwsQueryResponse.envelope(
                 "CopyDBSnapshot", AwsNamespaces.RDS, dbSnapshotXml(snapshot))).build();
     }
@@ -3526,7 +3526,8 @@ public class RdsQueryHandler {
                 dbClusterSnapshotXml(snapshot))).build();
     }
 
-    private Response handleCopyDbClusterSnapshot(MultivaluedMap<String, String> params, String region) {
+    private Response handleCopyDbClusterSnapshot(MultivaluedMap<String, String> params, String region,
+                                                 Caller caller) {
         String sourceId = params.getFirst("SourceDBClusterSnapshotIdentifier");
         String targetId = params.getFirst("TargetDBClusterSnapshotIdentifier");
         Response missing = firstMissingParam(
@@ -3536,7 +3537,8 @@ public class RdsQueryHandler {
             return missing;
         }
         boolean copyTags = Boolean.TRUE.equals(parseOptionalBoolean(params, "CopyTags"));
-        DbClusterSnapshot copy = service.copyDbClusterSnapshot(sourceId, targetId, copyTags, parseTags(params), region);
+        DbClusterSnapshot copy = service.copyDbClusterSnapshot(sourceId, targetId, copyTags, parseTags(params), region,
+                params.getFirst("KmsKeyId"), caller);
         return Response.ok(AwsQueryResponse.envelope("CopyDBClusterSnapshot", AwsNamespaces.RDS,
                 dbClusterSnapshotXml(copy))).build();
     }
@@ -3578,7 +3580,8 @@ public class RdsQueryHandler {
         }
     }
 
-    private Response handleRestoreDbClusterToPointInTime(MultivaluedMap<String, String> params, String region) {
+    private Response handleRestoreDbClusterToPointInTime(MultivaluedMap<String, String> params, String region,
+                                                         Caller caller) {
         String clusterId = params.getFirst("DBClusterIdentifier");
         Response missing = firstMissingParam("DBClusterIdentifier", clusterId);
         if (missing != null) {
@@ -3597,7 +3600,7 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
-                    parseTags(params), region, params.getFirst("KmsKeyId"), gateway);
+                    parseTags(params), region, params.getFirst("KmsKeyId"), gateway, caller);
             cluster = settings.applyTo(service, clusterId, region);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterToPointInTime", AwsNamespaces.RDS,
                     dbClusterXml(cluster))).build();
@@ -3606,7 +3609,8 @@ public class RdsQueryHandler {
         }
     }
 
-    private Response handleRestoreDbClusterFromSnapshot(MultivaluedMap<String, String> params, String region) {
+    private Response handleRestoreDbClusterFromSnapshot(MultivaluedMap<String, String> params, String region,
+                                                        Caller caller) {
         String clusterId = params.getFirst("DBClusterIdentifier");
         String snapshotId = params.getFirst("SnapshotIdentifier");
         String engine = params.getFirst("Engine");
@@ -3628,7 +3632,7 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
-                    parseTags(params), region, params.getFirst("KmsKeyId"), gateway);
+                    parseTags(params), region, params.getFirst("KmsKeyId"), gateway, caller);
             DbCluster cluster = settings.applyTo(service, clusterId, region);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterFromSnapshot", AwsNamespaces.RDS,
                     dbClusterXml(cluster))).build();
@@ -3707,10 +3711,10 @@ public class RdsQueryHandler {
     }
 
     private Response handleStartDbInstanceAutomatedBackupsReplication(MultivaluedMap<String, String> params,
-                                                                      String region) {
+                                                                      String region, Caller caller) {
         DbInstanceAutomatedBackup backup = service.startDbInstanceAutomatedBackupsReplication(region,
                 params.getFirst("SourceDBInstanceArn"), parseIntegerParam(params, "BackupRetentionPeriod"),
-                params.getFirst("KmsKeyId"));
+                params.getFirst("KmsKeyId"), caller);
         return Response.ok(AwsQueryResponse.envelope("StartDBInstanceAutomatedBackupsReplication", AwsNamespaces.RDS,
                 instanceAutomatedBackupXml(backup))).build();
     }

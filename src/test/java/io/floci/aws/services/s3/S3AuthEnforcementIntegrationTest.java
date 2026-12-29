@@ -752,6 +752,50 @@ class S3AuthEnforcementIntegrationTest {
 
     @Test
     @Order(25)
+    void headerSignedPutWithUnsignedAmzHeaderIsRejected() throws Exception {
+        String bucket = "auth-header-signed-unsigned-bucket";
+        String source = "/" + bucket + "/source.txt";
+        String path = "/" + bucket + "/object.txt";
+        given().filter(LOCAL_SIGNER).when().put("/" + bucket).then().statusCode(200);
+
+        try {
+            given().filter(LOCAL_SIGNER).body("source").when().put(source).then().statusCode(200);
+            URI uri = URI.create("http://localhost:" + RestAssured.port + path);
+            Map<String, String> headers = Map.of(
+                    "x-amz-copy-source", source,
+                    "x-amz-tagging", "a=b",
+                    "x-amz-acl", "public-read",
+                    "x-amz-storage-class", "STANDARD_IA",
+                    "x-amz-meta-owner", "somebody");
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                given().headers(LOCAL_SIGNER.headersFor("PUT", uri, new byte[0]))
+                    .header(header.getKey(), header.getValue())
+                .when()
+                    .put(path)
+                .then()
+                    .statusCode(403)
+                    .body("Error.Code", equalTo("AccessDenied"))
+                    .body("Error.Message", equalTo(
+                            "There were headers present in the request which were not signed"))
+                    .body("Error.HeadersNotSigned", equalTo(header.getKey()));
+            }
+            given().filter(LOCAL_SIGNER).when().get(path).then().statusCode(404);
+
+            given().headers(LOCAL_SIGNER.headersFor("PUT", uri, new byte[0])).header("x-amzn-trace-id", "Root=1")
+                    .when().put(path).then().statusCode(200);
+            given().filter(LOCAL_SIGNER).header("x-amz-copy-source", source).header("x-amz-meta-owner", "a  b")
+                    .header("x-amz-metadata-directive", "REPLACE")
+                    .when().put(path).then().statusCode(200);
+            given().filter(LOCAL_SIGNER).when().get(path).then().statusCode(200).body(equalTo("source"));
+        } finally {
+            given().filter(LOCAL_SIGNER).when().delete(path);
+            given().filter(LOCAL_SIGNER).when().delete(source);
+            given().filter(LOCAL_SIGNER).when().delete("/" + bucket);
+        }
+    }
+
+    @Test
+    @Order(25)
     void presignedPutWithUnsignedAmzHeaderIsRejected() {
         String bucket = "auth-presigned-checksum-bucket";
         String key = "part.bin";

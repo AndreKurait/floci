@@ -264,4 +264,18 @@ class SnsKeyAuthorizerTest {
 
         verifyNoInteractions(forwarded, kmsService);
     }
+
+    // Catches: SNS's managed key of any account taken for the one of the topic's account.
+    @Test
+    void anArchiveUnderTheAwsManagedKeyOfItsOwnAccountAloneNeedsNoPermission() {
+        String theirs = KEY.replace("000000000000", "111111111111");
+        for (String key : List.of(KEY, theirs)) {
+            when(kmsService.findKeyArnOfAccount(key, "000000000000", "us-east-1")).thenReturn(Optional.of(key));
+            when(kmsService.isAwsManagedKeyOf(key, "sns", key.split(":")[4])).thenReturn(true);
+        }
+        refuseEveryone();
+
+        assertThat(authorizer.archiveRefusal(TOPIC, KEY), is(Optional.empty()));
+        assertThat(authorizer.archiveRefusal(TOPIC, theirs), is(Optional.of(DENIED)));
+    }
 }

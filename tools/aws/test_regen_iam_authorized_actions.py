@@ -9679,6 +9679,380 @@ def test_an_xray_guide_the_generator_cannot_read_fails_rather_than_dropping_a_ch
         r.xray_forwarded(documents, source, via)
 
 
+# The EventBridge Scheduler user guide's page on a customer managed key, as
+# tools/aws/fetch_scheduler_kms_permissions.py copies it.
+SCHEDULER_KMS = {
+    "caller": {"validates": {"action": "kms:DescribeKey"}, "encrypts": {"action": "kms:GenerateDataKey"},
+               "decrypts": {"action": "kms:Decrypt"}},
+    "executionRole": {"decrypts": {"action": "kms:Decrypt"}},
+    "event": {"name": "Decrypt", "identity": "AssumedRole", "issuer": "Role", "invokedBy": None,
+              "encryptionContext": {"key": "aws:scheduler:schedule:arn", "service": "scheduler",
+                                    "resource": "schedule"}}}
+SCHEDULER_OPERATIONS = ("CreateSchedule", "DeleteSchedule", "GetSchedule", "UpdateSchedule")
+SCHEDULER_REFERENCE = [
+    service("scheduler", {name: [f"scheduler:{name}"] for name in SCHEDULER_OPERATIONS}),
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+        for name in ("DescribeKey", "GenerateDataKey", "Decrypt")]}]
+SCHEDULER_KMS_MODEL = {
+    "operations": {name: {"input": {"shape": name}} for name in ("DescribeKey", "GenerateDataKey", "Decrypt")},
+    "shapes": {"DescribeKey": {"members": {"KeyId": {}}}, "GenerateDataKey": {"members": {"EncryptionContext": {}}},
+               "Decrypt": {"members": {"EncryptionContext": {}}}}}
+
+
+def scheduler_model(create=("Key", "Name"), update=("Key", "Name"), read=("Key", "Name")):
+    def structure(shapes):
+        return {"members": {shape: {"shape": shape} for shape in shapes}}
+    return {"metadata": {"endpointPrefix": "scheduler"},
+            "operations": {"CreateSchedule": {"input": {"shape": "Create"}, "output": {"shape": "Name"}},
+                           "UpdateSchedule": {"input": {"shape": "Update"}, "output": {"shape": "Name"}},
+                           "GetSchedule": {"input": {"shape": "Name"}, "output": {"shape": "Read"}},
+                           "DeleteSchedule": {"input": {"shape": "Name"}}},
+            "shapes": {"Create": structure(create), "Update": structure(update), "Read": structure(read),
+                       "Key": {"pattern": "arn:aws[a-z-]*:kms:[a-z0-9\\-]+:\\d{12}:(key|alias)\\/[0-9a-zA-Z-_]*"},
+                       "Name": {"pattern": "[0-9a-zA-Z-_.]+"}}}
+
+
+def scheduler_forwarded(documents=SCHEDULER_REFERENCE, source=None, **model):
+    return r.scheduler_forwarded(documents, source or SCHEDULER_KMS, scheduler_model(**model), SCHEDULER_KMS_MODEL)
+
+
+def test_a_schedule_with_a_customer_managed_key_has_scheduler_make_the_requests_its_guide_names():
+    found = scheduler_forwarded()
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "scheduler"}
+    context = {"context": {"member": "EncryptionContext", "key": "aws:scheduler:schedule:arn", "arn": "resource"}}
+    # An operation given the key looks at it and encrypts with it, one giving it back decrypts, any other neither.
+    encrypts = [{"action": "kms:DescribeKey", **use}, {"action": "kms:GenerateDataKey", **use, **context}]
+    assert found == {"scheduler": {"CreateSchedule": encrypts,
+                                   "GetSchedule": [{"action": "kms:Decrypt", **use, **context}],
+                                   "UpdateSchedule": encrypts}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert scheduler_forwarded(SCHEDULER_REFERENCE[1:]) == {}
+
+
+def test_the_pinned_model_of_scheduler_gives_the_vendored_requests():
+    assert r.scheduler_forwarded(SCHEDULER_REFERENCE, r.load_scheduler_kms_permissions())["scheduler"] == json.loads(
+        r.OUTPUT.read_text())["forwarded"]["scheduler"]
+
+
+def test_the_vendored_scheduler_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_scheduler_kms_permissions(tmp_path / "scheduler-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**SCHEDULER_KMS, "executionRole": {"decrypts": {"action": "kms:ReEncryptFrom"}}}}, "not one action"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "name": "GenerateDataKey"}}}, "not one action"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "invokedBy": "scheduler.amazonaws.com"}}},
+     "own session"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "encryptionContext": {
+        "key": "aws:scheduler:arn", "service": "scheduler", "resource": "schedule-group"}}}}, "not of a schedule"),
+    ({"create": ("Name",), "update": ("Name",)}, "requests of \\[\\]"),
+    ({"read": ("Name",)}, "answers of \\[\\]"),
+    ({"documents": [service("scheduler", {"CreateSchedule": [], "GetSchedule": []}), SCHEDULER_REFERENCE[1]]},
+     "UpdateSchedule"),
+    ({"documents": [SCHEDULER_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_a_scheduler_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        scheduler_forwarded(**changed)
+
+
+# The AWS AppConfig user guide on a customer managed key and AWS's recorded check of a hosted version's encryption
+# context, as tools/aws/fetch_appconfig_kms_permissions.py copies them.
+APPCONFIG_KMS = {
+    "versionEncrypted": {"operations": ["CreateHostedConfigurationVersion"]},
+    "versionDecrypted": {"operations": ["GetHostedConfigurationVersion", "StartDeployment"]},
+    "deploymentEncrypted": {"operations": ["StartDeployment"]},
+    "callers": {"CreateHostedConfigurationVersion": {"action": "kms:GenerateDataKey"},
+                "StartDeployment": {"action": "kms:GenerateDataKey*"},
+                "GetLatestConfiguration": {"action": "kms:Decrypt"}},
+    "event": {"name": "Decrypt", "invokedBy": "appconfig.amazonaws.com", "encryptionContext": {
+        "key": "aws:appconfig:deployment:arn", "service": "appconfig", "resource": "deployment"}},
+    "versionContext": {"key": "aws:appconfig:hostedconfigurationversion:arn",
+                       "resource": "hostedconfigurationversion"}}
+APPCONFIG_OPERATIONS = ("CreateHostedConfigurationVersion", "GetHostedConfigurationVersion", "GetLatestConfiguration",
+                        "StartDeployment")
+APPCONFIG_REFERENCE = [
+    {**service("appconfig", {name: [f"appconfig:{name}"] for name in APPCONFIG_OPERATIONS}),
+     "Resources": [{"Name": "deployment"}, {"Name": "hostedconfigurationversion"}]},
+    {"Name": "kms", "Actions": [{"Name": name, "Resources": [{"Name": "key"}],
+                                 "ActionConditionKeys": ["kms:ViaService"]}
+                                for name in ("GenerateDataKey", "Decrypt")]}]
+
+
+def appconfig_forwarded(documents=APPCONFIG_REFERENCE, via=None, **changed):
+    return r.appconfig_forwarded(documents, {**APPCONFIG_KMS, **changed}, via or {})
+
+
+def test_configuration_data_under_a_customer_managed_key_has_appconfig_make_the_requests_its_guide_names():
+    found = appconfig_forwarded()
+    use = {"type": "key", "endpoint": "appconfig", "undocumented": ["kms:ViaService"],
+           "calledVia": "appconfig.amazonaws.com"}
+    version = {"context": {"member": "EncryptionContext", "key": "aws:appconfig:hostedconfigurationversion:arn",
+                           "arn": "resource"}}
+    deployment = {"context": {"member": "EncryptionContext", "key": "aws:appconfig:deployment:arn", "arn": "resource"}}
+    assert found == {"appconfig": {
+        "CreateHostedConfigurationVersion": [{"action": "kms:GenerateDataKey", **use, **version}],
+        "GetHostedConfigurationVersion": [{"action": "kms:Decrypt", **use, **version}],
+        "GetLatestConfiguration": [{"action": "kms:Decrypt", **use, **deployment}],
+        "StartDeployment": [{"action": "kms:Decrypt", **use, "source": True, **version},
+                            {"action": "kms:GenerateDataKey", **use, **deployment}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert appconfig_forwarded(APPCONFIG_REFERENCE[1:]) == {}
+
+
+@pytest.mark.parametrize("changed", [{"undocumented": []}, {"undocumented": ["kms:CallerAccount"]},
+                                     {"undocumented": "kms:ViaService"}, {"viaService": "kms:ViaService"}])
+def test_the_via_service_key_of_the_action_is_undocumented_where_it_has_no_value_and_only_then(changed):
+    document = anchored()
+    document["forwarded"] = appconfig_forwarded()
+    document["forwarded"]["appconfig"]["GetLatestConfiguration"][0].update(changed)
+    assert any("forwarded appconfig:GetLatestConfiguration" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_sources_of_appconfig_give_the_vendored_requests():
+    assert r.appconfig_forwarded(APPCONFIG_REFERENCE, r.load_appconfig_kms_permissions(), r.load_via_services())[
+        "appconfig"] == json.loads(r.OUTPUT.read_text())["forwarded"]["appconfig"]
+
+
+def test_the_vendored_appconfig_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_appconfig_kms_permissions(tmp_path / "appconfig-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"callers": {**APPCONFIG_KMS["callers"], "GetLatestConfiguration": {"action": "kms:ReEncryptFrom"}}}, "not one"),
+    ({"callers": {**APPCONFIG_KMS["callers"], "StartDeployment": {"action": "kms:Encrypt"}}}, "not one"),
+    ({"callers": {**APPCONFIG_KMS["callers"], "GetConfiguration": {"action": "kms:Decrypt"}}}, "not one"),
+    ({"deploymentEncrypted": {"operations": ["StopDeployment"]}}, "not one"),
+    ({"versionContext": {**APPCONFIG_KMS["versionContext"], "resource": "version"}}, "not of two of its own"),
+    ({"documents": [service("appconfig", {"StartDeployment": []}) | {"Resources": APPCONFIG_REFERENCE[0]["Resources"]},
+                    APPCONFIG_REFERENCE[1]]}, "GetLatestConfiguration"),
+    ({"documents": [APPCONFIG_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+    ({"via": {"AWS AppConfig": "appconfig.AWS_region.amazonaws.com"}}, "read the value from the guide's row"),
+])
+def test_an_appconfig_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        appconfig_forwarded(**changed)
+
+
+# The CodeArtifact user guide on a domain's customer managed key and the grant AWS's evaluation suite records on it, as
+# tools/aws/fetch_codeartifact_kms_permissions.py copies them.
+CODEARTIFACT_KMS = {
+    "needed": {"operation": "CreateDomain", "actions": ["kms:DescribeKey", "kms:CreateGrant"]},
+    "keyPolicy": {"actions": ["kms:CreateGrant", "kms:DescribeKey"],
+                  "viaService": "codeartifact.us-west-2.amazonaws.com"},
+    "grant": {"granteePrincipal": "codeartifact.<Region>.amazonaws.com",
+              "retiringPrincipal": "codeartifact.<Region>.amazonaws.com",
+              "operations": ["Decrypt", "Encrypt", "GenerateDataKey", "ReEncryptTo", "RetireGrant"],
+              "encryptionContextSubset": {"key": "aws:codeartifact:domain", "resource": "domain"}}}
+CODEARTIFACT_VIA = {"AWS CodeArtifact": "codeartifact.AWS_region.amazonaws.com"}
+CODEARTIFACT_KEY_REFERENCE = [
+    {**service("codeartifact", {"CreateDomain": ["codeartifact:CreateDomain"]}), "Resources": [{"Name": "domain"}]},
+    {"Name": "kms", "Actions": [{"Name": name, "Resources": [{"Name": "key"}],
+                                 "ActionConditionKeys": ["kms:ViaService"]}
+                                for name in ("DescribeKey", "CreateGrant")]}]
+
+
+def codeartifact_forwarded(documents=CODEARTIFACT_KEY_REFERENCE, via=None, **changed):
+    return r.codeartifact_forwarded(documents, {**CODEARTIFACT_KMS, **changed},
+                                    CODEARTIFACT_VIA if via is None else via)
+
+
+def test_a_domain_under_a_customer_managed_key_has_codeartifact_look_at_it_and_grant_it_as_the_caller():
+    found = codeartifact_forwarded()
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "codeartifact"}
+    assert found == {"codeartifact": {"CreateDomain": [
+        {"action": "kms:DescribeKey", **use},
+        {"action": "kms:CreateGrant", **use,
+         "context": {"member": "Constraints.EncryptionContextSubset", "key": "aws:codeartifact:domain",
+                     "arn": "resource"},
+         "request": {"GranteePrincipal": "codeartifact.<Region>.amazonaws.com",
+                     "RetiringPrincipal": "codeartifact.<Region>.amazonaws.com",
+                     "Operations": ["Decrypt", "Encrypt", "GenerateDataKey", "ReEncryptTo", "RetireGrant"]}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert codeartifact_forwarded(CODEARTIFACT_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_sources_of_codeartifact_give_the_vendored_requests():
+    assert r.codeartifact_forwarded(CODEARTIFACT_KEY_REFERENCE, r.load_codeartifact_kms_permissions(),
+                                    r.load_via_services())["codeartifact"] \
+        == json.loads(r.OUTPUT.read_text())["forwarded"]["codeartifact"]
+
+
+def test_the_vendored_codeartifact_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_codeartifact_kms_permissions(tmp_path / "codeartifact-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not an endpoint in the Region"),
+    ({"keyPolicy": {**CODEARTIFACT_KMS["keyPolicy"], "actions": ["kms:CreateGrant"]}}, "key policy allows"),
+    ({"keyPolicy": {**CODEARTIFACT_KMS["keyPolicy"], "viaService": "s3.us-west-2.amazonaws.com"}},
+     "key policy allows"),
+    ({"grant": {**CODEARTIFACT_KMS["grant"], "granteePrincipal": "s3.<Region>.amazonaws.com"}},
+     "not CodeArtifact's on a resource of its own"),
+    ({"grant": {**CODEARTIFACT_KMS["grant"], "encryptionContextSubset": {"key": "a", "resource": "place"}}},
+     "not CodeArtifact's on a resource of its own"),
+    ({"needed": {**CODEARTIFACT_KMS["needed"], "operation": "UpdateDomain"}}, "does not list for CodeArtifact"),
+    ({"needed": {"operation": "CreateDomain", "actions": ["kms:DescribeKey"]},
+      "keyPolicy": {**CODEARTIFACT_KMS["keyPolicy"], "actions": ["kms:DescribeKey"]}}, "without the kms:CreateGrant"),
+    ({"documents": [CODEARTIFACT_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_a_codeartifact_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        codeartifact_forwarded(**changed)
+
+
+# The Amazon ECR user guide on a repository's KMS key, as tools/aws/fetch_ecr_kms_permissions.py copies it.
+ECR_KMS = {
+    "described": {"verb": "creating", "action": "DescribeKey"}, "granted": {"count": "two", "action": "CreateGrant"},
+    "retired": {"verb": "deleted", "count": "two", "action": "RetireGrant"},
+    "customerManagedKey": {"actions": ["kms:CreateGrant", "kms:RetireGrant", "kms:DescribeKey"]},
+    "awsManagedKey": {"actions": ["kms:RetireGrant"]}, "viaService": {"value": "ecr.<region>.amazonaws.com"},
+    "grant": {"granteePrincipal": "ecr.<Region>.amazonaws.com", "retiringPrincipal": "ecr.<Region>.amazonaws.com",
+              "operations": ["Decrypt", "GenerateDataKey"],
+              "encryptionContextSubset": {"key": "aws:ecr:arn", "service": "ecr", "resource": "repository"}}}
+ECR_VIA = {"Amazon Elastic Container Registry (Amazon ECR)": "ecr.AWS_region.amazonaws.com"}
+RETIRE_KEYS = ["kms:CallerAccount", "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys",
+               "kms:GrantConstraintType", "kms:ViaService"]
+ECR_KEY_REFERENCE = [
+    {**service("ecr", {name: [f"ecr:{name}"] for name in ("CreateRepository", "CreateRepositoryCreationTemplate",
+                                                          "DeleteRepository", "DeleteRepositoryPolicy")}),
+     "Resources": [{"Name": "repository"}]},
+    {"Name": "kms", "Actions": [{"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": keys}
+                                for name, keys in (("DescribeKey", ["kms:ViaService"]),
+                                                   ("CreateGrant", ["kms:ViaService"]), ("RetireGrant", RETIRE_KEYS))]}]
+
+
+def ecr_forwarded(documents=ECR_KEY_REFERENCE, via=None, **changed):
+    return r.ecr_forwarded(documents, {**ECR_KMS, **changed}, ECR_VIA if via is None else via)
+
+
+def test_a_repository_under_a_kms_key_has_ecr_grant_it_and_retire_the_grants_as_the_caller():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "ecr"}
+    grant = {"action": "kms:CreateGrant", **use,
+             "context": {"member": "Constraints.EncryptionContextSubset", "key": "aws:ecr:arn", "arn": "resource"},
+             "request": {"GranteePrincipal": "ecr.<Region>.amazonaws.com",
+                         "RetiringPrincipal": "ecr.<Region>.amazonaws.com",
+                         "Operations": ["Decrypt", "GenerateDataKey"]}}
+    retire = {"action": "kms:RetireGrant", **use,
+              "undocumented": ["kms:EncryptionContext:*", "kms:EncryptionContextKeys", "kms:GrantConstraintType"]}
+    found = ecr_forwarded()
+    assert found == {"ecr": {"CreateRepository": [{"action": "kms:DescribeKey", **use}, grant, grant],
+                             "DeleteRepository": [retire, retire]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert ecr_forwarded(ECR_KEY_REFERENCE[1:]) == {}
+
+
+@pytest.mark.parametrize("keys", [
+    [], ["kms:GrantConstraintType", "kms:ViaService"], ["kms:GrantConstraintType", "kms:EncryptionContextKeys"],
+    ["s3:x-amz-acl"], ["kms:EncryptionContext:${EncryptionContextKey}"], [1]])
+def test_a_retirements_undocumented_keys_are_sorted_ones_of_kms_beside_its_via_service(keys):
+    document = anchored()
+    document["forwarded"] = ecr_forwarded()
+    document["forwarded"]["ecr"]["DeleteRepository"][0] = {
+        **document["forwarded"]["ecr"]["DeleteRepository"][0], "undocumented": keys}
+    assert any("forwarded ecr:DeleteRepository" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_source_of_ecr_gives_the_vendored_requests():
+    assert r.ecr_forwarded(ECR_KEY_REFERENCE, r.load_ecr_kms_permissions(), r.load_via_services())["ecr"] \
+        == json.loads(r.OUTPUT.read_text())["forwarded"]["ecr"]
+
+
+def test_the_vendored_ecr_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_ecr_kms_permissions(tmp_path / "ecr-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not an endpoint in the Region"),
+    ({"viaService": {"value": "s3.<region>.amazonaws.com"}}, "not its own requests"),
+    ({"customerManagedKey": {"actions": ["kms:CreateGrant", "kms:DescribeKey"]}}, "not its own requests"),
+    ({"awsManagedKey": {"actions": ["kms:CreateGrant"]}}, "not its own requests"),
+    ({"grant": {**ECR_KMS["grant"], "granteePrincipal": "s3.<Region>.amazonaws.com"}}, "on a resource of its own"),
+    ({"grant": {**ECR_KMS["grant"], "encryptionContextSubset": {"key": "a", "service": "ecr", "resource": "image"}}},
+     "on a resource of its own"),
+    ({"granted": {"count": "several", "action": "CreateGrant"}}, "not a number"),
+    ({"retired": {**ECR_KMS["retired"], "verb": "emptied"}}, "not one operation"),
+    ({"documents": [ECR_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_an_ecr_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        ecr_forwarded(**changed)
+
+
+# The Amazon RDS and Amazon Aurora user guides on a customer managed key, as tools/aws/fetch_rds_kms_permissions.py
+# copies them.
+RDS_GUIDE = {"creates": {"actions": ["kms:CreateGrant", "kms:DescribeKey"]},
+             "viaService": {"value": "rds.<region>.amazonaws.com"}}
+RDS_VIA = {"Amazon Relational Database Service (Amazon RDS)": "rds.AWS_region.amazonaws.com"}
+RDS_KEY_REFERENCE = [
+    service("rds", {name: [f"rds:{name}"] for name in ("CreateDBCluster", "CreateDBInstance", "ModifyDBInstance")}),
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+        for name in ("CreateGrant", "DescribeKey")]}]
+RDS_KEY_MODEL = {
+    "operations": {name: {"input": {"shape": name}}
+                   for name in ("CreateDBCluster", "CreateDBInstance", "ModifyDBInstance", "RestoreDBUnlisted")},
+    "shapes": {"CreateDBCluster": {"members": {"KmsKeyId": {}, "MasterUserSecretKmsKeyId": {}}},
+               "CreateDBInstance": {"members": {"KmsKeyId": {}}},
+               "ModifyDBInstance": {"members": {"MasterUserSecretKmsKeyId": {}}},
+               "RestoreDBUnlisted": {"members": {"KmsKeyId": {}}}}}
+
+
+def rds_forwarded(documents=RDS_KEY_REFERENCE, via=None, model=None, **changed):
+    return r.rds_forwarded(documents, {"rds": RDS_GUIDE, "aurora": RDS_GUIDE, **changed},
+                           RDS_VIA if via is None else via, model or RDS_KEY_MODEL)
+
+
+def test_an_rds_request_naming_the_key_of_what_it_makes_has_rds_grant_it_as_the_caller():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "rds"}
+    grant = {"action": "kms:CreateGrant", **use, "request": {
+        "GranteePrincipal": None, "GranteeServicePrincipal": None, "RetiringPrincipal": None,
+        "RetiringServicePrincipal": None, "Constraints": None, "Operations": None}}
+    uses = [grant, {"action": "kms:DescribeKey", **use}]
+    found = rds_forwarded()
+    assert found == {"rds": {"CreateDBCluster": uses, "CreateDBInstance": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert rds_forwarded(RDS_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_source_of_rds_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["rds"]
+    reference = [service("rds", {name: [f"rds:{name}"] for name in vendored}), RDS_KEY_REFERENCE[1]]
+    assert r.rds_forwarded(reference, r.load_rds_kms_permissions(), r.load_via_services())["rds"] == vendored
+
+
+def test_the_vendored_rds_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_rds_kms_permissions(tmp_path / "rds-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not an endpoint in the Region"),
+    ({"aurora": {**RDS_GUIDE, "creates": {"actions": ["kms:DescribeKey"]}}}, "not the same actions"),
+    ({"via": {name: "rds-data.AWS_region.amazonaws.com" for name in RDS_VIA}}, "not the same actions"),
+    ({"documents": [RDS_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+    ({"model": {"operations": {}, "shapes": {}}}, "gives no operation"),
+])
+def test_an_rds_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        rds_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

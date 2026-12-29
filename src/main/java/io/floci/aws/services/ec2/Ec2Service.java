@@ -152,6 +152,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -2099,6 +2100,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         runInstancesReplay.recoverPending(recovery -> RequestScopes.runAs(recovery.account(), recovery.region(),
                 () -> compensateRunInstances(recovery.region(), recovery.allocations())));
         migrateTagsToRegionKeys();
+        correctInterfaceOwners();
+        dropSecondInterfaceRecords();
         Consumer<Instance> persister = inst -> {
             if (inst != null && inst.getRegion() != null && inst.getInstanceId() != null) {
                 putInstanceForOwner(key(inst.getRegion(), inst.getInstanceId()), inst);
@@ -2937,6 +2940,144 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             store.get(key).ifPresent(value -> entries.add(new AccountAwareStorageBackend.AccountEntry<>(null, key, value)));
         }
         return entries;
+    }
+
+    /**
+     * Names the right account on the interfaces that earlier versions stored for another account than the default one:
+     * they named the default account as the interface's owner, on the instance too, and as the owner of the instance it
+     * is attached to. An interface whose owner the records do not prove, and an instance that the named account has,
+     * are left as they are. Runs once at startup.
+     */
+    void correctInterfaceOwners() {
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                : entriesOfEveryAccount(networkInterfaces)) {
+            NetworkInterface ni = entry.value();
+            String region = regionOfKey(entry.key());
+            String owner = interfaceOwner(entry.accountId(), ni.getOwnerId(), region, ni.getNetworkInterfaceId(),
+                    ni.getSubnetId());
+            boolean renamed = !Objects.equals(owner, ni.getOwnerId());
+            NetworkInterfaceAttachment attachment = ni.getAttachment();
+            boolean hosted = attachment != null && attachment.getInstanceId() != null
+                    && attachment.getInstanceOwnerId() != null
+                    && !attachment.getInstanceOwnerId().equals(entry.accountId())
+                    && getForOwner(instances, attachment.getInstanceOwnerId(),
+                            key(region, attachment.getInstanceId())).isEmpty()
+                    && getForOwner(instances, entry.accountId(), key(region, attachment.getInstanceId())).isPresent();
+            ni.setOwnerId(owner);
+            if (hosted) {
+                attachment.setInstanceOwnerId(entry.accountId());
+            }
+            if (renamed || hosted) {
+                putForOwner(networkInterfaces, entry, ni);
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
+            boolean renamed = false;
+            for (InstanceNetworkInterface eni : nullToEmpty(entry.value().getNetworkInterfaces())) {
+                String owner = interfaceOwner(entry.accountId(), eni.getOwnerId(), regionOfKey(entry.key()),
+                        eni.getNetworkInterfaceId(), eni.getSubnetId());
+                renamed |= !Objects.equals(owner, eni.getOwnerId());
+                eni.setOwnerId(owner);
+            }
+            if (renamed) {
+                putForOwner(instances, entry, entry.value());
+            }
+        }
+    }
+
+    /**
+     * The owner of an interface that {@code holder} has a record of or has on an instance: {@code named}, unless that
+     * is the default account or one without a record of it, and {@link #provenInterfaceOwner} finds another. Only an
+     * interface nobody has a record of is {@code holder}'s for being on its instance, as one launched with it is.
+     */
+    private String interfaceOwner(String holder, String named, String region, String networkInterfaceId,
+                                  String subnetId) {
+        String interfaceKey = key(region, networkInterfaceId);
+        if (named == null || !(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware)
+                || !defaultAccountId.equals(named) && aware.getForAccount(named, interfaceKey).isPresent()) {
+            return named;
+        }
+        if (aware.findAllAccountEntries(interfaceKey).isEmpty()) {
+            return getForOwner(subnets, holder, key(region, subnetId)).isPresent() ? holder : named;
+        }
+        return provenInterfaceOwner(region, networkInterfaceId, subnetId).orElse(named);
+    }
+
+    /**
+     * Drops the records that earlier versions made of a lent interface in the account of the instance it was attached
+     * to. By such a record that account could change the interface, lend it and attach it again as its own. The
+     * owner's record stays, and one whose interface the owner no longer has is left alone. So are both where they name
+     * the default account and it is not proven to be the owner: earlier versions named it on every account's
+     * interfaces, so the other record may be the owner's. One that has permissions may be, too, as a second record was
+     * made without any. Runs once at startup.
+     */
+    void dropSecondInterfaceRecords() {
+        if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface>)) {
+            return;
+        }
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                : entriesOfEveryAccount(networkInterfaces)) {
+            NetworkInterface ni = entry.value();
+            String owner = ni.getOwnerId();
+            if (owner == null || owner.equals(entry.accountId())
+                    || getForOwner(networkInterfaces, owner, entry.key()).isEmpty()) {
+                continue;
+            }
+            if (defaultAccountId.equals(owner) && (!ni.getPermissions().isEmpty() || !Optional.of(owner).equals(
+                    provenInterfaceOwner(regionOfKey(entry.key()), ni.getNetworkInterfaceId(), ni.getSubnetId())))) {
+                LOG.warnv("Kept the records that accounts {0} and {1} both have of network interface {2}: account {1}"
+                        + " is not proven to be its owner", entry.accountId(), owner, ni.getNetworkInterfaceId());
+                continue;
+            }
+            deleteForOwner(networkInterfaces, entry);
+            LOG.infov("Dropped account {0}''s record of network interface {1}, which is account {2}''s",
+                    entry.accountId(), ni.getNetworkInterfaceId(), owner);
+        }
+    }
+
+    /**
+     * The one account whose record of the interface no other account's record lends to it, or, where the records do
+     * not tell that, the only one of them that has the interface's subnet. A record that has permissions is not taken
+     * for a lent one's, as a second record was made without any. Between two records a default subnet does not count:
+     * those of a Region once had the same IDs in every account, and one could be deleted with an interface in it. Nor
+     * does a subnet count against the default account's record, as another account can share it with that account.
+     */
+    private Optional<String> provenInterfaceOwner(String region, String networkInterfaceId, String subnetId) {
+        if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware)) {
+            return Optional.empty();
+        }
+        List<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> records =
+                aware.findAllAccountEntries(key(region, networkInterfaceId));
+        List<String> owners = records.stream()
+                .filter(record -> !record.value().getPermissions().isEmpty() || records.stream().noneMatch(other ->
+                        !record.accountId().equals(other.accountId())
+                                && isLentTo(other.value(), region, record.accountId())))
+                .map(AccountAwareStorageBackend.AccountEntry::accountId).distinct().toList();
+        if (records.size() > 1 && owners.size() == 1) {
+            return Optional.of(owners.getFirst());
+        }
+        List<String> withSubnet = owners.stream()
+                .filter(account -> getForOwner(subnets, account, key(region, subnetId))
+                        .filter(subnet -> records.size() < 2 || !subnet.isDefaultForAz()).isPresent())
+                .toList();
+        boolean proven = withSubnet.size() == 1 && (records.size() < 2
+                || withSubnet.contains(defaultAccountId)
+                || records.stream().noneMatch(record -> defaultAccountId.equals(record.accountId())));
+        return proven ? Optional.of(withSubnet.getFirst()) : Optional.empty();
+    }
+
+    /**
+     * Whether the record {@code ni} lets {@code accountId} attach the interface, or has it on an instance of that
+     * account. The instance itself tells whose it is: the attachment of an earlier version may name another account.
+     */
+    private boolean isLentTo(NetworkInterface ni, String region, String accountId) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        return grantsInstanceAttach(ni, accountId)
+                || attachment != null && attachment.getInstanceId() != null
+                && getForOwner(instances, accountId, key(region, attachment.getInstanceId()))
+                        .filter(instance -> nullToEmpty(instance.getNetworkInterfaces()).stream().anyMatch(eni ->
+                                ni.getNetworkInterfaceId().equals(eni.getNetworkInterfaceId())))
+                        .isPresent();
     }
 
     /**
@@ -17524,6 +17665,58 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * The security groups a launch request gives, by their IDs: those it gives by ID
+     * ({@link Ec2LaunchTemplateInputs#requestSecurityGroupIds}) and those it gives by name, which AWS looks up in the
+     * Region's default VPC, refusing one it holds none of ({@link #resolveAuthorizedGroupNames}) and, as the names
+     * don't say in which VPC, a subnet or a network interface beside them. A name now naming another group than the
+     * one IAM evaluated is refused as a missing one ({@link #authorizedByName}).
+     */
+    public List<String> launchSecurityGroupIds(String region, MultivaluedMap<String, String> request) {
+        return launchSecurityGroupIds(region, Ec2LaunchTemplateInputs.requestSecurityGroupIds(request),
+                Ec2LaunchTemplateInputs.requestSecurityGroupNames(request),
+                Ec2LaunchTemplateInputs.suppliesInterfaces(request), request.getFirst("SubnetId"));
+    }
+
+    /**
+     * As {@link #launchSecurityGroupIds(String, MultivaluedMap)}, those {@code taken} gives a launch that gives none of
+     * its own, whose request with the template's data has network interfaces or not and names {@code subnetId}, null
+     * for none.
+     */
+    public List<String> templateSecurityGroupIds(String region, LaunchTemplateData taken, boolean interfaces,
+                                                 String subnetId) {
+        return launchSecurityGroupIds(region, taken.effectiveSecurityGroupIds(), taken.getSecurityGroups(),
+                interfaces, subnetId);
+    }
+
+    private List<String> launchSecurityGroupIds(String region, List<String> ids, List<String> names,
+                                                boolean interfaces, String subnetId) {
+        if (names.isEmpty()) {
+            return new ArrayList<>(ids);
+        }
+        if (interfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    Ec2LaunchTemplateInputs.INTERFACES_AND_INSTANCE_GROUPS, 400);
+        }
+        if (subnetId != null) {
+            throw new AwsException("InvalidParameterCombination", Ec2LaunchTemplateInputs.GROUP_NAMES_AND_SUBNET, 400);
+        }
+        ensureDefaultResources(region);
+        if (vpcs.get(key(region, resolveDefaultVpcId(region))).isEmpty()) {
+            throw new AwsException("VPCIdNotSpecified", "No default VPC for this user. GroupName is only supported "
+                    + "for EC2-Classic and default VPC.", 400);
+        }
+        Set<String> groups = new LinkedHashSet<>(ids);
+        for (String name : names) {
+            String named = authorizedByName(region, name, defaultVpcGroupIdByName(region, name).orElse(null));
+            if (named == null) {
+                throw groupNotFoundInDefaultVpc(region, name);
+            }
+            groups.add(named);
+        }
+        return new ArrayList<>(groups);
+    }
+
     private AwsException groupNotFoundInDefaultVpc(String region, String groupName) {
         return new AwsException("InvalidGroup.NotFound", "The security group '" + groupName
                 + "' does not exist in default VPC '" + resolveDefaultVpcId(region) + "'", 400);
@@ -22318,8 +22511,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "lt" -> requireFound(!describeLaunchTemplates(region, List.of(resourceId), List.of(), Map.of()).isEmpty(),
                     "InvalidLaunchTemplateId.NotFound", "The specified launch template, with template ID "
                             + resourceId + ", does not exist.");
-            case "eni" -> requireFound(!describeNetworkInterfaces(region, List.of(resourceId), Map.of())
-                            .networkInterfaces().isEmpty(),
+            // An interface lent to the caller takes the caller's own tags: "When you tag public or shared resources,
+            // the tags you assign are available only to your AWS account".
+            case "eni" -> requireFound(interfaceLentToCaller(region, resourceId).isPresent()
+                            || !describeNetworkInterfaces(region, List.of(resourceId), Map.of())
+                                    .networkInterfaces().isEmpty(),
                     "InvalidNetworkInterfaceID.NotFound", "The networkInterface ID '" + resourceId + "' does not exist");
             case "sir" -> requireFound(!describeSpotInstanceRequests(region, List.of(resourceId), Map.of()).isEmpty(),
                     "InvalidSpotInstanceRequestID.NotFound", "The spot instance request ID '" + resourceId
@@ -22709,6 +22905,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             tagsByAccount.deleteForAccount(accountId, key(region, resourceId));
         } else {
             removeTags(region, resourceId);
+        }
+    }
+
+    /**
+     * Drops a deleted interface's tags in every account: its owner's, and those of each account it was lent to. While
+     * another account holds the interface it is not gone, so only the caller's own tags go.
+     */
+    private void removeInterfaceTags(String region, String networkInterfaceId) {
+        removeTags(region, networkInterfaceId);
+        String storeKey = key(region, networkInterfaceId);
+        if (tags instanceof AccountAwareStorageBackend<List<Tag>> tagsByAccount
+                && networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> held
+                && held.findAllAccountEntries(storeKey).isEmpty()) {
+            tagsByAccount.findAllAccountEntries(storeKey)
+                    .forEach(entry -> tagsByAccount.deleteForAccount(entry.accountId(), storeKey));
         }
     }
 
@@ -32380,16 +32591,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return made;
     }
 
-    /** Sets DeleteOnTermination on the launched instance's network interfaces for an explicit request param. */
-    public void setNetworkInterfaceDeleteOnTermination(String region, String instanceId, boolean value) {
-        Instance inst = instances.get(key(region, instanceId)).orElse(null);
-        if (inst == null) return;
-        for (InstanceNetworkInterface eni : inst.getNetworkInterfaces()) {
-            setDeleteOnTermination(region, inst, eni, value);
-        }
-        storeInstance(region, inst);
-    }
-
     /** Sets one interface's DeleteOnTermination; the caller persists {@code inst}. */
     private void setDeleteOnTermination(String region, Instance inst, InstanceNetworkInterface eni, boolean value) {
         NetworkInterface ni = networkInterfaces.get(key(region, eni.getNetworkInterfaceId())).orElse(null);
@@ -32453,26 +32654,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // instance cannot reach the firewall in between. An attach or detach can move the interface before that
         // lock is held, which the locked step reports so the change starts again under the right lock.
         while (true) {
-            String host;
+            String lockKey;
             synchronized (attachmentTopologyLock(region)) {
-                host = interfaceHostId(region, networkInterfaceId);
+                lockKey = interfaceChangeLockKey(region, networkInterfaceId);
             }
-            String lockKey = callerAccountId() + "::" + key(region, host != null ? host : networkInterfaceId);
             boolean applied = withResourceLock(instanceGroupLocks, lockKey,
-                    () -> modifyNetworkInterfaceAttributeLocked(region, networkInterfaceId, change, dryRun, host));
+                    () -> modifyNetworkInterfaceAttributeLocked(region, networkInterfaceId, change, dryRun, lockKey));
             if (applied) {
                 return;
             }
         }
     }
 
-    /** False when the interface's host changed from {@code expectedHost}, so the caller starts again. */
+    /** False when the interface's host is no longer the one {@code lockKey} names, so the caller starts again. */
     private boolean modifyNetworkInterfaceAttributeLocked(String region, String networkInterfaceId,
                                                           NetworkInterfaceAttributeChange change, boolean dryRun,
-                                                          String expectedHost) {
+                                                          String lockKey) {
         List<String> protectedGroups;
         synchronized (attachmentTopologyLock(region)) {
-            if (!Objects.equals(expectedHost, interfaceHostId(region, networkInterfaceId))) {
+            if (!lockKey.equals(interfaceChangeLockKey(region, networkInterfaceId))) {
                 return false;
             }
             protectedGroups = validateNetworkInterfaceAttributeChange(region, networkInterfaceId, change).stream()
@@ -32493,7 +32693,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             Instance primaryHost;
             synchronized (attachmentTopologyLock(region)) {
-                if (!Objects.equals(expectedHost, interfaceHostId(region, networkInterfaceId))) {
+                if (!lockKey.equals(interfaceChangeLockKey(region, networkInterfaceId))) {
                     return false;
                 }
                 List<GroupIdentifier> identifiers =
@@ -32843,7 +33043,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 });
             }
             if (copy != null) {
-                instances.get(key(region, host.getInstanceId()))
+                AccountAwareStorageBackend.getInAccount(instances,
+                                interfaceHostAccount(region, copy.getNetworkInterfaceId()),
+                                key(region, host.getInstanceId()))
                         .filter(current -> current.getState() == null || !Set.of("terminated", "shutting-down")
                                 .contains(current.getState().getName()))
                         .ifPresent(current -> {
@@ -32851,24 +33053,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             if (currentCopy != null) {
                                 currentCopy.setIpv6Addresses(new ArrayList<>(addresses));
                                 currentCopy.setIpv6Prefixes(new ArrayList<>(prefixes));
-                                instances.put(key(region, current.getInstanceId()), current);
+                                putInterfaceHost(region, copy.getNetworkInterfaceId(), current);
                             }
                         });
             }
         }
     }
 
-    /** The instance an interface is attached to: the one its standalone record names, or the one launched with it. */
+    /**
+     * The instance an interface of the caller's is attached to: the one its standalone record names, in the account
+     * that holds it ({@link #interfaceHostAccount}), or the one launched with it. An interface that another account
+     * lent to an instance of the caller's stays that account's: it is not found here, so that nothing changes it for
+     * the caller or makes a record of it in the caller's account.
+     */
     private Optional<Instance> interfaceHost(String region, String networkInterfaceId) {
-        String attached = instanceAttachedTo(region, networkInterfaceId);
-        if (attached != null) {
-            return instances.get(key(region, attached));
+        NetworkInterfaceAttachment attachment = networkInterfaces.get(key(region, networkInterfaceId))
+                .map(NetworkInterface::getAttachment).orElse(null);
+        if (attachment != null && attachment.getInstanceId() != null) {
+            return Optional.ofNullable(host(callerAccountId(), region, attachment));
         }
         // A terminated instance's launch interfaces are gone with it, as describeNetworkInterfaces reports them.
         return instances.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(inst -> inst.getState() == null || !"terminated".equals(inst.getState().getName()))
-                .filter(inst -> instanceCopy(inst, networkInterfaceId) != null)
+                .filter(inst -> {
+                    InstanceNetworkInterface copy = instanceCopy(inst, networkInterfaceId);
+                    return copy != null && (copy.getOwnerId() == null || copy.getOwnerId().equals(callerAccountId()));
+                })
                 .findFirst();
+    }
+
+    /** The account of {@link #interfaceHost}: another one than the caller's for an interface lent to its instance. */
+    private String interfaceHostAccount(String region, String networkInterfaceId) {
+        return networkInterfaces.get(key(region, networkInterfaceId)).map(NetworkInterface::getAttachment)
+                .map(attachment -> hostAccount(callerAccountId(), attachment)).orElseGet(this::callerAccountId);
+    }
+
+    private void putInterfaceHost(String region, String networkInterfaceId, Instance host) {
+        AccountAwareStorageBackend.putInAccount(instances, interfaceHostAccount(region, networkInterfaceId),
+                key(region, host.getInstanceId()), host);
     }
 
     private static InstanceNetworkInterface instanceCopy(Instance inst, String networkInterfaceId) {
@@ -32986,7 +33208,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (copy == null) {
             return null;
         }
-        boolean primary = copy.getDeviceIndex() == 0;
+        // The groups and the check of a lent interface are never those of the other account's instance itself.
+        boolean primary = copy.getDeviceIndex() == 0
+                && callerAccountId().equals(interfaceHostAccount(region, networkInterfaceId));
         if (!identifiers.isEmpty()) {
             copy.setGroups(new ArrayList<>(identifiers));
             if (primary) {
@@ -33008,12 +33232,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (change.deleteOnTermination() != null) {
             setDeleteOnTermination(region, host, copy, change.deleteOnTermination());
         }
-        instances.put(key(region, host.getInstanceId()), host);
+        putInterfaceHost(region, networkInterfaceId, host);
         return primary && !identifiers.isEmpty() ? host : null;
     }
 
-    private String interfaceHostId(String region, String networkInterfaceId) {
-        return interfaceHost(region, networkInterfaceId).map(Instance::getInstanceId).orElse(null);
+    /** The lock of the instance an interface is attached to, in that instance's account, or of the interface itself. */
+    private String interfaceChangeLockKey(String region, String networkInterfaceId) {
+        return interfaceHost(region, networkInterfaceId)
+                .map(host -> interfaceHostAccount(region, networkInterfaceId) + "::"
+                        + key(region, host.getInstanceId()))
+                .orElseGet(() -> callerAccountId() + "::" + key(region, networkInterfaceId));
     }
 
     /** What a request to assign or unassign addresses changed. */
@@ -33217,7 +33445,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface copy = instanceCopy(host, ni.getNetworkInterfaceId());
             if (copy != null) {
                 copy.setIpv4Prefixes(new ArrayList<>(prefixes));
-                instances.put(key(region, host.getInstanceId()), host);
+                putInterfaceHost(region, ni.getNetworkInterfaceId(), host);
             }
         });
     }
@@ -33724,7 +33952,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 networkInterfaces.delete(storeKey);
                             }
                         }
-                        removeTags(region, networkInterfaceId);
+                        removeInterfaceTags(region, networkInterfaceId);
                         nextStep = 3;
                     }
                     if (nextStep == 3) {
@@ -33766,7 +33994,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 releaseInterfaceAddresses(region, networkInterfaceId, true);
                 networkInterfaces.delete(key(region, networkInterfaceId));
-                removeTags(region, networkInterfaceId);
+                removeInterfaceTags(region, networkInterfaceId);
                 releasePrivateIps(region, ni.getSubnetId(), ni.getPrivateIpAddresses().stream()
                         .map(NetworkInterfacePrivateIpAddress::getPrivateIpAddress).toList());
             }
@@ -34262,8 +34490,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * CreateNetworkInterfacePermission: the interface's owner grants another account
      * {@code INSTANCE-ATTACH}, which {@link #attachNetworkInterface} then honours for that account's
      * instances. Only the owner can grant: the interface is looked up in the caller's account, and
-     * one another account owns is {@code InvalidNetworkInterfaceID.NotFound}, as it is to every
-     * other action of that account.
+     * one another account owns is {@code InvalidNetworkInterfaceID.NotFound}.
      *
      * <p>A second grant of the same permission to the same account answers the grant already in
      * place rather than minting another: AWS documents no duplicate error for this action, and the
@@ -34445,8 +34672,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The interface AttachNetworkInterface names, with the account that holds it: the caller's
      * own, or another account's that has granted the caller {@code INSTANCE-ATTACH} over it. Any
-     * other account's interface is {@code InvalidNetworkInterfaceID.NotFound}, as it is to every
-     * other action of the caller.
+     * other account's interface is {@code InvalidNetworkInterfaceID.NotFound}.
      */
     private AccountAwareStorageBackend.OwnedEntry<NetworkInterface> requireAttachableNetworkInterface(
             String region, String networkInterfaceId) {
@@ -34457,17 +34683,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return new AccountAwareStorageBackend.OwnedEntry<>(caller, releaseIfHostIsGone(region, own.get())
                     .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId)));
         }
-        if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
-            for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry : aware.findAllAccountEntries(storeKey)) {
-                if (!caller.equals(entry.accountId()) && grantsInstanceAttach(entry.value(), caller)) {
-                    return new AccountAwareStorageBackend.OwnedEntry<>(entry.accountId(),
-                            releaseIfHostIsGone(entry.accountId(), region, entry.value())
-                                    .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId)));
-                }
-            }
+        AccountAwareStorageBackend.AccountEntry<NetworkInterface> lent =
+                interfaceLentToCaller(region, networkInterfaceId)
+                        .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
+        return new AccountAwareStorageBackend.OwnedEntry<>(lent.accountId(),
+                releaseIfHostIsGone(lent.accountId(), region, lent.value())
+                        .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId)));
+    }
+
+    /** Another account's interface over which that account has granted the caller {@code INSTANCE-ATTACH}. */
+    private Optional<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> interfaceLentToCaller(
+            String region, String networkInterfaceId) {
+        if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware)) {
+            return Optional.empty();
         }
-        throw new AwsException("InvalidNetworkInterfaceID.NotFound",
-                "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
+        String caller = callerAccountId();
+        return aware.findAllAccountEntries(key(region, networkInterfaceId)).stream()
+                .filter(entry -> !caller.equals(entry.accountId()) && grantsInstanceAttach(entry.value(), caller))
+                .findFirst();
     }
 
     private static boolean grantsInstanceAttach(NetworkInterface ni, String accountId) {
@@ -34543,7 +34776,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             if (ni != null) {
                                 networkInterfaces.delete(key(region, ni.getNetworkInterfaceId()));
                             }
-                            removeTags(region, e.getNetworkInterfaceId());
+                            removeInterfaceTags(region, e.getNetworkInterfaceId());
                             return;
                         }
                         markReleased(ni);
@@ -34843,7 +35076,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         RequestScopes.runAs(safeAccount, region, () -> {
             releaseInterfaceAddresses(region, networkInterfaceId, true);
             networkInterfaces.delete(key(region, networkInterfaceId));
-            removeTags(region, networkInterfaceId);
+            removeInterfaceTags(region, networkInterfaceId);
         });
         detachFromInstance(hostAccount(safeAccount, ni.getAttachment()), region, ni.getAttachment().getInstanceId(),
                 networkInterfaceId);

@@ -3919,6 +3919,18 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   among: see [Log groups encrypted with a KMS key](cloudwatch.md#kms-keys).
   DynamoDB's come from its developer guide's page on the keys of encrypted tables: see
   [Tables encrypted with a KMS key](dynamodb.md#kms-keys).
+  EventBridge Scheduler's come from its user guide's page on encryption at rest, with the encryption context its example
+  event of a decryption shows: see [Customer managed keys](scheduler.md#kms-keys).
+  AppConfig's come from its user guide's page on security, whose AWS CloudTrail events show the encryption contexts. No
+  page gives its `kms:ViaService`, so the entries name that key as `undocumented`, and a condition on it is undecided:
+  see [Customer managed keys](appconfig.md#kms-keys).
+  CodeArtifact's come from its user guide's page on forward access sessions and its example key policy. The grant they
+  create is the one AWS's emulator evaluation suite records: see [Customer managed keys](codeartifact.md#kms-keys).
+  ECR's come from its user guide's page on encryption at rest, with the grant its example AWS CloudTrail event shows.
+  The entry of the grants' retirement names the condition keys on the grant as `undocumented`: see
+  [AWS KMS keys](ecr.md#kms-keys).
+  RDS's come from the user guides of Amazon RDS and Amazon Aurora, for each operation with a `KmsKeyId`. Neither says
+  what the grant holds, so the condition keys on it are undecided: see [Customer managed keys](rds.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -6822,6 +6834,18 @@ floci populates:
   [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
   example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
   the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
+- The AWS Certificate Manager keys of a certificate request, as their rows in the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscertificatemanager.html)
+  and the [ACM user guide](https://docs.aws.amazon.com/acm/latest/userguide/acm-conditions.html) give them:
+  `acm:DomainNames` is the `DomainName` and each of the `SubjectAlternativeNames` of a `RequestCertificate`,
+  `acm:CertificateAuthority` its `CertificateAuthorityArn`, `acm:CertificateTransparencyLogging` the preference in its
+  `Options`, `ENABLED` where it gives none, and `acm:ValidationMethod` its `ValidationMethod`, or that of the `Options`
+  of an `UpdateCertificateOptions`, "Default 'EMAIL' if no key is present in the request".
+  `acm:CertificateKeyPairOrigin` is `AWS_MANAGED` on a `RequestCertificate`, and what the certificate has,
+  `CUSTOMER_PROVIDED` for an imported one, on `AddTagsToCertificate`, `DeleteCertificate` and `RevokeCertificate`. The
+  reference lists `acm:DomainNames` on `ExportCertificate` and `RevokeCertificate` too, whose requests name no domain.
+  No AWS page says what the key holds there, so it has no value on them. `tools/aws/fetch_acm_conditions.py` vendors
+  the rows and sentences into `tools/aws/sources/acm-condition-keys.json`.
 - The ElastiCache keys, each read from the parameters its row in the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticache.html)
   names: `elasticache:CacheNodeType`, `elasticache:EngineVersion`, `elasticache:SnapshotRetentionLimit` and the others

@@ -16,9 +16,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Resolves CloudFormation dynamic references ({@code {{resolve:secretsmanager:...}}},
@@ -95,6 +97,12 @@ public class CfnDynamicReferences {
     public static boolean holdsOnlyKept(String text, Map<String, String> kept) {
         return !holdsDynamicReference(DYNAMIC_REF.matcher(text).replaceAll(reference ->
                 kept.containsKey(reference.group()) ? "-" : Matcher.quoteReplacement(reference.group())));
+    }
+
+    /** The services, as {@code secretsmanager}, of the references in {@code text} that {@code kept} has no value for. */
+    public static Set<String> kindsIn(String text, Map<String, String> kept) {
+        return DYNAMIC_REF.matcher(text).results().filter(reference -> !kept.containsKey(reference.group()))
+                .map(reference -> reference.group(1)).collect(Collectors.toCollection(TreeSet::new));
     }
 
     /**

@@ -68,7 +68,8 @@ class S3DefaultPublicAccessBlockTest {
                 + "<RestrictPublicBuckets>false</RestrictPublicBuckets></PublicAccessBlockConfiguration>";
         s3Service.putPublicAccessBlock("custom", xml);
 
-        assertEquals(xml, s3Service.getPublicAccessBlock("custom"));
+        assertEquals(S3BlockPublicAccessSettings.NONE,
+                S3BlockPublicAccessSettings.parse(s3Service.getPublicAccessBlock("custom")));
     }
 
     @Test

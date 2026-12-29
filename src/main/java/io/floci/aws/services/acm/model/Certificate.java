@@ -314,6 +314,11 @@ public class Certificate {
         return notAfter != null && now.isAfter(notAfter);
     }
 
+    /** Who made its key pair, as {@code CertificateKeyPairOrigin} names it: the customer who imported it, or ACM. */
+    public String keyPairOrigin() {
+        return type == CertificateType.IMPORTED ? "CUSTOMER_PROVIDED" : "AWS_MANAGED";
+    }
+
     @JsonIgnore
     public boolean canExport() {
         return type == CertificateType.PRIVATE ||

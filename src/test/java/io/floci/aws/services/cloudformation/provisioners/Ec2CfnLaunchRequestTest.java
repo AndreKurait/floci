@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -96,6 +97,19 @@ class Ec2CfnLaunchRequestTest {
                 {"ImageId":"","KeyName":null,"SecurityGroupIds":[],"UserData":"c2VjcmV0",
                  "IamInstanceProfile":"arn:aws:iam::000000000000:instance-profile/p"}
                 """, List.of()));
+    }
+
+    /** A reference among the {@code SecurityGroups} gives an ID, which no name begins like. */
+    @Test
+    void aGroupGivenByAReferenceGoesWithThoseGivenById() {
+        Map<String, String> request = request("""
+                {"SecurityGroupIds":["sg-1","sg-2"],"SecurityGroups":["web","sg-3","sg-1","db"]}
+                """, List.of());
+
+        assertEquals(Map.of("SecurityGroupId.1", "sg-1", "SecurityGroupId.2", "sg-2", "SecurityGroupId.3", "sg-3",
+                "SecurityGroup.1", "web", "SecurityGroup.2", "db"), request.entrySet().stream()
+                .filter(member -> member.getKey().startsWith("SecurityGroup"))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
     }
 
     private static Map<String, String> request(String properties, List<Tag> tags) {

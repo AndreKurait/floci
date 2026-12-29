@@ -1403,10 +1403,8 @@ public class Ec2QueryHandler {
         if (networkInterfaceDeviceIndex == 0 && !getList(p, "SecurityGroupId").isEmpty()
                 && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty()) {
             throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level security groups may not be specified on "
-                            + "the same request", 400);
+                    Ec2LaunchTemplateInputs.INTERFACES_AND_INSTANCE_GROUPS, 400);
         }
-        List<String> sgIds = Ec2LaunchTemplateInputs.requestSecurityGroupIds(p);
 
         // UserData is base64-encoded in the wire format
         String userDataEncoded = p.getFirst("UserData");
@@ -1422,7 +1420,9 @@ public class Ec2QueryHandler {
         List<Tag> instanceTags = parseTagsForResource(p, Ec2ResourceType.INSTANCE.typeName());
         List<Tag> networkInterfaceTags = parseTagsForResource(p, Ec2ResourceType.NETWORK_INTERFACE.typeName());
         List<Tag> volumeTags = parseTagsForResource(p, Ec2ResourceType.VOLUME.typeName());
-        // Resolved after tag parsing so reserved tags are refused before any service call.
+        // Both resolved after tag parsing so reserved tags are refused before any service call.
+        List<String> sgIds = Ec2LaunchTemplateInputs.requestSecurityGroupNames(p).isEmpty()
+                ? Ec2LaunchTemplateInputs.requestSecurityGroupIds(p) : service.launchSecurityGroupIds(region, p);
         String iamInstanceProfileArn = service.resolveLaunchIamInstanceProfileArn(
                 p.getFirst("IamInstanceProfile.Name"), p.getFirst("IamInstanceProfile.Arn"));
 
@@ -1502,7 +1502,7 @@ public class Ec2QueryHandler {
                 iamInstanceProfileArn = service.iamInstanceProfileArn(launchTemplateData);
             }
             if (sgIds.isEmpty()) {
-                sgIds = new ArrayList<>(taken.getSecurityGroupIds());
+                sgIds = service.templateSecurityGroupIds(region, taken, anyInterfaces, p.getFirst("SubnetId"));
             }
             instanceTags = withTemplateTags(taken.getInstanceTags(), instanceTags);
             // Template interface tags are validated and applied only to newly created interfaces below.
@@ -8041,6 +8041,11 @@ public class Ec2QueryHandler {
             }
             xml.end("securityGroupIdSet");
         }
+        if (!data.getSecurityGroups().isEmpty()) {
+            xml.start("securityGroupSet");
+            data.getSecurityGroups().forEach(name -> xml.elem("item", name));
+            xml.end("securityGroupSet");
+        }
 
         if (!data.getTagSpecifications().isEmpty()) {
             xml.start("tagSpecificationSet");
@@ -8155,12 +8160,8 @@ public class Ec2QueryHandler {
                     isSet(profileName) ? profileName : null));
         }
 
-        // SecurityGroups (the by-name form, as opposed to SecurityGroupId) is deliberately not
-        // parsed here. Resolving names to IDs would need real lookup machinery — scanning the
-        // security-group store, handling "not found", and handling ambiguity across VPCs — that
-        // RunInstances itself doesn't have today (it only accepts SecurityGroupId); see
-        // docs/services/ec2.md's launch-template section.
         data.setSecurityGroupIds(getList(p, prefix + ".SecurityGroupId"));
+        data.setSecurityGroups(getList(p, prefix + ".SecurityGroup"));
         data.setBlockDeviceMappings(Ec2LaunchTemplateInputs.blockDeviceMappings(p, prefix));
         data.setNetworkInterfaces(Ec2LaunchTemplateInputs.networkInterfaces(p, prefix + "."));
         data.setTagSpecifications(parseLaunchTemplateTagSpecifications(p, prefix));

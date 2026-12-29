@@ -518,17 +518,12 @@ public class DockerClientProducer {
         return requireAtLeastZero(value, "floci.docker.max-concurrent-launches", "FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES");
     }
 
-    /** How long a launch waits for a slot: its own setting, or as long as a call waits for a connection. */
     static Duration launchWait(EmulatorConfig.DockerConfig docker) {
-        return Duration.ofSeconds(docker.launchSlotTimeoutSeconds()
-                .map(DockerClientProducer::validateLaunchSlotTimeoutSeconds)
-                .orElseGet(docker::connectionRequestTimeoutSeconds));
-    }
-
-    /** At 0 a launch would fail whenever no slot is free at that moment, so a burst of launches could never start. */
-    static int validateLaunchSlotTimeoutSeconds(int seconds) {
-        return requireAtLeastOne(seconds, "floci.docker.launch-slot-timeout-seconds",
-                "FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS");
+        int seconds = docker.launchSlotTimeoutSeconds()
+                .map(value -> requireAtLeastOne(value, "floci.docker.launch-slot-timeout-seconds",
+                        "FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS"))
+                .orElseGet(docker::connectionRequestTimeoutSeconds);
+        return Duration.ofSeconds(seconds);
     }
 
     private static int requireAtLeastOne(int value, String setting, String envVar) {

@@ -1460,7 +1460,7 @@ naming different VPCs find nothing.
 
 | Action | Description |
 |--------|-------------|
-| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. An implicit primary interface in an IPv6-enabled subnet receives an allocated IPv6 address, as described below. The interface the launch creates also gets the secondary private addresses, IPv6 addresses and [prefixes](#prefixes-of-network-interfaces) of `NetworkInterface.1` (`PrivateIpAddresses.N`, `SecondaryPrivateIpAddressCount`, `Ipv6Addresses.N`, `Ipv6AddressCount`, `Ipv4Prefix.N`, `Ipv4PrefixCount`, `Ipv6Prefix.N`, `Ipv6PrefixCount`), or the request's own `Ipv6Address.N` or `Ipv6AddressCount`; without an interface in the request, those of its launch template's primary interface. Named ones need a launch of one instance, and a launch whose instances cannot all have theirs makes none. The interfaces of other device indexes are attached [beside the primary one](#launches-with-several-network-interfaces). |
+| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. `SecurityGroup.N` gives groups by name, which are looked up in the default VPC: a name it holds no group of is `InvalidGroup.NotFound`, and a `SubnetId` or a network interface beside a name is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. An implicit primary interface in an IPv6-enabled subnet receives an allocated IPv6 address, as described below. The interface the launch creates also gets the secondary private addresses, IPv6 addresses and [prefixes](#prefixes-of-network-interfaces) of `NetworkInterface.1` (`PrivateIpAddresses.N`, `SecondaryPrivateIpAddressCount`, `Ipv6Addresses.N`, `Ipv6AddressCount`, `Ipv4Prefix.N`, `Ipv4PrefixCount`, `Ipv6Prefix.N`, `Ipv6PrefixCount`), or the request's own `Ipv6Address.N` or `Ipv6AddressCount`; without an interface in the request, those of its launch template's primary interface. Named ones need a launch of one instance, and a launch whose instances cannot all have theirs makes none. The interfaces of other device indexes are attached [beside the primary one](#launches-with-several-network-interfaces). |
 | DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list for DescribeInstances (`tag:<key>` is listed, and `tag-value` is taken too, as AWS takes it) is `InvalidParameterValue` ("The filter '<name>' is invalid"), and that is reported after the `InstanceId` and `MaxResults` combination but before a `MaxResults` below 5. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. An instance whose `DisableApiTermination` or `DisableApiStop` attribute is set answers `OperationNotPermitted` and none of the request's instances is terminated; an instance-initiated shutdown set to terminate and the Auto Scaling teardown still end it, as on AWS. |
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
@@ -2835,7 +2835,7 @@ These members of `RequestLaunchTemplateData` are stored and read back unchanged 
 `DescribeLaunchTemplateVersions`:
 
 `ImageId`, `InstanceType`, `KeyName`, `UserData`, `KernelId`, `RamDiskId`, `SecurityGroupIds`,
-`IamInstanceProfile`, `BlockDeviceMappings`, `NetworkInterfaces`, `TagSpecifications`,
+`SecurityGroups`, `IamInstanceProfile`, `BlockDeviceMappings`, `NetworkInterfaces`, `TagSpecifications`,
 `MetadataOptions`, `Monitoring`, `Placement`, `CpuOptions`, `CreditSpecification`,
 `EnclaveOptions`, `HibernationOptions`, `MaintenanceOptions`, `PrivateDnsNameOptions`,
 `CapacityReservationSpecification`, `InstanceMarketOptions`, `InstanceRequirements`,
@@ -2846,6 +2846,11 @@ These members of `RequestLaunchTemplateData` are stored and read back unchanged 
 `InstanceRequirementsRequest`, including the nested `BaselinePerformanceFactors.Cpu.References`.
 Within `NetworkInterfaces`, `ConnectionTrackingSpecification` is stored and read back with all
 three of its timeout members.
+
+The names in `SecurityGroups` are looked up in the default VPC when an instance is launched, as those of a
+`RunInstances` request are: the launch is refused where that holds no such group, and where it is given a subnet or
+the template has network interfaces. An Auto Scaling group is refused such a template with `ValidationError` when it is
+created with it or with a `VPCZoneIdentifier`, or changed to them.
 
 `RunInstances` accepts either `Placement.AvailabilityZone` or `Placement.AvailabilityZoneId`.
 The request's selector takes precedence over either selector in the selected launch template;
@@ -2999,10 +3004,7 @@ precedence over the range. Filtering, pagination, and listing across all templat
 
 Members the service model declares that are accepted and ignored rather than stored:
 `ElasticGpuSpecifications`, `ElasticInferenceAccelerators`,
-`NetworkPerformanceOptions`, `Operator`, `SecondaryInterfaces` and
-`SecurityGroups` (security groups by name, where resolving names to IDs would need lookup machinery,
-including ambiguity handling across VPCs, that no other EC2 action here has either; `RunInstances`
-itself only accepts `SecurityGroupId`). Within `NetworkInterfaces`, `EnaSrdSpecification` and
+`NetworkPerformanceOptions`, `Operator` and `SecondaryInterfaces`. Within `NetworkInterfaces`, `EnaSrdSpecification` and
 `EnaQueueCount` are likewise ignored.
 
 ### IAM Instance Profiles
@@ -3122,7 +3124,7 @@ AWS documents no error code for either.
 `CreateNetworkInterfacePermission` lets the account that owns an interface grant another account
 `INSTANCE-ATTACH` over it, which `DescribeNetworkInterfacePermissions` lists to the owner. Only the
 owner can grant: another account's interface is `InvalidNetworkInterfaceID.NotFound`, as it is to
-every other action of that account.
+every other action of an account without a permission.
 
 Floci accepts any ordinary 12-digit AWS account ID as an `INSTANCE-ATTACH` grantee.
 This is a Floci compatibility choice: AWS requires an AWS-authorized grantee account,
@@ -3169,14 +3171,30 @@ while the account a permission names has the interface attached to an instance, 
 deleted only with `Force`, and the attachment stays. AWS documents no error code for the refusal;
 Floci answers `OperationNotPermitted`.
 
+The account granted `INSTANCE-ATTACH` can also tag the interface with `CreateTags`. As
+[Tag your Amazon EC2 resources](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html)
+says of public and shared resources, those tags are available only to the account that assigned them:
+its `DescribeTags` lists them, and the owner's `DescribeTags` and `DescribeNetworkInterfaces` do not,
+nor does it see the owner's. That a permission makes an interface such a shared resource is Floci's
+reading; AWS does not name interfaces there. Under IAM enforcement the request is checked on the
+interface's ARN in the caller's account, as `AttachNetworkInterface` is, and a condition on
+`aws:ResourceTag` reads the caller's own tags, as the page says: "each AWS account must assign its
+own set of tags to control access to the resource". Once the permission is
+deleted `CreateTags` is `InvalidNetworkInterfaceID.NotFound` again, while tags already set stay,
+and `DeleteTags` removes them, until the interface is deleted.
+
 AWS documents nothing else about an interface attached across accounts (how the instance's account
-describes, detaches, tags or deletes it), so Floci keeps its account isolation there: to the
-instance's account it is still another account's interface, and `DescribeNetworkInterfaces` does
-not list it. The owner detaches it as any attachment of its interface, and terminating the
-instance returns it to `available`. Under IAM enforcement, until `INSTANCE-ATTACH` is modelled as
-the resource-side grant, an interface owner cannot detach its interface from another account's
-instance: the request is checked on that instance in the instance's account, which grants the
-owner nothing.
+describes, detaches or deletes it), so Floci keeps its account isolation there: to the
+instance's account it is still another account's interface: `DescribeNetworkInterfaces` does not list
+it, and a request to change, lend or delete it, or to give it an address, is
+`InvalidNetworkInterfaceID.NotFound`. What the owner changes on it (its groups, description,
+source/destination check and `DeleteOnTermination`, or its assigned IPv6 addresses and prefixes) is
+on the instance as well, and the instance's type limits how many addresses the owner can assign. The
+owner detaches it as any attachment of its interface, and terminating the instance returns it to
+`available`, or deletes it once the owner set `DeleteOnTermination`. Under IAM enforcement, until
+`INSTANCE-ATTACH` is modelled as the resource-side grant, an interface owner cannot detach its
+interface from another account's instance: the request is checked on that instance in the instance's
+account, which grants the owner nothing.
 
 
 ### Volumes

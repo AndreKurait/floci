@@ -656,7 +656,9 @@ public final class IamAuthorizedActions {
      * unknown: a grant always has its operations. {@code unknown} names the members of a grant that AWS may send but
      * documents no value of, such as the grantee where the pages don't say who it is for, or every one where they say
      * only that a grant is created. The body leaves them out, and a condition on a key read from one is undecided
-     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}).
+     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}). It names a condition key itself where no page gives the value it has
+     * on the request: {@code kms:ViaService} for a service, {@code viaService} being null then, or the keys on the
+     * grant a {@code kms:RetireGrant} retires.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia,
@@ -4180,6 +4182,11 @@ public final class IamAuthorizedActions {
         Map<String, List<String>> members = new LinkedHashMap<>();
         Set<String> lists = new HashSet<>();
         Set<String> unknown = new HashSet<>();
+        use.path("undocumented").forEach(key -> unknown.add(JsonNodes.asText(key, "")));
+        String prefix = action.substring(0, action.indexOf(':') + 1);
+        boolean undocumentedHolds = !use.has("undocumented")
+                || (viaService == null) == unknown.contains(prefix + "ViaService") && !unknown.isEmpty()
+                && unknown.stream().allMatch(key -> key.startsWith(prefix) && key.length() > prefix.length());
         use.path("request").properties().forEach(member -> {
             if (CREATE_GRANT.equals(action) && member.getValue().isNull()) {
                 unknown.add(member.getKey());
@@ -4194,7 +4201,7 @@ public final class IamAuthorizedActions {
         });
         int colon = action.indexOf(':');
         if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace + ":")
-                || type == null || endpoint == null
+                || type == null || endpoint == null || !undocumentedHolds
                 || calledVia != null && !calledVia.equals(ServicePrincipals.of(calledVia))
                 || members.values().stream().anyMatch(values -> values.isEmpty() || values.contains(""))
                 || CREATE_GRANT.equals(action) && !(lists.contains(OPERATIONS) && !lists.contains(GRANTEE)

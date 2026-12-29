@@ -5,6 +5,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
@@ -15,6 +16,8 @@ public class CodeArtifactDomain {
     private String region;
     private String arn;
     private String encryptionKey;
+    // The grants CodeArtifact made on a customer managed key for the domain; null for the default key.
+    private List<String> kmsGrantIds;
     private long createdTime;
     private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String policyDocument;
@@ -58,6 +61,14 @@ public class CodeArtifactDomain {
 
     public void setEncryptionKey(String encryptionKey) {
         this.encryptionKey = encryptionKey;
+    }
+
+    public List<String> getKmsGrantIds() {
+        return kmsGrantIds;
+    }
+
+    public void setKmsGrantIds(List<String> kmsGrantIds) {
+        this.kmsGrantIds = kmsGrantIds;
     }
 
     public long getCreatedTime() {

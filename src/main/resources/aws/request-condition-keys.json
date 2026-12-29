@@ -24,9 +24,27 @@
     "acm-pca:IssueCertificate": [
       "acm-pca:TemplateArn"
     ],
+    "acm:AddTagsToCertificate": [
+      "acm:CertificateKeyPairOrigin"
+    ],
+    "acm:DeleteCertificate": [
+      "acm:CertificateKeyPairOrigin"
+    ],
+    "acm:ExportCertificate": [
+      "acm:DomainNames"
+    ],
     "acm:RequestCertificate": [
+      "acm:CertificateAuthority",
+      "acm:CertificateKeyPairOrigin",
+      "acm:CertificateTransparencyLogging",
+      "acm:DomainNames",
       "acm:Export",
-      "acm:KeyAlgorithm"
+      "acm:KeyAlgorithm",
+      "acm:ValidationMethod"
+    ],
+    "acm:RevokeCertificate": [
+      "acm:CertificateKeyPairOrigin",
+      "acm:DomainNames"
     ],
     "acm:UpdateCertificateOptions": [
       "acm:ValidationMethod"
@@ -5324,6 +5342,18 @@
     "acm-pca:TemplateArn": [
       "ARN"
     ],
+    "acm:CertificateAuthority": [
+      "String"
+    ],
+    "acm:CertificateKeyPairOrigin": [
+      "String"
+    ],
+    "acm:CertificateTransparencyLogging": [
+      "String"
+    ],
+    "acm:DomainNames": [
+      "ArrayOfString"
+    ],
     "acm:Export": [
       "String"
     ],
@@ -9365,11 +9395,24 @@
       ]
     },
     "acm:RequestCertificate": {
+      "acm:CertificateAuthority": [
+        "CertificateAuthorityArn"
+      ],
+      "acm:CertificateTransparencyLogging": [
+        "Options.CertificateTransparencyLoggingPreference"
+      ],
+      "acm:DomainNames": [
+        "DomainName",
+        "SubjectAlternativeNames.*"
+      ],
       "acm:Export": [
         "Options.Export"
       ],
       "acm:KeyAlgorithm": [
         "KeyAlgorithm"
+      ],
+      "acm:ValidationMethod": [
+        "ValidationMethod"
       ]
     },
     "acm:UpdateCertificateOptions": {
@@ -18477,8 +18520,13 @@
       "TemplateArn": "Arn"
     },
     "acm:RequestCertificate": {
+      "CertificateAuthorityArn": "PcaArn",
+      "DomainName": "DomainNameString",
       "KeyAlgorithm": "KeyAlgorithm",
-      "Options.Export": "CertificateExport"
+      "Options.CertificateTransparencyLoggingPreference": "CertificateTransparencyLoggingPreference",
+      "Options.Export": "CertificateExport",
+      "SubjectAlternativeNames.*": "DomainNameString",
+      "ValidationMethod": "ValidationMethod"
     },
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "ValidationMethod"
@@ -22921,8 +22969,13 @@
       "TemplateArn": "string"
     },
     "acm:RequestCertificate": {
+      "CertificateAuthorityArn": "string",
+      "DomainName": "string",
       "KeyAlgorithm": "string",
-      "Options.Export": "string"
+      "Options.CertificateTransparencyLoggingPreference": "string",
+      "Options.Export": "string",
+      "SubjectAlternativeNames.*": "string",
+      "ValidationMethod": "string"
     },
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "string"
@@ -28904,6 +28957,14 @@
     "kms:CallerAccount"
   ],
   "memberDefaults": {
+    "acm:RequestCertificate": {
+      "acm:CertificateKeyPairOrigin": "AWS_MANAGED",
+      "acm:CertificateTransparencyLogging": "ENABLED",
+      "acm:ValidationMethod": "EMAIL"
+    },
+    "acm:UpdateCertificateOptions": {
+      "acm:ValidationMethod": "EMAIL"
+    },
     "apigateway:CreateApi": {
       "apigateway:Request/DisableExecuteApiEndpoint": "false"
     },
@@ -30832,6 +30893,30 @@
     }
   },
   "recordKeys": {
+    "acm:AddTagsToCertificate": {
+      "acm:CertificateKeyPairOrigin": [
+        {
+          "arn": "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}",
+          "member": "CertificateKeyPairOrigin"
+        }
+      ]
+    },
+    "acm:DeleteCertificate": {
+      "acm:CertificateKeyPairOrigin": [
+        {
+          "arn": "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}",
+          "member": "CertificateKeyPairOrigin"
+        }
+      ]
+    },
+    "acm:RevokeCertificate": {
+      "acm:CertificateKeyPairOrigin": [
+        {
+          "arn": "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}",
+          "member": "CertificateKeyPairOrigin"
+        }
+      ]
+    },
     "apigateway:DELETE": {
       "apigateway:Resource/AccessLoggingDestination": [
         {

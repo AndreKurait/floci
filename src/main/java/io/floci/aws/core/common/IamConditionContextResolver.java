@@ -937,6 +937,34 @@ public class IamConditionContextResolver {
         return keys;
     }
 
+    /**
+     * The keys the request-resource table reads from what a service holds of {@code resource}, but for those a request
+     * for {@code action} gives itself: one the resource holds nothing for, a request for the action does not have.
+     */
+    public static List<String> heldKeys(String action, String resource) {
+        if (!AwsArnUtils.isArn(resource)) {
+            return List.of();
+        }
+        Set<String> requested = EksAccessEntryUpdateConditions.requestOnlyKeys(action);
+        return typeKeys(AwsArnUtils.parse(resource).service(), resource).entrySet().stream()
+                .filter(key -> key.getValue().member() != null && !key.getValue().asked().containsKey(action))
+                .map(Map.Entry::getKey)
+                .filter(key -> !requested.contains(key) && !RequestConditionKeys.takes(action, key))
+                .toList();
+    }
+
+    /**
+     * The condition keys of its own service that a request for {@code action} may have: those the Service Reference
+     * lists for it or names for the service without listing them for any action, one whose name holds a placeholder up
+     * to it with a {@code *}, and those the request condition key table reads from its request. {@code <service>:*} for
+     * an action the reference does not have.
+     */
+    public static List<String> ownKeys(String action) {
+        List<String> listed = RequestResourceMembers.table().actionConditionKeys().get(action);
+        return listed == null ? List.of(action.substring(0, action.indexOf(':') + 1) + "*")
+                : Stream.concat(listed.stream(), RequestConditionKeys.requestKeys(action).stream()).distinct().toList();
+    }
+
     /** The keys the request-resource table gives the types whose format the ARN {@code resource} fits. */
     private static Map<String, RequestResourceMembers.ResourceKey> typeKeys(String namespace, String resource) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
@@ -4043,7 +4071,7 @@ public class IamConditionContextResolver {
     /**
      * The condition keys the body {@code request} of the request {@code use} gives carries, whoever makes it: those of
      * its members, a grant's encryption context among them, and as unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS})
-     * those of the members AWS documents no value of.
+     * those of the members AWS documents no value of, and those keys it documents none of for the service.
      */
     public Map<String, List<String>> carriedConditions(IamAuthorizedActions.Forwarded use, JsonNode request,
                                                        String region, String accountId) {
@@ -4057,11 +4085,13 @@ public class IamConditionContextResolver {
             return context;
         }
         // A key naming each pair of a map (kms:EncryptionContext:${EncryptionContextKey}) is unknown for every pair.
-        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, RequestConditionKeys.requestKeys(use.action()).stream()
+        Stream<String> ofMembers = RequestConditionKeys.requestKeys(use.action()).stream()
                 .filter(key -> RequestConditionKeys.members(use.action(), key).stream()
                         .anyMatch(member -> use.unknown().contains(member.split("\\.", 2)[0])))
-                .map(key -> KEY_VARIABLE.matcher(key).replaceFirst("*"))
-                .toList());
+                .map(key -> KEY_VARIABLE.matcher(key).replaceFirst("*"));
+        // A key no member holds, as kms:ViaService, is named itself.
+        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, Stream.concat(ofMembers,
+                use.unknown().stream().filter(name -> name.indexOf(':') > 0)).toList());
         return context;
     }
 

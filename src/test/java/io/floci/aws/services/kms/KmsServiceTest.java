@@ -735,6 +735,29 @@ class KmsServiceTest {
                 "message should name the rejected field, was: " + ex.getMessage());
     }
 
+    // Catches: a grant on a key no grantee could use, or a dry run that promises one.
+    @ParameterizedTest
+    @CsvSource({"disabled, DisabledException, is disabled.",
+            "without material, KMSInvalidStateException, is pending import.",
+            "deleted, KMSInvalidStateException, is pending deletion."})
+    void createGrantOnAKeyThatIsNotEnabledIsRefused(String kind, String code, String reason) {
+        KmsKey key = "without material".equals(kind) ? kmsService.createKey("grant key", "ENCRYPT_DECRYPT",
+                "SYMMETRIC_DEFAULT", null, Map.of(), "EXTERNAL", REGION) : kmsService.createKey("grant key", REGION);
+        if ("disabled".equals(kind)) {
+            kmsService.disableKey(key.getKeyId(), REGION);
+        } else if ("deleted".equals(kind)) {
+            kmsService.scheduleKeyDeletion(key.getKeyId(), 7, REGION);
+        }
+
+        for (boolean dryRun : new boolean[] {true, false}) {
+            AwsException refused = assertThrows(AwsException.class, () -> kmsService.createGrant(key.getKeyId(),
+                    "arn:aws:iam::000000000000:user/grantee", List.of("Encrypt"), null, null, null, REGION, dryRun));
+            assertEquals(List.of(code, key.getArn() + " " + reason, 400),
+                    List.of(refused.getErrorCode(), refused.getMessage(), refused.getHttpStatus()));
+        }
+        assertEquals(List.of(), kmsService.listGrants(key.getKeyId(), REGION, null, null, null, null).get("Grants"));
+    }
+
     @Test
     void createGrantNameTooLongThrowsValidation() {
         KmsKey key = kmsService.createKey("grant key", REGION);

@@ -760,8 +760,10 @@ final class CfnProvisionerFixture {
                 discovered.add(new AppConfigCfnProvisioner(appConfigService));
                 ServiceConfigAccess serviceConfig = mock(ServiceConfigAccess.class);
                 when(serviceConfig.isEnabled("appconfig")).thenReturn(true);
-                discovered.add(new AppConfigDeploymentCfnProvisioner(appConfigService, serviceConfig));
-                discovered.add(new AppConfigHostedVersionCfnProvisioner(appConfigService, serviceConfig));
+                discovered.add(new AppConfigDeploymentCfnProvisioner(appConfigService, serviceConfig,
+                        mock(CfnOperationCaller.class)));
+                discovered.add(new AppConfigHostedVersionCfnProvisioner(appConfigService, serviceConfig,
+                        mock(CfnOperationCaller.class)));
             }
             if (signerService != null) {
                 discovered.add(new SignerCfnProvisioner(signerService));
@@ -857,7 +859,7 @@ final class CfnProvisionerFixture {
                         CfnResourceAccesses.unchecked()));
             }
             if (ecrService != null) {
-                discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrCfnProvisioner(ecrService, mock(CfnOperationCaller.class)));
                 discovered.add(new EcrRegistryCfnProvisioner(new EcrJsonHandler(ecrService, objectMapper),
                         ecrService));
             }
@@ -957,7 +959,7 @@ final class CfnProvisionerFixture {
             discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),
                     mock(AmazonMqConfigurationService.class)));
             discovered.add(new CodeArtifactCfnProvisioner(mock(CodeArtifactService.class),
-                    mock(RegionResolver.class), mock(CfnResourceAccess.class)));
+                    mock(RegionResolver.class), mock(CfnResourceAccess.class), mock(CfnOperationCaller.class)));
             discovered.add(new Route53DnssecCfnProvisioner(mock(Route53DnssecService.class),
                     mock(CfnOperationCaller.class), CfnResourceAccesses.unchecked()));
             discovered.add(new Route53ResolverCfnProvisioner(mock(Route53ResolverService.class),
@@ -1291,7 +1293,8 @@ final class CfnProvisionerFixture {
             }
             if (schedulerService != null) {
                 discovered.add(new SchedulerScheduleGroupCfnProvisioner(schedulerService));
-                discovered.add(new SchedulerScheduleCfnProvisioner(schedulerService));
+                discovered.add(new SchedulerScheduleCfnProvisioner(schedulerService,
+                        mock(CfnOperationCaller.class)));
             }
             if (codeDeployService != null) {
                 discovered.add(new CodeDeployCfnProvisioner(codeDeployService));

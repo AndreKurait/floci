@@ -6,10 +6,13 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.DeploymentStopException;
 import io.floci.aws.services.appconfig.model.Deployment;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.testing.TestTime;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -47,14 +50,21 @@ class AppConfigDeploymentCfnProvisionerTest {
     private final TestTime time = TestTime.create();
     private final List<Duration> waits = new ArrayList<>();
     private final List<StackEvent> events = new ArrayList<>();
+    private final CfnOperationCaller operations = mock(CfnOperationCaller.class);
+    private final Caller caller = Caller.role("arn:aws:iam::000000000000:role/stack");
     private final AppConfigDeploymentCfnProvisioner provisioner = new AppConfigDeploymentCfnProvisioner(
-            service, serviceConfig, time::nanoTime, delay -> {
+            service, serviceConfig, operations, time::nanoTime, delay -> {
                 waits.add(delay);
                 time.sleepAdvancing(delay);
             });
     private final ProvisionContext context = new ProvisionContext(CloudFormationTemplateEngine.standalone(
             "000000000000", "us-east-1", "deployment", JSON, value -> value),
             "us-east-1", "000000000000", "deployment", null, events::add, null);
+
+    @BeforeEach
+    void theStackActsAsItsRole() {
+        when(operations.caller("us-east-1")).thenReturn(caller);
+    }
 
     @Test
     void waitsThroughRolloutAndBakeAndSetsStringAttributes() {
@@ -104,6 +114,20 @@ class AppConfigDeploymentCfnProvisionerTest {
     }
 
     @Test
+    void theKeyReachesTheServiceForWhoTheStackActsAs() {
+        startReturns("COMPLETE");
+        when(service.getDeployment("app0001", "env0001", 7)).thenReturn(deployment("COMPLETE"));
+        Map<String, Object> properties = properties();
+        properties.put("KmsKeyIdentifier", "alias/settings");
+
+        provisioner.provision(resource(), JSON.valueToTree(properties), context);
+
+        verify(service).startDeployment("application-name", "environment-name", Map.of("ConfigurationProfileId",
+                "profile-name", "ConfigurationVersion", "1", "DeploymentStrategyId", "strategy", "KmsKeyIdentifier",
+                "alias/settings"), caller);
+    }
+
+    @Test
     void unchangedPropertiesDoNotStartAnotherDeployment() {
         startReturns("COMPLETE");
         when(service.getDeployment("app0001", "env0001", 7)).thenReturn(deployment("COMPLETE"));
@@ -114,7 +138,7 @@ class AppConfigDeploymentCfnProvisionerTest {
 
         provisioner.provision(resource, JSON.valueToTree(properties()), update);
 
-        verify(service, times(1)).startDeployment(eq("application-name"), eq("environment-name"), anyMap());
+        verify(service, times(1)).startDeployment(eq("application-name"), eq("environment-name"), anyMap(), eq(caller));
         assertEquals("app0001|env0001|7", resource.getPhysicalId());
     }
 
@@ -130,7 +154,7 @@ class AppConfigDeploymentCfnProvisionerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"KmsKeyIdentifier", "DynamicExtensionParameters", "Tags"})
+    @ValueSource(strings = {"DynamicExtensionParameters", "Tags"})
     void unsupportedOptionsFailBeforeMutation(String unsupported) {
         Map<String, Object> properties = properties();
         properties.put(unsupported, "unsupported");
@@ -223,7 +247,7 @@ class AppConfigDeploymentCfnProvisionerTest {
         startReturns("DEPLOYING");
         when(service.getDeployment("app0001", "env0001", 7)).thenReturn(deployment("DEPLOYING"));
         AppConfigDeploymentCfnProvisioner interrupted = new AppConfigDeploymentCfnProvisioner(
-                service, serviceConfig, time::nanoTime, delay -> {
+                service, serviceConfig, operations, time::nanoTime, delay -> {
                     throw new InterruptedException("stop test");
                 });
         try {
@@ -267,7 +291,7 @@ class AppConfigDeploymentCfnProvisionerTest {
     }
 
     private void startReturns(String state) {
-        when(service.startDeployment(eq("application-name"), eq("environment-name"), anyMap()))
+        when(service.startDeployment(eq("application-name"), eq("environment-name"), anyMap(), eq(caller)))
                 .thenReturn(deployment(state));
     }
 

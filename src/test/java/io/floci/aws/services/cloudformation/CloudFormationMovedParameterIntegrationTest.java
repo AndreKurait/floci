@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
+import software.amazon.awssdk.services.cloudwatch.model.MetricAlarm;
+import software.amazon.awssdk.services.cloudwatch.model.Statistic;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
@@ -183,31 +185,36 @@ class CloudFormationMovedParameterIntegrationTest extends CloudFormationMovedPar
         cloudFormationService.describeStacks(stack.name(), REGION).getFirst().replaceSsmReferenceValues(Map.of());
         put("threshold", "9");
 
-        assertNotPutBack(created, template);
+        assertNotPutBack(created, template, "ssm");
     }
 
-    /** The stack keeps nothing of a secret, and does not read it for the rollback either. */
+    /** The stack keeps a digest of a secret, which tells whether the rollback still reads what the alarm had. */
     @Test
-    void aResourceWithTheValueOfASecretIsNotPutBack() {
+    void aResourceWithTheValueOfASecretIsPutBackUntilTheSecretMoves() {
         SecretsManagerClient secrets = stack.client(SecretsManagerClient.builder());
         String secret = stack.name() + "-secret";
         secrets.createSecret(request -> request.name(secret).secretString("5"));
         try {
             String template = notifications("then", "{{resolve:secretsmanager:" + secret + ":SecretString}}");
             Stack created = stack.create(template.formatted(""));
+            stack.update(template.replace("\"Sum\"", "\"Maximum\"").formatted(failingResourceAfter("Alarm")),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Statistic.SUM, alarm(created).statistic());
+            assertNotifications(created, "then", 5);
             secrets.putSecretValue(request -> request.secretId(secret).secretString("9"));
 
-            assertNotPutBack(created, template);
+            assertNotPutBack(created, template, "secretsmanager");
         } finally {
             secrets.deleteSecret(request -> request.secretId(secret).forceDeleteWithoutRecovery(true));
         }
     }
 
-    private void assertNotPutBack(Stack created, String template) {
+    private void assertNotPutBack(Stack created, String template, String kind) {
         stack.update(template.formatted(failingResourceAfter("Alarm")), "UPDATE_ROLLBACK_FAILED");
 
-        assertEquals("Rollback is not implemented for AWS::CloudWatch::Alarm", cloudFormation().describeStackResource(
-                request -> request.stackName(stack.name()).logicalResourceId("Alarm"))
+        assertEquals("Not rolled back: Threshold reads a dynamic reference (" + kind + ") and no longer resolves to "
+                + "the value it was last written with.", cloudFormation().describeStackResource(
+                        request -> request.stackName(stack.name()).logicalResourceId("Alarm"))
                 .stackResourceDetail().resourceStatusReason());
         assertNotifications(created, "then", 9);
         assertEquals(Map.of(), keptValues());
@@ -308,9 +315,12 @@ class CloudFormationMovedParameterIntegrationTest extends CloudFormationMovedPar
     }
 
     private void assertNotifications(Stack created, String displayName, double threshold) {
-        assertEquals(List.of(displayName, threshold), List.of(displayName(created),
-                stack.client(CloudWatchClient.builder()).describeAlarms(request -> request
-                        .alarmNames(output(created, "Alarm"))).metricAlarms().getFirst().threshold()));
+        assertEquals(List.of(displayName, threshold), List.of(displayName(created), alarm(created).threshold()));
+    }
+
+    private MetricAlarm alarm(Stack created) {
+        return stack.client(CloudWatchClient.builder()).describeAlarms(request -> request
+                .alarmNames(output(created, "Alarm"))).metricAlarms().getFirst();
     }
 
     private DBInstance instance(String id) {

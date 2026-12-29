@@ -9,6 +9,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.scheduler.model.SageMakerPipelineParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
@@ -49,10 +50,11 @@ public class SchedulerService implements StoredResourceArns {
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final Function<Schedule, Optional<String>> assumeRefusal;
+    private final ScheduleKeys keys;
 
     @Inject
     public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver,
-                            SchedulerExecutionRole executionRole) {
+                            SchedulerExecutionRole executionRole, ScheduleKeys keys) {
         this(
                 storageFactory.create("scheduler", "scheduler-groups.json",
                         new TypeReference<Map<String, ScheduleGroup>>() {}),
@@ -60,7 +62,8 @@ public class SchedulerService implements StoredResourceArns {
                         new TypeReference<Map<String, Schedule>>() {}),
                 regionResolver,
                 Clock.systemUTC(),
-                executionRole
+                Objects.requireNonNull(executionRole, "executionRole")::assumeRefusal,
+                Objects.requireNonNull(keys, "keys")
         );
     }
 
@@ -86,11 +89,22 @@ public class SchedulerService implements StoredResourceArns {
                      RegionResolver regionResolver,
                      Clock clock,
                      Function<Schedule, Optional<String>> assumeRefusal) {
+        this(groupStore, scheduleStore, regionResolver, clock, assumeRefusal, null);
+    }
+
+    /** Without {@code keys} no schedule can name a customer managed key. */
+    private SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
+                             StorageBackend<String, Schedule> scheduleStore,
+                             RegionResolver regionResolver,
+                             Clock clock,
+                             Function<Schedule, Optional<String>> assumeRefusal,
+                             ScheduleKeys keys) {
         this.groupStore = groupStore;
         this.scheduleStore = scheduleStore;
         this.regionResolver = regionResolver;
         this.clock = clock;
         this.assumeRefusal = assumeRefusal;
+        this.keys = keys;
     }
 
     // ──────────────────────────── IAM lookups ────────────────────────────
@@ -273,7 +287,16 @@ public class SchedulerService implements StoredResourceArns {
 
     // ──────────────────────────── Schedules ────────────────────────────
 
-    public synchronized Schedule createSchedule(ScheduleRequest req, String region) {
+    /** {@link #createSchedule(ScheduleRequest, String, Caller)} for nobody, who may use no key under enforcement. */
+    public Schedule createSchedule(ScheduleRequest req, String region) {
+        return createSchedule(req, region, null);
+    }
+
+    /**
+     * Creates a schedule for {@code caller}, whom Scheduler makes its requests to AWS KMS as for a customer managed key
+     * ({@link ScheduleKeys}). With IAM enforcement on, a null one is refused such a key.
+     */
+    public synchronized Schedule createSchedule(ScheduleRequest req, String region, Caller caller) {
         validateScheduleRequest(req, region, true);
         String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         getScheduleGroup(effectiveGroup, region); // verify group exists
@@ -296,6 +319,7 @@ public class SchedulerService implements StoredResourceArns {
         schedule.setKmsKeyArn(req.getKmsKeyArn());
         schedule.setAccountId(regionResolver.getAccountId());
         requireRoleSchedulerCanAssume(schedule);
+        requireEncryption(ScheduleKeys.CREATE, schedule, caller);
 
         String key = scheduleKey(region, effectiveGroup, req.getName());
         if (scheduleStore.get(key).isPresent()) {
@@ -310,27 +334,44 @@ public class SchedulerService implements StoredResourceArns {
         return schedule;
     }
 
+    /** The stored schedule, for Floci itself: nobody is asked for its key. */
     public Schedule getSchedule(String name, String groupName, String region) {
         validateName(name);
         return requireSchedule(name, resolveAndValidateGroup(groupName), region);
     }
 
-    public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
-        return update(req, region, true);
+    /** GetSchedule for {@code caller}, whom Scheduler decrypts the payload as ({@link ScheduleKeys}). */
+    public Schedule getSchedule(String name, String groupName, String region, Caller caller) {
+        Schedule schedule = getSchedule(name, groupName, region);
+        if (schedule.getKmsKeyArn() != null) {
+            keys.requireDecryption(schedule, caller);
+        }
+        return schedule;
+    }
+
+    /** {@link #updateSchedule(ScheduleRequest, String, Caller)} for nobody, who may use no key under enforcement. */
+    public Schedule updateSchedule(ScheduleRequest req, String region) {
+        return updateSchedule(req, region, null);
+    }
+
+    /** Updates a schedule for {@code caller}, who is checked as {@link #createSchedule} checks who creates it. */
+    public synchronized Schedule updateSchedule(ScheduleRequest req, String region, Caller caller) {
+        return update(req, region, true, caller);
     }
 
     /**
      * Updates a schedule without asking whether its role is of this account and can still be assumed. Only the
      * CloudFormation provisioner uses it, to pause a schedule it holds or to put back what it held: the role there
      * is the one the schedule already had, and a role that is not accepted any more, or whose trust changed since,
-     * must not keep a stack from pausing or rolling back.
+     * must not keep a stack from pausing or rolling back. So is its customer managed key, which nobody is asked for
+     * either.
      */
     public synchronized Schedule updateScheduleWithoutRoleCheck(ScheduleRequest req, String region) {
-        return update(req, region, false);
+        return update(req, region, false, null);
     }
 
-    private Schedule update(ScheduleRequest req, String region, boolean checkRole) {
-        validateScheduleRequest(req, region, checkRole);
+    private Schedule update(ScheduleRequest req, String region, boolean checked, Caller caller) {
+        validateScheduleRequest(req, region, checked);
         String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         Schedule existing = requireSchedule(req.getName(), effectiveGroup, region);
         requireNoNullPipelineParameter(req.getTarget());
@@ -358,9 +399,13 @@ public class SchedulerService implements StoredResourceArns {
 
         // AWS checks the role of an update only when the update names another one. A stored schedule without a target
         // holds no role, so the one an update names is checked.
-        if (checkRole && (existing.getTarget() == null
+        if (checked && (existing.getTarget() == null
                 || !Objects.equals(existing.getTarget().getRoleArn(), updated.getTarget().getRoleArn()))) {
             requireRoleSchedulerCanAssume(updated);
+        }
+        // Each update encrypts its payload, so the key is checked though the schedule had it already.
+        if (checked) {
+            requireEncryption(ScheduleKeys.UPDATE, updated, caller);
         }
         scheduleStore.put(scheduleKey(region, effectiveGroup, req.getName()), updated);
         LOG.infov("Updated schedule: {0} in group {1}", req.getName(), effectiveGroup);
@@ -571,6 +616,12 @@ public class SchedulerService implements StoredResourceArns {
             LOG.debugv("Schedule {0} names a role Scheduler cannot assume: {1}", schedule.getArn(), refusal.get());
             throw new AwsException("ValidationException",
                     "The execution role you provide must allow AWS EventBridge Scheduler to assume the role.", 400);
+        }
+    }
+
+    private void requireEncryption(String operation, Schedule schedule, Caller caller) {
+        if (schedule.getKmsKeyArn() != null) {
+            keys.requireEncryption(operation, schedule, caller);
         }
     }
 

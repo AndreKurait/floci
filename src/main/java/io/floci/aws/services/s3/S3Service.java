@@ -10045,7 +10045,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
         if (bucket.getPublicAccessBlockConfiguration() != null) {
-            return bucket.getPublicAccessBlockConfiguration();
+            return S3BlockPublicAccessSettings.parse(bucket.getPublicAccessBlockConfiguration())
+                    .toXml(AwsNamespaces.S3);
         }
         if (bucket.isPublicAccessBlockDeleted()) {
             throw new AwsException("NoSuchPublicAccessBlockConfiguration",

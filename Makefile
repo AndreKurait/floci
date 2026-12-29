@@ -1597,6 +1597,16 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_mwaa_kms_permissions.py src/main/resources/aws/cfn-handler-permissions.json \
 	tools/aws/sources/xray-kms-permissions.json tools/aws/fetch_xray_kms_permissions.py \
 	tools/aws/test_fetch_xray_kms_permissions.py \
+	tools/aws/sources/scheduler-kms-permissions.json tools/aws/fetch_scheduler_kms_permissions.py \
+	tools/aws/test_fetch_scheduler_kms_permissions.py \
+	tools/aws/sources/appconfig-kms-permissions.json tools/aws/fetch_appconfig_kms_permissions.py \
+	tools/aws/test_fetch_appconfig_kms_permissions.py \
+	tools/aws/sources/codeartifact-kms-permissions.json tools/aws/fetch_codeartifact_kms_permissions.py \
+	tools/aws/test_fetch_codeartifact_kms_permissions.py \
+	tools/aws/sources/ecr-kms-permissions.json tools/aws/fetch_ecr_kms_permissions.py \
+	tools/aws/test_fetch_ecr_kms_permissions.py \
+	tools/aws/sources/rds-kms-permissions.json tools/aws/fetch_rds_kms_permissions.py \
+	tools/aws/test_fetch_rds_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \
 	tools/aws/test_fetch_emr_serverless_kms_permissions.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
@@ -1859,6 +1869,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/memorydb-condition-keys.json tools/aws/fetch_memorydb_conditions.py \
 	tools/aws/test_fetch_memorydb_conditions.py \
+	tools/aws/sources/elasticache-condition-keys.json tools/aws/fetch_elasticache_conditions.py \
+	tools/aws/test_fetch_elasticache_conditions.py \
+	tools/aws/sources/acm-condition-keys.json tools/aws/fetch_acm_conditions.py tools/aws/test_fetch_acm_conditions.py \
 	tools/aws/sources/payment-cryptography-condition-keys.json tools/aws/fetch_payment_cryptography_conditions.py \
 	tools/aws/test_fetch_payment_cryptography_conditions.py \
 	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \
