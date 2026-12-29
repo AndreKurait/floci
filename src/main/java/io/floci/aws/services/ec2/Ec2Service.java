@@ -30809,8 +30809,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Set<String> VOLUME_STATUS_VOLUME_FILTERS = Set.of(
             "availability-zone", "availability-zone-id", "operator.managed", "operator.principal");
 
+    /** The most volumes a page of DescribeVolumeStatus holds, a larger {@code MaxResults} included. */
+    private static final int DESCRIBE_VOLUME_STATUS_MAX_MAX_RESULTS = 1000;
+
     /**
-     * The volumes whose status checks DescribeVolumeStatus reports, in pages as DescribeVolumes gives them. Every
+     * The volumes whose status checks DescribeVolumeStatus reports, in pages as DescribeVolumes gives them, though of
+     * {@value #DESCRIBE_VOLUME_STATUS_MAX_MAX_RESULTS} volumes at most and never together with volume IDs. Every
      * volume passes its checks; events, actions and the performance of an attachment are not reported, so a filter
      * on one of them matches no volume.
      */
@@ -30818,9 +30822,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                  List<Map.Entry<String, List<String>>> filters, Integer maxResults,
                                                  String nextToken) {
         requireSupportedFilters(filterNames(filters), DESCRIBE_VOLUME_STATUS_FILTER_NAMES);
+        if (maxResults != null && volumeIds != null && !volumeIds.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination", "VolumeId cannot be used with MaxResults", 400);
+        }
+        Integer pageSize = maxResults == null ? null : Math.min(maxResults, DESCRIBE_VOLUME_STATUS_MAX_MAX_RESULTS);
         return operationAdmission.call(() -> describeVolumesAdmitted(region, volumeIds,
                 volume -> filters.stream().allMatch(filter -> matchesVolumeStatusFilter(volume, filter, region)),
-                maxResults, nextToken));
+                pageSize, nextToken));
     }
 
     private boolean matchesVolumeStatusFilter(Volume volume, Map.Entry<String, List<String>> filter, String region) {
@@ -30837,12 +30845,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         };
     }
 
-    /** The checks of a volume and their results. AWS measures the performance of provisioned IOPS volumes alone. */
+    /**
+     * The checks of a volume and their results. The performance check is "available only for Provisioned IOPS SSD (io1
+     * and io2) and General Purpose SSD (gp3) volumes that are attached to an instance"
+     * (<a href="https://docs.aws.amazon.com/ebs/latest/userguide/monitoring-volume-checks.html">Amazon EBS User
+     * Guide</a>).
+     */
     static Map<String, String> volumeStatusDetails(Volume volume) {
-        String type = volume.getVolumeType();
         Map<String, String> details = new LinkedHashMap<>();
         details.put("io-enabled", "passed");
-        details.put("io-performance", "io1".equals(type) || "io2".equals(type) ? "normal" : "not-applicable");
+        boolean measuresPerformance = switch (creatableVolumeType(volume.getVolumeType())) {
+            case "gp3", "io1", "io2" -> volume.getAttachments().stream()
+                    .anyMatch(attachment -> "attached".equals(attachment.getState()));
+            default -> false;
+        };
+        details.put("io-performance", measuresPerformance ? "normal" : "not-applicable");
         return details;
     }
 
