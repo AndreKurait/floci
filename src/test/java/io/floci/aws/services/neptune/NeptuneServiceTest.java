@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -359,6 +360,39 @@ class NeptuneServiceTest {
         currentRegion = "eu-west-1";
         assertEquals("DBClusterNotFoundFault",
                 assertThrows(AwsException.class, () -> service.getDbCluster("legacy")).getErrorCode());
+    }
+
+    // Catches: an identifier taken as the key of another record, which is then moved from under its own name.
+    @Test
+    void anIdentifierThatReadsAsTheKeyOfAnotherRecordNamesNone() {
+        service.createDbCluster("graph", null, false);
+        service.createDbInstance("reader", "graph", "db.r5.large", null, false);
+        NeptuneCluster old = new NeptuneCluster();
+        old.setDbClusterIdentifier("a/b");
+        old.setDbClusterArn("arn:aws:rds:us-east-1:000000000000:cluster:a/b");
+        clusterStorage.putForAccount("000000000000", "a/b", old);
+
+        for (String key : List.of("us-east-1/", "000000000000/us-east-1/")) {
+            assertFalse(service.hasCluster(key + "graph"), key);
+            assertFalse(service.hasInstance(key + "reader"), key);
+        }
+
+        assertTrue(service.hasCluster("graph"));
+        assertTrue(service.hasInstance("reader"));
+        assertEquals("a/b", service.getDbCluster("a/b").getDbClusterIdentifier());
+    }
+
+    // Catches: a cluster that an older Floci moved to such a key written over by a create of that identifier.
+    @Test
+    void aClusterMovedToTheKeyOfAnotherIdentifierIsNotWrittenOver() {
+        NeptuneCluster moved = new NeptuneCluster();
+        moved.setDbClusterIdentifier("graph");
+        moved.setDbClusterArn("arn:aws:rds:us-east-1:000000000000:cluster:graph");
+        clusterStorage.putForAccount("000000000000", "us-east-1/us-east-1/graph", moved);
+
+        assertEquals("DBClusterAlreadyExistsFault", assertThrows(AwsException.class,
+                () -> service.createDbCluster("us-east-1/graph", null, false)).getErrorCode());
+        assertSame(moved, clusterStorage.getForAccount("000000000000", "us-east-1/us-east-1/graph").orElseThrow());
     }
 
     @Test

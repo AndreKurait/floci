@@ -11,6 +11,7 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.BufferingHints;
@@ -208,8 +209,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         String accountId = accountFromScopedKey(key);
         String region = regionFromScopedKey(key);
         String streamName = streamNameFromScopedKey(key);
-        return streamStore.getForAccountMigratingLegacyKeys(accountId, logicalKeyFromScopedKey(key),
-                List.of(streamName), stream -> belongsTo(accountId, region, stream), false);
+        return OldNameKeys.find(streamStore, accountId, logicalKeyFromScopedKey(key), streamName,
+                DeliveryStreamDescription::getDeliveryStreamName, stream -> belongsTo(accountId, region, stream), false);
     }
 
     private void streamPut(String key, DeliveryStreamDescription stream) {

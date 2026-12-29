@@ -15,6 +15,7 @@ import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
@@ -2316,7 +2317,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private Optional<Environment> getStoredEnvironment(String accountId, String region, String name) {
         String key = environmentKey(region, name);
         if (storage instanceof AccountAwareStorageBackend<Environment> aware) {
-            return aware.getForAccountMigratingLegacyKeys(accountId, key, List.of(name),
+            return OldNameKeys.find(aware, accountId, key, name, Environment::getName,
                     environment -> accountId.equals(environmentAccount(environment))
                             && region.equals(environmentRegion(environment)),
                     isDefaultScope(accountId, region));

@@ -12,6 +12,7 @@ import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
+import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.VpcResources;
@@ -1821,8 +1822,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         String region = currentRegion();
         String key = clusterKey(region, id);
         if (clusters instanceof AccountAwareStorageBackend<NeptuneCluster> aware) {
-            return aware.getForAccountMigratingLegacyKeys(account, key, List.of(id),
-                    value -> belongsTo(value.getDbClusterArn(), account, region));
+            return OldNameKeys.find(aware, account, key, id, NeptuneCluster::getDbClusterIdentifier,
+                    value -> belongsTo(value.getDbClusterArn(), account, region), true);
         }
         return clusters.get(key);
     }
@@ -1832,8 +1833,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         String region = currentRegion();
         String key = instanceKey(region, id);
         if (instances instanceof AccountAwareStorageBackend<NeptuneInstance> aware) {
-            return aware.getForAccountMigratingLegacyKeys(account, key, List.of(id),
-                    value -> belongsTo(value.getDbInstanceArn(), account, region));
+            return OldNameKeys.find(aware, account, key, id, NeptuneInstance::getDbInstanceIdentifier,
+                    value -> belongsTo(value.getDbInstanceArn(), account, region), true);
         }
         return instances.get(key);
     }

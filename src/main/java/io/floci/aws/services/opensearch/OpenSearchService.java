@@ -16,6 +16,7 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
@@ -1143,8 +1144,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
      * it belongs to this account and region.
      */
     private Optional<Domain> findDomain(String accountId, String region, String domainName) {
-        return domainStore.getForAccountMigratingLegacyKeys(accountId, storageKey(region, domainName),
-                List.of(domainName), domain -> ownsDomain(domain, accountId, region));
+        return OldNameKeys.find(domainStore, accountId, storageKey(region, domainName), domainName,
+                Domain::getDomainName, domain -> ownsDomain(domain, accountId, region), true);
     }
 
     /**

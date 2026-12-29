@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -820,8 +821,8 @@ public class TransferService {
     private Optional<Server> findServer(String serverId) {
         String accountId = currentAccount();
         String region = currentRegion();
-        return serverStore.getForAccountMigratingLegacyKeys(accountId, scopedKey(region, serverId),
-                List.of(serverId), server -> owns(server, accountId, region));
+        return OldNameKeys.find(serverStore, accountId, scopedKey(region, serverId), serverId,
+                Server::getServerId, server -> owns(server, accountId, region), true);
     }
 
     private Optional<User> findUser(String serverId, String userName) {

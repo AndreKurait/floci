@@ -320,6 +320,21 @@ class TransferServiceTest {
         assertThrows(AwsException.class, () -> service.getServer("s-legacy"));
     }
 
+    // Catches: an ID taken as the key of another server, which is then moved from under its own ID.
+    @Test
+    void anIdThatReadsAsTheKeyOfAnotherServerNamesNone() {
+        String id = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, null).getServerId();
+        service.createUser(id, "us-east-1", "alice", "role", null, null, null, null, null, null);
+
+        for (String key : List.of("us-east-1/" + id, "111111111111/us-east-1/" + id)) {
+            assertThrows(AwsException.class, () -> service.getServer(key));
+            assertThrows(AwsException.class, () -> service.getUser(key, "alice"));
+        }
+
+        assertEquals("alice", service.getUser(id, "alice").getUserName());
+    }
+
     @Test
     void listMigratesAccountPrefixedLegacyServerAndUserRecords() {
         Server server = new Server();
