@@ -72,6 +72,21 @@ class CloudFormationVerifiedPermissionsKeyIamIntegrationTest extends CloudFormat
         stores().body("policyStores", hasSize(0));
     }
 
+    // Catches: an update decided on the right of its caller where the service role the stack acts as has none to the key.
+    @Test
+    void anUpdateAsAServiceRoleNeedsTheRolesRightToThePolicyStoresKey() {
+        deploy("CreateStack", root, template("first", ""), "CREATE_COMPLETE");
+        updateAs(serviceRole(EnforcementFixtures.uniqueName("policies"), OWN), template("second", ""),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(reason(), containsString(DENIED));
+        stores().body("policyStores[0].description", equalTo("first"));
+
+        updateAs(serviceRole(EnforcementFixtures.uniqueName("policies"),
+                OWN + "," + statement("Allow", "kms:Decrypt", key)), template("second", ""), "UPDATE_COMPLETE");
+        stores().body("policyStores[0].description", equalTo("second"));
+        deleteStack(root);
+    }
+
     // Catches: a rollback that leaves the update in place where the key is no longer enabled by then.
     @Test
     void aRollbackPutsThePolicyStoreBackUnasked() {

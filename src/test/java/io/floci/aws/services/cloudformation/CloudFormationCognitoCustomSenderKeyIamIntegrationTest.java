@@ -64,6 +64,22 @@ class CloudFormationCognitoCustomSenderKeyIamIntegrationTest extends CloudFormat
         assertEquals(List.of(), pools());
     }
 
+    // Catches: an update decided on the right of its caller where the service role the stack acts as may make no grant.
+    @Test
+    void anUpdateAsAServiceRoleNeedsTheRolesGrantOnTheCustomSendersKey() {
+        deploy("CreateStack", root, template("first", "first", ""), "CREATE_COMPLETE");
+        updateAs(serviceRole(EnforcementFixtures.uniqueName("pools"), OWN), template("second", "first", ""),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(reason(), containsString(REFUSED));
+        assertEquals("first", sender());
+
+        updateAs(serviceRole(EnforcementFixtures.uniqueName("pools"),
+                OWN + "," + statement("Allow", "kms:CreateGrant", key)), template("second", "first", ""),
+                "UPDATE_COMPLETE");
+        assertEquals("second", sender());
+        deleteStack(root);
+    }
+
     // Catches: a rollback that leaves the update in place, or asks for a key that is no longer enabled by then.
     @Test
     void aRollbackPutsTheTriggersBackUnasked() {

@@ -131,6 +131,12 @@ abstract class CloudFormationEnforcementFixture {
         CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
     }
 
+    /** Updates the stack for the root, whose own right decides nothing: the stack acts as the service role. */
+    void updateAs(String roleArn, String template, String expectedStatus) {
+        send("UpdateStack", root, template, roleArn);
+        CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
+    }
+
     void deleteStack(Map<String, String> caller) {
         cfn("DeleteStack", caller).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack, root.get("Authorization"));
