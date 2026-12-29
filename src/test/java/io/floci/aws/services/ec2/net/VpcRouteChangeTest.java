@@ -67,6 +67,17 @@ class VpcRouteChangeTest {
     }
 
     @Test
+    void aRouteWithoutAWholeAddressEndsTheScriptBeforeAnythingChanges() throws Exception {
+        for (String cut : List.of("v eth1", ".1 dev eth1", "0.1 dev eth1", "2.0.2.1. dev eth1", "192.0..1 dev eth1",
+                "1.192.0.2.1 dev eth1", "192.0.2.0/24 dev eth1", "dev")) {
+            Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()), cut + " \n", null);
+
+            assertEquals(1, result.exit(), cut);
+            assertEquals(List.of(SHOW), result.commands(), cut);
+        }
+    }
+
+    @Test
     void aNewNamespaceIsOpenedOnlyWithItsRoutes() throws Exception {
         Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()), "", null);
 
