@@ -13,6 +13,9 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -2238,30 +2241,50 @@ class SecretsManagerJsonHandlerTest {
         assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
     }
 
-    @Test
-    void rotateSecretRejectsARateFasterThanFourHours() {
-        // AWS: "You can rotate a secret as often as every four hours."
-        createSecret("rot-fast");
-        ObjectNode req = rotateRequest("rot-fast", r -> r.put("ScheduleExpression", "rate(1 hours)"));
-        assertThat(expectAwsException("RotateSecret", req).getErrorCode(), is("InvalidParameterException"));
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "rate(3 hours) | | Rate in hour should be least 4 and less than 24.",
+            "rate(24 hours) | | Rate in hour should be least 4 and less than 24.",
+            "rate(4 hours) | 5h | Duration cannot be greater than Rate in hour.",
+            "rate(10 hours) | 11h | Duration cannot be greater than Rate in hour.",
+            "rate(0 days) | | Rate in day should be greater than 0 and less than 1000.",
+            "rate(30 minutes) | | Invalid schedule expression.",
+            "rate(2 weeks) | | Invalid schedule expression.",
+            "at(2030-01-01) | | Invalid schedule expression.",
+            "cron(0 16 1,15 * ?) | | Invalid schedule expression.",
+            "cron(0 8 1 * * *) | | Invalid schedule expression.",
+            "cron(0 * * * ? *) | | Invalid schedule expression.",
+            "cron(30 8 * * ? *) | | Invalid schedule expression.",
+            "cron(0 8 * * ? 2030) | | Invalid schedule expression.",
+            " | 2h | You must provide a schedule expression or rotation frequency when using the duration option."})
+    void rotateSecretRefusesRulesSecretsManagerDoesNotTake(String expression, String duration, String message) {
+        createSecret("rules");
+        AwsException refused = expectAwsException("RotateSecret", rotateRequest("rules", rules -> {
+            if (expression != null) {
+                rules.put("ScheduleExpression", expression);
+            }
+            if (duration != null) {
+                rules.put("Duration", duration);
+            }
+        }));
+        assertThat(refused.getErrorCode(), is("InvalidParameterException"));
+        assertThat(refused.getMessage(), is(message));
+        assertThat(describe("rules").has("RotationRules"), is(false));
     }
 
-    @Test
-    void rotateSecretRejectsRateUnitsSecretsManagerDoesNotSupport() {
-        // Secrets Manager rate() is hours or days only, unlike EventBridge Scheduler.
-        createSecret("rot-units");
-        for (String expression : new String[] { "rate(30 minutes)", "rate(2 weeks)" }) {
-            ObjectNode req = rotateRequest("rot-units", r -> r.put("ScheduleExpression", expression));
-            assertThat("expression " + expression,
-                    expectAwsException("RotateSecret", req).getErrorCode(), is("InvalidParameterException"));
-        }
-    }
-
-    @Test
-    void rotateSecretAcceptsAFourHourRate() {
-        createSecret("rot-four");
-        ObjectNode req = rotateRequest("rot-four", r -> r.put("ScheduleExpression", "rate(4 hours)"));
+    /** The bounds AWS takes, and the examples of the User Guide's "Rotation schedules". */
+    @ParameterizedTest
+    @ValueSource(strings = {"rate(4 hours)", "rate(23 hours)", "rate(1 day)", "rate(999 days)", "rate(1000 days)",
+            "cron(0 4 ? * MON *)", "cron(0 /8 * * ? *)", "cron(0 8/8 * * ? *)", "cron(0 2/10 * * ? *)",
+            "cron(0 10 * * ? *)", "cron(0 18 ? * SAT *)", "cron(0 8 1 * ? *)", "cron(0 1 ? 1/3 SUN#1 *)",
+            "cron(0 17 L * ? *)", "cron(0 8 ? * MON-FRI *)", "cron(0 16 1,15 * ? *)", "cron(0 0 ? * SUN#1 *)",
+            "cron(0 0 ? 1/11 2#1 *)"})
+    void rotateSecretTakesTheSchedulesOfTheUserGuide(String expression) {
+        createSecret("scheduled");
+        ObjectNode req = rotateRequest("scheduled", rules -> rules.put("ScheduleExpression", expression)
+                .put("Duration", "1h"));
         assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
+        assertThat(describe("scheduled").has("NextRotationDate"), is(true));
     }
 
     // ─── CreateSecret idempotency ──────────────────────────────────────────────
