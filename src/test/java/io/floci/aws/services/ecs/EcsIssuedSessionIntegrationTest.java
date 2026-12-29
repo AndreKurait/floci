@@ -117,9 +117,11 @@ class EcsIssuedSessionIntegrationTest {
 
         Map<String, Object> expected = identity("Verify", caller, taskId(taskArn));
         expected.put("ecsServiceArn", serviceArn);
+        expected.put("issuedAt", issuedAt(taskArn));
         assertEquals(expected, identityFor("verify", IssuedSessionProofs.signedBy(session, "ecs-proof"), session));
 
         expected.put("operation", "Lookup");
+        expected.remove("issuedAt");
         assertEquals(expected, identityFor("lookup", selector("principalArn", caller.arn()), session));
         assertEquals(expected, identityFor("lookup", selector("principalId", caller.userId()), session));
         expected.put("accessKeyId", session.accessKeyId());
@@ -141,8 +143,9 @@ class EcsIssuedSessionIntegrationTest {
         String taskArn = launchStandaloneTask();
         AwsSessionCredentials session = issue(taskArn, taskId(taskArn));
 
-        assertEquals(identity("Verify", callerIdentity(session), taskId(taskArn)),
-                identityFor("verify", IssuedSessionProofs.signedBy(session, "ecs-proof"), session));
+        Map<String, Object> expected = identity("Verify", callerIdentity(session), taskId(taskArn));
+        expected.put("issuedAt", issuedAt(taskArn));
+        assertEquals(expected, identityFor("verify", IssuedSessionProofs.signedBy(session, "ecs-proof"), session));
 
         credentials.revoke(taskArn);
         assertRefused("verify", IssuedSessionProofs.signedBy(session, "ecs-proof"), session);
@@ -212,13 +215,18 @@ class EcsIssuedSessionIntegrationTest {
                 session.getSessionToken());
     }
 
+    /** The time of issue that IAM keeps with the task's session. */
+    private String issuedAt(String taskArn) {
+        return iamService.containerWorkloadSessions(ACCOUNT, taskArn).getLast().getIssuedAt().toString();
+    }
+
     private GetCallerIdentityResponse callerIdentity(AwsSessionCredentials session) {
         try (StsClient sts = AwsTestClients.create(StsClient.builder(), session, Region.US_EAST_1, endpoint)) {
             return sts.getCallerIdentity();
         }
     }
 
-    /** The whole answer but its expiry: a peer service checks the exact members. */
+    /** The whole answer but its expiry and its time of issue: a peer service checks the exact members. */
     private Map<String, Object> identity(String operation, GetCallerIdentityResponse caller, String sessionName) {
         String roleId = caller.userId().substring(0, caller.userId().indexOf(':'));
         return new HashMap<>(Map.ofEntries(Map.entry("correlationId", "ecs-proof"), Map.entry("operation", operation),
