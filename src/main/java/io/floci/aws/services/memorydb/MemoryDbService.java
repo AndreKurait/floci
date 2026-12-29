@@ -1,10 +1,15 @@
 package io.floci.aws.services.memorydb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.core.common.concurrent.ResetGate;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
@@ -21,6 +26,7 @@ import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -47,7 +53,8 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
- * Core MemoryDB business logic — clusters, ACLs and users.
+ * Core MemoryDB business logic — clusters, ACLs and users, with parameter and subnet groups in
+ * {@link MemoryDbGroupService}.
  *
  * <p>Authentication follows the real MemoryDB model: a {@link User} is created with a
  * password or IAM auth mode, attached to an {@link Acl}, and a cluster references that
@@ -59,7 +66,7 @@ import java.util.regex.Pattern;
  * stored, so they always exist for every account and map to the no-auth path.
  */
 @ApplicationScoped
-public class MemoryDbService {
+public class MemoryDbService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(MemoryDbService.class);
     private static final String DEFAULT_ENGINE = "redis";
@@ -89,6 +96,8 @@ public class MemoryDbService {
     private final Set<String> provisioningClusterNames = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> ownedProxyPorts = new ConcurrentHashMap<>();
     private final StripedLocks clusterLocks = new StripedLocks(256);
+    // What starts or removes a cluster's container is inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("MemoryDB");
 
     @Inject
     public MemoryDbService(MemoryDbContainerManager containerManager,
@@ -115,6 +124,10 @@ public class MemoryDbService {
     // ──────────────────────────── Clusters ────────────────────────────
 
     public Cluster createCluster(Cluster spec, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> provisionCluster(spec, region));
+    }
+
+    private Cluster provisionCluster(Cluster spec, String region) {
         String name = spec.getName();
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "ClusterName is required.", 400);
@@ -139,7 +152,6 @@ public class MemoryDbService {
                 throw new AwsException("InvalidParameterValueException", "ACLName is required.", 400);
             }
             requireAclExists(aclName, region);
-            boolean authRequired = isAuthRequired(aclName, region);
             Map<String, String> tags = checkedTags(spec.getTags());
 
             Cluster cluster = new Cluster();
@@ -154,30 +166,31 @@ public class MemoryDbService {
             cluster.setEngineVersion(spec.getEngineVersion() != null ? spec.getEngineVersion() : DEFAULT_ENGINE_VERSION);
             cluster.setAclName(aclName);
             cluster.setTlsEnabled(spec.isTlsEnabled());
-            cluster.setArn(buildArn(region, "cluster", name));
+            cluster.setArn(buildArn(region, MemoryDbResourceType.CLUSTER, name));
             cluster.setCreatedAt(Instant.now());
             cluster.setTags(tags);
+            cluster.setNumberOfReplicasPerShard(spec.getNumberOfReplicasPerShard());
+            copyMaintenance(spec, cluster);
             if (!config.services().memorydb().mock() && config.storage() != null
                     && !"memory".equals(config.storage().mode())) {
                 cluster.setVolumeId(UUID.randomUUID().toString());
             }
 
             try (MemoryDbGroupService.Hold held = groups.hold(region, cluster.getEngine(), cluster.getEngineVersion(),
-                    spec.getParameterGroupName(), spec.getSubnetGroupName())) {
+                    spec.getParameterGroupName(), blankToNull(spec.getSubnetGroupName()))) {
                 cluster.setParameterGroupName(held.parameterGroup());
-                cluster.setSubnetGroupName(held.subnetGroup());
+                cluster.setSubnetGroupName(orElse(held.subnetGroup(), MemoryDbGroupService.DEFAULT_SUBNET_GROUP));
                 if (config.services().memorydb().mock()) {
                     LOG.infov("Creating MemoryDB cluster {0} in mock mode (no container)", name);
                     cluster.setClusterEndpoint(new Endpoint(resolveEndpointHost(), REDIS_PORT));
                     clusters.putAllAtomicallyForAccount(cluster.getAccountId(), Map.of(resourceKey, cluster));
                 } else {
-                    startBackend(cluster, authRequired);
+                    startBackend(cluster);
                 }
             }
 
-            LOG.infov("MemoryDB cluster {0} created (acl={1}, authRequired={2}), endpoint={3}:{4}",
-                    name, aclName, String.valueOf(authRequired), cluster.getClusterEndpoint().address(),
-                    String.valueOf(cluster.getClusterEndpoint().port()));
+            LOG.infov("MemoryDB cluster {0} created (acl={1}), endpoint={2}:{3}", name, aclName,
+                    cluster.getClusterEndpoint().address(), String.valueOf(cluster.getClusterEndpoint().port()));
             return cluster;
         } finally {
             provisioningClusterNames.remove(claimKey);
@@ -202,26 +215,125 @@ public class MemoryDbService {
 
     public Collection<Cluster> describeClusters(String filterName, String region) {
         migrateLegacyClusters(region);
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return List.of(getCluster(filterName, region));
         }
         return clusters.scan(k -> k.startsWith(region + ":"));
     }
 
-    /** Changes the description and the parameter group of a cluster. A null one stays as it is. */
-    public Cluster updateCluster(String name, String description, String parameterGroup, String region) {
-        Cluster cluster = getCluster(name, region);
-        try (MemoryDbGroupService.Hold held = groups.hold(region, cluster.getEngine(), cluster.getEngineVersion(),
-                parameterGroup, null)) {
-            if (parameterGroup != null) {
-                cluster.setParameterGroupName(held.parameterGroup());
+    public Cluster updateCluster(String name, String description) {
+        return updateCluster(name, description, currentRegion());
+    }
+
+    public Cluster updateCluster(String name, String description, String region) {
+        Cluster changes = new Cluster();
+        changes.setDescription(description);
+        return updateCluster(name, changes, region);
+    }
+
+    /** Gives the cluster the settings that {@code changes} has; the others stay as they are. */
+    public Cluster updateCluster(String name, Cluster changes, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> {
+            Cluster current = getCluster(name, region);
+            // The group it has already is not looked at again.
+            String newGroup = changes.getParameterGroupName() == null || changes.getParameterGroupName()
+                    .equalsIgnoreCase(current.getParameterGroupName()) ? null : changes.getParameterGroupName();
+            try (MemoryDbGroupService.Hold held = groups.hold(region, orElse(changes.getEngine(), current.getEngine()),
+                    orElse(changes.getEngineVersion(), current.getEngineVersion()), newGroup, null)) {
+                return changeCluster(name, region, cluster -> withChanges(cluster, changes,
+                        newGroup == null ? null : held.parameterGroup(), region));
             }
-            if (description != null) {
-                cluster.setDescription(description);
-            }
-            clusters.put(key(region, name), cluster);
+        });
+    }
+
+    private Cluster withChanges(Cluster cluster, Cluster changes, String newGroup, String region) {
+        if (changes.getAclName() != null) {
+            requireAclExists(changes.getAclName(), region);
         }
-        return cluster;
+        Cluster next = new Cluster();
+        next.setDescription(orElse(changes.getDescription(), cluster.getDescription()));
+        next.setNodeType(orElse(changes.getNodeType(), cluster.getNodeType()));
+        next.setNumberOfShards(changes.getNumberOfShards() > 0 ? changes.getNumberOfShards()
+                : cluster.getNumberOfShards());
+        next.setNumberOfReplicasPerShard(orElse(changes.getNumberOfReplicasPerShard(),
+                cluster.getNumberOfReplicasPerShard()));
+        next.setEngine(orElse(changes.getEngine(), cluster.getEngine()));
+        next.setEngineVersion(orElse(changes.getEngineVersion(), cluster.getEngineVersion()));
+        next.setAclName(orElse(changes.getAclName(), cluster.getAclName()));
+        copyMaintenance(cluster, next);
+        copyMaintenance(changes, next);
+        next.setParameterGroupName(orElse(newGroup, cluster.getParameterGroupName()));
+        return next;
+    }
+
+    /** Puts the settings {@code held} back, a cluster's from before an update, with those it did not have. */
+    public Cluster restoreSettings(String name, Cluster held, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> changeCluster(name, region, cluster -> held));
+    }
+
+    private Cluster changeCluster(String name, String region, UnaryOperator<Cluster> settings) {
+        Cluster cluster = getCluster(name, region);
+        synchronized (clusterLocks.lockFor(cluster.getAccountId() + "/" + key(region, name))) {
+            Cluster next = settings.apply(cluster);
+            boolean newAcl = !Objects.equals(cluster.getAclName(), next.getAclName());
+            boolean wasOpen = DEFAULT_ACL.equals(cluster.getAclName());
+            cluster.setDescription(next.getDescription());
+            cluster.setNodeType(next.getNodeType());
+            cluster.setNumberOfShards(next.getNumberOfShards());
+            cluster.setNumberOfReplicasPerShard(next.getNumberOfReplicasPerShard());
+            cluster.setEngine(next.getEngine());
+            cluster.setEngineVersion(next.getEngineVersion());
+            cluster.setAclName(next.getAclName());
+            cluster.setAutoMinorVersionUpgrade(next.getAutoMinorVersionUpgrade());
+            cluster.setParameterGroupName(next.getParameterGroupName());
+            cluster.setSecurityGroupIds(next.getSecurityGroupIds());
+            cluster.setMaintenanceWindow(next.getMaintenanceWindow());
+            cluster.setSnapshotWindow(next.getSnapshotWindow());
+            cluster.setSnapshotRetentionLimit(next.getSnapshotRetentionLimit());
+            cluster.setSnsTopicArn(next.getSnsTopicArn());
+            cluster.setSnsTopicStatus(next.getSnsTopicStatus());
+            clusters.put(key(region, name), cluster);
+            if (newAcl) {
+                followAcl(cluster, wasOpen);
+            }
+            return cluster;
+        }
+    }
+
+    /** Copies the settings of {@code from} for its maintenance, snapshots and network that it has. */
+    private static void copyMaintenance(Cluster from, Cluster to) {
+        to.setAutoMinorVersionUpgrade(orElse(from.getAutoMinorVersionUpgrade(), to.getAutoMinorVersionUpgrade()));
+        to.setParameterGroupName(orElse(from.getParameterGroupName(), to.getParameterGroupName()));
+        to.setSecurityGroupIds(orElse(from.getSecurityGroupIds(), to.getSecurityGroupIds()));
+        to.setMaintenanceWindow(orElse(from.getMaintenanceWindow(), to.getMaintenanceWindow()));
+        to.setSnapshotWindow(orElse(from.getSnapshotWindow(), to.getSnapshotWindow()));
+        to.setSnapshotRetentionLimit(orElse(from.getSnapshotRetentionLimit(), to.getSnapshotRetentionLimit()));
+        to.setSnsTopicArn(orElse(from.getSnsTopicArn(), to.getSnsTopicArn()));
+        to.setSnsTopicStatus(orElse(from.getSnsTopicStatus(), to.getSnsTopicStatus()));
+    }
+
+    private static String blankToNull(String name) {
+        return name == null || name.isBlank() ? null : name;
+    }
+
+    private static <V> V orElse(V value, V other) {
+        return value != null ? value : other;
+    }
+
+    /**
+     * Has the cluster's proxy go by its ACL as stored, and end the sessions of users who are not in it. Every session
+     * ends when the cluster {@code wasOpen}: open access took any password for any name, a member's too.
+     */
+    private void followAcl(Cluster cluster, boolean wasOpen) {
+        String account = cluster.getAccountId();
+        String region = cluster.getRegion();
+        String aclName = cluster.getAclName();
+        boolean open = DEFAULT_ACL.equals(aclName);
+        List<String> members = open ? List.of(DEFAULT_USER)
+                : ownedResourceGet(acls, account, aclName, region).map(Acl::getUserNames).orElse(List.of());
+        proxyManager.aclChanged(identityName(account, region, cluster.getName()),
+                isAuthRequired(aclName),
+                user -> wasOpen || !members.contains(user) || !open && DEFAULT_USER.equals(user));
     }
 
     public Cluster deleteCluster(String name) {
@@ -229,6 +341,10 @@ public class MemoryDbService {
     }
 
     public Cluster deleteCluster(String name, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> removeCluster(name, region));
+    }
+
+    private Cluster removeCluster(String name, String region) {
         Cluster cluster = getCluster(name, region);
         String ownerKey = cluster.getAccountId() + "/" + key(region, name);
         boolean pendingBackend;
@@ -265,7 +381,8 @@ public class MemoryDbService {
         }
         List<RuntimeException> migrationFailures = new ArrayList<>();
         List<AccountEntry<Cluster>> persisted = migratePersistedClusters(migrationFailures);
-        List<AccountEntry<Cluster>> pending = new ArrayList<>();
+        // Each is let in at once, so that a reset waits for the clusters not reached yet too.
+        Map<AccountEntry<Cluster>, ResetGate.Pass> pending = new LinkedHashMap<>();
         RuntimeException reservationFailure = null;
         for (RuntimeException failure : migrationFailures) {
             if (reservationFailure == null) {
@@ -304,7 +421,7 @@ public class MemoryDbService {
                         cluster.setVolumeId(UUID.randomUUID().toString());
                     }
                     clusters.putAllAtomicallyForAccount(entry.accountId(), Map.of(entry.key(), cluster));
-                    pending.add(entry);
+                    pending.put(entry, gate.enter(entry.accountId()));
                 } catch (RuntimeException e) {
                     releaseOwnedProxyPort(ownerKey, cluster.getProxyPort());
                     provisioningClusterNames.remove(ownerKey);
@@ -329,9 +446,12 @@ public class MemoryDbService {
         RuntimeException initialFailure = reservationFailure;
         return CompletableFuture.runAsync(() -> {
             RuntimeException failure = initialFailure;
-            for (AccountEntry<Cluster> entry : pending) {
-                try {
-                    restoreCluster(entry);
+            for (Map.Entry<AccountEntry<Cluster>, ResetGate.Pass> restoring : pending.entrySet()) {
+                try (ResetGate.Pass pass = restoring.getValue()) {
+                    pass.call(() -> {
+                        restoreCluster(restoring.getKey());
+                        return null;
+                    });
                 } catch (RuntimeException e) {
                     if (failure == null) {
                         failure = e;
@@ -412,7 +532,6 @@ public class MemoryDbService {
         String identity = identityName(entry.accountId(), cluster.getRegion(), cluster.getName());
         MemoryDbContainerHandle handle = null;
         try {
-            boolean authRequired = isAuthRequired(cluster.getAclName(), cluster.getRegion(), entry.accountId());
             String image = config.services().memorydb().defaultImage();
             boolean unavailable = false;
             if (cluster.getContainerId() != null) {
@@ -439,7 +558,8 @@ public class MemoryDbService {
                         cluster.setContainerId(handle.getContainerId());
                         cluster.setContainerHost(handle.getHost());
                         cluster.setContainerPort(handle.getPort());
-                        proxyManager.startProxy(identity, authRequired, cluster.getProxyPort(),
+                        proxyManager.startProxy(identity, isAuthRequired(cluster.getAclName()),
+                                cluster.getProxyPort(),
                                 handle.getHost(), handle.getPort(),
                                 clusterAuthenticator(cluster, entry.accountId()));
                     } else {
@@ -528,6 +648,72 @@ public class MemoryDbService {
         cluster.setContainerPort(0);
     }
 
+    // ──────────────────────────── Reset and account closing ────────────────────────────
+
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's proxies and containers, and their volumes as a delete does, while the clusters still
+     * name them. A cluster whose container or volume stays is kept with its port and fails the reset, which can then
+     * run again.
+     */
+    @Override
+    public void beforeReset() {
+        if (config.services().memorydb().mock()) {
+            return;
+        }
+        ContainerTeardowns.stopForReset(clusters.scanAllAccountEntries(storedKey -> true), entry -> {
+            removeBackend(entry, containerManager::removeClusterForReset);
+            AccountAwareStorageBackend.deleteInRecordAccount(clusters, entry.accountId(), entry.key());
+        });
+        containerManager.removeContainersForReset();
+    }
+
+    @Override
+    public void clear() {
+        gate.openAccounts();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the proxies and containers of the account's clusters, and their volumes as a delete does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().memorydb().mock()) {
+            return;
+        }
+        gate.closeAccount(accountId);
+        AccountPurgeable.purgeEach(clusters.scanAllAccountEntries(storedKey -> true).stream()
+                .filter(entry -> accountId.equals(entry.accountId())).toList(),
+                entry -> removeBackend(entry, containerManager::removeCluster));
+    }
+
+    /** Stops a stored cluster's proxy, has {@code removal} remove its container and volume, and frees its port. */
+    private void removeBackend(AccountEntry<Cluster> entry, BackendRemoval removal) {
+        Cluster cluster = entry.value();
+        String region = restoredRegion(cluster);
+        String identity = identityName(entry.accountId(), region, cluster.getName());
+        proxyManager.stopProxy(identity);
+        removal.remove(identity, entry.accountId(), region, cluster);
+        releaseOwnedProxyPort(entry.accountId() + "/" + key(region, cluster.getName()), cluster.getProxyPort());
+    }
+
+    @FunctionalInterface
+    private interface BackendRemoval {
+        void remove(String identity, String accountId, String region, Cluster cluster);
+    }
+
     // ──────────────────────────── Users ────────────────────────────
 
     public User createUser(User spec, String region) {
@@ -549,18 +735,7 @@ public class MemoryDbService {
             throw new AwsException("InvalidParameterValueException",
                     "AuthenticationMode is required.", 400);
         }
-        // AuthenticationMode.Type accepts "no-password" in the wire enum, but the service
-        // rejects it on create: per the API, all newly-created users must authenticate with
-        // a password or IAM. "no-password" is only ever the built-in default user.
-        if (spec.getAuthMode() == AuthMode.NO_PASSWORD) {
-            throw new AwsException("InvalidParameterValueException",
-                    "AuthenticationMode Type must be 'password' or 'iam' for a new user.", 400);
-        }
-        if (spec.getAuthMode() == AuthMode.PASSWORD
-                && (spec.getPasswords() == null || spec.getPasswords().isEmpty())) {
-            throw new AwsException("InvalidParameterValueException",
-                    "At least one password is required for password authentication.", 400);
-        }
+        requireCredentials(spec.getAuthMode(), spec.getPasswords());
         if (spec.getAccessString() == null || spec.getAccessString().isBlank()) {
             throw new AwsException("InvalidParameterValueException", "AccessString is required.", 400);
         }
@@ -574,7 +749,7 @@ public class MemoryDbService {
         user.setPasswords(spec.getPasswords());
         user.setAccessString(spec.getAccessString());
         user.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
-        user.setArn(buildArn(region, "user", name));
+        user.setArn(buildArn(region, MemoryDbResourceType.USER, name));
         user.setCreatedAt(Instant.now());
         user.setTags(checkedTags(spec.getTags()));
 
@@ -583,8 +758,66 @@ public class MemoryDbService {
         return user;
     }
 
+    private static void requireCredentials(AuthMode authMode, List<String> passwords) {
+        // AuthenticationMode.Type accepts "no-password" in the wire enum, but the service
+        // rejects it on create: per the API, all newly-created users must authenticate with
+        // a password or IAM. "no-password" is only ever the built-in default user.
+        if (authMode == AuthMode.NO_PASSWORD) {
+            throw new AwsException("InvalidParameterValueException",
+                    "AuthenticationMode Type must be 'password' or 'iam' for a new user.", 400);
+        }
+        if (authMode == AuthMode.PASSWORD && (passwords == null || passwords.isEmpty())) {
+            throw new AwsException("InvalidParameterValueException",
+                    "At least one password is required for password authentication.", 400);
+        }
+    }
+
+    /**
+     * Gives the user another way to sign in, with {@code passwords} in place of the ones it has, or another access
+     * string; null leaves either. As on AWS its open connections stay, and run with the new access string.
+     */
+    public User updateUser(String name, AuthMode authMode, List<String> passwords, String accessString,
+                           String region) {
+        if (DEFAULT_USER.equals(name)) {
+            throw new AwsException("InvalidParameterValueException", "The default user cannot be modified.", 400);
+        }
+        if (authMode != null) {
+            requireCredentials(authMode, passwords);
+        }
+        if (accessString != null && accessString.isBlank()) {
+            throw new AwsException("InvalidParameterValueException", "AccessString must not be blank.", 400);
+        }
+        return gate.call(regionResolver.getAccountId(), () -> {
+            User updated = new User();
+            synchronized (this) {
+                User user = resourceGet(users, name, region).orElseThrow(() ->
+                        new AwsException("UserNotFoundFault", "User not found.", 400));
+                updated.setName(user.getName());
+                updated.setAccountId(user.getAccountId());
+                updated.setRegion(user.getRegion());
+                updated.setStatus(user.getStatus());
+                updated.setAuthMode(authMode == null ? user.getAuthMode() : authMode);
+                updated.setPasswords(authMode == null ? user.getPasswords() : passwords);
+                updated.setAccessString(orElse(accessString, user.getAccessString()));
+                updated.setMinimumEngineVersion(user.getMinimumEngineVersion());
+                updated.setArn(user.getArn());
+                updated.setCreatedAt(user.getCreatedAt());
+                updated.setTags(user.getTags());
+                users.put(key(region, name), updated);
+            }
+            if (accessString != null) {
+                for (String acl : aclNamesForUser(name, region)) {
+                    for (String cluster : clustersUsingAcl(acl, region)) {
+                        proxyManager.refreshUser(identityName(regionResolver.getAccountId(), region, cluster), name);
+                    }
+                }
+            }
+            return updated;
+        });
+    }
+
     public Collection<User> describeUsers(String filterName, String region) {
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return resourceGet(users, filterName, region)
                     .map(List::of)
                     .or(() -> DEFAULT_USER.equals(filterName)
@@ -603,21 +836,37 @@ public class MemoryDbService {
         return deleteUser(name, currentRegion());
     }
 
+    /** Takes the user off every ACL first, so its open connections to their clusters end, as on AWS. */
     public User deleteUser(String name, String region) {
         if (DEFAULT_USER.equals(name)) {
             throw new AwsException("InvalidParameterValueException",
                     "The default user cannot be deleted.", 400);
         }
-        User user = resourceGet(users, name, region).orElseThrow(() ->
-                new AwsException("UserNotFoundFault", "User not found.", 400));
-        users.delete(key(region, name));
-        LOG.infov("MemoryDB user {0} deleted", name);
-        return user;
+        return gate.call(regionResolver.getAccountId(), () -> {
+            User user;
+            List<String> aclNames;
+            synchronized (this) {
+                user = resourceGet(users, name, region).orElseThrow(() ->
+                        new AwsException("UserNotFoundFault", "User not found.", 400));
+                aclNames = aclNamesForUser(name, region);
+                for (String aclName : aclNames) {
+                    resourceGet(acls, aclName, region).ifPresent(acl -> {
+                        List<String> members = new ArrayList<>(acl.getUserNames());
+                        members.remove(name);
+                        putMembers(acl, members, region);
+                    });
+                }
+                users.delete(key(region, name));
+            }
+            aclNames.forEach(aclName -> clustersFollowAcl(aclName, region));
+            LOG.infov("MemoryDB user {0} deleted", name);
+            return user;
+        });
     }
 
     // ──────────────────────────── ACLs ────────────────────────────
 
-    public Acl createAcl(Acl spec, String region) {
+    public synchronized Acl createAcl(Acl spec, String region) {
         String name = spec.getName();
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "ACLName is required.", 400);
@@ -626,22 +875,10 @@ public class MemoryDbService {
         if (DEFAULT_ACL.equals(name) || acls.get(resourceKey).isPresent()
                 || legacyGet(acls, name, region).isPresent()) {
             throw new AwsException("ACLAlreadyExistsFault",
-                    "ACL with specified name already exists.", 400);
+                    "ACL " + name + " already exists. Please retry with another name.", 400);
         }
-        if (!spec.getUserNames().contains(DEFAULT_USER)) {
-            throw new AwsException("DefaultUserRequired",
-                    "A default user is required and must be specified.", 400);
-        }
-        Set<String> seen = new HashSet<>();
-        for (String userName : spec.getUserNames()) {
-            if (!seen.add(userName)) {
-                throw new AwsException("DuplicateUserNameFault",
-                        "Duplicate user name " + userName + " in ACL.", 400);
-            }
-            if (!userExists(userName, region)) {
-                throw new AwsException("UserNotFoundFault", "User " + userName + " not found.", 400);
-            }
-        }
+        requireNoDefaultUser(spec.getUserNames());
+        requireDistinctUsers(spec.getUserNames(), region);
 
         Acl acl = new Acl();
         acl.setName(name);
@@ -650,7 +887,7 @@ public class MemoryDbService {
         acl.setStatus(ACTIVE);
         acl.setUserNames(new ArrayList<>(spec.getUserNames()));
         acl.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
-        acl.setArn(buildArn(region, "acl", name));
+        acl.setArn(buildArn(region, MemoryDbResourceType.ACL, name));
         acl.setCreatedAt(Instant.now());
         acl.setTags(checkedTags(spec.getTags()));
 
@@ -659,14 +896,125 @@ public class MemoryDbService {
         return acl;
     }
 
+    /** AWS lets the built-in default user belong to the open-access ACL alone; naming it in another ACL is refused. */
+    private static void requireNoDefaultUser(List<String> userNames) {
+        if (userNames.contains(DEFAULT_USER)) {
+            throw new AwsException("InvalidParameterValueException", "default user can't be added to another ACL.", 400);
+        }
+    }
+
+    private void requireDistinctUsers(List<String> userNames, String region) {
+        Set<String> seen = new HashSet<>();
+        for (String userName : userNames) {
+            if (!seen.add(userName)) {
+                throw new AwsException("InvalidParameterValueException", "Duplicate user name specified.", 400);
+            }
+            requireUserExists(userName, region);
+        }
+    }
+
+    private void requireUserExists(String userName, String region) {
+        if (!userExists(userName, region)) {
+            throw new AwsException("UserNotFoundFault", "User " + userName + " not found.", 400);
+        }
+    }
+
+    /** Adds users to the ACL and takes others off it, whose open connections to its clusters end, as on AWS. */
+    public Acl updateAcl(String name, List<String> add, List<String> remove, String region) {
+        if (DEFAULT_ACL.equals(name)) {
+            throw new AwsException("InvalidParameterValueException", "open-access ACL can't be modified.", 400);
+        }
+        if (add.isEmpty() && remove.isEmpty()) {
+            throw new AwsException("InvalidParameterCombinationException",
+                    "Please specify the list of user names to be added or removed.", 400);
+        }
+        return gate.call(regionResolver.getAccountId(), () -> {
+            Acl updated;
+            synchronized (this) {
+                Acl acl = resourceGet(acls, name, region).orElseThrow(() ->
+                        new AwsException("ACLNotFoundFault", "ACL not found.", 400));
+                requireNoDefaultUser(add);
+                List<String> members = new ArrayList<>(acl.getUserNames());
+                for (String user : add) {
+                    if (members.contains(user)) {
+                        throw new AwsException("InvalidParameterCombinationException",
+                                user + " is already a member of " + name + ".", 400);
+                    }
+                    requireUserExists(user, region);
+                }
+                for (String user : remove) {
+                    if (!members.contains(user)) {
+                        throw new AwsException("InvalidParameterValueException",
+                                "User " + user + " is not a member of ACL " + name + ".", 400);
+                    }
+                }
+                members.removeAll(remove);
+                members.addAll(add);
+                requireDistinctUsers(members, region);
+                updated = putMembers(acl, members, region);
+            }
+            clustersFollowAcl(name, region);
+            return updated;
+        });
+    }
+
+    /** Stores {@code acl} with {@code members} for its users. The caller holds this service's lock. */
+    private Acl putMembers(Acl acl, List<String> members, String region) {
+        Acl updated = new Acl();
+        updated.setName(acl.getName());
+        updated.setAccountId(acl.getAccountId());
+        updated.setRegion(acl.getRegion());
+        updated.setStatus(acl.getStatus());
+        updated.setUserNames(members);
+        updated.setMinimumEngineVersion(acl.getMinimumEngineVersion());
+        updated.setArn(acl.getArn());
+        updated.setCreatedAt(acl.getCreatedAt());
+        updated.setTags(acl.getTags());
+        acls.put(key(region, acl.getName()), updated);
+        return updated;
+    }
+
+    /**
+     * Puts an ACL back to the members a stack held before an update. They may name the {@code default} user, which an
+     * ACL created before {@link #requireNoDefaultUser} still holds; the restore keeps it, and that user still signs in
+     * only to open-access, so the restore grants nothing.
+     */
+    public Acl restoreAclMembers(String name, List<String> members, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> {
+            Acl updated;
+            synchronized (this) {
+                Acl acl = resourceGet(acls, name, region).orElseThrow(() ->
+                        new AwsException("ACLNotFoundFault", "ACL not found.", 400));
+                for (String user : members) {
+                    if (!DEFAULT_USER.equals(user)) {
+                        requireUserExists(user, region);
+                    }
+                }
+                updated = putMembers(acl, new ArrayList<>(members), region);
+            }
+            clustersFollowAcl(name, region);
+            return updated;
+        });
+    }
+
+    /** {@link #followAcl} for each cluster that has the ACL. */
+    private void clustersFollowAcl(String aclName, String region) {
+        for (String clusterName : clustersUsingAcl(aclName, region)) {
+            Cluster cluster = getCluster(clusterName, region);
+            synchronized (clusterLocks.lockFor(cluster.getAccountId() + "/" + key(region, clusterName))) {
+                followAcl(cluster, false);
+            }
+        }
+    }
+
     public Collection<Acl> describeAcls(String filterName, String region) {
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return resourceGet(acls, filterName, region)
                     .map(List::of)
                     .or(() -> DEFAULT_ACL.equals(filterName)
                             ? Optional.of(List.of(builtinOpenAccessAcl(region)))
                             : Optional.empty())
-                    .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL not found.", 400));
+                    .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL " + filterName + " not found", 400));
         }
         migrateLegacyAcls(region);
         List<Acl> all = new ArrayList<>();
@@ -681,8 +1029,7 @@ public class MemoryDbService {
 
     public Acl deleteAcl(String name, String region) {
         if (DEFAULT_ACL.equals(name)) {
-            throw new AwsException("InvalidParameterValueException",
-                    "The open-access ACL cannot be deleted.", 400);
+            throw new AwsException("InvalidParameterValueException", "open-access ACL can't be deleted.", 400);
         }
         Acl acl = resourceGet(acls, name, region).orElseThrow(() ->
                 new AwsException("ACLNotFoundFault", "ACL not found.", 400));
@@ -746,9 +1093,10 @@ public class MemoryDbService {
         return groups.deleteSubnetGroup(name, region, usedBy(region, Cluster::getSubnetGroupName));
     }
 
+    /** Whether a cluster has the group of a name. One that an earlier Floci stored names it as its request did. */
     private Predicate<String> usedBy(String region, Function<Cluster, String> group) {
         return name -> clusters.scan(k -> k.startsWith(region + ":")).stream()
-                .anyMatch(cluster -> name.equals(group.apply(cluster)));
+                .anyMatch(cluster -> name.equalsIgnoreCase(group.apply(cluster)));
     }
 
     // ──────────────────────────── Tags ────────────────────────────
@@ -766,6 +1114,17 @@ public class MemoryDbService {
      * empty for an ARN of another account or Region, or one naming no resource MemoryDB holds.
      */
     public synchronized Map<String, String> storedTags(String resourceArn) {
+        String[] resource;
+        try {
+            resource = ownResource(resourceArn);
+        } catch (AwsException elsewhere) {
+            return Map.of();
+        }
+        if (MemoryDbGroupService.PARAMETER_GROUP.equals(resource[0])
+                || MemoryDbGroupService.SUBNET_GROUP.equals(resource[0])) {
+            return new LinkedHashMap<>(groups.storedTags(regionResolver.getAccountId(), resource[0], resource[1],
+                    currentRegion()));
+        }
         try {
             return listTags(resourceArn);
         } catch (AwsException expected) {
@@ -774,18 +1133,17 @@ public class MemoryDbService {
         }
     }
 
-    public synchronized Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
-        refuseBuiltIn(resourceArn);
-        return tags(resourceArn, stored -> {
+    public Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
+        return changeTags(resourceArn, stored -> {
             Map<String, String> merged = new LinkedHashMap<>(stored);
             merged.putAll(checkedTags(tags));
-            return checkedTags(merged);
+            requireTagCount(merged);
+            return merged;
         });
     }
 
-    public synchronized Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
-        refuseBuiltIn(resourceArn);
-        return tags(resourceArn, stored -> {
+    public Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
+        return changeTags(resourceArn, stored -> {
             List<String> absent = tagKeys.stream().filter(key -> !stored.containsKey(key)).toList();
             if (!absent.isEmpty()) {
                 throw new AwsException("TagNotFoundFault",
@@ -797,22 +1155,38 @@ public class MemoryDbService {
         });
     }
 
-    /** The tags to store: a tag given no value has an empty one, and the resource at most {@link #MAX_TAGS}. */
+    private Map<String, String> changeTags(String resourceArn, UnaryOperator<Map<String, String>> change) {
+        return gate.call(regionResolver.getAccountId(), () -> {
+            synchronized (this) {
+                refuseBuiltIn(resourceArn);
+                return tags(resourceArn, change);
+            }
+        });
+    }
+
+    /**
+     * The tags to store: a tag given no value has an empty one, and the resource at most {@link #MAX_TAGS}. Those a
+     * stack's resource gets from CloudFormation itself are taken, and don't count.
+     */
     private static Map<String, String> checkedTags(Map<String, String> tags) {
         if (tags == null) {
             return new LinkedHashMap<>();
         }
-        if (tags.keySet().stream().anyMatch(key -> key.regionMatches(true, 0, "aws:", 0, "aws:".length()))) {
+        if (tags.keySet().stream().anyMatch(key -> SystemTags.isSystem(key) && !SystemTags.given(key))) {
             throw new AwsException("InvalidParameterValueException",
                     "Tag keys cannot start with the reserved prefix \"aws:\".", 400);
         }
-        if (tags.size() > MAX_TAGS) {
-            throw new AwsException("TagQuotaPerResourceExceeded",
-                    "A resource can have at most " + MAX_TAGS + " tags.", 400);
-        }
+        requireTagCount(tags);
         Map<String, String> checked = new LinkedHashMap<>();
         tags.forEach((key, value) -> checked.put(key, value == null ? "" : value));
         return checked;
+    }
+
+    private static void requireTagCount(Map<String, String> tags) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
+            throw new AwsException("TagQuotaPerResourceExceeded",
+                    "A resource can have at most " + MAX_TAGS + " tags.", 400);
+        }
     }
 
     // ──────────────────────────── Authentication ────────────────────────────
@@ -848,7 +1222,8 @@ public class MemoryDbService {
         }
         return switch (user.getAuthMode()) {
             // A long-term key signs only for its own account's cluster.
-            case IAM -> sigV4Validator.admits(secret, clusterName, user.getName(), accountId,
+            case IAM -> sigV4Validator.admits(secret,
+                    new SigV4Validator.Cache("memorydb", region, clusterName, accountId), user.getName(),
                     connectResources(cluster, user, region, accountId), sourceIp);
             case PASSWORD -> user.getPasswords() != null && user.getPasswords().contains(secret);
             case NO_PASSWORD -> true;
@@ -872,13 +1247,11 @@ public class MemoryDbService {
     }
 
     /**
-     * Bound to the account that owns the cluster, since the proxy calls back on its own thread. A
-     * cluster cannot change its ACL, so whether access strings apply is fixed when the proxy starts.
+     * Bound to the account that owns the cluster, since the proxy calls back on its own thread.
      */
     private MemoryDbAuthProxy.AuthValidator clusterAuthenticator(Cluster cluster, String accountId) {
         String name = cluster.getName();
         String region = cluster.getRegion();
-        boolean ownAcl = !DEFAULT_ACL.equals(cluster.getAclName());
         return new MemoryDbAuthProxy.AuthValidator() {
             @Override
             public boolean authenticate(String username, String secret) {
@@ -891,8 +1264,14 @@ public class MemoryDbService {
             }
 
             @Override
+            public VpcResource vpc() {
+                return groups.vpcOf(accountId, region, name, cluster.getSubnetGroupName());
+            }
+
+            @Override
             public boolean enforcesAccessStrings() {
-                return ownAcl;
+                return ownedResourceGet(clusters, accountId, name, region)
+                        .map(current -> !DEFAULT_ACL.equals(current.getAclName())).orElse(true);
             }
 
             @Override
@@ -912,23 +1291,12 @@ public class MemoryDbService {
         };
     }
 
-    /** True if the ACL has at least one user that requires a credential (password or IAM). */
-    private boolean isAuthRequired(String aclName, String region) {
-        return isAuthRequired(aclName, region, regionResolver.getAccountId());
-    }
-
-    private boolean isAuthRequired(String aclName, String region, String accountId) {
-        if (DEFAULT_ACL.equals(aclName)) {
-            return false;
-        }
-        Acl acl = ownedResourceGet(acls, accountId, aclName, region).orElse(null);
-        if (acl == null) {
-            return false;
-        }
-        return acl.getUserNames().stream()
-                .map(name -> resolveUser(name, region, accountId))
-                .filter(Objects::nonNull)
-                .anyMatch(u -> u.getAuthMode() != AuthMode.NO_PASSWORD);
+    /**
+     * False for the open-access ACL alone. Another may list the {@code default} user here, which on AWS only
+     * open-access has, but no connection runs as it for want of a credential.
+     */
+    private static boolean isAuthRequired(String aclName) {
+        return !DEFAULT_ACL.equals(aclName);
     }
 
     private void requireAclExists(String aclName, String region) {
@@ -964,7 +1332,7 @@ public class MemoryDbService {
         user.setAccessString("on ~* &* +@all");
         user.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
         if (region != null) {
-            user.setArn(buildArn(region, "user", DEFAULT_USER));
+            user.setArn(buildArn(region, MemoryDbResourceType.USER, DEFAULT_USER));
         }
         return user;
     }
@@ -976,7 +1344,7 @@ public class MemoryDbService {
         acl.setUserNames(new ArrayList<>(List.of(DEFAULT_USER)));
         acl.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
         if (region != null) {
-            acl.setArn(buildArn(region, "acl", DEFAULT_ACL));
+            acl.setArn(buildArn(region, MemoryDbResourceType.ACL, DEFAULT_ACL));
         }
         return acl;
     }
@@ -1060,7 +1428,7 @@ public class MemoryDbService {
         return resource;
     }
 
-    private void startBackend(Cluster cluster, boolean authRequired) {
+    private void startBackend(Cluster cluster) {
         String name = cluster.getName();
         String identity = identityName(cluster.getAccountId(), cluster.getRegion(), name);
         int proxyPort = allocateProxyPort();
@@ -1076,8 +1444,7 @@ public class MemoryDbService {
             throw e;
         }
         String image = config.services().memorydb().defaultImage();
-        LOG.infov("Creating MemoryDB cluster {0} with authRequired={1} on proxy port {2}",
-                name, String.valueOf(authRequired), String.valueOf(proxyPort));
+        LOG.infov("Creating MemoryDB cluster {0} on proxy port {1}", name, String.valueOf(proxyPort));
 
         MemoryDbContainerHandle handle = null;
         try {
@@ -1098,7 +1465,8 @@ public class MemoryDbService {
                     cluster.setContainerHost(handle.getHost());
                     cluster.setContainerPort(handle.getPort());
 
-                    proxyManager.startProxy(identity, authRequired, proxyPort,
+                    // Read here, under the lock an ACL change of this cluster takes too: none can come in between.
+                    proxyManager.startProxy(identity, isAuthRequired(cluster.getAclName()), proxyPort,
                             handle.getHost(), handle.getPort(),
                             clusterAuthenticator(cluster, cluster.getAccountId()));
                 } else {
@@ -1290,8 +1658,8 @@ public class MemoryDbService {
         }
     }
 
-    private String buildArn(String region, String resourceType, String name) {
-        return regionResolver.buildArn("memorydb", region, resourceType + "/" + name);
+    private String buildArn(String region, MemoryDbResourceType resourceType, String name) {
+        return regionResolver.buildArn("memorydb", region, resourceType.resource(name));
     }
 
     /**
@@ -1301,14 +1669,14 @@ public class MemoryDbService {
      * cluster's account and {@code region}.
      */
     private List<String> connectResources(Cluster cluster, User user, String region, String accountId) {
-        return List.of(storedOrMintedArn(cluster.getArn(), region, accountId, "cluster", cluster.getName()),
-                storedOrMintedArn(user.getArn(), region, accountId, "user", user.getName()));
+        return List.of(storedOrMintedArn(cluster.getArn(), region, accountId, MemoryDbResourceType.CLUSTER, cluster.getName()),
+                storedOrMintedArn(user.getArn(), region, accountId, MemoryDbResourceType.USER, user.getName()));
     }
 
-    private String storedOrMintedArn(String stored, String region, String accountId, String resourceType,
+    private String storedOrMintedArn(String stored, String region, String accountId, MemoryDbResourceType resourceType,
                                      String name) {
         return stored != null && !stored.isBlank()
-                ? stored : regionResolver.buildArn("memorydb", region, accountId, resourceType + "/" + name);
+                ? stored : regionResolver.buildArn("memorydb", region, accountId, resourceType.resource(name));
     }
 
     private String resolveEndpointHost() {

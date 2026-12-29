@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -63,6 +64,27 @@ class MemoryDbHandlerTest {
         ArgumentCaptor<Cluster> captor = ArgumentCaptor.forClass(Cluster.class);
         verify(service).createCluster(captor.capture(), eq("us-east-1"));
         assertEquals("app-acl", captor.getValue().getAclName());
+    }
+
+    /** Floci takes no MemoryDB snapshots, so a delete that asks for one keeps the cluster. */
+    @Test
+    void aDeleteThatAsksForAFinalSnapshotIsRefused() throws Exception {
+        Cluster cluster = new Cluster();
+        cluster.setName("carts");
+        cluster.setStatus(ClusterStatus.DELETING);
+        when(service.getCluster("carts", "us-east-1")).thenReturn(cluster);
+        when(service.deleteCluster("carts", "us-east-1")).thenReturn(cluster);
+
+        for (String name : List.of("last", "")) {
+            Response refused = handler.handle("DeleteCluster", objectMapper.readTree(
+                    "{\"ClusterName\":\"carts\",\"FinalSnapshotName\":\"" + name + "\"}"), "us-east-1");
+            assertEquals(400, refused.getStatus());
+            assertEquals("InvalidParameterValueException", ((AwsErrorResponse) refused.getEntity()).type());
+        }
+
+        verify(service, never()).deleteCluster(any(), any());
+        assertEquals(200, handler.handle("DeleteCluster", objectMapper.readTree("{\"ClusterName\":\"carts\"}"),
+                "us-east-1").getStatus());
     }
 
     /** TLSEnabled is read as IAM reads {@code memorydb:TLSEnabled}: {@code "TRUE"} is true, a number is refused. */
@@ -158,7 +180,7 @@ class MemoryDbHandlerTest {
                 "{\"UserName\":\"tag-user\",\"AccessString\":\"on ~* +@all\","
                         + "\"AuthenticationMode\":{\"Type\":\"iam\"}," + tags + "}"), "us-east-1");
         handler.handle("CreateACL", objectMapper.readTree(
-                "{\"ACLName\":\"tag-acl\",\"UserNames\":[\"default\"]," + tags + "}"), "us-east-1");
+                "{\"ACLName\":\"tag-acl\",\"UserNames\":[\"app-user\"]," + tags + "}"), "us-east-1");
 
         ArgumentCaptor<User> user = ArgumentCaptor.forClass(User.class);
         verify(service).createUser(user.capture(), eq("us-east-1"));
@@ -166,6 +188,22 @@ class MemoryDbHandlerTest {
         ArgumentCaptor<Acl> acl = ArgumentCaptor.forClass(Acl.class);
         verify(service).createAcl(acl.capture(), eq("us-east-1"));
         assertEquals(Map.of("team", "red"), acl.getValue().getTags());
+    }
+
+    /** As in AWS's example of the answer, whose deleted user still has its ACL. */
+    @Test
+    void deleteUserAnswersWithTheAclsTheUserWasIn() throws Exception {
+        List<String> acls = new ArrayList<>(List.of("team"));
+        when(service.aclNamesForUser(any(), any())).thenAnswer(inv -> List.copyOf(acls));
+        when(service.deleteUser("a", "us-east-1")).thenAnswer(inv -> {
+            acls.clear();
+            return user("a");
+        });
+
+        JsonNode answer = body(handler.handle("DeleteUser",
+                objectMapper.readTree("{\"UserName\":\"a\"}"), "us-east-1"));
+
+        assertEquals("[\"team\"]", answer.path("User").path("ACLNames").toString());
     }
 
     @Test

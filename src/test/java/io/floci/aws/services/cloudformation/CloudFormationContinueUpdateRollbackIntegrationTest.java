@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmEvaluation;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
@@ -15,6 +16,7 @@ import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -39,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -46,8 +49,8 @@ import static org.mockito.Mockito.verify;
  * A stack whose update rollback failed sits in UPDATE_ROLLBACK_FAILED. AWS refuses to update it;
  * the ways out are ContinueUpdateRollback, optionally skipping the resources that cannot roll
  * back, and DeleteStack. Each test reaches that state as a real deploy does: an update changes a
- * log group, then adds a second log group whose name collides with one made outside the stack, and
- * CloudWatch Logs refuses to put the first group back.
+ * Kinesis stream, whose restore is refused, then adds a log group whose name collides with one made
+ * outside the stack.
  *
  * <p>The test module has no AWS SDK CloudFormation client, so the Query protocol is driven with
  * form POSTs, as the other CloudFormation integration tests do.
@@ -57,6 +60,8 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
     private static final String SKIPPED = "Resource skipped during UpdateRollback";
     private static final String USER_INITIATED = "User Initiated";
+    /** The group made outside the stack; its name comes from the stream, so no validation sees the collision first. */
+    private static final String OUTSIDE_GROUP = "/outside/${Stream}";
     private static final String FORCED = "One or more resources were skipped during UpdateRollback."
             + " These resources were not rolled back and may have drifted from the template."
             + " Run drift detection (DetectStackDrift) to review their current state before your next update.";
@@ -74,13 +79,20 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
     CloudWatchMetricsService metricsService;
 
     @InjectSpy
-    CloudWatchLogsService logsService;
+    KinesisService kinesisService;
+
+    @BeforeEach
+    void refuseToRestoreAStream() {
+        doThrow(new AwsException("LimitExceededException", "The stream cannot be restored", 400))
+                .when(kinesisService).restoreStreamSettings(any(), anyString());
+    }
 
     @Test
     void updateAndChangeSetAreRefusedWhileDeleteStillWorks() {
         RollbackFailedStack stack = rollbackFailedStack("cur-refuse-");
         try {
             cfn("UpdateStack", stack.name())
+                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                 .formParam("TemplateBody", template(stack, 14, false))
             .when()
                 .post("/")
@@ -93,6 +105,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             cfn("CreateChangeSet", stack.name())
                 .formParam("ChangeSetName", "cur-refuse-cs")
                 .formParam("ChangeSetType", "UPDATE")
+                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                 .formParam("TemplateBody", template(stack, 14, false))
             .when()
                 .post("/")
@@ -111,7 +124,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         }
     }
 
-    /** The log group still cannot be put back, so retrying the rollback fails the same way again. */
+    /** The stream still cannot be restored, so retrying the rollback fails the same way again. */
     @Test
     void continueUpdateRollbackWithoutSkipsFailsAgain() {
         RollbackFailedStack stack = rollbackFailedStack("cur-retry-");
@@ -127,8 +140,8 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack.name());
             assertEquals("UPDATE_ROLLBACK_FAILED", state.status(), state.reason());
-            assertTrue(state.reason().contains("LogGroup"), state.reason());
-            assertEquals("UPDATE_FAILED", resourceStatuses(stack.name()).get("LogGroup"));
+            assertTrue(state.reason().contains("Stream"), state.reason());
+            assertEquals("UPDATE_FAILED", resourceStatuses(stack.name()).get("Stream"));
 
             List<Map<String, String>> events = events(stack.id());
             List<Map<String, String>> rollbacks = events.stream()
@@ -140,18 +153,18 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
             // The retry restores nothing it could not restore the first time, so the failed
             // template stays.
-            getTemplate(stack.name()).then().statusCode(200).body(containsString(stack.outsideGroup()));
+            getTemplate(stack.name()).then().statusCode(200).body(containsString(OUTSIDE_GROUP));
         } finally {
             cleanUp(stack);
         }
     }
 
     @Test
-    void skippingTheLogGroupCompletesTheRollbackAndUnblocksUpdates() {
+    void skippingTheStreamCompletesTheRollbackAndUnblocksUpdates() {
         RollbackFailedStack stack = rollbackFailedStack("cur-skip-");
         try {
             cfn("ContinueUpdateRollback", stack.id())
-                .formParam("ResourcesToSkip.member.1", "LogGroup")
+                .formParam("ResourcesToSkip.member.1", "Stream")
                 .formParam("RoleARN", "arn:aws:iam::000000000000:role/ignored")
                 .formParam("ClientRequestToken", "cur-skip-token")
             .when()
@@ -162,7 +175,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack.name());
             assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
             cfn("DescribeStackResource", stack.name())
-                .formParam("LogicalResourceId", "LogGroup")
+                .formParam("LogicalResourceId", "Stream")
             .when()
                 .post("/")
             .then()
@@ -174,27 +187,29 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             List<Map<String, String>> events = events(stack.id());
             boolean skipped = false;
             for (Map<String, String> event : events) {
+                assertEquals("cur-skip-token", event.get("ClientRequestToken"), event.toString());
                 if (stack.name().equals(event.get("LogicalResourceId"))
                         && "UPDATE_ROLLBACK_IN_PROGRESS".equals(event.get("ResourceStatus"))) {
                     assertEquals(USER_INITIATED, event.get("ResourceStatusReason"), event.toString());
                     break;
                 }
-                if ("LogGroup".equals(event.get("LogicalResourceId"))
+                if ("Stream".equals(event.get("LogicalResourceId"))
                         && "UPDATE_COMPLETE".equals(event.get("ResourceStatus"))
                         && SKIPPED.equals(event.get("ResourceStatusReason"))
-                        && stack.logGroup().equals(event.get("PhysicalResourceId"))) {
+                        && stack.streamName().equals(event.get("PhysicalResourceId"))) {
                     skipped = true;
                 }
             }
-            assertTrue(skipped, "no skipped UPDATE_COMPLETE event for LogGroup in " + events);
+            assertTrue(skipped, "no skipped UPDATE_COMPLETE event for Stream in " + events);
 
             // The completed rollback restores the template from before the failed update.
-            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(stack.outsideGroup())));
+            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(OUTSIDE_GROUP)));
 
             // The stack is no longer UPDATE_ROLLBACK_FAILED, so a second call is refused.
             assertContinueRefused(stack.name());
 
             cfn("UpdateStack", stack.name())
+                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                 .formParam("TemplateBody", template(stack, 14, false))
             .when()
                 .post("/")
@@ -238,21 +253,21 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             assertSkipFails(stack, "Missing",
                     "Resources with logicalIds [Missing] do not belong to stack " + stack.name());
             assertSkipFails(stack, "Stable", "Only the resources in UPDATE_FAILED state are allowed to be skipped");
-            assertSkipFails(stack, "Nested.LogGroup", "Stack [Nested] does not exist");
+            assertSkipFails(stack, "Nested.Stream", "Stack [Nested] does not exist");
 
             Map<String, String> statuses = resourceStatuses(stack.name());
-            assertEquals("UPDATE_FAILED", statuses.get("LogGroup"), statuses.toString());
+            assertEquals("UPDATE_FAILED", statuses.get("Stream"), statuses.toString());
             assertEquals("CREATE_COMPLETE", statuses.get("Stable"), statuses.toString());
 
             cfn("ContinueUpdateRollback", stack.name())
-                .formParam("ResourcesToSkip.member.1", "LogGroup")
+                .formParam("ResourcesToSkip.member.1", "Stream")
             .when()
                 .post("/")
             .then()
                 .statusCode(200);
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack.name());
             assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
-            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(stack.outsideGroup())));
+            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(OUTSIDE_GROUP)));
         } finally {
             cleanUp(stack);
         }
@@ -416,7 +431,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
             assertValidationError(cfn("ContinueUpdateRollback", stack.name())
                             .formParam("ForceRollback", "true")
-                            .formParam("ResourcesToSkip.member.1", "LogGroup"),
+                            .formParam("ResourcesToSkip.member.1", "Stream"),
                     "ForceRollback and ResourcesToSkip are mutually exclusive");
 
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack.name()).status());
@@ -450,9 +465,9 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack.name());
             assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
             assertEquals(FORCED, state.reason());
-            assertEquals("UPDATE_COMPLETE", resourceStatuses(stack.name()).get("LogGroup"));
+            assertEquals("UPDATE_COMPLETE", resourceStatuses(stack.name()).get("Stream"));
             cfn("DescribeStackResource", stack.name())
-                .formParam("LogicalResourceId", "LogGroup")
+                .formParam("LogicalResourceId", "Stream")
             .when()
                 .post("/")
             .then()
@@ -460,20 +475,21 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                 .body(containsString("<ResourceStatus>UPDATE_COMPLETE</ResourceStatus>"))
                 .body(containsString("<ResourceStatusReason>" + SKIPPED + "</ResourceStatusReason>"));
 
-            // Newest first: the completion, then the skipped log group.
+            // Newest first: the completion, then the skipped stream.
             List<Map<String, String>> events = events(stack.id());
             Map<String, String> completed = events.get(0);
             assertEquals(stack.name(), completed.get("LogicalResourceId"), events.toString());
             assertEquals("UPDATE_ROLLBACK_COMPLETE", completed.get("ResourceStatus"), events.toString());
             assertEquals(FORCED, completed.get("ResourceStatusReason"), events.toString());
             Map<String, String> skipped = events.get(1);
-            assertEquals("LogGroup", skipped.get("LogicalResourceId"), events.toString());
+            assertEquals("Stream", skipped.get("LogicalResourceId"), events.toString());
             assertEquals("UPDATE_COMPLETE", skipped.get("ResourceStatus"), events.toString());
             assertEquals(SKIPPED, skipped.get("ResourceStatusReason"), events.toString());
 
-            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(stack.outsideGroup())));
+            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(OUTSIDE_GROUP)));
 
             cfn("UpdateStack", stack.name())
+                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                 .formParam("TemplateBody", template(stack, 14, false))
             .when()
                 .post("/")
@@ -499,32 +515,34 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         assertEquals(message, XmlParser.extractFirst(body, "Message", null), body);
     }
 
-    private record RollbackFailedStack(String name, String id, String logGroup, String outsideGroup) {
+    private record RollbackFailedStack(String name, String id, String streamName, String stableGroup,
+                                       String outsideGroup) {
     }
 
     /**
-     * Creates a stack, then updates it so the log group changes and an added log group collides
-     * with one created outside the stack. The update fails, the log group cannot be put back, and the
-     * stack settles in UPDATE_ROLLBACK_FAILED with the log group UPDATE_FAILED.
+     * Creates a stack, then updates it so the Kinesis stream changes and an added log group collides
+     * with one created outside the stack. The update fails, the stream is not restored, and the
+     * stack settles in UPDATE_ROLLBACK_FAILED with the stream UPDATE_FAILED.
      */
-    private RollbackFailedStack rollbackFailedStack(String prefix) {
+    private static RollbackFailedStack rollbackFailedStack(String prefix) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String name = prefix + suffix;
-        String logGroup = "/" + prefix + suffix + "/lg";
-        String outsideGroup = "/" + prefix + suffix + "/outside";
+        String streamName = prefix + suffix + "-stream";
+        String outsideGroup = OUTSIDE_GROUP.replace("${Stream}", streamName);
         logs("CreateLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}").then().statusCode(200);
-        Mockito.doThrow(new IllegalStateException("simulated restore failure"))
-                .when(logsService).deleteRetentionPolicy(eq(logGroup), anyString());
 
-        RollbackFailedStack stack = new RollbackFailedStack(name, null, logGroup, outsideGroup);
+        RollbackFailedStack stack = new RollbackFailedStack(name, null, streamName, "/" + prefix + suffix + "/stable",
+                outsideGroup);
         String id = XmlParser.extractFirst(
                 cfn("CreateStack", name)
+                    .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                     .formParam("TemplateBody", template(stack, null, false))
                 .when().post("/").then().statusCode(200).extract().asString(),
                 "StackId", null);
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
 
         cfn("UpdateStack", name)
+            .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
             .formParam("TemplateBody", template(stack, 7, true))
         .when()
             .post("/")
@@ -533,38 +551,39 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(name);
         assertEquals("UPDATE_ROLLBACK_FAILED", state.status(), state.reason());
         Map<String, String> statuses = resourceStatuses(name);
-        assertEquals("UPDATE_FAILED", statuses.get("LogGroup"), statuses.toString());
+        assertEquals("UPDATE_FAILED", statuses.get("Stream"), statuses.toString());
         assertEquals("CREATE_COMPLETE", statuses.get("Stable"), statuses.toString());
-        return new RollbackFailedStack(name, id, logGroup, outsideGroup);
+        return new RollbackFailedStack(name, id, streamName, stack.stableGroup(), outsideGroup);
     }
 
     /**
-     * {@code Stable} never changes. {@code LogGroup} carries {@code retention} when it is set, and
-     * {@code Dup}, which depends on it, claims the name of the group made outside the stack.
+     * {@code Stable} never changes. {@code Stream} keeps its records {@code revision} hours beyond the 24
+     * of a new stream when {@code revision} is set, and {@code Dup}, which depends on it, claims the name of
+     * the group made outside the stack.
      */
-    private static String template(RollbackFailedStack stack, Integer retention, boolean collide) {
-        String retentionProperty = retention == null ? "" : ", \"RetentionInDays\": " + retention;
+    private static String template(RollbackFailedStack stack, Integer revision, boolean collide) {
+        int retention = revision == null ? 24 : 24 + revision;
         String dup = !collide ? "" : """
                 ,
                 "Dup": {
                   "Type": "AWS::Logs::LogGroup",
-                  "DependsOn": "LogGroup",
-                  "Properties": {"LogGroupName": "%s"}
-                }""".formatted(stack.outsideGroup());
+                  "DependsOn": "Stream",
+                  "Properties": {"LogGroupName": {"Fn::Sub": "%s"}}
+                }""".formatted(OUTSIDE_GROUP);
         return """
                 {
                   "Resources": {
                     "Stable": {
                       "Type": "AWS::Logs::LogGroup",
-                      "Properties": {"LogGroupName": "%s/stable"}
+                      "Properties": {"LogGroupName": "%s"}
                     },
-                    "LogGroup": {
-                      "Type": "AWS::Logs::LogGroup",
-                      "Properties": {"LogGroupName": "%s"%s}
+                    "Stream": {
+                      "Type": "AWS::Kinesis::Stream",
+                      "Properties": {"Name": "%s", "RetentionPeriodHours": %d}
                     }%s
                   }
                 }
-                """.formatted(stack.logGroup(), stack.logGroup(), retentionProperty, dup);
+                """.formatted(stack.stableGroup(), stack.streamName(), retention, dup);
     }
 
     /** AWS validates the skips after accepting the call, and reports a bad one as the failure. */
@@ -667,8 +686,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
     /** Best effort and unchecked, so a failed assertion above is not masked. */
     private static void cleanUp(RollbackFailedStack stack) {
         cfn("DeleteStack", stack.name()).when().post("/");
-        logs("DeleteLogGroup", "{\"logGroupName\":\"" + stack.logGroup() + "\"}");
-        logs("DeleteLogGroup", "{\"logGroupName\":\"" + stack.logGroup() + "/stable\"}");
+        logs("DeleteLogGroup", "{\"logGroupName\":\"" + stack.stableGroup() + "\"}");
         logs("DeleteLogGroup", "{\"logGroupName\":\"" + stack.outsideGroup() + "\"}");
     }
 

@@ -4,16 +4,15 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
-import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
@@ -55,9 +54,7 @@ class CloudFormationLogGroupProvisionerTest {
         // A physical id matching the exact <stackName>-<logicalId>-<12 hex chars> shape must have
         // been auto-generated, even with no recorded mode, so it should be reconciled, not replaced.
         String legacyGeneratedName = STACK_NAME + "-LogGroup-abc123def456";
-        LogGroup group = new LogGroup();
-        group.setLogGroupName(legacyGeneratedName);
-        when(logsService.describeLogGroups(legacyGeneratedName, REGION)).thenReturn(List.of(group));
+        when(logsService.logGroupExists(legacyGeneratedName, REGION)).thenReturn(true);
 
         StackResource result = provision("{}", legacyGeneratedName, Map.of());
 
@@ -79,13 +76,5 @@ class CloudFormationLogGroupProvisionerTest {
                 ACCOUNT_ID, REGION, STACK_NAME, "stack/id",
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
                 (Function<String, String>) name -> null);
-    }
-
-    private JsonNode props(String json) {
-        try {
-            return mapper.readTree(json);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 }

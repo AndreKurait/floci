@@ -1,16 +1,20 @@
 package io.floci.aws.services.memorydb.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** A parameter group. {@code parameters} holds only the values a caller set: the others are the family's defaults. */
+/**
+ * A parameter group. {@code parameters} holds only the values a caller set: the others are the family's defaults. An
+ * earlier Floci stored them as {@code overrides}.
+ */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record ParameterGroup(String name, String family, String description, String arn,
-                             Map<String, String> parameters, Map<String, String> tags) {
+                             @JsonAlias("overrides") Map<String, String> parameters, Map<String, String> tags) {
 
     public ParameterGroup {
         parameters = parameters == null ? new LinkedHashMap<>() : new LinkedHashMap<>(parameters);

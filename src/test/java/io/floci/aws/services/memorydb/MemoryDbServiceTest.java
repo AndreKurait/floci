@@ -3,6 +3,7 @@ package io.floci.aws.services.memorydb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -16,9 +17,14 @@ import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.aws.testing.Ec2ServiceFixtures;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.NamedVpcs;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.LinkedHashMap;
@@ -30,6 +36,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,7 +78,7 @@ class MemoryDbServiceTest {
         containerManager = mock(MemoryDbContainerManager.class);
         proxyManager = mock(MemoryDbProxyManager.class);
         sigV4Validator = mock(SigV4Validator.class);
-        when(sigV4Validator.admits(any(), any(), any(), any(), any(), any())).thenCallRealMethod();
+        when(sigV4Validator.admits(any(), any(), any(), any(), any())).thenCallRealMethod();
         StorageFactory storageFactory = mock(StorageFactory.class);
         config = mock(EmulatorConfig.class);
         regionResolver = new RegionResolver("us-east-1", "000000000000");
@@ -89,7 +97,7 @@ class MemoryDbServiceTest {
                 .thenReturn(new MemoryDbContainerHandle("cid", "cluster", "localhost", 6379));
         doNothing().when(proxyManager).startProxy(anyString(), anyBoolean(), anyInt(), anyString(), anyInt(), any());
 
-        groups = new MemoryDbGroupService(storageFactory, regionResolver, mock(Ec2Service.class));
+        groups = new MemoryDbGroupService(storageFactory, regionResolver, mock(Ec2Service.class), new NamedVpcs());
         service = new MemoryDbService(containerManager, proxyManager, sigV4Validator,
                 storageFactory, config, regionResolver, groups);
     }
@@ -216,7 +224,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("tag-acl");
-        aclSpec.setUserNames(List.of("default", "tag-user"));
+        aclSpec.setUserNames(List.of("tag-user"));
         aclSpec.setTags(new LinkedHashMap<>(Map.of("team", "red")));
         String aclArn = service.createAcl(aclSpec, "us-east-1").getArn();
 
@@ -224,9 +232,17 @@ class MemoryDbServiceTest {
         assertEquals(Map.of("team", "red"), service.listTags(aclArn));
 
         service.tagResource(userArn, Map.of("env", "dev"));
-        service.untagResource(aclArn, List.of("team"));
+        assertEquals(Map.of(), service.untagResource(aclArn, List.of("team")));
         assertEquals(Map.of("team", "red", "env", "dev"), service.listTags(userArn));
         assertEquals(Map.of(), service.listTags(aclArn));
+
+        AwsException absent = assertThrows(AwsException.class,
+                () -> service.untagResource(userArn, List.of("team", "absent")));
+        assertEquals("TagNotFoundFault", absent.jsonType());
+        assertEquals("Failing request. These tags are not present : absent", absent.getMessage());
+        assertEquals(400, absent.getHttpStatus());
+        assertEquals(Map.of("team", "red", "env", "dev"), service.listTags(userArn));
+        assertEquals(Map.of("env", "dev"), service.untagResource(userArn, List.of("team")));
     }
 
     @Test
@@ -257,6 +273,15 @@ class MemoryDbServiceTest {
         assertNotFoundFault("ACLNotFoundFault", () -> service.listTags(arn + "acl/missing"));
     }
 
+    /** IAM checks such a request on the resource of that name, and not on all of them. */
+    @Test
+    void aBlankNamesNoResourceAndDoesNotListThem() {
+        assertNotFoundFault("InvalidParameterValueException", () -> service.describeClusters(" ", "us-east-1"));
+        assertNotFoundFault("UserNotFoundFault", () -> service.describeUsers(" ", "us-east-1"));
+        assertNotFoundFault("ACLNotFoundFault", () -> service.describeAcls(" ", "us-east-1"));
+        assertFalse(service.describeUsers("", "us-east-1").isEmpty());
+    }
+
     @Test
     void anArnOfAnotherAccountRegionOrPartitionIsRefused() {
         for (String arn : List.of("arn:aws:memorydb:eu-west-1:000000000000:cluster/orders",
@@ -266,6 +291,24 @@ class MemoryDbServiceTest {
             assertEquals("InvalidParameterValueException", refused.jsonType(), arn);
             assertEquals(Map.of(), service.storedTags(arn));
         }
+    }
+
+    /** An earlier Floci stored the name as the request had it. */
+    @Test
+    void aGroupIsInUseByAClusterThatNamesItInCapitals() {
+        service.createParameterGroup("orders", "memorydb_valkey7", null, null, "us-east-1");
+        Cluster cluster = cluster("a-cluster", "open-access");
+        cluster.setEngine("valkey");
+        cluster.setEngineVersion("7.2");
+        cluster.setParameterGroupName("orders");
+        service.createCluster(cluster, "us-east-1").setParameterGroupName("ORDERS");
+        assertEquals("ORDERS", service.describeClusters("a-cluster", "us-east-1").iterator().next()
+                .getParameterGroupName());
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.deleteParameterGroup("orders", "us-east-1"));
+
+        assertEquals("InvalidParameterGroupStateFault", refused.jsonType());
     }
 
     @Test
@@ -317,7 +360,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("app-acl");
-        aclSpec.setUserNames(List.of("default", "app-user"));
+        aclSpec.setUserNames(List.of("app-user"));
         service.createAcl(aclSpec, "us-east-1");
 
         Cluster spec = new Cluster();
@@ -338,10 +381,7 @@ class MemoryDbServiceTest {
         userSpec.setPasswords(List.of("s3cret"));
         userSpec.setAccessString("on ~app:* -@all +get");
         service.createUser(userSpec, "us-east-1");
-        Acl aclSpec = new Acl();
-        aclSpec.setName("reader-acl");
-        aclSpec.setUserNames(List.of("default", "reader"));
-        service.createAcl(aclSpec, "us-east-1");
+        legacyAcl("reader-acl", "default", "reader");
         Cluster spec = new Cluster();
         spec.setName("reads");
         spec.setAclName("reader-acl");
@@ -382,7 +422,7 @@ class MemoryDbServiceTest {
         service.createUser(passwordSpec, "us-east-1");
         Acl aclSpec = new Acl();
         aclSpec.setName("mixed-acl");
-        aclSpec.setUserNames(List.of("default", "iam-user", "reader"));
+        aclSpec.setUserNames(List.of("iam-user", "reader"));
         service.createAcl(aclSpec, "us-east-1");
         Cluster spec = new Cluster();
         spec.setName("mixed");
@@ -405,10 +445,7 @@ class MemoryDbServiceTest {
         userSpec.setPasswords(List.of("s3cret"));
         userSpec.setAccessString("on ~app:* -@all +get");
         service.createUser(userSpec, "us-east-1");
-        Acl aclSpec = new Acl();
-        aclSpec.setName("reader-acl");
-        aclSpec.setUserNames(List.of("default", "reader"));
-        service.createAcl(aclSpec, "us-east-1");
+        legacyAcl("reader-acl", "default", "reader");
         Cluster restricted = new Cluster();
         restricted.setName("restricted");
         restricted.setAclName("reader-acl");
@@ -439,7 +476,8 @@ class MemoryDbServiceTest {
      */
     @Test
     void iamAuthDelegatesToSigV4Validator() {
-        when(sigV4Validator.validate("presigned-token", "iam-cluster", "iam-user", "000000000000")).thenReturn(true);
+        when(sigV4Validator.validate("presigned-token",
+                new SigV4Validator.Cache("memorydb", "us-east-1", "iam-cluster", "000000000000"), "iam-user")).thenReturn(true);
         List<String> resources = List.of("arn:aws:memorydb:us-east-1:000000000000:cluster/iam-cluster",
                 "arn:aws:memorydb:us-east-1:000000000000:user/iam-user");
 
@@ -451,7 +489,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("iam-acl");
-        aclSpec.setUserNames(List.of("default", "iam-user"));
+        aclSpec.setUserNames(List.of("iam-user"));
         service.createAcl(aclSpec, "us-east-1");
 
         Cluster spec = new Cluster();
@@ -472,7 +510,8 @@ class MemoryDbServiceTest {
     /** A cluster and user persisted without their ARNs are named by the ARNs MemoryDB mints for them. */
     @Test
     void iamTokenConnectsToTheMintedArnsOfAClusterAndUserStoredWithoutThem() {
-        when(sigV4Validator.validate("presigned-token", "iam-cluster", "iam-user", "000000000000")).thenReturn(true);
+        when(sigV4Validator.validate("presigned-token",
+                new SigV4Validator.Cache("memorydb", "us-east-1", "iam-cluster", "000000000000"), "iam-user")).thenReturn(true);
         when(sigV4Validator.authorizes("presigned-token", List.of(
                 "arn:aws:memorydb:us-east-1:000000000000:cluster/iam-cluster",
                 "arn:aws:memorydb:us-east-1:000000000000:user/iam-user"), null)).thenReturn(true);
@@ -485,7 +524,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("iam-acl");
-        aclSpec.setUserNames(List.of("default", "iam-user"));
+        aclSpec.setUserNames(List.of("iam-user"));
         service.createAcl(aclSpec, "us-east-1");
 
         Cluster spec = new Cluster();
@@ -555,20 +594,265 @@ class MemoryDbServiceTest {
         assertEquals("InvalidParameterValueException", ex.jsonType());
     }
 
+    /** AWS refuses the default user in any ACL but open-access, and the other ACL refusals with their own messages. */
     @Test
-    void createAclRequiresDefaultUser() {
-        User userSpec = new User();
-        userSpec.setName("solo");
-        userSpec.setAuthMode(AuthMode.PASSWORD);
-        userSpec.setPasswords(List.of("p"));
-        userSpec.setAccessString("on ~* +@all");
-        service.createUser(userSpec, "us-east-1");
+    void theDefaultUserIsRefusedInAnAclOtherThanOpenAccessWithAwsMessages() {
+        createUser("solo", "on ~* +@all");
+        createAcl("plain", "solo");
 
-        Acl aclSpec = new Acl();
-        aclSpec.setName("no-default-acl");
-        aclSpec.setUserNames(List.of("solo")); // missing the required "default" user
-        AwsException ex = assertThrows(AwsException.class, () -> service.createAcl(aclSpec, "us-east-1"));
-        assertEquals("DefaultUserRequired", ex.jsonType());
+        assertRefusal("InvalidParameterValueException", "default user can't be added to another ACL.",
+                () -> createAcl("with-default", "default", "solo"));
+        assertRefusal("InvalidParameterValueException", "default user can't be added to another ACL.",
+                () -> service.updateAcl("plain", List.of("default"), List.of(), "us-east-1"));
+        assertEquals(List.of("solo"), service.describeAcls("plain", "us-east-1").iterator().next().getUserNames());
+
+        assertRefusal("InvalidParameterValueException", "open-access ACL can't be modified.",
+                () -> service.updateAcl("open-access", List.of("solo"), List.of(), "us-east-1"));
+        assertRefusal("InvalidParameterCombinationException", "solo is already a member of plain.",
+                () -> service.updateAcl("plain", List.of("solo"), List.of(), "us-east-1"));
+        assertRefusal("InvalidParameterValueException", "User other is not a member of ACL plain.",
+                () -> service.updateAcl("plain", List.of(), List.of("other"), "us-east-1"));
+        assertRefusal("InvalidParameterCombinationException",
+                "Please specify the list of user names to be added or removed.",
+                () -> service.updateAcl("plain", List.of(), List.of(), "us-east-1"));
+        assertRefusal("UserNotFoundFault", "User missing not found.",
+                () -> service.updateAcl("plain", List.of("missing"), List.of(), "us-east-1"));
+        assertRefusal("ACLAlreadyExistsFault", "ACL plain already exists. Please retry with another name.",
+                () -> createAcl("plain", "solo"));
+        assertRefusal("UserNotFoundFault", "User missing not found.", () -> createAcl("unknown-acl", "missing"));
+    }
+
+    /** MemoryDB's guide: open-access is the only ACL that has the default user, and an ACL may have no users. */
+    @Test
+    void anAclNeedsNeitherTheDefaultUserNorAnyOther() {
+        createUser("solo", "on ~* +@all");
+
+        assertEquals(List.of("solo"), createAcl("no-default-acl", "solo").getUserNames());
+        assertEquals(List.of(), createAcl("empty-acl").getUserNames());
+    }
+
+    @Test
+    void aClusterWhoseAclHasNoUsersLetsNobodyIn() {
+        createAcl("empty-acl");
+        createCluster("closed", "empty-acl");
+
+        assertTrue(startedWithAuth());
+        assertFalse(service.authenticate("closed", null, ""));
+        assertFalse(service.authenticate("closed", "default", ""));
+    }
+
+    /** MemoryDB's guide on open-access: "This is the only ACL the default user can be a member of." */
+    @Test
+    void aClusterWhoseAclHasTheDefaultUserAloneRequiresSigningIn() {
+        legacyAcl("only-default", "default");
+        createCluster("closed", "only-default");
+
+        assertTrue(startedWithAuth());
+    }
+
+    @Test
+    void takingTheLastUserWithACredentialOffAnAclStillRequiresSigningIn() {
+        createUser("app", "on ~* +@all");
+        legacyAcl("team", "default", "app");
+        createCluster("c", "team");
+
+        service.updateAcl("team", List.of(), List.of("app"), "us-east-1");
+
+        assertTrue(endedSessions(true).test("app"));
+    }
+
+    @Test
+    void updateUserChangesWhatItIsGivenAndRefreshesOpenSessions() {
+        createUser("app", "on ~* +@all");
+        createAcl("app-acl", "app");
+        createCluster("c", "app-acl");
+
+        service.updateUser("app", AuthMode.PASSWORD, List.of("new"), null, "us-east-1");
+
+        assertTrue(service.authenticate("c", "app", "new"));
+        assertFalse(service.authenticate("c", "app", "p"));
+        verify(proxyManager, never()).refreshUser(anyString(), anyString());
+
+        User updated = service.updateUser("app", null, null, "on ~app:* +get", "us-east-1");
+
+        assertEquals("on ~app:* +get", updated.getAccessString());
+        assertTrue(service.authenticate("c", "app", "new"));
+        verify(proxyManager).refreshUser(anyString(), eq("app"));
+    }
+
+    @Test
+    void updateUserRefusesTheDefaultUserAnUnknownOneAndMissingCredentials() {
+        createUser("app", "on ~* +@all");
+
+        assertEquals("InvalidParameterValueException", jsonType(() ->
+                service.updateUser("default", null, null, "on ~* +@all", "us-east-1")));
+        assertEquals("UserNotFoundFault", jsonType(() ->
+                service.updateUser("gone", null, null, "on ~* +@all", "us-east-1")));
+        assertEquals("InvalidParameterValueException", jsonType(() ->
+                service.updateUser("app", AuthMode.PASSWORD, List.of(), null, "us-east-1")));
+        assertEquals("InvalidParameterValueException", jsonType(() ->
+                service.updateUser("app", AuthMode.NO_PASSWORD, null, null, "us-east-1")));
+    }
+
+    @Test
+    void updateAclEndsTheSessionsOfUsersItTakesOff() {
+        createUser("stays", "on ~* +@all");
+        createUser("leaves", "on ~* +@all");
+        createUser("comes", "on ~* +@all");
+        createAcl("team", "stays", "leaves");
+        createCluster("c", "team");
+
+        Acl updated = service.updateAcl("team", List.of("comes"), List.of("leaves"), "us-east-1");
+
+        assertEquals(List.of("stays", "comes"), updated.getUserNames());
+        assertTrue(service.authenticate("c", "comes", "p"));
+        assertFalse(service.authenticate("c", "leaves", "p"));
+        Predicate<String> ended = endedSessions(true);
+        assertTrue(ended.test("leaves"));
+        assertFalse(ended.test("stays"));
+        assertFalse(ended.test("comes"));
+    }
+
+    /** DeleteUser: "The user will be removed from all ACLs and in turn removed from all clusters." */
+    @Test
+    void aDeletedUserIsInNoAclAnyMore() {
+        createUser("stays", "on ~* +@all");
+        createUser("leaves", "on ~* +@all");
+        createAcl("team", "stays", "leaves");
+        createAcl("alone", "leaves");
+        createCluster("c", "team");
+
+        service.deleteUser("leaves", "us-east-1");
+
+        assertEquals(List.of("stays"), service.describeAcls("team", "us-east-1").iterator().next().getUserNames());
+        assertEquals(List.of(), service.describeAcls("alone", "us-east-1").iterator().next().getUserNames());
+        Predicate<String> ended = endedSessions(true);
+        assertTrue(ended.test("leaves"));
+        assertFalse(ended.test("stays"));
+
+        createUser("leaves", "on ~* +@all");
+
+        assertFalse(service.authenticate("c", "leaves", "p"), "a new user of the name is in no ACL");
+        assertEquals(List.of("stays", "leaves"),
+                service.updateAcl("team", List.of("leaves"), List.of(), "us-east-1").getUserNames());
+    }
+
+    @Test
+    void aClusterWhoseAclADeletedUserLeavesWithTheDefaultUserStillRequiresSigningIn() {
+        createUser("app", "on ~* +@all");
+        legacyAcl("team", "default", "app");
+        createCluster("c", "team");
+
+        service.deleteUser("app", "us-east-1");
+
+        Predicate<String> ended = endedSessions(true);
+        assertTrue(ended.test("app"));
+        assertTrue(ended.test("default"));
+    }
+
+    @Test
+    void updateAclRefusesOpenAccessUnknownUsersAndOnesItHas() {
+        createUser("app", "on ~* +@all");
+        createAcl("team", "app");
+
+        assertEquals("InvalidParameterValueException", jsonType(() ->
+                service.updateAcl("open-access", List.of("app"), List.of(), "us-east-1")));
+        assertEquals("ACLNotFoundFault", jsonType(() ->
+                service.updateAcl("gone", List.of("app"), List.of(), "us-east-1")));
+        assertEquals("UserNotFoundFault", jsonType(() ->
+                service.updateAcl("team", List.of("gone"), List.of(), "us-east-1")));
+        assertEquals("InvalidParameterCombinationException", jsonType(() ->
+                service.updateAcl("team", List.of("app"), List.of(), "us-east-1")));
+    }
+
+    @Test
+    void aClusterThatGetsAnAclOfItsOwnRequiresSigningIn() {
+        createUser("app", "on ~* +@all");
+        createAcl("team", "app");
+        createCluster("c", "open-access");
+        Cluster changes = new Cluster();
+        changes.setAclName("team");
+
+        Cluster updated = service.updateCluster("c", changes, "us-east-1");
+
+        assertEquals("team", updated.getAclName());
+        assertFalse(service.authenticate("c", null, ""));
+        assertTrue(service.authenticate("c", "app", "p"));
+        Predicate<String> ended = endedSessions(true);
+        assertTrue(ended.test("default"), "a session that never signed in must not go on");
+        assertTrue(ended.test("app"), "open access took any password for a member's name");
+        changes.setAclName("gone");
+        assertEquals("ACLNotFoundFault", jsonType(() -> service.updateCluster("c", changes, "us-east-1")));
+        assertEquals("team", service.getCluster("c", "us-east-1").getAclName());
+    }
+
+    @Test
+    void settingsPutBackFromOpenAccessEndEverySession() {
+        createUser("app", "on ~* +@all");
+        createAcl("team", "app");
+        createCluster("c", "open-access");
+        Cluster held = new Cluster();
+        held.setAclName("team");
+
+        service.restoreSettings("c", held, "us-east-1");
+
+        assertTrue(endedSessions(true).test("app"));
+    }
+
+    private User createUser(String name, String accessString) {
+        User user = new User();
+        user.setName(name);
+        user.setAuthMode(AuthMode.PASSWORD);
+        user.setPasswords(List.of("p"));
+        user.setAccessString(accessString);
+        return service.createUser(user, "us-east-1");
+    }
+
+    private Acl createAcl(String name, String... users) {
+        Acl acl = new Acl();
+        acl.setName(name);
+        acl.setUserNames(List.of(users));
+        return service.createAcl(acl, "us-east-1");
+    }
+
+    /**
+     * An ACL as it was stored before the default user was refused outside open-access: its members are set by the
+     * restore a stack's rollback makes, which may name the default user.
+     */
+    private Acl legacyAcl(String name, String... users) {
+        createAcl(name);
+        return service.restoreAclMembers(name, List.of(users), "us-east-1");
+    }
+
+    private void assertRefusal(String code, String message, Executable call) {
+        AwsException ex = assertThrows(AwsException.class, call);
+        assertEquals(code, ex.jsonType());
+        assertEquals(message, ex.getMessage());
+    }
+
+    private void createCluster(String name, String acl) {
+        Cluster cluster = new Cluster();
+        cluster.setName(name);
+        cluster.setAclName(acl);
+        service.createCluster(cluster, "us-east-1");
+    }
+
+    private boolean startedWithAuth() {
+        ArgumentCaptor<Boolean> authRequired = ArgumentCaptor.forClass(Boolean.class);
+        verify(proxyManager).startProxy(anyString(), authRequired.capture(), anyInt(), anyString(), anyInt(), any());
+        return authRequired.getValue();
+    }
+
+    /** Whose sessions the one ACL change so far ended; it left the cluster requiring sign-in or not. */
+    @SuppressWarnings("unchecked")
+    private Predicate<String> endedSessions(boolean authRequired) {
+        ArgumentCaptor<Predicate<String>> ended = ArgumentCaptor.forClass(Predicate.class);
+        verify(proxyManager).aclChanged(anyString(), eq(authRequired), ended.capture());
+        return ended.getValue();
+    }
+
+    private static String jsonType(Executable call) {
+        return assertThrows(AwsException.class, call).jsonType();
     }
 
     @Test
@@ -582,9 +866,10 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("dup-acl");
-        aclSpec.setUserNames(List.of("default", "dup", "dup"));
+        aclSpec.setUserNames(List.of("dup", "dup"));
         AwsException ex = assertThrows(AwsException.class, () -> service.createAcl(aclSpec, "us-east-1"));
-        assertEquals("DuplicateUserNameFault", ex.jsonType());
+        assertEquals("InvalidParameterValueException", ex.jsonType());
+        assertEquals("Duplicate user name specified.", ex.getMessage());
     }
 
     @Test
@@ -612,7 +897,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("in-use");
-        aclSpec.setUserNames(List.of("default", "u1"));
+        aclSpec.setUserNames(List.of("u1"));
         service.createAcl(aclSpec, "us-east-1");
 
         Cluster spec = new Cluster();
@@ -628,7 +913,7 @@ class MemoryDbServiceTest {
         AwsException ex = assertThrows(AwsException.class, () -> service.getCluster(null));
         assertEquals(400, ex.getHttpStatus());
         assertThrows(AwsException.class, () -> service.deleteCluster(null));
-        assertThrows(AwsException.class, () -> service.updateCluster("  ", "desc", null, "us-east-1"));
+        assertThrows(AwsException.class, () -> service.updateCluster("  ", "desc", "us-east-1"));
     }
 
     @Test
@@ -868,7 +1153,7 @@ class MemoryDbServiceTest {
     private Acl acl(String name, String userName) {
         Acl acl = new Acl();
         acl.setName(name);
-        acl.setUserNames(List.of("default", userName));
+        acl.setUserNames(List.of(userName));
         return acl;
     }
 
@@ -907,5 +1192,80 @@ class MemoryDbServiceTest {
         // Delete must not reach for a container that was never created.
         service.deleteCluster("no-docker-cluster");
         verify(containerManager, never()).stop(any());
+    }
+
+    // Catches: a cluster left in a subnet group that was deleted while the cluster was being created.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aClustersSubnetGroupIsNotDeletedMeanwhile(boolean mock) {
+        String region = "us-east-1";
+        MemoryDbService placing = overRealSubnets(region);
+        AtomicInteger asked = new AtomicInteger();
+        // Asked for the cluster's volume first, and then with the cluster's groups held.
+        when(mdbConfig.mock()).thenAnswer(ignored -> {
+            if (asked.incrementAndGet() == 2) {
+                assertEquals("SubnetGroupInUseFault", assertThrows(AwsException.class,
+                        () -> placing.deleteSubnetGroup("orders", region)).getErrorCode());
+            }
+            return mock;
+        });
+
+        assertEquals("orders", placing.createCluster(inOrders(), region).getSubnetGroupName());
+
+        assertTrue(asked.get() >= 2);
+        assertEquals("SubnetGroupInUseFault", assertThrows(AwsException.class,
+                () -> placing.deleteSubnetGroup("orders", region)).getErrorCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aClusterWhoseSubnetGroupIsGoneIsNotCreated(boolean mock) {
+        String region = "us-east-1";
+        MemoryDbService placing = overRealSubnets(region);
+        when(mdbConfig.mock()).thenReturn(mock);
+        placing.deleteSubnetGroup("orders", region);
+
+        AwsException refused = assertThrows(AwsException.class, () -> placing.createCluster(inOrders(), region));
+
+        assertEquals("InvalidParameterCombinationException", refused.getErrorCode());
+        assertTrue(placing.describeClusters(null, region).isEmpty());
+        verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any());
+        Cluster anywhere = inOrders();
+        anywhere.setSubnetGroupName(null);
+        assertEquals("default", placing.createCluster(anywhere, region).getSubnetGroupName());
+    }
+
+    /** A service whose account has the subnet group {@code orders}. */
+    private MemoryDbService overRealSubnets(String region) {
+        Ec2Service ec2 = Ec2ServiceFixtures.mockModeService();
+        String vpc = ec2.createVpc(region, "10.61.0.0/16", false).getVpcId();
+        String subnet = ec2.createSubnet(region, vpc, "10.61.1.0/24", region + "a").getSubnetId();
+        InMemoryStorageFactory storage = new InMemoryStorageFactory("000000000000");
+        MemoryDbService made = new MemoryDbService(containerManager, proxyManager, sigV4Validator, storage, config,
+                regionResolver, new MemoryDbGroupService(storage, regionResolver, ec2, new NamedVpcs()));
+        made.createSubnetGroup("orders", null, List.of(subnet), Map.of(), region);
+        return made;
+    }
+
+    private static Cluster inOrders() {
+        Cluster spec = new Cluster();
+        spec.setName("placed");
+        spec.setAclName("open-access");
+        spec.setSubnetGroupName("orders");
+        return spec;
+    }
+
+    // The known limit: one stored without its subnet group may be in any VPC of the account and Region.
+    @Test
+    void aClusterIsReachedInTheVpcOfItsSubnetGroup() {
+        Cluster spec = new Cluster();
+        spec.setName("placed");
+        spec.setAclName("open-access");
+        Cluster created = service.createCluster(spec, "eu-west-1");
+
+        assertEquals("default", created.getSubnetGroupName());
+        assertEquals(NamedVpcs.named("000000000000", "eu-west-1", NamedVpcs.DEFAULT), startedProxyValidator().vpc());
+        created.setSubnetGroupName(null);
+        assertEquals(VpcResource.inAnyVpcOf("000000000000", "eu-west-1"), startedProxyValidator().vpc());
     }
 }

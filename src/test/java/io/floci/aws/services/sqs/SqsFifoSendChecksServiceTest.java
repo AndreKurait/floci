@@ -32,6 +32,7 @@ import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_DEDUPLICATIO
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_GROUP_ID;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalid;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalidInBatch;
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -73,7 +74,7 @@ class SqsFifoSendChecksServiceTest {
 
             private Refusal call(SqsService sqs, String action, String url, MultivaluedMap<String, String> request) {
                 request.putSingle("QueueUrl", url);
-                Response response = new SqsQueryHandler(sqs).handle(action, request, REGION);
+                Response response = new SqsQueryHandler(sqs, allowQueueKeys()).handle(action, request, REGION, null);
                 if (response.getStatus() == 200) {
                     return ACCEPTED;
                 }
@@ -111,7 +112,7 @@ class SqsFifoSendChecksServiceTest {
             private Refusal call(SqsService sqs, String action, String url, ObjectNode request) {
                 request.put("QueueUrl", url);
                 try {
-                    new SqsJsonHandler(sqs, MAPPER).handle(action, request, REGION);
+                    new SqsJsonHandler(sqs, allowQueueKeys(), MAPPER).handle(action, request, REGION, null);
                     return ACCEPTED;
                 } catch (AwsException e) {
                     return new Refusal(e.getErrorCode(), e.getMessage());

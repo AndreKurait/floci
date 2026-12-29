@@ -14,9 +14,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 
@@ -76,7 +76,7 @@ class MemoryDbResourceTagIamIntegrationTest {
                 "Condition":{"StringEquals":{"aws:ResourceTag/team":"blue"}}}]}""");
         String signed = auth(caller.accessKeyId(), REGION, "memorydb");
 
-        memorydb("DescribeParameters", "{\"ParameterGroupName\":\"" + red + "\"}", signed).statusCode(400)
+        memorydb("DescribeParameters", "{\"ParameterGroupName\":\"" + red + "\"}", signed).statusCode(403)
                 .body(containsString("AccessDenied"));
         memorydb("DescribeParameters", "{\"ParameterGroupName\":\"" + blue + "\"}", signed).statusCode(200);
     }
@@ -112,9 +112,5 @@ class MemoryDbResourceTagIamIntegrationTest {
                 .body(body)
                 .when().post("/")
                 .then();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }
