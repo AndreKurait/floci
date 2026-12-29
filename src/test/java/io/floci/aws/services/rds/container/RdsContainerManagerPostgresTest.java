@@ -53,6 +53,23 @@ class RdsContainerManagerPostgresTest {
     private static final int PG_PORT = 5432;
     private static final String WRAPPED = "SELECT prolang <> 12 FROM pg_proc "
             + "WHERE proname = 'pg_create_logical_replication_slot' AND pronamespace = 'pg_catalog'::regnamespace";
+    private static final String CALL_BUILT_INS_DIRECTLY = """
+            DO $$
+            DECLARE
+                item text;
+            BEGIN
+                FOR item IN SELECT replace(pg_get_functiondef(oid), 'FROM floci_call_', 'FROM floci_') FROM pg_proc
+                        WHERE pronamespace = 'pg_catalog'::regnamespace
+                          AND prosrc LIKE '%FROM floci\\_call\\_%' LOOP
+                    EXECUTE item;
+                END LOOP;
+                FOR item IN SELECT oid::regprocedure FROM pg_proc
+                        WHERE pronamespace = 'pg_catalog'::regnamespace AND proname LIKE 'floci\\_call\\_%' LOOP
+                    EXECUTE 'DROP FUNCTION ' || item;
+                END LOOP;
+                ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+            END
+            $$""";
     private static final String SLOT_REFUSAL = "ERROR:  permission denied to use replication slots";
 
     private DockerClient dockerClient;
@@ -149,6 +166,10 @@ class RdsContainerManagerPostgresTest {
         for (int run = 0; run < 2; run++) {
             ContainerExec.Result result = exec(slotContainerId, install, 60);
             assertEquals(0, result.exitCode(), result.stderr());
+            if (run == 0) {
+                // As an earlier Floci left a database, one whose new functions PUBLIC may not execute.
+                execPsql(slotContainerId, MASTER_USER, DB_NAME, CALL_BUILT_INS_DIRECTLY);
+            }
         }
         for (String database : List.of("postgres", "template1", DB_NAME, oddName)) {
             assertEquals("t", queryPsql(slotContainerId, MASTER_USER, database, WRAPPED).trim(), database);
@@ -159,6 +180,7 @@ class RdsContainerManagerPostgresTest {
         assertEquals("member_slot", queryPsql(slotContainerId, "member", DB_NAME,
                 "SELECT slot_name FROM pg_create_logical_replication_slot('member_slot', 'test_decoding', true)")
                 .trim());
+        createsSlotsWhileOtherSessionsChangeTheCatalog();
         assertRefused("member", "SELECT pg_drop_replication_slot('member_slot')",
                 "ERROR:  permission denied for function pg_drop_replication_slot");
         assertRefused("member", "SELECT pg_create_physical_replication_slot('member_physical')", SLOT_REFUSAL);
@@ -171,6 +193,31 @@ class RdsContainerManagerPostgresTest {
                 "ERROR:  permission denied for function pg_create_logical_replication_slot");
         assertRefused("member",
                 "SELECT floci_member_pg_create_logical_replication_slot('revoked', 'test_decoding')", SLOT_REFUSAL);
+    }
+
+    /** A slot call of a member and of a superuser succeeds however other sessions' DDL falls around it. */
+    private void createsSlotsWhileOtherSessionsChangeTheCatalog() throws Exception {
+        ContainerExec.Result slots = exec(slotContainerId, new String[]{"sh", "-c", """
+                touch /tmp/ddl
+                for session in 1 2 3; do
+                  while [ -e /tmp/ddl ]; do
+                    echo "BEGIN; CREATE FUNCTION ddl_$session() RETURNS int LANGUAGE sql AS 'SELECT 1';"
+                    echo "SELECT pg_sleep(0.01); COMMIT; DROP FUNCTION ddl_$session();"
+                    sleep 0.01
+                  done | psql -X -q -U admin -d appdb > /dev/null &
+                done
+                failed=0
+                for slot in $(seq 20); do
+                  for role in member admin; do
+                    psql -X -q -v ON_ERROR_STOP=1 -U $role -d appdb -c "SELECT pg_create_logical_replication_slot(
+                      'ddl_${role}_$slot', 'test_decoding', true)" > /dev/null || failed=1
+                  done
+                done
+                rm /tmp/ddl
+                wait
+                exit $failed
+                """}, 60);
+        assertEquals(0, slots.exitCode(), slots.stderr());
     }
 
     /**
