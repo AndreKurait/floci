@@ -56,7 +56,8 @@ class TransferServerLifecycleIntegrationTest {
         .then()
             .statusCode(200)
             .body("Server.ServerId", equalTo(serverId))
-            .body("Server.State", equalTo("ONLINE"));
+            .body("Server.State", equalTo("ONLINE"))
+            .body("Server.SecurityPolicyName", equalTo("TransferSecurityPolicy-2024-01"));
     }
 
     // terraform-provider-aws reads Domain back from DescribeServer into a

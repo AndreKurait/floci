@@ -41,7 +41,12 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final Set<String> USER_SUPPORTED_PROPERTIES = Set.of("ServerId", "UserName", "Role",
             "HomeDirectory", "HomeDirectoryType", "HomeDirectoryMappings", "SshPublicKeys", "Tags", "Policy",
             "PosixProfile");
-    private static final String SECURITY_POLICY_DEFAULT = "TransferSecurityPolicy-2020-06";
+    /**
+     * "If you create a Transfer Family server using CloudFormation and accept the default security policy, the server is
+     * assigned TransferSecurityPolicy-2018-11"
+     * (https://docs.aws.amazon.com/transfer/latest/userguide/security-policies.html).
+     */
+    private static final String SECURITY_POLICY_DEFAULT = "TransferSecurityPolicy-2018-11";
     private static final Set<String> SUPPORTED_PROPERTIES = Set.of("Domain", "Protocols", "EndpointType",
             "EndpointDetails", "IdentityProviderType", "IdentityProviderDetails", "LoggingRole",
             "SecurityPolicyName", "Tags", "Certificate", "IpAddressType", "PostAuthenticationLoginBanner",
