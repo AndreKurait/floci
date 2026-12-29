@@ -650,7 +650,7 @@ def body_of(schema: dict, resource_type: str, name: str, node: dict, shapes: dic
 
 
 def render(document: dict) -> str:
-    return json.dumps(document, indent=2) + "\n"
+    return json_rows.render(document)
 
 
 def well_formed(document: dict, resource_types: list[str]) -> list[str]:
@@ -775,8 +775,7 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         return 1
     for output, document in documents.items():
-        text = json_rows.render(document) if output == args.request_output else render(document)
-        output.write_text(text, encoding="utf-8")
+        output.write_text(render(document), encoding="utf-8")
         print(f"wrote {_shown(output)} ({len(document['shapes'])} shapes, from {provenance})")
     return 0
 
