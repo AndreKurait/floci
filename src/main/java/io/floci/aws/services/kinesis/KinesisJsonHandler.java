@@ -55,11 +55,13 @@ public class KinesisJsonHandler {
     private final ObjectMapper objectMapper;
     private final long nextTokenTtlMillis;
     private final Clock clock;
+    private final KinesisFaults faults;
 
     @Inject
     public KinesisJsonHandler(KinesisService service, KinesisKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper,
-                              EmulatorConfig config) {
-        this(service, keyAuthorizer, objectMapper, config.services().kinesis().listShardsNextTokenTtlMillis());
+                              EmulatorConfig config, KinesisFaults faults) {
+        this(service, keyAuthorizer, objectMapper, config.services().kinesis().listShardsNextTokenTtlMillis(),
+                Clock.systemUTC(), faults);
     }
 
     KinesisJsonHandler(KinesisService service, KinesisKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper,
@@ -70,11 +72,17 @@ public class KinesisJsonHandler {
     /** As above, with the clock a NextToken is issued on and its age is measured on. */
     KinesisJsonHandler(KinesisService service, KinesisKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper,
                        long nextTokenTtlMillis, Clock clock) {
+        this(service, keyAuthorizer, objectMapper, nextTokenTtlMillis, clock, (operation, region, streamArn) -> { });
+    }
+
+    private KinesisJsonHandler(KinesisService service, KinesisKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper,
+                               long nextTokenTtlMillis, Clock clock, KinesisFaults faults) {
         this.service = service;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer, "keyAuthorizer");
         this.objectMapper = objectMapper;
         this.nextTokenTtlMillis = nextTokenTtlMillis;
         this.clock = clock;
+        this.faults = faults;
     }
 
     /**
@@ -149,6 +157,9 @@ public class KinesisJsonHandler {
         // DryRun was read above as Kinesis's deserializer reads it, a string such as "yes" included, which the
         // modeled type check would refuse.
         KinesisRequestShapes.check(action, dryRunRead(action, request));
+        faults.check(action, region, () -> "GetRecords".equals(action)
+                ? service.optionalStreamArnOfIterator(JsonNodes.asText(request.path("ShardIterator")), region)
+                : service.streamArn(resolveStreamName(request, region), region));
         return operation.get();
     }
 
