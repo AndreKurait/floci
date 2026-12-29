@@ -162,7 +162,7 @@ With [IAM enforcement](iam.md) on, each request a user makes in the Airflow UI o
 }
 ```
 
-A changed policy applies once the Permission Set is provisioned again, without a new sign-in; a changed group at the next one. The menu shows every page, also those the role cannot open. Without enforcement everyone who signs in is an Airflow Admin, whichever role they select. As on AWS, Airflow's Security menu is not available. Signing out of IAM Identity Center does not end a session in Airflow.
+A changed policy applies once the Permission Set is provisioned again, without a new sign-in; a changed group at the next one. The menu shows every page, also those the role cannot open. Without enforcement everyone who signs in is an Airflow Admin, whichever role they select. As on AWS, Airflow's Security menu is not available. A user who is disabled or deleted in the identity store has to sign in to Airflow again, which is then refused. Unlike on AWS, signing out of IAM Identity Center does not end a session in Airflow.
 
 ### Multi-team environments (`Teams`)
 
