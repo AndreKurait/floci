@@ -3124,7 +3124,7 @@ AWS documents no error code for either.
 `CreateNetworkInterfacePermission` lets the account that owns an interface grant another account
 `INSTANCE-ATTACH` over it, which `DescribeNetworkInterfacePermissions` lists to the owner. Only the
 owner can grant: another account's interface is `InvalidNetworkInterfaceID.NotFound`, as it is to
-every other action of that account.
+every other action of an account without a permission.
 
 Floci accepts any ordinary 12-digit AWS account ID as an `INSTANCE-ATTACH` grantee.
 This is a Floci compatibility choice: AWS requires an AWS-authorized grantee account,
@@ -3171,8 +3171,20 @@ while the account a permission names has the interface attached to an instance, 
 deleted only with `Force`, and the attachment stays. AWS documents no error code for the refusal;
 Floci answers `OperationNotPermitted`.
 
+The account granted `INSTANCE-ATTACH` can also tag the interface with `CreateTags`. As
+[Tag your Amazon EC2 resources](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html)
+says of public and shared resources, those tags are available only to the account that assigned them:
+its `DescribeTags` lists them, and the owner's `DescribeTags` and `DescribeNetworkInterfaces` do not,
+nor does it see the owner's. That a permission makes an interface such a shared resource is Floci's
+reading; AWS does not name interfaces there. Under IAM enforcement the request is checked on the
+interface's ARN in the caller's account, as `AttachNetworkInterface` is, and a condition on
+`aws:ResourceTag` reads the caller's own tags, as the page says: "each AWS account must assign its
+own set of tags to control access to the resource". Once the permission is
+deleted `CreateTags` is `InvalidNetworkInterfaceID.NotFound` again, while tags already set stay,
+and `DeleteTags` removes them, until the interface is deleted.
+
 AWS documents nothing else about an interface attached across accounts (how the instance's account
-describes, detaches, tags or deletes it), so Floci keeps its account isolation there: to the
+describes, detaches or deletes it), so Floci keeps its account isolation there: to the
 instance's account it is still another account's interface: `DescribeNetworkInterfaces` does not list
 it, and a request to change, lend or delete it, or to give it an address, is
 `InvalidNetworkInterfaceID.NotFound`. The owner detaches it as any attachment of its interface, and terminating the
