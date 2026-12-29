@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,6 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class VpcRouteChangeTest {
     private static final String SHOW = "ip -4 route show table main proto 186";
     private static final String BATCH = "ip -4 -batch -";
+    private static final String NEIGHBORS = "ip -4 -force -batch -";
+    /** What {@code ip} refuses when each entry that it removes is there again. */
+    private static final String BUSY = "busy";
     private static final String RULES = "nft -f -";
 
     @TempDir
@@ -38,12 +42,12 @@ class VpcRouteChangeTest {
                 """, null);
 
         assertEquals(0, result.exit());
-        assertEquals(List.of(SHOW, RULES, BATCH, RULES), result.commands());
-        assertEquals(List.of("neigh flush to 10.0.1.10/32 dev eth1",
-                "route del 192.0.2.3/32 proto 186",
+        assertEquals(List.of(SHOW, RULES, NEIGHBORS, BATCH, RULES), result.commands());
+        assertEquals(List.of("neigh flush to 10.0.1.10/32 dev eth1"), result.calls().get(2).input());
+        assertEquals(List.of("route del 192.0.2.3/32 proto 186",
                 "route replace 192.0.2.2/32 via 10.0.1.10 dev eth1 src 10.0.2.10 proto 186",
                 "route replace 192.0.2.5/32 dev eth1 scope link src 10.0.2.10 proto 186"),
-                result.calls().get(2).input());
+                result.calls().get(3).input());
         List<String> rules = result.calls().getLast().input();
         List<String> closing = new ArrayList<>(rules);
         closing.add("insert rule inet floci_vpc_routes egress ip daddr { 192.0.2.2, 192.0.2.3, 192.0.2.5 } counter drop");
@@ -66,7 +70,7 @@ class VpcRouteChangeTest {
         Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()), "", null);
 
         assertEquals(0, result.exit());
-        assertEquals(List.of(SHOW, RULES, BATCH, RULES), result.commands());
+        assertEquals(List.of(SHOW, RULES, NEIGHBORS, BATCH, RULES), result.commands());
         assertTrue(result.calls().get(1).input().getLast().contains("{ 192.0.2.1 } counter drop"));
     }
 
@@ -77,7 +81,8 @@ class VpcRouteChangeTest {
                     "192.0.2.3 via 10.0.1.10 dev eth1 src 10.0.2.10 \n", refused);
 
             assertEquals(42, result.exit(), refused);
-            assertEquals(List.of(SHOW, RULES, BATCH), result.commands(), refused);
+            assertEquals("neigh flush".equals(refused) ? List.of(SHOW, RULES, NEIGHBORS)
+                    : List.of(SHOW, RULES, NEIGHBORS, BATCH), result.commands(), refused);
             assertTrue(result.calls().get(1).input().contains("flush chain inet floci_vpc_routes egress"), refused);
             assertTrue(result.calls().get(1).input().getLast().contains("{ 192.0.2.3, 192.0.2.1 } counter drop"));
         }
@@ -106,7 +111,7 @@ class VpcRouteChangeTest {
                 List.of(hop("192.0.2.1"), hop("192.0.2.2")))) {
             Run result = run(local(List.of(), hops.toArray(VpcRoutingCommands.Hop[]::new)), routes, "neigh flush");
             assertEquals(42, result.exit());
-            assertEquals(BATCH, result.commands().getLast());
+            assertEquals(NEIGHBORS, result.commands().getLast());
             assertFalse(result.rulesInForce().contains(accept), result.rulesInForce().toString());
             assertTrue(result.rulesInForce().contains("flush chain inet floci_vpc_routes egress"));
         }
@@ -138,11 +143,37 @@ class VpcRouteChangeTest {
                 198.51.100.3 via 172.18.0.4 dev eth2 src 10.0.2.10\s
                 """, null);
 
-        assertEquals(List.of(SHOW, RULES, BATCH), result.commands());
+        assertEquals(List.of(SHOW, RULES, NEIGHBORS), result.commands());
         assertEquals(List.of("neigh flush to 10.0.1.10/32 dev eth1", "neigh flush to 172.18.0.4/32 dev eth2"),
                 result.calls().get(2).input());
         assertTrue(result.rulesInForce().contains("add rule inet floci_vpc_routes egress"
                 + " ip daddr 198.51.100.3 oifname \"eth2\" ct state established,related counter accept"));
+    }
+
+    /** A namespace that sends makes the entry again as often as {@code ip} removes it. */
+    @Test
+    void aNeighborThatComesBackAtOnceLeavesTheNamespaceOpen() throws Exception {
+        Run result = run(endpoint(List.of(hop("192.0.2.1"),
+                new VpcRoutingCommands.Hop("198.51.100.3", "172.18.0.4", "eth2", true)), List.of()), "", BUSY);
+
+        assertEquals(0, result.exit());
+        assertEquals(List.of(SHOW, RULES, NEIGHBORS, BATCH, RULES), result.commands());
+        assertEquals(List.of("neigh flush to 10.0.1.10/32 dev eth1", "neigh flush to 172.18.0.4/32 dev eth2"),
+                result.calls().get(2).input());
+        assertFalse(result.rulesInForce().getLast().startsWith("insert rule"), result.rulesInForce().toString());
+    }
+
+    /** Nobody knows then whether the former address is gone. */
+    @Test
+    void aFlushThatEndsWithoutItsReasonLeavesTheNamespaceClosed() throws Exception {
+        for (Map.Entry<String, Integer> end : Map.of("silent", 1, "unnamed", 42, "killed", 137, BUSY + " killed", 137,
+                BUSY + " unknown", 42).entrySet()) {
+            Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()), "", end.getKey());
+
+            assertEquals(end.getValue(), result.exit(), end.getKey());
+            assertEquals(List.of(SHOW, RULES, NEIGHBORS), result.commands(), end.getKey());
+            assertTrue(result.rulesInForce().getLast().contains("{ 192.0.2.1 } counter drop"), end.getKey());
+        }
     }
 
     @Test
@@ -218,6 +249,27 @@ class VpcRouteChangeTest {
                                 printf '%s\\n' "$line" >> "$FLOCI_TEST_CALLS"
                                 case "$line" in "$FLOCI_TEST_REFUSED"*) return 42 ;; esac
                             done ;;
+                        "-4 -force -batch -")
+                            count=0 result=0
+                            while IFS= read -r line; do
+                                count=$((count + 1))
+                                printf '%s\\n' "$line" >> "$FLOCI_TEST_CALLS"
+                                case "$FLOCI_TEST_REFUSED" in
+                                    busy*) echo '*** Flush not complete bailing out after 10 rounds' ;;
+                                    unnamed) ;;
+                                    silent) return 1 ;;
+                                    killed) return 137 ;;
+                                    'neigh flush') echo 'Cannot find device "eth1"' ;;
+                                    *) continue ;;
+                                esac
+                                echo "Command failed -:$count"
+                                case "$FLOCI_TEST_REFUSED" in
+                                    'busy killed') return 137 ;;
+                                    'busy unknown') echo 'Failed to send flush request' ;;
+                                esac
+                                result=42
+                            done
+                            return "$result" ;;
                     esac
                 }
                 nft() {

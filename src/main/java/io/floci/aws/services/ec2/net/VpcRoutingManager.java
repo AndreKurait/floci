@@ -1738,9 +1738,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 try {
                     run(endpoint.helper, policy.script(), 40);
                 } catch (RuntimeException failure) {
-                    LOG.warnv("VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms",
+                    LOG.warnv("VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms: {3}",
                             endpoint.helper, endpoint.identity.eniId(),
-                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), failure.getMessage());
                     throw failure;
                 }
                 unfinished.remove(endpoint.helper);
