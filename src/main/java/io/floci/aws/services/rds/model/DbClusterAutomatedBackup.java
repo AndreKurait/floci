@@ -3,6 +3,8 @@ package io.floci.aws.services.rds.model;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * A deleted DB cluster's {@code retained} automated backup, kept when the cluster is deleted with
@@ -21,6 +23,7 @@ public class DbClusterAutomatedBackup {
     private Instant earliestTime;
     private Instant latestTime;
     private int backupRetentionPeriod;
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     /** Whether the cluster's data was saved with the backup, so a restore from it can copy it. */
     private boolean dataSaved;
 
@@ -46,6 +49,11 @@ public class DbClusterAutomatedBackup {
 
     public int getBackupRetentionPeriod() { return backupRetentionPeriod; }
     public void setBackupRetentionPeriod(int backupRetentionPeriod) { this.backupRetentionPeriod = backupRetentionPeriod; }
+
+    public Map<String, String> getTags() { return tags; }
+    public void setTags(Map<String, String> tags) {
+        this.tags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>();
+    }
 
     public boolean isDataSaved() { return dataSaved; }
     public void setDataSaved(boolean dataSaved) { this.dataSaved = dataSaved; }

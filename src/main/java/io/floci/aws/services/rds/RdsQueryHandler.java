@@ -433,7 +433,8 @@ public class RdsQueryHandler {
         }
 
         try {
-            DbInstanceSettings settings = instanceSettings(params);
+            DbInstanceSettings settings = instanceSettings(params)
+                    .withAutomatedBackupTags(parseBackupTags(params, RdsResourceType.AUTOMATED_BACKUP));
             Integer promotionTier = parseIntegerParam(params, "PromotionTier");
             RdsService.validatePromotionTier(promotionTier);
             String networkType = params.getFirst("NetworkType");
@@ -1022,7 +1023,8 @@ public class RdsQueryHandler {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
         }
         try {
-            DbInstanceSettings settings = instanceSettings(params, false);
+            DbInstanceSettings settings = instanceSettings(params, false)
+                    .withAutomatedBackupTags(parseBackupTags(params, RdsResourceType.AUTOMATED_BACKUP));
             Integer promotionTier = parseIntegerParam(params, "PromotionTier");
             RdsService.validatePromotionTier(promotionTier);
             DbInstanceScalingChanges scaling = scalingChanges(params);
@@ -1581,7 +1583,8 @@ public class RdsQueryHandler {
         try {
             DbInstance instance = service.promoteReadReplica(id,
                     optionalInt(params.getFirst("BackupRetentionPeriod")),
-                    params.getFirst("PreferredBackupWindow"), region);
+                    params.getFirst("PreferredBackupWindow"),
+                    parseBackupTags(params, RdsResourceType.AUTOMATED_BACKUP), region);
             return Response.ok(AwsQueryResponse.envelope(
                     "PromoteReadReplica", AwsNamespaces.RDS, dbInstanceXml(instance))).build();
         } catch (AwsException e) {
@@ -1694,6 +1697,7 @@ public class RdsQueryHandler {
             // The request's tags go into the cluster's first write: a read between the create and the response, an
             // authorization decision on the new cluster, finds them.
             Map<String, String> tags = parseTags(params);
+            Map<String, String> backupTags = parseBackupTags(params, RdsResourceType.CLUSTER_AUTOMATED_BACKUP);
             String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
             String kmsKeyId = service.newClusterKeyArn("CreateDBCluster", id, params.getFirst("KmsKeyId"), region,
                     caller);
@@ -1744,6 +1748,9 @@ public class RdsQueryHandler {
                 service.requireClusterSecurityGroups(region, id, securityGroupIds);
                 service.setClusterAvailabilityZones(region, id, availabilityZones);
                 service.setClusterMonitoringSettings(region, id, monitoring, true);
+                if (!backupTags.isEmpty()) {
+                    service.tagNewClusterBackups(region, id, backupTags);
+                }
                 if (!engineSettings.isEmpty()) {
                     service.setClusterEngineSettings(region, id, engineSettings);
                 }
@@ -2635,6 +2642,7 @@ public class RdsQueryHandler {
         }
 
         Map<String, String> tags = parseTags(params);
+        Map<String, String> backupTags = parseBackupTags(params, RdsResourceType.AUTOMATED_BACKUP);
 
         try {
             RdsService.requireOneSnapshot(snapshotId, clusterSnapshotId);
@@ -2655,6 +2663,9 @@ public class RdsQueryHandler {
                     : service.restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
                             requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller);
+            if (!backupTags.isEmpty()) {
+                instance = service.tagNewInstanceBackups(region, instanceId, backupTags);
+            }
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBInstanceFromDBSnapshot", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
@@ -3551,6 +3562,7 @@ public class RdsQueryHandler {
                                                           Caller caller) {
         try {
             RdsEngineOptions.refuseOnCopy(engineOptions(params, true));
+            Map<String, String> backupTags = parseBackupTags(params, RdsResourceType.AUTOMATED_BACKUP);
             PointInTimeRestoreRequest request = new PointInTimeRestoreRequest(
                     params.getFirst("TargetDBInstanceIdentifier"),
                     params.getFirst("SourceDBInstanceIdentifier"),
@@ -3579,6 +3591,9 @@ public class RdsQueryHandler {
                     parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"));
             DbInstance instance = service.restoreDbInstanceToPointInTime(request, region,
                     params.getFirst("KmsKeyId"), caller);
+            if (!backupTags.isEmpty()) {
+                instance = service.tagNewInstanceBackups(region, request.targetDbInstanceIdentifier(), backupTags);
+            }
             return Response.ok(AwsQueryResponse.envelope(
                     "RestoreDBInstanceToPointInTime", AwsNamespaces.RDS, dbInstanceXml(instance))).build();
         } catch (AwsException e) {
@@ -3656,16 +3671,20 @@ public class RdsQueryHandler {
         return gateway;
     }
 
-    /** What a cluster restore request says about security groups, and backup window. */
-    private record RestoreSettings(List<String> securityGroupIds, String[] windows) {
+    /** What a cluster restore request says about security groups, backup window and the backups' tags. */
+    private record RestoreSettings(List<String> securityGroupIds, String[] windows, Map<String, String> backupTags) {
         // parsed before the restore so a malformed value leaves no cluster behind
         static RestoreSettings parse(MultivaluedMap<String, String> params) {
             return new RestoreSettings(
                     hasMemberKeys(params, "VpcSecurityGroupIds") ? vpcSecurityGroupIds(params) : null,
-                    BackupWindows.effectiveWindows(true, params.getFirst("PreferredBackupWindow"), null, null, null));
+                    BackupWindows.effectiveWindows(true, params.getFirst("PreferredBackupWindow"), null, null, null),
+                    parseBackupTags(params, RdsResourceType.CLUSTER_AUTOMATED_BACKUP));
         }
 
         DbCluster applyTo(RdsService service, String id, String region) {
+            if (!backupTags.isEmpty()) {
+                service.tagNewClusterBackups(region, id, backupTags);
+            }
             return service.setDbClusterRequestSettings(id, region, securityGroupIds, windows[0], windows[1]);
         }
     }
@@ -3720,7 +3739,7 @@ public class RdsQueryHandler {
                                                                       String region, Caller caller) {
         DbInstanceAutomatedBackup backup = service.startDbInstanceAutomatedBackupsReplication(region,
                 params.getFirst("SourceDBInstanceArn"), parseIntegerParam(params, "BackupRetentionPeriod"),
-                params.getFirst("KmsKeyId"), caller);
+                params.getFirst("KmsKeyId"), parseTags(params), caller);
         return Response.ok(AwsQueryResponse.envelope("StartDBInstanceAutomatedBackupsReplication", AwsNamespaces.RDS,
                 instanceAutomatedBackupXml(backup))).build();
     }
@@ -3809,6 +3828,9 @@ public class RdsQueryHandler {
             xml.elem("Timezone", i.getEngineState().timezone());
         }
         xml.raw(additionalVolumesXml(i, false));
+        xml.start("TagList");
+        writeTags(xml, backup.getTags());
+        xml.end("TagList");
         return xml.end("DBInstanceAutomatedBackup").build();
     }
 
@@ -3855,6 +3877,9 @@ public class RdsQueryHandler {
         if (c.getEndpoint() != null) {
             xml.elem("Port", c.getEndpoint().port());
         }
+        xml.start("TagList");
+        writeTags(xml, backup.getTags());
+        xml.end("TagList");
         return xml.end("DBClusterAutomatedBackup").build();
     }
 
@@ -4877,11 +4902,27 @@ public class RdsQueryHandler {
         readTags(params, "Tags.member", tags);
         readTags(params, "Tags.Tag", tags);
         readTags(params, "Tag", tags);
+        return requireTagSet(tags);
+    }
+
+    private static Map<String, String> requireTagSet(Map<String, String> tags) {
         RdsService.requireValidTags(tags);
         if (tags.size() > RdsService.MAX_USER_TAGS) {
             throw RdsService.tooManyTags();
         }
         return tags;
+    }
+
+    /** The tags a request's TagSpecifications give the automated backups, {@code type}, that start with it. */
+    private static Map<String, String> parseBackupTags(MultivaluedMap<String, String> params, RdsResourceType type) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (AwsQueryLists.IndexedMember specification : AwsQueryLists.members(params, "TagSpecifications", "item")) {
+            if (type.kind().equals(params.getFirst(specification.prefix() + ".ResourceType"))) {
+                readTags(params, specification.prefix() + ".Tags.member", tags);
+                readTags(params, specification.prefix() + ".Tags.Tag", tags);
+            }
+        }
+        return requireTagSet(tags);
     }
 
     private static void readTags(MultivaluedMap<String, String> params, String prefix, Map<String, String> tags) {
