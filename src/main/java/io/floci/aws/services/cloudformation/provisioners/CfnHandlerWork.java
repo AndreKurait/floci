@@ -93,6 +93,8 @@ public final class CfnHandlerWork {
     private final CfnResourceProvisioner owner;
     private final boolean restores;
     private boolean asksCreate;
+    private Create asked;
+    private String generatedName;
     private boolean writesAll;
     private String physicalId;
     private Map<String, String> before = Map.of();
@@ -600,9 +602,32 @@ public final class CfnHandlerWork {
     /** The same however often it was asked for, for {@code properties} other than the template's. */
     void requireCreateAs(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (handlers.asks(resource.getResourceType())) {
-            handlers.requireCreate(resource.getResourceType(), SystemTags.without(applied(resource, properties, ctx)),
-                    ctx.engine()::resolveNode, ctx.engine().stackTagKeys(), ctx.region());
+            asked = new Create(resource.getResourceType(), SystemTags.without(applied(resource, properties, ctx)));
+            requireCreate(asked, null, ctx);
+            if (generatedName != null) {
+                requireCreate(asked, generatedName, ctx);
+            }
         }
+    }
+
+    /**
+     * Requires what creating the resource under {@code name} needs, which the provisioner generated for it: before the
+     * service is called, whether the create itself was asked for by now or is asked for next.
+     */
+    void requireNamed(String name, ProvisionContext ctx) {
+        generatedName = name;
+        if (asked != null) {
+            requireCreate(asked, name, ctx);
+        }
+    }
+
+    private void requireCreate(Create create, String name, ProvisionContext ctx) {
+        handlers.requireCreate(create.type(), create.properties(), ctx.engine()::resolveNode,
+                ctx.engine().stackTagKeys(), ctx.region(), name);
+    }
+
+    /** What creating the resource was asked for with. */
+    private record Create(String type, JsonNode properties) {
     }
 
     /**

@@ -99,7 +99,8 @@ public class RedshiftIntegrationCfnProvisioner extends InPlaceCfnLifecycle {
 
     /** A name as AWS's resource handler makes one: the stack's generated name, lower case, with no run of hyphens. */
     private static String generatedName(StackResource r, ProvisionContext ctx) {
-        return ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, true).replaceAll("-{2,}", "-");
+        return ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, true,
+                name -> name.replaceAll("-{2,}", "-"));
     }
 
     private void rename(String arn, String name) {

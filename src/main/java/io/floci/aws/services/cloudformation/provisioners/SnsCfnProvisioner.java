@@ -407,7 +407,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             } else if (fifo) {
                 // Like real CloudFormation, a generated FIFO name ends in .fifo.
                 topicName = ctx.generatePhysicalName(r.getLogicalId(),
-                        TOPIC_NAME_MAX_LENGTH - FIFO_SUFFIX.length(), false) + FIFO_SUFFIX;
+                        TOPIC_NAME_MAX_LENGTH - FIFO_SUFFIX.length(), false, name -> name + FIFO_SUFFIX);
             } else {
                 topicName = ctx.generatePhysicalName(r.getLogicalId(), TOPIC_NAME_MAX_LENGTH, false);
             }

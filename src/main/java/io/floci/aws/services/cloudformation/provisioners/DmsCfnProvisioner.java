@@ -228,7 +228,7 @@ public class DmsCfnProvisioner extends InPlaceCfnLifecycle {
 
     /** An identifier takes no two hyphens in a row, which a stack's name and a shortened one may have. */
     private static String generated(StackResource r, int nameMax, boolean lowercase, ProvisionContext ctx) {
-        return ctx.generatePhysicalName(r.getLogicalId(), nameMax, lowercase).replaceAll("-{2,}", "-");
+        return ctx.generatePhysicalName(r.getLogicalId(), nameMax, lowercase, name -> name.replaceAll("-{2,}", "-"));
     }
 
     /** DMS refuses to change what runs, so {@code operation} is only called where {@code request} changes something. */

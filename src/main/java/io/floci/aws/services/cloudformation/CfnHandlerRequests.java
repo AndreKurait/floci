@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -134,6 +135,14 @@ public final class CfnHandlerRequests {
         /** The properties, and the parts of one, that it gives its requests something of the change of. */
         Stream<String> changing() {
             return Stream.of(changed, added, taken).flatMap(members -> members.values().stream());
+        }
+
+        /** This need with {@code property} giving each of {@code named} too, members of its request. */
+        Need naming(Collection<String> named, String property) {
+            Map<String, String> naming = new LinkedHashMap<>(members);
+            named.forEach(member -> naming.put(member, property));
+            return new Need(action, call, naming, conditions, changed, oneOf, added, taken, requestTags, tagsIncluded,
+                    on, unless, apart, with, without, fixed);
         }
     }
 

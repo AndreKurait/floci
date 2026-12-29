@@ -333,6 +333,56 @@ public final class RequestResources {
         return unnamed;
     }
 
+    /**
+     * The members with the own name of what a request of {@code operation} makes: each fills the last variable of an
+     * ARN, as {@code Name} of a schedule does and its {@code GroupName} does not. That is what the table marks as made;
+     * where it marks nothing, a member that every type of the operation is named by, as far as members {@code told} do,
+     * unless it stands for the service's default when it is left out ({@link #defaulted}). Of an operation checked by
+     * parts ({@link #checkedByParts}) those are read that it is checked on as its own action.
+     *
+     * @param told       whether the member is one that is known to name something of the request
+     * @param identifies whether the member is one that is known to be the name of what is made
+     */
+    public static Set<String> ownNames(String operation, Predicate<String> told, Predicate<String> identifies) {
+        if (operation == null || !reads(operation)) {
+            return Set.of();
+        }
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, operation);
+        Map<List<String>, Set<String>> named = new HashMap<>();
+        Set<String> made = new TreeSet<>();
+        Set<String> names = new TreeSet<>();
+        List<RequestResourceMembers.Resource> resources = Stream.concat(table.operations().get(operation).stream(),
+                table.checkedAs().getOrDefault(operation, Map.of()).getOrDefault(operation, List.of()).stream()).toList();
+        for (RequestResourceMembers.Resource resource : resources) {
+            RequestResourceMembers.ArnFormat format = resource.fill().isEmpty() ? null
+                    : formats.get(resource.types().getFirst());
+            if (format == null) {
+                continue;
+            }
+            String last = resource.fill().entrySet().stream().max(Comparator.comparingInt(variable ->
+                    format.format().lastIndexOf("${" + variable.getKey() + "}"))).orElseThrow().getValue().path();
+            if (identifies.test(last)) {
+                names.add(last);
+            }
+            if (!resource.defaults().containsKey(last)) {
+                named.computeIfAbsent(resource.types(), types -> new HashSet<>()).add(last);
+                if (resource.made()) {
+                    made.add(last);
+                }
+            }
+        }
+        if (made.isEmpty() && named.size() == table.types().getOrDefault(operation, List.of()).size()) {
+            List<Set<String>> known = named.values().stream()
+                    .map(each -> each.stream().filter(told).collect(Collectors.toSet()))
+                    .filter(each -> !each.isEmpty()).toList();
+            known.stream().flatMap(Set::stream).filter(member -> known.stream()
+                    .allMatch(each -> each.contains(member))).forEach(made::add);
+        }
+        names.addAll(made);
+        return names;
+    }
+
     /** The table's own spelling of an operation named in any case, or null for one it does not read. */
     private static String operationNamed(String operation) {
         if (operation == null) {

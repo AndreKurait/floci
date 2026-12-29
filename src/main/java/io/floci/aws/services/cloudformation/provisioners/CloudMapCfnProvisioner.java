@@ -165,7 +165,8 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
 
-        String serviceName = name == null || name.isBlank() ? generatedName(r.getLogicalId()) : name;
+        String serviceName = name == null || name.isBlank()
+                ? ctx.requireNamed(generatedName(r.getLogicalId())) : name;
         ctx.requireCreate(r, props, true);
         Service service = cloudMapService.createService(serviceName, namespaceId, null, description,
                 json(dnsConfig), json(healthCheckConfig), json(customConfig), type, tags, ctx.region());
