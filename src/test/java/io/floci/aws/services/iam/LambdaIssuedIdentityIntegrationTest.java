@@ -151,6 +151,16 @@ class LambdaIssuedIdentityIntegrationTest {
     }
 
     @Test
+    void aPublishedVersionLeavesTheRunningFunctionsIdentityAndNewCodeEndsIt() throws Exception {
+        function.revisePublished();
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(credentials, Instant.now()).statusCode(200).body("kind", equalTo("LAMBDA_EXECUTION"));
+        function.revise();
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(credentials, Instant.now()).statusCode(403);
+    }
+
+    @Test
     void theEndpointsForSessionsVerifyAndDeriveForAFunctionTooButLookNoneUp() throws Exception {
         Map<String, String> proof = IssuedSessionIntegrationTest.proof(credentials.accessKeyId(), credentials.sessionToken(),
                 credentials.secretAccessKey());

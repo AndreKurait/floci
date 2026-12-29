@@ -109,6 +109,25 @@ class LambdaRevisionIdIntegrationTest {
         assertEquals("1", lambda.publishVersion(r -> r.functionName(function).revisionId(second)).version());
     }
 
+    @Test
+    void aPublishedVersionGivesTheFunctionANewRevisionButNoChangeToPublish() {
+        String written = lambda.getFunctionConfiguration(r -> r.functionName(function)).revisionId();
+        assertEquals("1", lambda.publishVersion(r -> r.functionName(function).revisionId(written)).version());
+        String published = lambda.getFunctionConfiguration(r -> r.functionName(function)).revisionId();
+        assertNotEquals(written, published);
+
+        refused("GetFunction/GetAlias", () -> lambda.publishVersion(r -> r.functionName(function).revisionId(written)));
+        refused("GetFunction/GetAlias", () -> lambda.updateFunctionConfiguration(r -> r.functionName(function)
+                .timeout(7).revisionId(written)));
+
+        // Nothing has changed since version 1, so there is no other one and the revision stays.
+        assertEquals("1", lambda.publishVersion(r -> r.functionName(function).revisionId(published)).version());
+        assertEquals(published, lambda.getFunctionConfiguration(r -> r.functionName(function)).revisionId());
+
+        lambda.updateFunctionConfiguration(r -> r.functionName(function).timeout(7).revisionId(published));
+        assertEquals("2", lambda.publishVersion(r -> r.functionName(function)).version());
+    }
+
     private void allow(String statement, String qualifier, String revision) {
         lambda.addPermission(r -> r.functionName(function).qualifier(qualifier).statementId(statement)
                 .action("lambda:InvokeFunction").principal("s3.amazonaws.com").sourceAccount(ACCOUNT)

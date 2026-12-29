@@ -896,7 +896,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         fn.setPackageType(packageType);
         fn.setState("Active");
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
         fn.setCodeSigningConfigArn(codeSigningConfigArn);
 
         // Handle environment variables
@@ -1197,7 +1197,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             function.setAccountId(regionResolver.getAccountId());
             function.setCodeSigningConfigArn(codeSigningConfigArn);
             function.setLastModified(System.currentTimeMillis());
-            function.setRevisionId(UUID.randomUUID().toString());
+            function.revise();
             // The account-aware lookup may have migrated a legacy record whose model predates
             // accountId. The lookup already proved ownership from the ARN, so keep the write in
             // the caller's partition instead of falling back to the default account.
@@ -1523,7 +1523,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
 
         // Drain warm containers — they have stale code mounted
         warmPool.drainEnvironment(fn);
@@ -1833,7 +1833,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
 
         // Drain warm containers so the next invocation picks up the new configuration
         warmPool.drainEnvironment(fn);
@@ -3647,7 +3647,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     private LambdaFunction latestPublishedFrom(String region, LambdaFunction fn, String description,
                                                boolean anyDescription) {
-        String current = fn.getRevisionId();
+        String current = fn.writtenRevision();
         if (current == null) {
             return null;
         }
@@ -3778,14 +3778,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private PublishedVersion publishVersionOrLast(String region, String functionName, String description,
                                                   String expectedCodeSha256, String revisionId,
                                                   boolean anyDescription) {
-        LambdaFunction fn = getFunction(region, functionName);
-        functionName = fn.getFunctionName();
+        LambdaFunction observed = getFunction(region, functionName);
+        functionName = observed.getFunctionName();
         // Shares the per-function lock deleteFunction and extractZipCodeBytes take around their
         // own codeLocalPath-affecting work: without it, a version could be published in the
         // narrow window between reclaimLegacyCodeDirectoryIfUnused's check and its actual
         // delete, persisting a snapshot.codeLocalPath (below) that names a directory about to
         // be removed as unreferenced.
-        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+        synchronized (lockForConcurrencyOp(observed.getFunctionArn())) {
+            LambdaFunction fn = getFunction(region, functionName);
             // Inside the lock UpdateFunctionCode and UpdateFunctionConfiguration now take, so the
             // hash cannot be checked against one version of $LATEST and the snapshot then taken
             // from another. Checking it outside would let an overlapping deploy publish code the
@@ -3840,7 +3841,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setFileSystemConfigs(new ArrayList<>(fn.getFileSystemConfigs()));
             snapshot.setLastModified(System.currentTimeMillis());
             snapshot.setRevisionId(UUID.randomUUID().toString());
-            snapshot.setSourceRevisionId(fn.getRevisionId());
+            snapshot.setSourceRevisionId(fn.writtenRevision());
 
             // Everything that determines what actually runs. Without these the snapshot describes a
             // function with no code: a version-qualified invoke resolves to it, launches a container
@@ -3892,6 +3893,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (migrateLegacyCounter) {
                 versionCounters.remove(legacyCounterKey);
             }
+            fn.revisePublished();
+            functionStore.save(region, fn);
             LOG.infov("Published version {0} for function {1}", version, functionName);
             if (initializesEnvironment) {
                 String lockKey = fn.getFunctionArn();
@@ -7053,7 +7056,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 } else {
                     deployPackage(fn, zip, region);
                     fn.setLastModified(Instant.now().toEpochMilli());
-                    fn.setRevisionId(UUID.randomUUID().toString());
+                    fn.revise();
                     functionStore.saveForAccount(ownerAccount(fn), region, fn);
 
                     // Push to warm workers

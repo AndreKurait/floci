@@ -151,7 +151,7 @@ public class LambdaExecutionRoleCredentials {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(function.getFunctionArn());
         return new LambdaExecutionBinding(sessionAccountId(function), arn.region(), function.getFunctionName(),
                 function.getFunctionArn(), function.getVersion() == null ? "$LATEST" : function.getVersion(),
-                function.getRole(), function.getCodeSha256(), function.getRevisionId(), null, null);
+                function.getRole(), function.getCodeSha256(), function.writtenRevision(), null, null);
     }
 
     /**
