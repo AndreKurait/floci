@@ -17,6 +17,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -40,7 +41,7 @@ class EcrRepositoryKeysTest {
     // Catches: a grant left on a key for a repository that was never stored.
     @Test
     void aRepositoryThatCannotBeStoredKeepsNoGrantOnItsKey() {
-        when(requests.requireDataKey(any(), any(), eq(KEY), eq(ARN))).thenReturn(KEY);
+        when(requests.requireDataKey(anyList(), any(), eq(KEY), eq(ARN))).thenReturn(KEY);
         when(requests.make(anyString(), eq(KEY), eq(ARN), anyMap())).thenReturn(List.of("first", "second"));
         EcrService service = service(new InMemoryStorage<>() {
             @Override
@@ -61,7 +62,7 @@ class EcrRepositoryKeysTest {
     // without the permission to retire ECR's grants on it.
     @Test
     void aRepositoryWhoseKeyIsGoneIsDeletedWithoutAskingForTheKey() {
-        when(requests.requireDataKey(any(), any(), eq(KEY), eq(ARN))).thenReturn(KEY);
+        when(requests.requireDataKey(anyList(), any(), eq(KEY), eq(ARN))).thenReturn(KEY);
         when(requests.make(anyString(), eq(KEY), eq(ARN), anyMap())).thenReturn(List.of("grant"));
         doThrow(new AwsException("AccessDeniedException", "not authorized", 403)).when(requests)
                 .authorize(anyString(), any(), anyString(), anyString(), anyMap(), any());

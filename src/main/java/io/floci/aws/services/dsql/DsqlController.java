@@ -2,10 +2,12 @@ package io.floci.aws.services.dsql;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dsql.DsqlService.ClusterSettings;
 import io.floci.aws.services.dsql.model.DsqlCluster;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -19,6 +21,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -48,7 +51,7 @@ public class DsqlController {
 
     @POST
     @Path("/cluster")
-    public Response createCluster(@Context HttpHeaders headers, Map<String, Object> body) {
+    public Response createCluster(@Context HttpHeaders headers, @Context UriInfo uriInfo, Map<String, Object> body) {
         Map<String, Object> request = body == null ? Map.of() : body;
         Map<String, Object> multiRegion = map(request.get("multiRegionProperties"));
         String policy = string(request.get("policy"));
@@ -60,7 +63,8 @@ public class DsqlController {
                 stringMap(request.get("tags")), string(request.get("clientToken")),
                 multiRegion == null ? null : string(multiRegion.get("witnessRegion")),
                 multiRegion == null ? null : strings(multiRegion.get("clusters")), policy,
-                Boolean.TRUE.equals(request.get("bypassPolicyLockoutSafetyCheck")), settings(request));
+                Boolean.TRUE.equals(request.get("bypassPolicyLockoutSafetyCheck")), settings(request),
+                caller(headers, uriInfo));
         // Measured: the answer reports the cluster being created, however soon it is ACTIVE, and a
         // multi-Region one waiting for its peers.
         Map<String, Object> response = summary(cluster);
@@ -115,14 +119,15 @@ public class DsqlController {
 
     @POST
     @Path("/cluster/{identifier}")
-    public Response updateCluster(@Context HttpHeaders headers, @PathParam("identifier") String identifier,
-                                  Map<String, Object> body) {
+    public Response updateCluster(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                  @PathParam("identifier") String identifier, Map<String, Object> body) {
         Map<String, Object> request = body == null ? Map.of() : body;
         Map<String, Object> multiRegion = map(request.get("multiRegionProperties"));
         DsqlCluster cluster = service.updateCluster(regionResolver.resolveRegion(headers), identifier,
                 deletionProtection(request.get("deletionProtectionEnabled")), string(request.get("kmsEncryptionKey")),
                 multiRegion == null ? null : string(multiRegion.get("witnessRegion")),
-                multiRegion == null ? null : strings(multiRegion.get("clusters")), settings(request));
+                multiRegion == null ? null : strings(multiRegion.get("clusters")), settings(request),
+                caller(headers, uriInfo));
         // Measured: the answer reports the update in progress; the cluster is ACTIVE right after.
         Map<String, Object> response = summary(cluster);
         response.put("status", DsqlService.UPDATING);
@@ -252,6 +257,12 @@ public class DsqlController {
             throw serialization("Unexpected token received from parser");
         }
         return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, number.longValue()));
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     static Map<String, Object> encryptionDetails(DsqlCluster cluster) {

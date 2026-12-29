@@ -103,6 +103,15 @@ public class CallerKeyRequests {
 
     /**
      * As {@link #requireDataKey(List, Caller, String, String)}, with the requests the table gives {@code operation}.
+     *
+     * @param operation the service's operation, {@code dsql:CreateCluster}
+     */
+    public String requireDataKey(String operation, Caller caller, String key, String holderArn) {
+        return requireDataKey(uses(operation), caller, key, holderArn);
+    }
+
+    /**
+     * As {@link #requireDataKey(List, Caller, String, String)}, with the requests the table gives {@code operation}.
      * The AWS managed key of the holder's service in the holder's own account needs none of them of the caller: its
      * key policy lets everybody the account authorizes for the service use it through that.
      *

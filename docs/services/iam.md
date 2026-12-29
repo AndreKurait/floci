@@ -3944,6 +3944,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Amazon Data Firehose's come from its developer guide, for the operations that turn a stream's encryption on and those
   that put records. It says nothing of the encryption context or the grant, so the condition keys on them are
   undecided: see [KMS keys](firehose.md#kms-keys).
+  Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
+  `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
+  [KMS keys](dsql.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

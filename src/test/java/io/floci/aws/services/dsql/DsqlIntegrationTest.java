@@ -1,8 +1,12 @@
 package io.floci.aws.services.dsql;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -165,6 +169,51 @@ class DsqlIntegrationTest {
         dsql().get("/cluster/" + identifier).then()
                 .body("encryptionDetails.encryptionType", equalTo("AWS_OWNED_KMS_KEY"))
                 .body("encryptionDetails.kmsKeyArn", nullValue());
+        dsql().delete("/cluster/" + identifier).then().statusCode(200);
+    }
+
+    /** A key may be named by its alias, and the cluster reports the ARN of the key itself. */
+    @Test
+    void aClusterReportsTheKeyItsAliasLedTo() {
+        String alias = EnforcementFixtures.uniqueName("alias/dsql-");
+        String kms = EnforcementFixtures.auth(ACCOUNT, "eu-west-1", "kms");
+        String key = EnforcementFixtures.createKmsKeyNamed(RestAssured.port, kms, alias);
+        String created = dsql().body(Map.of("deletionProtectionEnabled", false, "kmsEncryptionKey", alias))
+                .post("/cluster").then().statusCode(200)
+                .body("encryptionDetails.encryptionType", equalTo("CUSTOMER_MANAGED_KMS_KEY"))
+                .body("encryptionDetails.kmsKeyArn", equalTo(key)).extract().path("identifier");
+        String updated = dsql().body(Map.of("deletionProtectionEnabled", false)).post("/cluster")
+                .then().statusCode(200).extract().path("identifier");
+        dsql().body(Map.of("kmsEncryptionKey", key.substring(key.indexOf("key/") + 4))).post("/cluster/" + updated)
+                .then().statusCode(200);
+        for (String identifier : List.of(created, updated)) {
+            dsql().get("/cluster/" + identifier).then().body("encryptionDetails.kmsKeyArn", equalTo(key));
+            dsql().delete("/cluster/" + identifier).then().statusCode(200);
+        }
+    }
+
+    /**
+     * What names no key, and text that can name none, is refused as AWS's evaluation suite recorded it
+     * (wire/dsql/cluster-subresource-guards.json and cluster-error-paths.json).
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        "alias/dsql-none | AWS KMS key alias/dsql-none not found. Verify the key ID or ARN and ensure the key exists in"
+                + " your AWS account and Region.",
+        "not a valid key!! | 1 validation error detected: Value at 'kmsEncryptionKey' failed to satisfy constraint:"
+                + " Member must satisfy regular expression pattern: [a-zA-Z0-9:/_-]+"
+    })
+    void aKeyThatIsNotThereIsRefusedAndNothingIsChanged(String key, String message) {
+        String identifier = dsql().body(Map.of("deletionProtectionEnabled", false)).post("/cluster")
+                .then().statusCode(200).extract().path("identifier");
+        for (String path : List.of("/cluster", "/cluster/" + identifier)) {
+            dsql().body(Map.of("deletionProtectionEnabled", true, "kmsEncryptionKey", key)).post(path)
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException")).body("message", equalTo(message));
+        }
+        dsql().get("/cluster/" + identifier).then().statusCode(200)
+                .body("deletionProtectionEnabled", equalTo(false))
+                .body("encryptionDetails.encryptionType", equalTo("AWS_OWNED_KMS_KEY"));
         dsql().delete("/cluster/" + identifier).then().statusCode(200);
     }
 
