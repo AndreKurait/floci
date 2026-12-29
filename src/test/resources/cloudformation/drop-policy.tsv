@@ -374,7 +374,7 @@ AWS::ElastiCache::CacheCluster	Tags	clear	remove the tags the prior template dec
 AWS::ElastiCache::CacheCluster	TransitEncryptionEnabled	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
 AWS::ElastiCache::CacheCluster	VpcSecurityGroupIds	clear	the cluster has none of its own then, as one created without
 AWS::ElastiCache::ReplicationGroup	AtRestEncryptionEnabled	create-only
-AWS::ElastiCache::ReplicationGroup	AuthToken	keep:Floci's ModifyReplicationGroup does not take another token or none; the update logs a warning
+AWS::ElastiCache::ReplicationGroup	AuthToken	keep:ModifyReplicationGroup takes a token off for user groups alone; the update logs a warning
 AWS::ElastiCache::ReplicationGroup	AutoMinorVersionUpgrade	default:true
 AWS::ElastiCache::ReplicationGroup	AutomaticFailoverEnabled	keep:Floci's ModifyReplicationGroup does not take it; the update logs a warning
 AWS::ElastiCache::ReplicationGroup	CacheNodeType	keep:Floci's ModifyReplicationGroup does not take it; the update logs a warning

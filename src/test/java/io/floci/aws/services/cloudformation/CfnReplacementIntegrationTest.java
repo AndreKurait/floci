@@ -65,6 +65,9 @@ class CfnReplacementIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String APP_REF = "{\"Ref\": \"App\"}";
     private static final String CLUSTER = "\"Engine\": \"redis\", \"NumCacheNodes\": 1, ";
+    private static final String REPLICATION_GROUP = "AWS::ElastiCache::ReplicationGroup";
+    private static final String CACHE_GROUP = "\"ReplicationGroupDescription\": \"sessions\","
+            + " \"TransitEncryptionEnabled\": true, ";
 
     /** One update: its templates, what the change set says for {@code subject}, and whether it is replaced. */
     private record Row(String label, String before, String after, String subject, String preview,
@@ -188,6 +191,14 @@ class CfnReplacementIntegrationTest {
                         CLUSTER + "\"CacheNodeType\": \"cache.t3.micro\"",
                         CLUSTER + "\"CacheNodeType\": \"cache.t3.small\"",
                         "False", true, null),
+                createOnlyRow("ElastiCache replication group AuthToken removed", "", "", REPLICATION_GROUP,
+                        CACHE_GROUP + "\"AuthToken\": \"a-token-of-the-group\"",
+                        CACHE_GROUP + "\"NumCacheClusters\": 1",
+                        "False", false, null),
+                createOnlyRow("ElastiCache replication group blank AuthToken removed", "",
+                        "\"Token\": {\"Type\": \"String\", \"Default\": \"\"}", REPLICATION_GROUP,
+                        CACHE_GROUP + "\"AuthToken\": {\"Ref\": \"Token\"}", CACHE_GROUP + "\"NumCacheClusters\": 1",
+                        "False", false, null),
                 createOnlyRow("Route53 zone Name", "", "", "AWS::Route53::HostedZone",
                         "\"Name\": \"replacement-before.example.test\"",
                         "\"Name\": \"replacement-after.example.test\"",

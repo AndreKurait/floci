@@ -14,6 +14,7 @@ import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.UserAuthentication;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
@@ -81,10 +82,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             "ReadEndPoint.Addresses", "ReadEndPoint.Addresses.List", "ReadEndPoint.Ports", "ReadEndPoint.Ports.List",
             "ConfigurationEndPoint.Address", "ConfigurationEndPoint.Port");
     /** What an update of a replication group changes in place, or by {@link MovedTags}. */
-    private static final Set<String> APPLIED_REPLICATION_GROUP_PROPERTIES = Set.of("AutoMinorVersionUpgrade",
-            "IpDiscovery", "LogDeliveryConfigurations", "NotificationTopicArn", "PreferredMaintenanceWindow",
-            "SecurityGroupIds", "SnapshotRetentionLimit", "SnapshotWindow", "Tags", "TransitEncryptionEnabled",
-            "TransitEncryptionMode", USER_GROUP_IDS);
+    private static final Set<String> APPLIED_REPLICATION_GROUP_PROPERTIES = Set.of("AuthToken",
+            "AutoMinorVersionUpgrade", "IpDiscovery", "LogDeliveryConfigurations", "NotificationTopicArn",
+            "PreferredMaintenanceWindow", "SecurityGroupIds", "SnapshotRetentionLimit", "SnapshotWindow", "Tags",
+            "TransitEncryptionEnabled", "TransitEncryptionMode", USER_GROUP_IDS);
     /** What {@link #warnIgnoredReplicationGroupChanges} compares with the group itself. */
     private static final Set<String> COMPARED_REPLICATION_GROUP_PROPERTIES =
             Set.of("ReplicationGroupDescription", "CacheNodeType", "EngineVersion");
@@ -145,7 +146,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 Map<String, CfnReplacement> replacements = new HashMap<>(Map.of(
                         "NodeGroupConfiguration", CfnReplacement.CONDITIONAL,
                         "NumNodeGroups", CfnReplacement.CONDITIONAL));
-                if (!priorProperties.hasNonNull("AuthToken")) {
+                if (!givesAuthToken(priorProperties) && givesAuthToken(properties)) {
                     replacements.put("AuthToken", CfnReplacement.ALWAYS);
                 }
                 if (properties.hasNonNull("NodeGroupConfiguration")) {
@@ -157,6 +158,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         };
     }
 
+    /** A blank token is none, as for a new group. */
+    private static boolean givesAuthToken(JsonNode properties) {
+        JsonNode token = properties.path("AuthToken");
+        return properties.hasNonNull("AuthToken") && !(token.isString() && token.asString().isBlank());
+    }
+
     private static boolean namesZones(JsonNode properties) {
         return properties.hasNonNull("PreferredAvailabilityZone")
                 || properties.hasNonNull("PreferredAvailabilityZones");
@@ -165,7 +172,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Whether the update replaces the cache, which has {@code count} nodes or shards. After a failed update that is not
      * undone the previous properties include what that update only tried to give, so one of the nodes or shards
-     * replaces the cache then only if the template asks for another number than the cache has.
+     * replaces the cache then only if the template asks for another number than the cache has. A token does only if it
+     * is not blank once it is resolved.
      */
     private boolean replaces(String resourceType, JsonNode props, ProvisionContext ctx, int count) {
         PropertyChanges changes = ctx.changes(resourceType, props);
@@ -175,7 +183,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         Map<String, CfnReplacement> conditional = conditionalReplacements(resourceType, ctx.priorProperties(), props);
         boolean sameCount = ctx.writesAll() && count == declaredCount(resourceType, props, ctx);
         return ctx.valueChanges(resourceType, props).stream()
-                .filter(name -> !sameCount || "AuthToken".equals(name))
+                .filter(name -> "AuthToken".equals(name) ? authToken(props, ctx) != null : !sameCount)
                 .map(name -> conditional.getOrDefault(name, CfnReplacement.NEVER))
                 .anyMatch(replacement -> replacement == CfnReplacement.ALWAYS
                         || replacement == CfnReplacement.CONDITIONAL && !reshardsOnline(ctx));
@@ -584,6 +592,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         putReplicationGroupEndpointAttributes(r, group);
     }
 
+    /** The token of the template, null where it has none or a blank one. */
+    private static String authToken(JsonNode props, ProvisionContext ctx) {
+        String token = ctx.resolveOptional(props, "AuthToken");
+        return token == null || token.isBlank() ? null : token;
+    }
+
     /**
      * Applies what ModifyReplicationGroup changes in place, and NumCacheClusters by a replica count where cluster mode
      * is disabled. What the update leaves is not written again, as it may have been changed outside the stack since,
@@ -600,7 +614,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(undo));
         }
         // The service checks the whole request before it changes the group, so one it refuses needs no undo.
-        ReplicationGroup modified = modify(change, group);
+        ReplicationGroup modified = modify(change, change.rotation(), group);
         ReplicationGroup[] updated = {modified};
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoReplicationGroupChange(r), () -> {
             updated[0] = changeReplicas(change, modified);
@@ -653,8 +667,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 : held;
         Integer clusters = group.isClusterEnabled() ? null
                 : changed(group.getNumCacheClusters(), ctx.resolveOptionalInt(written, NUM_CACHE_CLUSTERS));
+        String token = changed(group.getAuthToken(), authToken(written, ctx));
         return new ReplicationGroupChange(group.getReplicationGroupId(), without(userGroupIds, held),
-                without(held, userGroupIds), settings, securityGroupIds, logDelivery, clusters);
+                without(held, userGroupIds), settings, securityGroupIds, logDelivery, clusters,
+                token == null ? null : new AuthTokens(token, group.getAuthToken()));
     }
 
     /** The {@code wanted} value, or null where the template gives none or the group has it. */
@@ -675,10 +691,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         };
     }
 
-    private ReplicationGroup modify(ReplicationGroupChange change, ReplicationGroup group) {
+    private ReplicationGroup modify(ReplicationGroupChange change, AuthTokenUpdate token, ReplicationGroup group) {
         return !change.modifies() ? group : elastiCacheService.modifyReplicationGroup(change.groupId(),
                 change.userGroupIdsToAdd().isEmpty() ? null : change.userGroupIdsToAdd(),
-                change.userGroupIdsToRemove().isEmpty() ? null : change.userGroupIdsToRemove(), false, false,
+                change.userGroupIdsToRemove().isEmpty() ? null : change.userGroupIdsToRemove(), false, token,
                 change.settings(), change.securityGroupIds(), change.logDeliveryConfigurations());
     }
 
@@ -696,7 +712,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         ReplicationGroupChange undo = MAPPER.readValue(recorded, ReplicationGroupChange.class);
-        changeReplicas(undo, modify(undo, elastiCacheService.getReplicationGroup(undo.groupId())));
+        if (undo.authTokens() != null) {
+            elastiCacheService.restoreAuthTokens(undo.groupId(), undo.authTokens().newest(),
+                    undo.authTokens().before());
+        }
+        changeReplicas(undo, modify(undo, AuthTokenUpdate.NONE,
+                elastiCacheService.getReplicationGroup(undo.groupId())));
         resource.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
@@ -780,8 +801,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             changed.add("EngineVersion");
         }
         if (ctx.priorProperties() != null) {
+            boolean keepsToken = group.getAuthToken() != null && authToken(props, ctx) == null;
             ctx.valueChanges(REPLICATION_GROUP, props).stream()
-                    .filter(name -> !APPLIED_REPLICATION_GROUP_PROPERTIES.contains(name))
+                    .filter(name -> !APPLIED_REPLICATION_GROUP_PROPERTIES.contains(name)
+                            || keepsToken && "AuthToken".equals(name))
                     .filter(name -> !props.hasNonNull(name) || !COMPARED_REPLICATION_GROUP_PROPERTIES.contains(name)
                             && (group.isClusterEnabled() || !NUM_CACHE_CLUSTERS.equals(name)))
                     .forEach(changed::add);
@@ -795,8 +818,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private ReplicationGroup createReplicationGroup(String id, String description, JsonNode props,
                                                     ProvisionContext ctx) {
         warnUnsupportedProperties("replication group", id, props, UNSUPPORTED_REPLICATION_GROUP_PROPERTIES);
-        String authToken = ctx.resolveOptional(props, "AuthToken");
-        boolean hasAuthToken = authToken != null && !authToken.isBlank();
+        String authToken = authToken(props, ctx);
         List<String> userGroupIds = ctx.resolveStringList(props, "UserGroupIds");
         List<String> securityGroupIds = ctx.resolveStringList(props, "SecurityGroupIds");
         ReplicationGroupSettings settings = new ReplicationGroupSettings(
@@ -815,8 +837,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         ElastiCacheService.CreateReplicationGroupRequest request = new ElastiCacheService.CreateReplicationGroupRequest(
                 id,
                 description,
-                hasAuthToken ? AuthMode.PASSWORD : AuthMode.NO_AUTH,
-                hasAuthToken ? authToken : null,
+                authToken != null ? AuthMode.PASSWORD : AuthMode.NO_AUTH,
+                authToken,
                 ctx.region(),
                 ctx.resolveOptional(props, "Engine"),
                 ctx.resolveOptional(props, "EngineVersion"),
@@ -1214,11 +1236,17 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                                           List<String> userGroupIdsToRemove, ReplicationGroupSettings settings,
                                           List<String> securityGroupIds,
                                           List<LogDeliveryConfiguration> logDeliveryConfigurations,
-                                          Integer numCacheClusters) {
+                                          Integer numCacheClusters, AuthTokens authTokens) {
 
         boolean modifies() {
             return !userGroupIdsToAdd.isEmpty() || !userGroupIdsToRemove.isEmpty() || securityGroupIds != null
-                    || logDeliveryConfigurations != null || !ReplicationGroupSettings.unchanged().equals(settings);
+                    || logDeliveryConfigurations != null || authTokens != null
+                    || !ReplicationGroupSettings.unchanged().equals(settings);
+        }
+
+        /** "ROTATE - default, if no update strategy is provided", and the resource type has none. */
+        AuthTokenUpdate rotation() {
+            return authTokens == null ? AuthTokenUpdate.NONE : AuthTokenUpdate.of(authTokens.newest(), null);
         }
 
         @JsonIgnore
@@ -1246,7 +1274,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     securityGroupIds == null ? null : List.copyOf(group.getSecurityGroupIds()),
                     logDeliveryConfigurations == null ? null : group.getLogDeliveryConfigurations().stream()
                             .map(ElastiCacheCfnProvisioner::requested).toList(),
-                    numCacheClusters == null ? null : group.getNumCacheClusters());
+                    numCacheClusters == null ? null : group.getNumCacheClusters(),
+                    authTokens == null ? null
+                            : new AuthTokens(group.getAuthToken(), group.getPreviousAuthToken()));
         }
 
         /** The members of the ModifyReplicationGroup request that a policy may read. */
@@ -1260,9 +1290,17 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             if (securityGroupIds != null) {
                 request.set("SecurityGroupIds", MAPPER.valueToTree(securityGroupIds));
             }
+            // A policy reads whether the request has a token, elasticache:AuthTokenEnabled.
+            if (authTokens != null && authTokens.newest() != null) {
+                request.put("AuthToken", "****");
+            }
             return request;
         }
     }
+
+    /** The AUTH tokens that a group takes: the {@code newest} and the one {@code before} it, null where it has none. */
+    @RegisterForReflection
+    private record AuthTokens(String newest, String before) {}
 
     @RegisterForReflection
     private record SubnetGroupSnapshot(String name, String description, List<String> subnetIds) {}

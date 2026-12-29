@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.Endpoint;
@@ -65,7 +66,8 @@ class ElastiCacheReplicationGroupUpdateTest {
     void holdTheGroup() {
         group.setNumCacheClusters(2);
         when(cache.getReplicationGroup("app-redis")).thenReturn(group);
-        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), any(AuthTokenUpdate.class), any(),
+                any(), any()))
                 .thenReturn(group);
         when(cache.changeReplicaCount(any(), anyInt(), any(), anyBoolean())).thenAnswer(call -> {
             group.setNumCacheClusters(call.<Integer>getArgument(1) + 1);
@@ -113,13 +115,13 @@ class ElastiCacheReplicationGroupUpdateTest {
 
     private void verifyModified(List<String> add, List<String> remove, ReplicationGroupSettings settings,
                                 List<String> securityGroupIds, List<LogDeliveryConfiguration> logDelivery) {
-        verify(cache).modifyReplicationGroup("app-redis", add, remove, false, false, settings, securityGroupIds,
-                logDelivery);
+        verify(cache).modifyReplicationGroup("app-redis", add, remove, false, AuthTokenUpdate.NONE, settings,
+                securityGroupIds, logDelivery);
     }
 
     private void verifyNothingModified() {
-        verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(),
-                any());
+        verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(),
+                any(AuthTokenUpdate.class), any(), any(), any());
     }
 
     private void verifyCreated(boolean created) {
@@ -240,7 +242,8 @@ class ElastiCacheReplicationGroupUpdateTest {
     @Test
     void anUndoThatFailsIsNotReportedAsRolledBack() {
         StackResource resource = updated("\"SnapshotRetentionLimit\":0", "\"SnapshotRetentionLimit\":5");
-        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), any(AuthTokenUpdate.class), any(),
+                any(), any()))
                 .thenThrow(new AwsException("InvalidReplicationGroupState", "busy", 400)).thenReturn(group);
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
@@ -280,7 +283,6 @@ class ElastiCacheReplicationGroupUpdateTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "'\"AuthToken\":\"a-token-of-sixteen-or-more\"' | '\"AuthToken\":\"another-token-of-sixteen\"' | AuthToken",
         "'\"NumNodeGroups\":2' | '\"NumNodeGroups\":3' | NumNodeGroups",
         "'\"ReplicasPerNodeGroup\":1' | '\"ReplicasPerNodeGroup\":2' | ReplicasPerNodeGroup",
         "'\"AutomaticFailoverEnabled\":true' | '' | AutomaticFailoverEnabled",

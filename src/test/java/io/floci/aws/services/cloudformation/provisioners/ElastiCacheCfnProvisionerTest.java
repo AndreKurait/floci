@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
@@ -509,7 +510,8 @@ class ElastiCacheCfnProvisionerTest {
         ReplicationGroup existing = replicationGroup("app-redis", 1);
         existing.setCacheNodeType("cache.t3.micro");
         when(cache.getReplicationGroup("app-redis")).thenReturn(existing);
-        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), any(AuthTokenUpdate.class), any(),
+                any(), any()))
                 .thenReturn(existing);
         return existing;
     }
@@ -671,7 +673,7 @@ class ElastiCacheCfnProvisionerTest {
                   "DestinationDetails":{"CloudWatchLogsDetails":{"LogGroup":"/cache/slow"}}}]}
                 """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
 
-        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null, null, null, false, "sun:23:00-mon:01:30",
                         REPLICATION_GROUP_TOPIC, "ipv6", null),
                 null, List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow", null, "json",
@@ -689,7 +691,7 @@ class ElastiCacheCfnProvisionerTest {
                  "PreferredMaintenanceWindow":"MON:00:00-MON:03:00","IpDiscovery":"ipv6"}
                 """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
 
-        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null, null, null, null, null, null, "ipv6", null),
                 null, null);
     }
@@ -703,7 +705,7 @@ class ElastiCacheCfnProvisionerTest {
                 {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","NotificationTopicArn":""}
                 """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
 
-        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null, null, null, null, null, "", null, null),
                 null, null);
     }
@@ -718,7 +720,7 @@ class ElastiCacheCfnProvisionerTest {
                 {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","LogDeliveryConfigurations":[]}
                 """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
 
-        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null, null, null, null, null, null, null, null),
                 null, List.of());
     }
@@ -743,8 +745,8 @@ class ElastiCacheCfnProvisionerTest {
                   "DestinationDetails":{"CloudWatchLogsDetails":{"LogGroup":"/missing"}}}]}
                 """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
 
-        verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(),
-                any());
+        verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(),
+                any(AuthTokenUpdate.class), any(), any(), any());
         // Only that the tags are to stay as they are is kept, so that a rollback knows there is nothing to undo.
         assertEquals(Set.of("__FlociMovedTags", "__FlociMovedTagKeys"), r.getAttributes().keySet().stream()
                 .filter(key -> key.startsWith("__Floci")).collect(Collectors.toSet()));
@@ -764,8 +766,8 @@ class ElastiCacheCfnProvisionerTest {
                 {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d"}
                 """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
 
-        verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(),
-                any());
+        verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(),
+                any(AuthTokenUpdate.class), any(), any(), any());
     }
 
     @Test
@@ -784,7 +786,7 @@ class ElastiCacheCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null, null, null, true, "mon:00:00-mon:03:00", "",
                         "ipv4", null),
                 null, List.of(new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null, "cache-engine",
@@ -795,7 +797,8 @@ class ElastiCacheCfnProvisionerTest {
     void replicationGroupSettingsUpdateThatFailsCanStillBeRolledBack() throws Exception {
         ReplicationGroup existing = storedReplicationGroup();
         AwsException failure = new AwsException("InvalidParameterValue", "bad topic", 400);
-        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), any(AuthTokenUpdate.class), any(),
+                any(), any()))
                 .thenThrow(failure).thenReturn(existing);
         StackResource r = resource("AWS::ElastiCache::ReplicationGroup", "Redis");
 
@@ -804,7 +807,7 @@ class ElastiCacheCfnProvisionerTest {
                 """), ctx("app-redis", REPLICATION_GROUP_PRIOR)));
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null, null, null, null, null, null, "ipv4", null),
                 null, null);
     }
