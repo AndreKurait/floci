@@ -3341,6 +3341,22 @@ def test_the_vendored_table_reads_the_containers_of_a_batch_job_definition():
     assert any("nestedEntries is not what" in problem for problem in validate(broken))
 
 
+def test_the_vendored_table_checks_each_decision_of_a_workflow_as_an_action_of_its_own():
+    document = json.loads(OUTPUT.read_text())
+    decided = document["pseudoActions"]["swf:RespondDecisionTaskCompleted"]
+    assert list(document["pseudoActions"]) == ["swf:RespondDecisionTaskCompleted"] and len(decided["actions"]) == 12
+    assert decided["actions"]["swf:ScheduleActivityTask"] == {
+        "swf:activityType.name": "activityType.name", "swf:activityType.version": "activityType.version",
+        "swf:taskList.name": "taskList.name"}
+    assert decided["actions"]["swf:StartTimer"] == {}
+    assert any("does not check each of its decisions" in problem
+               for problem in validate({**document, "pseudoActions": {}}))
+    for broken in ({"entries": "decisions", "actions": {}, "notCarried": []}, {**decided, "notCarried": ["swf:name"]},
+                   {**decided, "actions": {"sns:Publish": {}}}):
+        assert any("pseudoActions is not the entries" in problem for problem in validate(
+            {**document, "pseudoActions": {"swf:RespondDecisionTaskCompleted": broken}}))
+
+
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
     document = json.loads(OUTPUT.read_text())
     assert document["entryLists"] == {"acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",

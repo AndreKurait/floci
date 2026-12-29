@@ -3570,6 +3570,24 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The keys {@code action} is checked with where a request holds it as {@code attributes} and none is made for it
+     * ({@link RequestConditionKeys#pseudoAction}): a decision Amazon SWF is answered with. A key whose member
+     * {@code attributes} leaves out has no value. Empty for an action that is none of these.
+     */
+    public static Optional<Map<String, List<String>>> pseudoActionConditions(String action, JsonNode attributes) {
+        return Optional.ofNullable(RequestConditionKeys.pseudoAction(action)).map(pseudo -> {
+            Map<String, List<String>> conditions = new HashMap<>();
+            pseudo.members().forEach((key, member) -> {
+                List<String> values = memberValues(attributes, member, false, JSON_DOCUMENTS);
+                if (!values.isEmpty()) {
+                    conditions.put(key, values);
+                }
+            });
+            return conditions;
+        });
+    }
+
+    /**
      * The keys a request for {@code action} carries in its JSON {@code body}, read from the table in
      * {@code request-condition-keys.json} as {@link #requestMemberConditions} reads a JSON request's body: a request
      * a service sends another as the caller, such as the {@code kms:GenerateDataKey} S3 sends KMS with the encryption
@@ -3952,13 +3970,21 @@ public class IamConditionContextResolver {
      * action ({@link IamGlobalConditionKeys#carriedThroughEndpoint}), takes what the endpoint gives it
      * ({@link IamGlobalConditionKeys#endpointKeys}), none when the endpoint gives nothing. Each S3 key the action takes
      * that holds a property of how the request was signed or sent takes the one the connection gives it
-     * ({@link #putSigningKeys}).
+     * ({@link #putSigningKeys}). A key AWS says is not available for the action has no value
+     * ({@link RequestConditionKeys#pseudoAction}).
      */
     public static void putConnectionKeys(Map<String, List<String>> conditions, RequestConnection connection,
                                          String action) {
-        if (connection == null) {
-            return;
+        if (connection != null) {
+            putKeysOf(conditions, connection, action);
         }
+        RequestConditionKeys.PseudoAction pseudo = RequestConditionKeys.pseudoAction(action);
+        if (pseudo != null) {
+            conditions.keySet().removeIf(pseudo.notCarried()::contains);
+        }
+    }
+
+    private static void putKeysOf(Map<String, List<String>> conditions, RequestConnection connection, String action) {
         boolean viaService = isForwardedCall(conditions);
         RequestEndpoint endpoint = connection.endpoint();
         IamGlobalConditionKeys.requesterAddressKeys().stream()

@@ -250,7 +250,7 @@ public class AwsJsonController {
             case "sqs" -> sqsJsonHandler.handle(action, request, region, authorization);
             case "sns" -> snsJsonHandler.handle(action, request, region, authorization);
             case "states" -> sfnJsonHandler.handle(action, request, region, authorization);
-            case "swf" -> swfJsonHandler.handle(action, request, region);
+            case "swf" -> swfJsonHandler.handle(action, request, region, authorization);
             case "monitoring" -> targetMatch.jsonOnly()
                     ? cloudWatchMetricsJsonHandler.handleLegacy(action, request, region)
                     : cloudWatchMetricsJsonHandler.handle(action, request, region);
