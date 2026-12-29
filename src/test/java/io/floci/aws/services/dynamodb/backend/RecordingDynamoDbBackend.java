@@ -207,6 +207,11 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public void restoreResourcePolicy(Scope scope, String tableName, String policy) {
+        record("restoreResourcePolicy", scope);
+    }
+
+    @Override
     public void deleteResourcePolicy(Scope scope, String tableName) {
         record("deleteResourcePolicy", scope);
     }
@@ -220,6 +225,11 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     @Override
     public void putStreamResourcePolicy(Scope scope, String streamArn, String policy) {
         record("putStreamResourcePolicy", scope);
+    }
+
+    @Override
+    public void restoreStreamResourcePolicy(Scope scope, String streamArn, String policy) {
+        record("restoreStreamResourcePolicy", scope);
     }
 
     @Override

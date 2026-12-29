@@ -746,6 +746,43 @@ class DynamoDbResourcePolicyTest {
                 + TABLE_ARN + "\"}]}", stored());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "\"Principal\":{\"AWS\":\"" + ROOT + "\"},"})
+    void anAllowWithNotPrincipalIsRefusedByPutAndByCreateTable(String principal) throws Exception {
+        String policy = "{\"Statement\":[{\"Effect\":\"Allow\"," + principal + "\"NotPrincipal\":{\"AWS\":\"" + ROOT
+                + "\"},\"Action\":\"dynamodb:GetItem\",\"Resource\":\"%s\"}]}";
+        String refused = INVALID + "Invalid policy document: Has prohibited field NotPrincipal";
+
+        assertPutPolicy(policy.formatted(TABLE_ARN), refused);
+        assertNoPolicyAttached();
+        ObjectNode create = mapper.createObjectNode().put("TableName", "NotPrincipal")
+                .put("BillingMode", "PAY_PER_REQUEST")
+                .put("ResourcePolicy", policy.formatted(TABLE_ARN.replace("Users", "NotPrincipal")));
+        create.putArray("KeySchema").addObject().put("AttributeName", "pk").put("KeyType", "HASH");
+        create.putArray("AttributeDefinitions").addObject().put("AttributeName", "pk").put("AttributeType", "S");
+        assertValidation("CreateTable", create, refused);
+        assertTrue(service.findTable("NotPrincipal", REGION).isEmpty());
+    }
+
+    @Test
+    void aDenyWithNotPrincipalIsKept() throws Exception {
+        put("{\"Statement\":[{\"Effect\":\"Deny\",\"NotPrincipal\":{\"AWS\":\"" + ROOT
+                + "\"},\"Action\":\"dynamodb:GetItem\",\"Resource\":\"" + TABLE_ARN + "\"}]}", null);
+        assertTrue(stored().contains("\"NotPrincipal\":{\"AWS\":\"" + ROOT + "\"}"), stored());
+    }
+
+    @Test
+    void aPolicyFromAnEarlierVersionIsPutBackAfterAFailedUpdate() throws Exception {
+        String earlier = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"NotPrincipal\":{\"AWS\":\""
+                + ROOT + "\"},\"Action\":\"dynamodb:GetItem\",\"Resource\":\"%s\"}]}";
+        String streamArn = enableUsersStream();
+        service.restoreResourcePolicy("Users", earlier.formatted(TABLE_ARN), REGION);
+        service.restoreStreamResourcePolicy(streamArn, earlier.formatted(streamArn), REGION);
+
+        assertEquals(earlier.formatted(TABLE_ARN), stored());
+        assertEquals(earlier.formatted(streamArn), service.streamResourcePolicyOf(streamArn, REGION).orElseThrow());
+    }
+
     @Test
     void operatorOrderRepeatsAndPrincipalsFollowTheMeasuredForm() throws Exception {
         put(INPUT_VECTOR, null);
