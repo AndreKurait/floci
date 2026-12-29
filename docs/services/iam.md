@@ -3361,14 +3361,16 @@ function's policy can grant another account (see
 is part of the function checked, `function:<name>:<qualifier>`, but for an operation whose
 `FunctionName` botocore documents as "The name or ARN of the Lambda function" alone and whose request
 has no `Qualifier`, such as `UpdateFunctionCode`: it acts on the function whatever the name ends in, and
-is checked on `function:<name>`. `Qualifier` names a version or alias for the provisioned concurrency
+is checked on `function:<name>`. `ListDurableExecutionJobs`, `GetDurableExecutionJob` and
+`CancelDurableExecutionJob` keep the version in the name, as the guide says Lambda authorizes them "against
+the function ARN from the request". `Qualifier` names a version or alias for the provisioned concurrency
 operations, which the Service Reference gives the function's version and alias, and for the operations
 the Lambda Developer Guide's table restricts to one ("Fine-tuning the Resources and
 Conditions sections of policies"), where botocore documents `Qualifier` as naming it: `AddPermission`,
 `RemovePermission`, `Invoke` and `InvokeWithResponseStream` (as `lambda:InvokeFunction`),
 `ListDurableExecutionsByFunction`, `StopDurableExecutionsByFunction` and the four `FunctionUrlConfig`
-operations. Such a request giving a `Qualifier`, `$LATEST` included, is checked on
-`function:<name>:<qualifier>` and not on the function. A name that already names a version or alias is
+operations, and for `ListDurableExecutionJobs`, whose member the guide names. Such a request giving a
+`Qualifier`, `$LATEST` included, is checked on `function:<name>:<qualifier>` and not on the function. A name that already names a version or alias is
 checked on it, whatever `Qualifier` gives, as the guide has a request name one "by passing a version ARN
 or alias ARN in the GetFunction `FunctionName` parameter, or by setting a value in the GetFunction
 `Qualifier` parameter" (the table's `unqualified` alias and version): a name and a `Qualifier` that agree
@@ -4760,8 +4762,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   gives the member its own `tagging`). A request including `capacityTags` empty is checked too, with no tags,
   and a request leaving them out needs no `batch:SetCapacityTags`.
 - Not read: an operation whose request carries no tags, which the Service Reference lists with a
-  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and one whose
-  tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
+  tagging action all the same (RDS `DeleteDBInstance` and CloudFormation `ExecuteChangeSet`, among others), and
+  one whose tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
   than `aws:RequestTag/<key>`.

@@ -2922,6 +2922,17 @@ class ResourceArnBuilderTest {
                 "/2015-03-31/functions/" + OTHER_FUNCTION + ":1/code", "UpdateFunctionCode"));
     }
 
+    // The guide: "A policy that grants a qualified ARN matches only requests that use a qualified function name".
+    @Test
+    void theJobsOfAFunctionSDurableExecutionsAreCheckedOnTheVersionItsNameEndsIn() {
+        for (String name : List.of("my-function:1", FUNCTION + ":1")) {
+            String jobs = "/2025-12-01/functions/" + name + "/durable-execution-jobs";
+            assertEquals(List.of(FUNCTION + ":1"), lambda("GET", jobs, "ListDurableExecutionJobs"), name);
+            assertEquals(List.of(FUNCTION + ":1"), lambda("GET", jobs + "/job", "GetDurableExecutionJob"), name);
+            assertEquals(List.of(FUNCTION + ":1"), lambda("POST", jobs + "/cancel", "CancelDurableExecutionJob"), name);
+        }
+    }
+
     /**
      * A function name that already names a version or alias is checked on it, whatever {@code Qualifier} gives. AWS
      * checks a name and a {@code Qualifier} that agree once, on the alias (#11687, round 10). A pair that disagrees is
@@ -2960,7 +2971,9 @@ class ResourceArnBuilderTest {
                 "ListDurableExecutionsByFunction",
                 new String[] {"GET", "/2025-12-01/functions/my-function/durable-executions"},
                 "StopDurableExecutionsByFunction",
-                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"});
+                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"},
+                "ListDurableExecutionJobs",
+                new String[] {"GET", "/2025-12-01/functions/my-function/durable-execution-jobs"});
         operations.forEach((operation, route) -> {
             queryParams.remove("Qualifier");
             assertEquals(List.of(FUNCTION), lambda(route[0], route[1], operation), operation + " without Qualifier");
