@@ -71,6 +71,6 @@ public class AmazonMqTagHandler implements TagHandler {
     }
 
     private static boolean namesConfiguration(String arn) {
-        return AwsArnUtils.parse(arn).resource().startsWith(AmazonMqConfigurationService.CONFIGURATION_RESOURCE);
+        return AwsArnUtils.parse(arn).resource().startsWith(AmazonMqResourceType.CONFIGURATION.prefix());
     }
 }

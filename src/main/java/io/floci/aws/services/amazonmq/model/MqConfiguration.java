@@ -30,8 +30,12 @@ public record MqConfiguration(String id, String arn, String name, MqEngine engin
     public MqConfiguration withRevision(Revision revision) {
         List<Revision> all = new ArrayList<>(revisions);
         all.add(revision);
+        return withRevisions(all);
+    }
+
+    public MqConfiguration withRevisions(List<Revision> newRevisions) {
         return new MqConfiguration(id, arn, name, engine, engineVersion, authenticationStrategy, created, tags,
-                List.copyOf(all), deleted);
+                List.copyOf(newRevisions), deleted);
     }
 
     public MqConfiguration withTags(Map<String, String> newTags) {

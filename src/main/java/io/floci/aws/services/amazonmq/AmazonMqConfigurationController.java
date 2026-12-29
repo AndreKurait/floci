@@ -1,5 +1,7 @@
 package io.floci.aws.services.amazonmq;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -9,14 +11,17 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
@@ -31,18 +36,32 @@ public class AmazonMqConfigurationController {
 
     private final AmazonMqConfigurationService configurations;
     private final AmazonMqService brokers;
+    private final IamEnforcementFilter authorization;
 
     @Inject
-    public AmazonMqConfigurationController(AmazonMqConfigurationService configurations, AmazonMqService brokers) {
+    public AmazonMqConfigurationController(AmazonMqConfigurationService configurations, AmazonMqService brokers,
+                                           IamEnforcementFilter authorization) {
         this.configurations = configurations;
         this.brokers = brokers;
+        this.authorization = authorization;
     }
 
     @POST
-    public Response createConfiguration(JsonNode request) {
+    public Response createConfiguration(JsonNode request, @HeaderParam("Authorization") String header,
+                                        @Context UriInfo uri) {
+        Map<String, String> tags = tags(request);
         MqConfiguration created = configurations.create(text(request, "name"), text(request, "engineType"),
-                text(request, "engineVersion"), text(request, "authenticationStrategy"), tags(request));
+                text(request, "engineVersion"), text(request, "authenticationStrategy"), tags,
+                arn -> authorizeTags(arn, tags, header, uri));
         return Response.ok(summary(created)).build();
+    }
+
+    /** Refuses a caller who is not allowed {@code mq:CreateTags} on the configuration that is being made. */
+    private void authorizeTags(String arn, Map<String, String> tags, String header, UriInfo uri) {
+        String credential = IamEnforcementFilter.requestAuthorization(
+                header == null || header.isBlank() ? null : header, uri.getQueryParameters());
+        IamConditionContextResolver.madeTagKeys("mq:CreateConfiguration", "mq:CreateTags", arn, tags).forEach(
+                keys -> authorization.authorizeAdditionalResource(credential, "mq:CreateTags", arn, keys));
     }
 
     @GET

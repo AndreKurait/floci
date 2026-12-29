@@ -146,4 +146,4 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the service |
-| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f` | Docker image the builds and servers run in |

@@ -42,7 +42,8 @@ class AmplifyCompute {
         // variables accessible to server-side runtimes").
         return servers.serverOf(new Program(key(job), job.filesId(), job.number(), job.accountId(), job.region(),
                 job.appId() + "/" + job.branchName() + "/" + job.number(), job.jobArn(), image(compute.runtime()),
-                awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), Optional.empty(), job.accountId()),
+                awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), Optional.empty(), job.accountId(),
+                        LaunchedContainerAwsEnv.Launch.of("Amplify")),
                 compute.entrypoint(), AmplifyJobStore.bucket(job),
                 AmplifyJobStore.siteFolder(job) + AmplifyDeployManifest.COMPUTE_FOLDER,
                 "/aws/amplify/" + job.appId(), job.branchName() + "/"

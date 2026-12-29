@@ -1,10 +1,14 @@
 package io.floci.aws.services.amazonmq;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -17,6 +21,8 @@ import io.floci.aws.services.amazonmq.model.Broker;
 import io.floci.aws.services.amazonmq.model.BrokerInstance;
 import io.floci.aws.services.amazonmq.model.BrokerState;
 import io.floci.aws.services.amazonmq.model.MqUser;
+import io.floci.core.lifecycle.Resettable;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -40,19 +46,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 @ApplicationScoped
-public class AmazonMqService implements ResourceProvider {
+public class AmazonMqService implements ResourceProvider, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(AmazonMqService.class);
     private static final String ENGINE_RABBITMQ = "RABBITMQ";
     private static final String DEFAULT_ENGINE_VERSION = "3.13";
     private static final String DEPLOYMENT_SINGLE_INSTANCE = "SINGLE_INSTANCE";
     private static final String KEY_SEPARATOR = "::";
-    /** The start of a broker's ARN resource, {@code broker:<name>:<id>}. */
-    private static final String BROKER_RESOURCE = "broker:";
-
     /** The tags a broker can have, a quota of the developer guide. */
     private static final int MAX_TAGS = 50;
 
@@ -75,6 +79,8 @@ public class AmazonMqService implements ResourceProvider {
      * only, so after a crash the record keeps the endpoints the next start probes a surviving container on.
      */
     private final Set<String> restoringBrokers = ConcurrentHashMap.newKeySet();
+    // What starts or removes a broker's container is inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("Amazon MQ");
 
     @Inject
     public AmazonMqService(StorageFactory storageFactory, EmulatorConfig config,
@@ -103,6 +109,10 @@ public class AmazonMqService implements ResourceProvider {
     }
 
     public Broker createBroker(CreateBrokerParams params) {
+        return gate.call(regionResolver.getAccountId(), () -> create(params));
+    }
+
+    private Broker create(CreateBrokerParams params) {
         String name = params.brokerName();
         if (name == null || name.isBlank()) {
             throw new AwsException("BadRequestException", "BrokerName is required", 400);
@@ -170,7 +180,7 @@ public class AmazonMqService implements ResourceProvider {
 
             String brokerId = "b-" + UUID.randomUUID();
             String brokerArn = AwsArnUtils.Arn.of("mq", region, accountId,
-                    BROKER_RESOURCE + name + ":" + brokerId).toString();
+                    AmazonMqResourceType.BROKER.prefix() + name + ":" + brokerId).toString();
 
             // The canonical wire casing of the deployment mode, not the caller's, so DescribeBroker reads back the
             // enum value the SDKs expect however the request happened to be spelled.
@@ -252,20 +262,29 @@ public class AmazonMqService implements ResourceProvider {
      * another partition, names none; empty for any other resource.
      */
     public Map<String, String> storedTags(String arn) {
+        return storedBroker(arn)
+                .map(Broker::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
+    /** Whether the broker {@code arn} names exists, looked up as {@link #storedTags} looks it up. */
+    public boolean brokerExists(String arn) {
+        return storedBroker(arn).isPresent();
+    }
+
+    private Optional<Broker> storedBroker(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "mq")) {
-            return Map.of();
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith(BROKER_RESOURCE)) {
-            return Map.of();
+        if (!parsed.resource().startsWith(AmazonMqResourceType.BROKER.prefix())) {
+            return Optional.empty();
         }
         String brokerId = parsed.resource().substring(parsed.resource().lastIndexOf(':') + 1);
         return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
                         brokerKey(parsed.region(), brokerId))
-                .filter(broker -> arn.equals(broker.getBrokerArn()))
-                .map(Broker::getTags)
-                .<Map<String, String>>map(LinkedHashMap::new)
-                .orElse(Map.of());
+                .filter(broker -> arn.equals(broker.getBrokerArn()));
     }
 
     /** Deletes a configuration none of the calling account's brokers in the request's Region holds. */
@@ -281,7 +300,8 @@ public class AmazonMqService implements ResourceProvider {
         return tags == null ? Map.of() : tags;
     }
 
-    void changeTags(String arn, UnaryOperator<Map<String, String>> change) {
+    /** Changes the tags of the calling account's broker in the request's Region an ARN names. */
+    public void changeTags(String arn, UnaryOperator<Map<String, String>> change) {
         String key = brokerKey(regionResolver.getRegion(), named(arn).getBrokerId());
         synchronized (storedBrokerLock(regionResolver.getAccountId(), key)) {
             Broker broker = named(arn);
@@ -293,7 +313,7 @@ public class AmazonMqService implements ResourceProvider {
     }
 
     private static void requireTagsWithinLimit(Map<String, String> tags) {
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw AmazonMqErrors.badRequest("A broker can have at most " + MAX_TAGS + " tags.", "tags");
         }
     }
@@ -329,6 +349,13 @@ public class AmazonMqService implements ResourceProvider {
     }
 
     public void deleteBroker(String brokerId) {
+        gate.call(regionResolver.getAccountId(), () -> {
+            delete(brokerId);
+            return null;
+        });
+    }
+
+    private void delete(String brokerId) {
         String key = brokerKey(regionResolver.getRegion(), brokerId);
         Object lock = storedBrokerLock(regionResolver.getAccountId(), key);
         Broker broker;
@@ -349,6 +376,67 @@ public class AmazonMqService implements ResourceProvider {
             storage.delete(key);
         }
         LOG.infov("Deleted Amazon MQ broker {0}", brokerId);
+    }
+
+    /** What can change of a broker once it is there; a null leaves the broker's own. */
+    @RegisterForReflection
+    public record BrokerSettings(String engineVersion, String hostInstanceType, Boolean autoMinorVersionUpgrade,
+                                 List<String> securityGroups, Map<String, Object> logs,
+                                 Map<String, Object> maintenanceWindowStartTime, Map<String, Object> configuration) {}
+
+    public BrokerSettings brokerSettings(String brokerId) {
+        Broker broker = describeBroker(brokerId);
+        return new BrokerSettings(broker.getEngineVersion(), broker.getHostInstanceType(),
+                broker.isAutoMinorVersionUpgrade(), broker.getSecurityGroups(), broker.getLogs(),
+                broker.getMaintenanceWindowStartTime(), broker.getConfiguration());
+    }
+
+    /** Keeps {@code settings} on the broker; its container runs on as it is. */
+    public Broker updateBroker(String brokerId, BrokerSettings settings) {
+        BrokerSettings held = brokerSettings(brokerId);
+        String engineVersion = Objects.requireNonNullElse(settings.engineVersion(), held.engineVersion());
+        if (settings.configuration() == null) {
+            return putBrokerSettings(brokerId, merged(settings, held, engineVersion, held.configuration()));
+        }
+        try (AmazonMqConfigurationService.Reservation configuration =
+                     configurations.reserve(settings.configuration(), engineVersion)) {
+            return putBrokerSettings(brokerId, merged(settings, held, engineVersion, configuration.reference()));
+        }
+    }
+
+    private static BrokerSettings merged(BrokerSettings settings, BrokerSettings held, String engineVersion,
+                                         Map<String, Object> configuration) {
+        return new BrokerSettings(engineVersion,
+                Objects.requireNonNullElse(settings.hostInstanceType(), held.hostInstanceType()),
+                Objects.requireNonNullElse(settings.autoMinorVersionUpgrade(), held.autoMinorVersionUpgrade()),
+                settings.securityGroups() != null ? settings.securityGroups() : held.securityGroups(),
+                settings.logs() != null ? settings.logs() : held.logs(),
+                settings.maintenanceWindowStartTime() != null ? settings.maintenanceWindowStartTime()
+                        : held.maintenanceWindowStartTime(),
+                configuration);
+    }
+
+    /** Gives the broker exactly {@code settings}, as {@link #brokerSettings} read them. */
+    public Broker putBrokerSettings(String brokerId, BrokerSettings settings) {
+        return changeBroker(brokerId, broker -> {
+            broker.setEngineVersion(settings.engineVersion());
+            broker.setHostInstanceType(settings.hostInstanceType());
+            broker.setAutoMinorVersionUpgrade(settings.autoMinorVersionUpgrade());
+            broker.setSecurityGroups(settings.securityGroups());
+            broker.setLogs(settings.logs());
+            broker.setMaintenanceWindowStartTime(settings.maintenanceWindowStartTime());
+            broker.setConfiguration(settings.configuration());
+        });
+    }
+
+    private Broker changeBroker(String brokerId, Consumer<Broker> change) {
+        String key = brokerKey(regionResolver.getRegion(), brokerId);
+        synchronized (storedBrokerLock(regionResolver.getAccountId(), key)) {
+            Broker broker = describeBroker(brokerId);
+            change.accept(broker);
+            storage.put(key, broker);
+            return broker;
+        }
     }
 
     public Broker rebootBroker(String brokerId) {
@@ -409,8 +497,11 @@ public class AmazonMqService implements ResourceProvider {
                     // Brokers not reached yet stay starting, which the next start restores.
                     break;
                 }
-                try {
-                    finishRestore(restoring);
+                try (ResetGate.Pass pass = restoring.pass()) {
+                    pass.call(() -> {
+                        finishRestore(restoring);
+                        return null;
+                    });
                 } catch (RabbitMqManager.ShuttingDownException e) {
                     LOG.debugv("Amazon MQ broker {0} not restored: {1}", restoring.key(), e.getMessage());
                 } catch (RuntimeException e) {
@@ -425,9 +516,12 @@ public class AmazonMqService implements ResourceProvider {
         });
     }
 
-    /** A broker the restore brings back, with the endpoints it had for keeping a container that outlived Floci. */
+    /**
+     * A broker the restore brings back, with the endpoints it had for keeping a container that outlived Floci. Its
+     * pass is held from the start of the restore, so that a reset waits for the ones not reached yet too.
+     */
     private record RestoringBroker(String accountId, String key, Broker broker, List<BrokerInstance> endpoints,
-                                   boolean deleting) {}
+                                   boolean deleting, ResetGate.Pass pass) {}
 
     private static RuntimeException addRestoreFailure(RuntimeException failure, String accountId, String key,
                                                       RuntimeException e) {
@@ -448,7 +542,7 @@ public class AmazonMqService implements ResourceProvider {
                 return null;
             }
             if (broker.getBrokerState() == BrokerState.DELETION_IN_PROGRESS) {
-                return new RestoringBroker(accountId, key, broker, List.of(), true);
+                return new RestoringBroker(accountId, key, broker, List.of(), true, gate.enter(accountId));
             }
             // A failed broker with a node name ran before and failed to come back; one without never ran.
             if (broker.getBrokerState() == BrokerState.CREATION_FAILED && broker.getNodeName() == null) {
@@ -459,7 +553,7 @@ public class AmazonMqService implements ResourceProvider {
             restoringBrokers.add(accountId + ":" + key);
             broker.setBrokerState(BrokerState.CREATION_IN_PROGRESS);
             storage.putForAccount(accountId, key, broker);
-            return new RestoringBroker(accountId, key, broker, endpoints, false);
+            return new RestoringBroker(accountId, key, broker, endpoints, false, gate.enter(accountId));
         }
     }
 
@@ -551,6 +645,56 @@ public class AmazonMqService implements ResourceProvider {
         return candidate;
     }
 
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's containers, and their volumes as a delete does, while the brokers still name them. A
+     * broker one of them stays of is kept and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        if (config.services().amazonmq().mock()) {
+            return;
+        }
+        ContainerTeardowns.stopForReset(storage.scanAllAccountEntries(key -> true), entry -> {
+            rabbitMqManager.removeBrokerForReset(entry.value());
+            // Under the lock the readiness poller writes a broker back with, so that it finds none to write.
+            synchronized (storedBrokerLock(entry.accountId(), entry.key())) {
+                AccountAwareStorageBackend.deleteInRecordAccount(storage, entry.accountId(), entry.key());
+            }
+        });
+        rabbitMqManager.removeContainersForReset();
+    }
+
+    @Override
+    public void clear() {
+        gate.openAccounts();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the containers of the account's brokers, and their volumes as a delete does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().amazonmq().mock()) {
+            return;
+        }
+        gate.closeAccount(accountId);
+        AccountPurgeable.purgeEach(AccountAwareStorageBackend.readAllInAccount(storage, accountId, key -> true),
+                rabbitMqManager::removeBroker);
+    }
+
     private void applyLocalEndpoints(Broker broker) {
         BrokerInstance instance = new BrokerInstance(
                 "http://localhost:15672",
@@ -628,8 +772,8 @@ public class AmazonMqService implements ResourceProvider {
 
     /**
      * Moves brokers persisted before they were keyed by Region, in every account, from the bare
-     * broker id onto the Region-scoped key, in the Region their ARN names. Each stays in the
-     * account partition that stored it.
+     * broker id onto the Region-scoped key, in the Region their ARN names. Each stays in its
+     * account.
      */
     private void migrateLegacyKeys() {
         storage.migrateLegacyEntriesInAllAccounts(key -> !key.contains(KEY_SEPARATOR), this::brokerKey);

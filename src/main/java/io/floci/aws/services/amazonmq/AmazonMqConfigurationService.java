@@ -7,17 +7,17 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amazonmq.model.MqConfiguration;
 import io.floci.aws.services.amazonmq.model.MqConfiguration.Revision;
 import io.floci.aws.services.amazonmq.model.MqEngine;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -28,23 +28,22 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /** Amazon MQ's broker configurations: their revisions, their tags and the brokers holding them. */
 @ApplicationScoped
-public class AmazonMqConfigurationService implements ResourceProvider {
+public class AmazonMqConfigurationService implements ResourceProvider, Resettable {
 
-    /** The start of a configuration's ARN resource, {@code configuration:<id>}. */
-    static final String CONFIGURATION_RESOURCE = "configuration:";
-
-    private static final String KEY_SEPARATOR = "::";
     private static final String CONFIGURATION_ID = "configuration-id";
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._~-]{1,150}");
     private static final String DEFAULT_STRATEGY = "simple";
@@ -63,21 +62,28 @@ public class AmazonMqConfigurationService implements ResourceProvider {
             consumer_timeout = 1800000
             """;
 
-    /** Configurations by {@code region::id}, in their owner's account partition. */
-    private final AccountAwareStorageBackend<MqConfiguration> storage;
+    private final AmazonMqConfigurationStore storage;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    private final Supplier<String> ids;
     private final StripedLocks locks = new StripedLocks(64);
     private final SignedMarkers markers = new SignedMarkers();
     /** How many brokers being created hold each configuration, by account and key, until they are stored themselves. */
     private final Map<String, Integer> reserved = new ConcurrentHashMap<>();
+    /** What stores a configuration is inside, so that one a reset overtakes is not there after it. */
+    private final ResetGate gate = new ResetGate("Amazon MQ configuration");
 
     @Inject
     public AmazonMqConfigurationService(StorageFactory storageFactory, RegionResolver regionResolver, Clock clock) {
-        this.storage = storageFactory.create("amazonmq", "amazonmq-configurations.json",
-                new TypeReference<Map<String, MqConfiguration>>() {});
+        this(new AmazonMqConfigurationStore(storageFactory), regionResolver, clock, () -> "c-" + UUID.randomUUID());
+    }
+
+    AmazonMqConfigurationService(AmazonMqConfigurationStore storage, RegionResolver regionResolver, Clock clock,
+                                 Supplier<String> ids) {
+        this.storage = storage;
         this.regionResolver = regionResolver;
         this.clock = clock;
+        this.ids = ids;
     }
 
     /** What {@code UpdateConfiguration} stored, and what it took out of the data. */
@@ -94,8 +100,14 @@ public class AmazonMqConfigurationService implements ResourceProvider {
         void close();
     }
 
+    /** As {@code CreateConfiguration}; {@code authorizeTags} refuses the tags, if any, of the ARN it is given. */
     public MqConfiguration create(String name, String engineType, String engineVersion, String authenticationStrategy,
-                                  Map<String, String> tags) {
+                                  Map<String, String> tags, Consumer<String> authorizeTags) {
+        return stored(() -> make(name, engineType, engineVersion, authenticationStrategy, tags, authorizeTags));
+    }
+
+    private MqConfiguration make(String name, String engineType, String engineVersion, String authenticationStrategy,
+                                 Map<String, String> tags, Consumer<String> authorizeTags) {
         if (name == null || !NAME.matcher(name).matches()) {
             throw AmazonMqErrors.badRequest("Make sure your Configuration name only contains valid characters.",
                     "name");
@@ -118,17 +130,29 @@ public class AmazonMqConfigurationService implements ResourceProvider {
             throw AmazonMqErrors.badRequest("Authentication strategy [" + authenticationStrategy
                     + "] is invalid. Valid values: " + STRATEGIES, "authenticationStrategy");
         }
-        String id = "c-" + UUID.randomUUID();
+        String id = ids.get();
         String region = regionResolver.getRegion();
         Instant now = clock.instant();
-        Revision first = new Revision(1, now, "Auto-generated default for " + name + " on " + engine.displayName()
-                + " " + version, encoded(engine == MqEngine.ACTIVEMQ
-                ? ActiveMqConfigurationXml.sanitize(EMPTY_BROKER).xml() : RABBITMQ_DEFAULTS));
         MqConfiguration configuration = new MqConfiguration(id,
-                AwsArnUtils.Arn.of("mq", region, regionResolver.getAccountId(), CONFIGURATION_RESOURCE + id).toString(),
-                name, engine, version, strategy, now, new LinkedHashMap<>(tags), List.of(first), false);
+                arn(regionResolver.getPartition(), region, regionResolver.getAccountId(), id), name, engine, version,
+                strategy, now, new LinkedHashMap<>(tags), List.of(firstRevision(name, engine, version, now)), false);
+        if (!tags.isEmpty()) {
+            authorizeTags.accept(configuration.arn());
+        }
         storage.put(key(region, id), configuration);
         return configuration;
+    }
+
+    /** What Amazon MQ puts in a configuration it makes. */
+    static Revision firstRevision(String name, MqEngine engine, String version, Instant created) {
+        return new Revision(1, created, "Auto-generated default for " + name + " on " + engine.displayName()
+                + " " + version, encoded(engine == MqEngine.ACTIVEMQ
+                ? ActiveMqConfigurationXml.sanitize(EMPTY_BROKER).xml() : RABBITMQ_DEFAULTS));
+    }
+
+    static String arn(String partition, String region, String accountId, String id) {
+        return new AwsArnUtils.Arn(partition, "mq", region, accountId,
+                AmazonMqResourceType.CONFIGURATION.resource(id)).toString();
     }
 
     public MqConfiguration describe(String id) {
@@ -137,8 +161,8 @@ public class AmazonMqConfigurationService implements ResourceProvider {
     }
 
     public PaginatedResult<MqConfiguration> list(int maxResults, String nextToken) {
-        String prefix = regionResolver.getRegion() + KEY_SEPARATOR;
-        List<MqConfiguration> configurations = storage.scan(key -> key.startsWith(prefix)).stream()
+        String prefix = regionResolver.getRegion() + AmazonMqConfigurationStore.KEY_SEPARATOR;
+        List<MqConfiguration> configurations = storage.list(regionResolver.getRegion()).stream()
                 .filter(configuration -> !configuration.deleted())
                 .toList();
         return Pagination.slice(configurations,
@@ -178,6 +202,10 @@ public class AmazonMqConfigurationService implements ResourceProvider {
 
     /** Adds a revision holding {@code data}, the Base64 of the engine's own format. */
     public Update update(String id, String data, String description) {
+        return stored(() -> revise(id, data, description));
+    }
+
+    private Update revise(String id, String data, String description) {
         String key = key(regionResolver.getRegion(), id);
         synchronized (lock(key)) {
             MqConfiguration configuration = storage.get(key).orElseThrow(() -> AmazonMqErrors.notFound(
@@ -186,29 +214,83 @@ public class AmazonMqConfigurationService implements ResourceProvider {
                 throw AmazonMqErrors.conflict("Concurrent update to Configuration [" + id
                         + "]. Retry to create a new revision.", CONFIGURATION_ID);
             }
-            String text = decoded(data);
-            List<ActiveMqConfigurationXml.Warning> warnings = List.of();
-            if (configuration.engine() == MqEngine.ACTIVEMQ) {
-                ActiveMqConfigurationXml.Sanitized sanitized = ActiveMqConfigurationXml.sanitize(text);
-                text = sanitized.xml();
-                warnings = sanitized.warnings();
-            } else {
-                RabbitMqConfigurationData.check(text);
-            }
+            Accepted accepted = accepted(configuration.engine(), data);
             int next = configuration.latest().revision() + 1;
             if (next > MAX_REVISIONS) {
                 throw AmazonMqErrors.badRequest("Configuration ID [" + id + "] already has " + MAX_REVISIONS
                         + " revisions, the most a configuration can have.", CONFIGURATION_ID);
             }
             MqConfiguration updated = configuration.withRevision(
-                    new Revision(next, clock.instant(), description, encoded(text)));
+                    new Revision(next, clock.instant(), description, accepted.data()));
             storage.put(key, updated);
-            return new Update(updated, warnings);
+            return new Update(updated, accepted.warnings());
         }
+    }
+
+    /** Whether the latest revision is what {@link #update} would add; a null description stands for any. */
+    public boolean holds(String id, String data, String description) {
+        MqConfiguration configuration = describe(id);
+        Revision latest = configuration.latest();
+        return accepted(configuration.engine(), data).data().equals(latest.data())
+                && (description == null || description.equals(latest.description()));
+    }
+
+    /** What a revision keeps of the data of a request, and what was taken out of it. */
+    private record Accepted(String data, List<ActiveMqConfigurationXml.Warning> warnings) {
+    }
+
+    private static Accepted accepted(MqEngine engine, String data) {
+        String text = decoded(data);
+        if (engine == MqEngine.ACTIVEMQ) {
+            ActiveMqConfigurationXml.Sanitized sanitized = ActiveMqConfigurationXml.sanitize(text);
+            return new Accepted(encoded(sanitized.xml()), sanitized.warnings());
+        }
+        RabbitMqConfigurationData.check(text);
+        return new Accepted(encoded(text), List.of());
+    }
+
+    /**
+     * Puts the data of revision {@code latest} back, for the rollback of a stack that added revision {@code added}, or
+     * null when that is not known. Its own revision is taken off again when no other came after {@code latest}. One
+     * that someone else added stays, as a broker may name it: the former data then comes back as a new revision, also
+     * past the {@link #MAX_REVISIONS} a request can reach.
+     */
+    public void undoUpdate(String id, int latest, Integer added) {
+        String key = key(regionResolver.getRegion(), id);
+        stored(() -> {
+            synchronized (lock(key)) {
+                MqConfiguration configuration = describe(id);
+                List<Revision> former = configuration.revisions().stream()
+                        .filter(revision -> revision.revision() <= latest).toList();
+                List<Integer> since = configuration.revisions().stream().map(Revision::revision)
+                        .filter(revision -> revision > latest).toList();
+                if (since.isEmpty()) {
+                    return null;
+                }
+                if (added != null && since.equals(List.of(added))) {
+                    storage.put(key, configuration.withRevisions(former));
+                    return null;
+                }
+                Revision before = former.getLast();
+                Revision now = configuration.latest();
+                if (!before.data().equals(now.data()) || !Objects.equals(before.description(), now.description())) {
+                    storage.put(key, configuration.withRevision(new Revision(now.revision() + 1, clock.instant(),
+                            before.description(), before.data())));
+                }
+            }
+            return null;
+        });
     }
 
     /** Deletes a configuration no broker holds, as {@code held} says of the stored ones. */
     void delete(String id, Predicate<String> held) {
+        stored(() -> {
+            remove(id, held);
+            return null;
+        });
+    }
+
+    private void remove(String id, Predicate<String> held) {
         String key = key(regionResolver.getRegion(), id);
         synchronized (lock(key)) {
             MqConfiguration configuration = describe(id);
@@ -275,7 +357,15 @@ public class AmazonMqConfigurationService implements ResourceProvider {
         return named(arn).tags();
     }
 
-    void changeTags(String arn, UnaryOperator<Map<String, String>> change) {
+    /** Changes the tags of the configuration of the calling account and the request's Region an ARN names. */
+    public void changeTags(String arn, UnaryOperator<Map<String, String>> change) {
+        stored(() -> {
+            putTags(arn, change);
+            return null;
+        });
+    }
+
+    private void putTags(String arn, UnaryOperator<Map<String, String>> change) {
         synchronized (lock(key(regionResolver.getRegion(), idOf(arn)))) {
             MqConfiguration configuration = named(arn);
             if (configuration.deleted()) {
@@ -300,7 +390,7 @@ public class AmazonMqConfigurationService implements ResourceProvider {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(), key(parsed.region(), idOf(arn)))
+        return storage.readInAccount(parsed.accountId(), key(parsed.region(), idOf(arn)))
                 .filter(configuration -> arn.equals(configuration.arn()))
                 .map(MqConfiguration::tags)
                 .orElse(Map.of());
@@ -308,7 +398,7 @@ public class AmazonMqConfigurationService implements ResourceProvider {
 
     @Override
     public List<ExplorerResource> getResources() {
-        return storage.scan(key -> true).stream()
+        return storage.readable().stream()
                 .filter(configuration -> !configuration.deleted())
                 .map(configuration -> {
                     AwsArnUtils.Arn arn = AwsArnUtils.parse(configuration.arn());
@@ -329,7 +419,8 @@ public class AmazonMqConfigurationService implements ResourceProvider {
 
     private static String idOf(String arn) {
         String resource = AwsArnUtils.parse(arn).resource();
-        return resource.startsWith(CONFIGURATION_RESOURCE) ? resource.substring(CONFIGURATION_RESOURCE.length()) : "";
+        String prefix = AmazonMqResourceType.CONFIGURATION.prefix();
+        return resource.startsWith(prefix) ? resource.substring(prefix.length()) : "";
     }
 
     private static String cannotBeFoundMessage(String id) {
@@ -347,7 +438,7 @@ public class AmazonMqConfigurationService implements ResourceProvider {
 
     private static String decoded(String data) {
         try {
-            return new String(Base64.getDecoder().decode(data), StandardCharsets.UTF_8);
+            return new String(Base64.getDecoder().decode(data.strip()), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
             throw AmazonMqErrors.unparsed("the data is not Base64");
         }
@@ -362,6 +453,30 @@ public class AmazonMqConfigurationService implements ResourceProvider {
     }
 
     private static String key(String region, String id) {
-        return region + KEY_SEPARATOR + id;
+        return AmazonMqConfigurationStore.key(region, id);
+    }
+
+    private <T> T stored(Supplier<T> write) {
+        return gate.call(regionResolver.getAccountId(), write);
+    }
+
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    @Override
+    public void clear() {
+        // The reset empties the store itself.
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
     }
 }

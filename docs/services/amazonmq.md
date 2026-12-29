@@ -57,6 +57,17 @@ be deleted. The configuration is recorded only: the RabbitMQ container runs with
 created without a configuration reports none, where AWS creates a default one for it. The first revision of an ActiveMQ
 configuration holds an empty `broker` element, as AWS does not publish the default it starts one with.
 
+IAM decides a request for a configuration by its ARN and by the tags it has. A `CreateConfiguration` with tags also
+needs `mq:CreateTags` on the ARN the configuration gets, before anything is stored. The new configuration has these
+tags as its own where a policy looks at `aws:ResourceTag/<key>`.
+
+The rollback of a stack's update takes the revision the update added off again. When someone else has added one since,
+every revision stays, and the data from before the update comes back as a new revision.
+
+Configurations stored by an earlier Floci keep their revisions and tags. Their first revision had no data and now holds
+the engine's defaults. If the record of an account and Region can't be read, it stays in `amazonmq-configurations.json`
+as it is, Floci's log names it, and requests for configurations of that account and Region fail with a 500.
+
 ### User management
 
 Amazon MQ's user API (`CreateUser`, `DescribeUser`, `ListUsers`, `UpdateUser`,
@@ -66,13 +77,22 @@ through the RabbitMQ management console. The broker's initial administrator is s
 in the `CreateBroker` `Users` list (exactly one user is required) and seeded into the
 container.
 
+## CloudFormation
+
+A stack makes `AWS::AmazonMQ::Broker` and `AWS::AmazonMQ::Configuration` with the limits above. It waits until the
+broker is `RUNNING`, and fails when the configuration that a broker names does not exist. An update keeps other values
+of the version, instance type, logs, maintenance window, security groups, configuration and tags on the broker without
+restarting its container; the administrator in `Users` stays the one that the broker was created with. Other `Data` of
+a configuration becomes its next revision, and a `Description` is kept only together with `Data`.
+`AWS::AmazonMQ::ConfigurationAssociation` does nothing yet.
+
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_AMAZONMQ_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_AMAZONMQ_MOCK` | `false` | `true` = metadata-only CRUD, no Docker containers |
-| `FLOCI_SERVICES_AMAZONMQ_DEFAULT_IMAGE` | `rabbitmq:3-management` | Docker image for RabbitMQ broker containers |
+| `FLOCI_SERVICES_AMAZONMQ_DEFAULT_IMAGE` | `rabbitmq:3-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69` | Docker image for RabbitMQ broker containers |
 | `FLOCI_SERVICES_AMAZONMQ_AMQP_HOST_PORT_BASE` | `5672` | First host port in the range the AMQP listener (5672) is published on |
 | `FLOCI_SERVICES_AMAZONMQ_AMQP_HOST_PORT_MAX` | `5699` | Last host port in the AMQP range |
 | `FLOCI_SERVICES_AMAZONMQ_CONSOLE_HOST_PORT_BASE` | `15672` | First host port in the range the management console (15672) is published on |
@@ -118,6 +138,14 @@ authentication, and other Docker settings see [Docker Configuration](../configur
   can find, so with no surviving container it is reported `CREATION_FAILED`; delete and
   create it again. A broker `CreateBroker` failed for stays as it is, and one a crash left
   `DELETION_IN_PROGRESS` is deleted with its container and volume.
+- **State reset**: `POST /_floci/state/reset` removes the containers of every account's brokers,
+  and their volumes as a delete does, before the brokers go. While it runs, `CreateBroker` and
+  `DeleteBroker` answer `ServiceUnavailable` (503). It waits up to 15 seconds for containers
+  still starting or being removed and answers 503 when they take longer. When a container or
+  volume cannot be removed the reset fails, keeps that broker and the rest of the state, and can
+  be sent again. The container and volume of an earlier run of Floci are left behind, with a
+  warning in the log, when no Docker daemon answers. Closing an account with Organizations
+  removes its brokers' containers and volumes the same way.
 
 ## Examples
 

@@ -58,7 +58,7 @@ public class Gen3Servers {
 
     private List<String> environment(Gen3Deployment deployment) {
         List<String> environment = new ArrayList<>(awsEnv.sdkBaselineEnv(deployment.region(), Optional.empty(),
-                Optional.empty(), deployment.accountId()));
+                Optional.empty(), deployment.accountId(), LaunchedContainerAwsEnv.Launch.of("Amplify Gen 3")));
         deployment.variables().forEach((name, variable) -> {
             if (variable.scope() == null || RUNTIME_SCOPES.contains(variable.scope())) {
                 environment.add(name + "=" + variable.value());
