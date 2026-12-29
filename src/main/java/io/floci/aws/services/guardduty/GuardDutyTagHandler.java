@@ -3,6 +3,7 @@ package io.floci.aws.services.guardduty;
 import io.floci.aws.core.common.TagHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -27,6 +28,14 @@ public class GuardDutyTagHandler implements TagHandler {
     @Override
     public String serviceKey() {
         return "guardduty";
+    }
+
+    /** {@code tags} is a map of strings, so a null in it is refused, as a create refuses it. */
+    @Override
+    public void checkTagRequest(String arn, JsonNode request) {
+        if (request.path("tags").valueStream().anyMatch(JsonNode::isNull)) {
+            throw GuardDutyService.badRequest("tags contains a non-string value.");
+        }
     }
 
     @Override

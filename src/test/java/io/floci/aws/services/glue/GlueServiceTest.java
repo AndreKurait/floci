@@ -1962,6 +1962,15 @@ class GlueServiceTest {
     }
 
     @Test
+    void aStoredTagWithANullValueIsOneWithAnEmptyValue() {
+        glueService.createJob(createValidJob("null-tag-job"), Collections.singletonMap("team", null), REGION);
+        String jobArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":job/null-tag-job";
+
+        assertEquals(Map.of("team", ""), glueService.storedTags(jobArn));
+        assertEquals(Collections.singletonMap("team", null), glueService.getTags(jobArn, REGION));
+    }
+
+    @Test
     void aTablesAndAFunctionsTagsGoWhenTheyOrTheirDatabaseAreDeleted() {
         String tableArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":table/db1/tagged";
         String functionArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":userDefinedFunction/db1/tagged_fn";

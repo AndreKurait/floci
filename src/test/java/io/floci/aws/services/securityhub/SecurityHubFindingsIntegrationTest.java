@@ -12,6 +12,7 @@ import tools.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -66,6 +67,19 @@ class SecurityHubFindingsIntegrationTest {
                 {"Filters": {"WorkflowStatus": [{"Value": "RESOLVED", "Comparison": "EQUALS"}]}}""").post("/findings")
                 .then().statusCode(200).body("Findings.Id", equalTo(List.of("one")))
                 .body("Findings[0].Note.Text", equalTo("Done"));
+    }
+
+    @Test
+    void aFindingIsKeptWithoutTheNullAmongItsResourcesTags() {
+        securityHub().body("{\"EnableDefaultStandards\": false}").post("/accounts");
+        String tagged = finding("null-tag")
+                .replace("\"Id\": \"thing\"", "\"Id\": \"thing\", \"Tags\": {\"team\": null, \"env\": \"test\"}");
+
+        securityHub().body("{\"Findings\": [" + tagged + "]}").post("/findings/import").then().statusCode(200)
+                .body("SuccessCount", equalTo(1), "FailedCount", equalTo(0));
+        securityHub().body("{\"Filters\": {\"Id\": [{\"Value\": \"null-tag\", \"Comparison\": \"EQUALS\"}]}}")
+                .post("/findings").then().statusCode(200)
+                .body("Findings[0].Resources[0].Tags", equalTo(Map.of("env", "test")));
     }
 
     private static RequestSpecification securityHub() {
