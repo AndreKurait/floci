@@ -158,7 +158,7 @@ type_order:
   AWS::ElastiCache:
     [CacheCluster, ReplicationGroup, SubnetGroup, User, UserGroup, ServerlessCache]
   AWS::Redshift:
-    [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription, ScheduledAction]
+    [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription, Integration, ScheduledAction]
   AWS::RedshiftServerless:
     [Namespace, Workgroup]
   AWS::EC2:
@@ -621,6 +621,7 @@ notes:
   AWS::ElastiCache::Snapshot: 'of a replication group with cluster mode disabled and a running container; `Ref` returns the ARN; only the tags change in place'
   AWS::RDS::ClusterSnapshot: 'holds the cluster''s data, of PostgreSQL engines; `Ref` returns the ARN; only the tags change in place'
   AWS::RDS::DBSnapshot: 'holds the instance''s data; `Ref` returns the ARN; only the tags change in place'
+  AWS::Redshift::Integration: 'DynamoDB zero-ETL and S3 event integrations; `IntegrationName` and `Tags` update in place, any other change replaces it'
   AWS::Redshift::ScheduledAction: '`PauseCluster` and `ResumeCluster` targets; a new `ScheduledActionName` replaces it, every other property updates in place and keeps its value when the template drops it'
   AWS::Redshift::Snapshot: 'dumps the cluster; `Ref` returns the ARN; a dropped `ManualSnapshotRetentionPeriod` stays'
   AWS::Redshift::SnapshotCopyGrant: '`Ref` returns the ARN; only the tags change in place'

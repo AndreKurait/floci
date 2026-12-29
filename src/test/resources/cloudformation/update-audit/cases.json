@@ -3079,6 +3079,13 @@
     "a": {},
     "b": {"Enabled": false, "Severity": "ERROR", "SnsTopicArn": "@{TopicB}"}
   },
+  "RedshiftIntegration": {
+    "type": "AWS::Redshift::Integration",
+    "extra": {"N": {"Type": "AWS::RedshiftServerless::Namespace", "Properties": {"NamespaceName": "{S}"}}},
+    "fixed": {"IntegrationName": "{S}", "SourceArn": "@{BucketAArn}", "TargetArn": {"Fn::GetAtt": ["N", "Namespace.NamespaceArn"]}},
+    "a": {},
+    "b": {"IntegrationName": "{S}-b"}
+  },
   "RedshiftServerlessNamespace": {
     "type": "AWS::RedshiftServerless::Namespace",
     "fixed": {"NamespaceName": "{S}"},

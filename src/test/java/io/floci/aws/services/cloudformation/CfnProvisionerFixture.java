@@ -300,6 +300,7 @@ import io.floci.aws.services.cloudformation.provisioners.RdsOptionGroupCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.RdsSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RedshiftIntegrationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftScheduledActionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessSnapshotCfnProvisioner;
@@ -501,6 +502,7 @@ import io.floci.aws.services.rds.RdsExpressClusters;
 import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
+import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftScheduledActionService;
 import io.floci.aws.services.redshift.RedshiftService;
@@ -1344,6 +1346,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
                         mock(RedshiftResourcePolicies.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
+                discovered.add(new RedshiftIntegrationCfnProvisioner(redshiftService,
+                        mock(RedshiftDynamoDbZeroEtlConsumer.class)));
                 discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService));
             }
             if (redshiftScheduledActionService != null) {

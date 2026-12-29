@@ -506,6 +506,7 @@ AWS::Redshift::ClusterParameterGroup		Description,ParameterGroupFamily,Parameter
 AWS::Redshift::ClusterSecurityGroup	Id	Description,Tags
 AWS::Redshift::ClusterSubnetGroup	ClusterSubnetGroupName	Description,SubnetIds,Tags
 AWS::Redshift::EventSubscription	CustSubscriptionId,CustomerAwsId,EventCategoriesList,SourceIdsList,Status,SubscriptionCreationTime	Enabled,EventCategories,Severity,SnsTopicArn,SourceIds,SourceType,SubscriptionName,Tags
+AWS::Redshift::Integration	CreateTime,IntegrationArn	AdditionalEncryptionContext,IntegrationName,KMSKeyId,SourceArn,Tags,TargetArn
 AWS::Redshift::ScheduledAction	NextInvocations,State	Enable,EndTime,IamRole,Schedule,ScheduledActionDescription,ScheduledActionName,StartTime,TargetAction	iam:PassRole
 AWS::Redshift::Snapshot	AvailabilityZone,ClusterCreateTime,ClusterVersion,DBName,Encrypted,EncryptedWithHSM,EngineFullVersion,EnhancedVpcRouting,KmsKeyId,MaintenanceTrackName,MasterUsername,NodeType,NumberOfNodes,OwnerAccount,Port,SnapshotArn,SnapshotCreateTime,SnapshotType,Status,VpcId	ClusterIdentifier,ManualSnapshotRetentionPeriod,SnapshotIdentifier,Tags
 AWS::Redshift::SnapshotCopyGrant	Arn	KmsKeyId,SnapshotCopyGrantName,Tags
