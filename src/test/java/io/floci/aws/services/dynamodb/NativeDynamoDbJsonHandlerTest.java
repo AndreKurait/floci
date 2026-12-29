@@ -4960,6 +4960,81 @@ class NativeDynamoDbJsonHandlerTest {
         }
     }
 
+    /** wire/dynamodb/attribute-set-null-member-rejected of AWS's evaluation suite, the PutItem cases. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"SS":["a",null]}}} | An string set may not have a null string as a member
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"NS":["1",null]}}} | Numeric sets may not contain null
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"BS":["eA==",null]}}} | Binary sets may not contain null or empty values
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"L":[{"BS":["eA==",null]}]}}} | Binary sets may not contain null or empty values
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"M":{"b":{"NS":["1",null]}}}}} | Numeric sets may not contain null
+            BatchWriteItem   | {"RequestItems":{"Missing":[{"PutRequest":{"Item":{"userId":{"S":"u1"},"a":{"SS":[null]}}}}]}} | An string set may not have a null string as a member
+            BatchWriteItem   | {"RequestItems":{"Missing":[{"PutRequest":{"Item":{"userId":{"S":"u1"},"a":{"L":[{"NS":[null]}]}}}}]}} | Numeric sets may not contain null
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"BS":[null]}}}}]} | Binary sets may not contain null or empty values
+            ExecuteStatement | {"Statement":"INSERT INTO Missing VALUE {'userId': ?}","Parameters":[{"M":{"b":{"SS":["a",null]}}}]} | An string set may not have a null string as a member
+            """)
+    void aSetTakesNoNullMember(String operation, String request, String message) throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("One or more parameter values were invalid: " + message, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            BatchWriteItem   | {"RequestItems":{"Missing":[{"PutRequest":{"Item":{"userId":{"S":"u1"},"":{"S":"x"}}}}]}}
+            BatchWriteItem   | {"RequestItems":{"Missing":[{"PutRequest":{"Item":{"userId":{"S":"u1"},"m":{"M":{"":{"S":"x"}}}}}}]}}
+            ExecuteStatement | {"Statement":"INSERT INTO Missing VALUE {'userId': ?}","Parameters":[{"M":{"":{"S":"x"}}}]}
+            """)
+    void anAttributeNameOfABatchWriteOrAParameterIsNotEmpty(String operation, String request) throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("Empty attribute name", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            UpdateItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET NAME = :v","ExpressionAttributeNames":{"NAME":"a"},"ExpressionAttributeValues":{":v":{"S":"x"}}} | ExpressionAttributeNames | envelope
+            UpdateItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET a = VALUE","ExpressionAttributeValues":{"VALUE":{"S":"x"}}} | ExpressionAttributeValues | envelope
+            TransactWriteItems | {"TransactItems":[{"Update":{"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET a = VALUE","ExpressionAttributeValues":{"VALUE":{"S":"x"}}}}]} | ExpressionAttributeValues |
+            BatchGetItem | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"u1"}}],"ProjectionExpression":"NAME","ExpressionAttributeNames":{"NAME":"a"}}}} | ExpressionAttributeNames |
+            """)
+    void aPlaceholderHas255CharactersAtMost(String operation, String request, String member, String envelope)
+            throws Exception {
+        createUsersTable("eu-west-1");
+        for (int length : new int[] {255, 256}) {
+            JsonNode body = mapper.readTree(request.replace("NAME", "#" + "a".repeat(length - 1))
+                    .replace("VALUE", ":" + "a".repeat(length - 1)));
+            if (length == 255) {
+                assertEquals(200, handler.handle(operation, body, "eu-west-1").getStatus());
+                continue;
+            }
+            AwsException ex = assertThrows(AwsException.class, () -> handler.handle(operation, body, "eu-west-1"));
+            assertEquals((envelope == null ? "" : "1 validation error detected: ") + member + " contains invalid key: "
+                    + "The expression attribute map contains a key that is too long; size of key: 256", ex.getMessage());
+        }
+    }
+
+    @Test
+    void aBooleanWrittenAsAStringIsStoredAsABoolean() throws Exception {
+        createUsersTable("eu-west-1");
+        handler.handle("PutItem", mapper.readTree("""
+                {"TableName":"Users","Item":{"userId":{"S":"u1"},"b":{"BOOL":"true"},"l":{"L":[{"BOOL":"False"}]}}}
+                """), "eu-west-1");
+        handler.handle("UpdateItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET m = :m",
+                 "ConditionExpression":"b = :v",
+                 "ExpressionAttributeValues":{":m":{"M":{"x":{"BOOL":"false"}}},":v":{"BOOL":"true"}}}
+                """), "eu-west-1");
+
+        Response response = handler.handle("GetItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}}}
+                """), "eu-west-1");
+        assertEquals(mapper.readTree("""
+                {"userId":{"S":"u1"},"b":{"BOOL":true},"l":{"L":[{"BOOL":false}]},"m":{"M":{"x":{"BOOL":false}}}}
+                """), mapper.convertValue(response.getEntity(), JsonNode.class).get("Item"));
+    }
+
     @Test
     void aNullFlagWrittenAsAStringIsStoredAndComparedAsTrue() throws Exception {
         createUsersTable("eu-west-1");
