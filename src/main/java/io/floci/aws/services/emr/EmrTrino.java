@@ -371,10 +371,6 @@ final class EmrTrino implements EmrQueryEngine {
                 catalog.put("hive.metastore.glue.endpoint-url", endpoint);
             } else if (type == null || "thrift".equalsIgnoreCase(type) || "hive_metastore".equalsIgnoreCase(type)) {
                 catalog.put(METASTORE_URI, "thrift://" + metastoreHost + ":" + EmrClusterStorage.HIVE_METASTORE_PORT);
-                if (metastoreTls) {
-                    catalog.put("hive.metastore.thrift.client.ssl.enabled", "true");
-                    catalog.put("hive.metastore.thrift.client.ssl.trust-certificate", METASTORE_CA);
-                }
             }
             catalog.put("fs.native-s3.enabled", "true");
             catalog.put("fs.hadoop.enabled", "true");
