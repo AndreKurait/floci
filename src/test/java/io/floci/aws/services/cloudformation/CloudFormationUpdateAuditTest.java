@@ -214,8 +214,8 @@ class CloudFormationUpdateAuditTest {
 
     /** What was read of each file of the storage, which the parts run one after the other and so share. */
     private static final Map<Path, StoredFile> FILES = new HashMap<>();
-    /** The EMR instance groups whose scaling was waited for and did not come, or did not go. */
-    private static final Set<String> HALF_SCALED = new HashSet<>();
+    /** What {@link #underWay is under way} still after the wait for it. */
+    private static final Set<String> STAY_UNDER_WAY = new HashSet<>();
     /** The multi-Region key of each stack that has a {@code {KEY}}: a key has one replica in a Region, deleted or not. */
     private static final Map<String, String> PRIMARY_KEYS = new HashMap<>();
     /** {@code cases.json} with the outputs of the common stack filled in. */
@@ -316,7 +316,7 @@ class CloudFormationUpdateAuditTest {
     @AfterAll
     static void forgetTheFiles() {
         FILES.clear();
-        HALF_SCALED.clear();
+        STAY_UNDER_WAY.clear();
         PRIMARY_KEYS.clear();
         deployableCases = null;
     }
@@ -530,22 +530,35 @@ class CloudFormationUpdateAuditTest {
 
     /**
      * What the services hold in the files whose names {@code others} does not find. EMR attaches the scaling policy of
-     * an instance group, and takes it down, after it has answered: this waits for the groups that are not done, once
-     * for each, so that one that stays so is left to the comparison.
+     * an instance group, and takes it down, after it has answered, and EC2 brings a fleet to what it was asked for
+     * then: this waits for the groups and fleets that are not done, once for each, so that one that stays so is left
+     * to the comparison.
      */
     Map<String, String> stored(Pattern others) throws IOException {
         Map<String, String> stored = storedNow(others);
-        if (HALF_SCALED.containsAll(halfScaled(stored))) {
+        if (STAY_UNDER_WAY.containsAll(underWay(stored))) {
             return stored;
         }
         try {
             return await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(20))
-                    .until(() -> storedNow(others), now -> HALF_SCALED.containsAll(halfScaled(now)));
+                    .until(() -> storedNow(others), now -> STAY_UNDER_WAY.containsAll(underWay(now)));
         } catch (ConditionTimeoutException stays) {
             stored = storedNow(others);
-            HALF_SCALED.addAll(halfScaled(stored));
+            STAY_UNDER_WAY.addAll(underWay(stored));
             return stored;
         }
+    }
+
+    /** The EMR instance groups and EC2 fleets that their service still works on. */
+    private static Set<String> underWay(Map<String, String> stored) {
+        Set<String> underWay = halfScaled(stored);
+        stored.forEach((key, value) -> {
+            if (key.startsWith("ec2-fleets ") && Set.of("submitted", "modifying").contains(
+                    MAPPER.readTree(value).path("state").path("fleetState").asString())) {
+                underWay.add(key);
+            }
+        });
+        return underWay;
     }
 
     /** The EMR instance groups whose scaling is not what they have: a target and a policy with one, neither without. */
