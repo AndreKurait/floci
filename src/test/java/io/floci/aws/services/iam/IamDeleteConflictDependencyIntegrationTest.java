@@ -8,6 +8,8 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -396,6 +398,26 @@ class IamDeleteConflictDependencyIntegrationTest {
         refused(iam("DeletePolicy").formParam("PolicyArn", policyArn), MUST_DETACH_FROM_ENTITIES);
 
         deleted(iam("DetachUserPolicy").formParam("UserName", userName).formParam("PolicyArn", policyArn));
+        deleted(iam("DeletePolicy").formParam("PolicyArn", policyArn));
+    }
+
+    /** A boundary is no attachment and keeps its policy all the same, and is named ahead of the versions. */
+    @ParameterizedTest
+    @ValueSource(strings = {"User", "Role"})
+    void aPolicyThatIsAPermissionsBoundaryStaysUntilTheBoundaryIsRemoved(String type) {
+        String name = "User".equals(type) ? createUser() : createRole();
+        String policyArn = managedPolicy();
+        String versionId = versionBeside(policyArn);
+        iam("Put" + type + "PermissionsBoundary").formParam(type + "Name", name)
+                .formParam("PermissionsBoundary", policyArn).when().post("/").then().statusCode(200);
+        cleanup.register(() -> cleared(iam("Delete" + type + "PermissionsBoundary").formParam(type + "Name", name)));
+        refused(iam("DeletePolicy").formParam("PolicyArn", policyArn), MUST_DETACH_FROM_ENTITIES);
+        deleted(iam("DeletePolicyVersion").formParam("PolicyArn", policyArn).formParam("VersionId", versionId));
+        refused(iam("DeletePolicy").formParam("PolicyArn", policyArn), MUST_DETACH_FROM_ENTITIES);
+        iam("Get" + type).formParam(type + "Name", name).when().post("/").then().statusCode(200)
+                .body("**.find { it.name() == 'PermissionsBoundaryArn' }", equalTo(policyArn));
+
+        deleted(iam("Delete" + type + "PermissionsBoundary").formParam(type + "Name", name));
         deleted(iam("DeletePolicy").formParam("PolicyArn", policyArn));
     }
 

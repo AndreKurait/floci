@@ -13,6 +13,8 @@ import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Three rules AWS holds a policy document to that no write here read: an identity policy may not
@@ -174,6 +176,33 @@ class IamDocumentRuleIntegrationTest {
                 .formParam("AssumeRolePolicyDocument", TRUST_WITHOUT_PRINCIPAL), NO_PRINCIPAL);
         expectMalformed(iam("UpdateAssumeRolePolicy").formParam("RoleName", createRole())
                 .formParam("PolicyDocument", TRUST_WITHOUT_PRINCIPAL), NO_PRINCIPAL);
+    }
+
+    /** A statement says what it does and which actions it is about, or the role keeps the policy it had. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"Effect\":\"Allow\", | `` | Missing required field Effect",
+            "\"Effect\":\"Allow\", | \"Effect\":null, | Missing required field Effect",
+            ",\"Action\":\"sts:AssumeRole\" | `` | Missing required field Action",
+            ",\"Action\":\"sts:AssumeRole\" | ,\"Action\":null | Missing required field Action"})
+    void aTrustPolicyHasToSayItsEffectAndItsActions(String element, String instead, String message) {
+        String document = TRUST.replace(element, instead);
+        assertNotEquals(TRUST, document);
+        String refused = unique("document-rule-element");
+        expectMalformed(iam("CreateRole").formParam("RoleName", refused)
+                .formParam("AssumeRolePolicyDocument", document), message);
+        iam("GetRole").formParam("RoleName", refused).when().post("/").then().statusCode(404);
+
+        String roleName = createRole();
+        String before = trustPolicyOf(roleName);
+        expectMalformed(iam("UpdateAssumeRolePolicy").formParam("RoleName", roleName)
+                .formParam("PolicyDocument", document), message);
+        assertEquals(before, trustPolicyOf(roleName));
+    }
+
+    private static String trustPolicyOf(String roleName) {
+        return iam("GetRole").formParam("RoleName", roleName).when().post("/").then().statusCode(200)
+                .extract().path("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument");
     }
 
     /** And may only grant STS's actions, which the namespace decides. */

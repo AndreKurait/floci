@@ -105,6 +105,12 @@ final class IamPolicyDocuments {
     /** Recorded for a trust policy naming no principal. AWS writes it without a full stop. */
     private static final String TRUST_WITHOUT_PRINCIPAL = "Missing required field Principal";
 
+    /** What AWS records for a role in a stack whose statement leaves the element out. */
+    private static final String TRUST_WITHOUT_EFFECT = "Missing required field Effect";
+
+    /** What AWS records for a role in a stack whose statement leaves the element out. */
+    private static final String TRUST_WITHOUT_ACTION = "Missing required field Action";
+
     /** Recorded for a trust policy granting an action outside the STS namespace. */
     private static final String TRUST_WITH_FOREIGN_ACTION =
             "AssumeRole policy may only specify STS AssumeRole actions.";
@@ -191,6 +197,11 @@ final class IamPolicyDocuments {
      *
      * <p>A principal it names has to be one, read by {@link #checkPrincipals}.
      *
+     * <p>A statement says what it does and which actions it is about, {@code Effect} and either {@code Action} or
+     * {@code NotAction}. AWS records each left out with every other element there, so a statement that leaves out
+     * more than one is answered for the first in the order of this method. An empty list of actions is taken, as no
+     * recording of a role tells what AWS answers one.
+     *
      * <p>And the actions it grants have to be STS's. The rule is read on the namespace, which is
      * what the recording tested, a document granting an action of another service: an
      * {@code sts:} action this emulator does not model still passes, because which actions AWS
@@ -212,8 +223,14 @@ final class IamPolicyDocuments {
                 throw malformed("Deny".equals(JsonNodes.asText(statement.path("Effect")))
                         ? TRUST_WITH_NOT_PRINCIPAL : TRUST_ALLOWING_NOT_PRINCIPAL);
             }
+            if (!statement.hasNonNull("Effect")) {
+                throw malformed(TRUST_WITHOUT_EFFECT);
+            }
             if (!namesSomething(statement, "Principal")) {
                 throw malformed(TRUST_WITHOUT_PRINCIPAL);
+            }
+            if (!statement.hasNonNull("Action") && !statement.hasNonNull("NotAction")) {
+                throw malformed(TRUST_WITHOUT_ACTION);
             }
             if (statement.has("Resource")) {
                 throw malformed(TRUST_WITH_RESOURCE);

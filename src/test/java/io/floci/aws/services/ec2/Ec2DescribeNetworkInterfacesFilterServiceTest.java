@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -9,17 +8,15 @@ import io.floci.aws.services.ec2.model.Vpc;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -29,12 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeNetworkInterfaces.html">API
  * reference</a>.
  */
-class Ec2DescribeNetworkInterfacesFilterServiceTest {
+class Ec2DescribeNetworkInterfacesFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
     private static final String IMAGE = "ami-1234567890abcdef0";
-    // A value that no interface has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = mockModeService();
 
@@ -78,6 +73,14 @@ class Ec2DescribeNetworkInterfacesFilterServiceTest {
         primary = service.describeNetworkInterfaces(REGION, List.of(), Map.of("attachment.instance-id",
                         List.of(instanceId), "attachment.device-index", List.of("0")))
                 .networkInterfaces().getFirst();
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        createInterfaces();
+        return List.of(
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES), this::described,
+                        "group-name", "attachment.nothing", "ipv6-addresses"));
     }
 
     @Test
@@ -177,49 +180,6 @@ class Ec2DescribeNetworkInterfacesFilterServiceTest {
         assertEquals(Set.of(), described("requester-id", "*"));
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesEveryInterfaceForAValueNoInterfaceHas() {
-        createInterfaces();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == allOfThem().size()) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoInterfaceWhateverItsName() {
-        createInterfaces();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameDescribeNetworkInterfacesDoesNotTakeIsRefused() {
-        createInterfaces();
-
-        for (String name : List.of("not-a-filter", "group-name", "attachment.nothing", "ipv6-addresses")) {
-            AwsException refused = assertThrows(AwsException.class, () -> described(name, "anything"), name);
-
-            assertEquals("InvalidParameterValue", refused.getErrorCode(), name);
-        }
-    }
-
     private Set<String> ids(NetworkInterface... interfaces) {
         return List.of(interfaces).stream().map(NetworkInterface::getNetworkInterfaceId).collect(Collectors.toSet());
     }
@@ -228,14 +188,10 @@ class Ec2DescribeNetworkInterfacesFilterServiceTest {
         return ids(plain, rich, primary, attached);
     }
 
-    private Set<String> described(String filterName, String... values) {
-        return describedWithValues(filterName, List.of(values));
-    }
-
     /** The interfaces of the test VPC the filter keeps, which leaves out the Region's default ones. */
-    private Set<String> describedWithValues(String filterName, List<String> values) {
+    private Set<String> described(String filterName, String... values) {
         List<Map.Entry<String, List<String>>> filters = List.of(
-                new SimpleEntry<>("vpc-id", List.of(vpc.getVpcId())), new SimpleEntry<>(filterName, values));
+                new SimpleEntry<>("vpc-id", List.of(vpc.getVpcId())), new SimpleEntry<>(filterName, List.of(values)));
         return service.describeNetworkInterfaces(REGION, List.of(), filters, 0, null).networkInterfaces().stream()
                 .map(NetworkInterface::getNetworkInterfaceId).collect(Collectors.toSet());
     }

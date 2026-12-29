@@ -662,6 +662,7 @@ public class LambdaController {
         String region = regionResolver.resolveRegion(headers);
         String givenDescription = null;
         String givenCodeSha256 = null;
+        String givenRevisionId = null;
         if (body != null && !body.isBlank()) {
             Map<String, Object> req;
             try {
@@ -682,11 +683,13 @@ public class LambdaController {
             }
             givenDescription = stringField(req, "Description");
             givenCodeSha256 = stringField(req, "CodeSha256");
+            givenRevisionId = stringField(req, "RevisionId");
         }
         String description = givenDescription;
         String codeSha256 = givenCodeSha256;
+        String revisionId = givenRevisionId;
         LambdaFunction version = lambdaService.inNamedAccount(region, functionName,
-                () -> lambdaService.publishVersion(region, functionName, description, codeSha256));
+                () -> lambdaService.publishVersion(region, functionName, description, codeSha256, revisionId));
         return Response.status(201)
                 .entity(buildFunctionConfiguration(version, access(headers, uriInfo), "PublishVersion"))
                 .build();
@@ -792,7 +795,8 @@ public class LambdaController {
             @SuppressWarnings("unchecked")
             Map<String, Double> routingConfig = extractRoutingConfig((Map<String, Object>) req.get("RoutingConfig"));
             LambdaAlias alias = lambdaService.inNamedAccount(region, functionName, () -> lambdaService.updateAlias(
-                    region, functionName, aliasName, functionVersion, description, routingConfig));
+                    region, functionName, aliasName, functionVersion, description, routingConfig,
+                    (String) req.get("RevisionId")));
             return Response.ok(buildAliasResponse(alias)).build();
         } catch (AwsException e) {
             throw e;
@@ -863,9 +867,10 @@ public class LambdaController {
     public Response removePermission(@Context HttpHeaders headers,
                                      @PathParam("functionName") String functionName,
                                      @PathParam("statementId") String statementId,
-                                     @QueryParam("Qualifier") String qualifier) {
+                                     @QueryParam("Qualifier") String qualifier,
+                                     @QueryParam("RevisionId") String revisionId) {
         String region = regionResolver.resolveRegion(headers);
-        lambdaService.removePermission(region, functionName, qualifier, statementId);
+        lambdaService.removePermission(region, functionName, qualifier, statementId, revisionId);
         return Response.noContent().build();
     }
 

@@ -87,6 +87,12 @@ public class EventBridgeKeyAccess {
          */
         default void requireSecret(String name, String secretArn, String key, String region) { }
 
+        /**
+         * As {@link #require}, for a new value of the connection's secret {@code secretArn} under the {@code key} the
+         * connection has, which the request doesn't name.
+         */
+        default void requireWrite(String secretArn, String key) { }
+
         /** As {@link #require}, where {@code key} may name none. */
         default void requireNamed(String holderArn, String key) {
             if (key != null && !key.isBlank()) {
@@ -138,6 +144,17 @@ public class EventBridgeKeyAccess {
             @Override
             public void require(String secretArn, String key) {
                 requireCallers(operation, caller, secretArn, key, false);
+            }
+
+            /**
+             * The permissions the guide's page on a connection's key asks for "on your behalf" to store what a
+             * connection is given: those of CreateConnection.
+             */
+            @Override
+            public void requireWrite(String secretArn, String key) {
+                if (forwarded.enforces()) {
+                    requireCallers("CreateConnection", caller, secretArn, key, false);
+                }
             }
 
             @Override

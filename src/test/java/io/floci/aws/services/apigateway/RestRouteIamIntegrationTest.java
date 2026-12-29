@@ -1,104 +1,81 @@
 package io.floci.aws.services.apigateway;
 
-import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
-import io.floci.aws.testutil.AwsRequestSigner;
-import io.floci.aws.testutil.ExecuteApiRequestSigner;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.SignedRouteScenarios;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.response.Response;
-import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
 
-import java.net.InetSocketAddress;
-import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+/** What a method of a REST API with {@code AWS_IAM} asks of whoever signed the request, beside the API's own policy. */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class RestRouteIamIntegrationTest {
+class RestRouteIamIntegrationTest extends SignedRouteScenarios {
 
-    private static final Logger LOG = Logger.getLogger(RestRouteIamIntegrationTest.class);
-
-    private static final String OWNER = "000000000000";
+    private static final String FOREIGN = "444455556666";
+    private static final String ENGINEERING = "\"StringEquals\":{\"aws:PrincipalTag/department\":\"engineering\"}";
 
     @Inject
     IamService iam;
 
-    @TestHTTPResource("/")
-    URI endpoint;
+    private ApiGatewayClient gateway;
 
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    RestRouteIamIntegrationTest() {
+        super(200);
+    }
 
     @Test
     void attachedUserTagControlsIdentityAndResourceDeniesBeforeBackend() throws Exception {
-        Fixture fixture = fixture("GET");
-        String document = conditionedPolicy(fixture.arn(),
-                "\"StringEquals\":{\"aws:PrincipalTag/department\":\"engineering\"}");
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-tags-", "invoke", document)) {
-            Key key = new Key(user.accessKeyId(), user.secretAccessKey(), null);
-            invoke(fixture, key, 403);
-            SignedIamUsers.iam(endpoint, "TagUser", Map.of("UserName", user.name(),
-                    "Tags.member.1.Key", "department", "Tags.member.1.Value", "engineering")).then().statusCode(200);
-            invoke(fixture, key, 200);
-            String deny = document.replace("\"Effect\":\"Allow\"", "\"Effect\":\"Deny\",\"Principal\":\"*\"");
-            fixture.api().updateRestApi(request -> request.restApiId(fixture.apiId()).patchOperations(patch ->
-                    patch.op("replace").path("/policy").value(deny)));
-            invoke(fixture, key, 403);
-            assertEquals(1, fixture.hits().get());
+        Route route = api("GET");
+        try (SignedIamUsers.User user = user(allowsIf(route.arn(), ENGINEERING))) {
+            invoke(route, key(user), 403);
+            tag("User", user.name());
+            invoke(route, key(user), 200);
+            apiPolicy(route, deniesAll(allowsIf(route.arn(), ENGINEERING)));
+            invoke(route, key(user), 403);
+            assertReached(route, 1);
         }
     }
 
     @Test
     void federatedUserRechecksIssuerTagsAlongsideItsSessionPolicy() throws Exception {
-        Fixture fixture = fixture("GET");
+        Route route = api("GET");
         String issuerPolicy = "{\"Statement\":{\"Effect\":\"Allow\","
                 + "\"Action\":[\"execute-api:Invoke\",\"sts:GetFederationToken\"],\"Resource\":\"*\"}}";
-        String sessionPolicy = conditionedPolicy(fixture.arn(),
-                "\"StringEquals\":{\"aws:PrincipalTag/department\":\"engineering\"}");
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-fed-tags-", "invoke", issuerPolicy);
-             StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(StaticCredentialsProvider.create(
-                             AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build()) {
+        try (SignedIamUsers.User user = user(issuerPolicy);
+             StsClient sts = AwsTestClients.create(StsClient.builder(), user.accessKeyId(), user.secretAccessKey(),
+                     Region.US_EAST_1, endpoint)) {
             Credentials session = sts.getFederationToken(request -> request.name("principal-tags")
-                    .policy(sessionPolicy)).credentials();
+                    .policy(allowsIf(route.arn(), ENGINEERING))).credentials();
             try {
-                Key key = new Key(session.accessKeyId(), session.secretAccessKey(), session.sessionToken());
-                invoke(fixture, key, 403);
-                SignedIamUsers.iam(endpoint, "TagUser", Map.of("UserName", user.name(),
-                        "Tags.member.1.Key", "department", "Tags.member.1.Value", "engineering")).then().statusCode(200);
-                invoke(fixture, key, 200);
-                SignedIamUsers.iam(endpoint, "UntagUser", Map.of("UserName", user.name(),
-                        "TagKeys.member.1", "department")).then().statusCode(200);
-                invoke(fixture, key, 403);
-                assertEquals(1, fixture.hits().get());
+                SignedSession key = new SignedSession(session.accessKeyId(), session.secretAccessKey(),
+                        session.sessionToken());
+                invoke(route, key, 403);
+                tag("User", user.name());
+                invoke(route, key, 200);
+                untag("User", user.name());
+                invoke(route, key, 403);
+                assertReached(route, 1);
             } finally {
                 iam.unregisterSession(OWNER, session.accessKeyId());
             }
@@ -107,342 +84,195 @@ class RestRouteIamIntegrationTest {
 
     @Test
     void issuedRoleSessionRechecksAttachedTagsWithItsSessionPolicy() throws Exception {
-        Fixture fixture = fixture("GET");
-        String name = "rest-tag-role-" + UUID.randomUUID();
-        String role = invokeRole(fixture, name, "/team/");
-        String sessionPolicy = conditionedPolicy(fixture.arn(),
-                "\"StringEquals\":{\"aws:PrincipalTag/department\":\"engineering\"}");
-        Key key = assume(role, sessionPolicy);
-        invoke(fixture, key, 403);
-        SignedIamUsers.iam(endpoint, "TagRole", Map.of("RoleName", name,
-                "Tags.member.1.Key", "department", "Tags.member.1.Value", "engineering")).then().statusCode(200);
-        invoke(fixture, key, 200);
-        SignedIamUsers.iam(endpoint, "UntagRole", Map.of("RoleName", name,
-                "TagKeys.member.1", "department")).then().statusCode(200);
-        invoke(fixture, key, 403);
-        assertEquals(1, fixture.hits().get());
+        Route route = api("GET");
+        SignedSession key = assume(invokeRole(route, "/team/"), allowsIf(route.arn(), ENGINEERING));
+        invoke(route, key, 403);
+        tag("Role", roleName);
+        invoke(route, key, 200);
+        untag("Role", roleName);
+        invoke(route, key, 403);
+        assertReached(route, 1);
     }
 
     @Test
     void signedUserRetainsFalsePrincipalServiceFlag() throws Exception {
-        Fixture fixture = fixture("GET");
-        String document = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\","
-                + "\"Resource\":\"" + fixture.arn() + "\",\"Condition\":{\"Bool\":{\"aws:PrincipalIsAWSService\":\"false\"}}}}";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-principal-", "invoke", document)) {
-            Key key = new Key(user.accessKeyId(), user.secretAccessKey(), null);
-            invoke(fixture, key, 200);
-            putPolicy(user, document.replace("\"Bool\"", "\"Null\"").replace("\"false\"", "\"true\""));
-            invoke(fixture, key, 403);
-            assertEquals(1, fixture.hits().get());
+        Route route = api("GET");
+        try (SignedIamUsers.User user = user(allowsIf(route.arn(),
+                "\"Bool\":{\"aws:PrincipalIsAWSService\":\"false\"}"))) {
+            invoke(route, key(user), 200);
+            putPolicy(user, allowsIf(route.arn(), "\"Null\":{\"aws:PrincipalIsAWSService\":\"true\"}"));
+            invoke(route, key(user), 403);
+            assertReached(route, 1);
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"GET", "ANY"})
-    void signedCallerNeedsExactRoutePermissionBeforeHttpBackend(String routeKey) throws Exception {
-        Fixture fixture = fixture(routeKey);
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-route-", "invoke",
-                "{\"Statement\":[]}")) {
-            Key key = new Key(user.accessKeyId(), user.secretAccessKey(), null);
-            invoke(fixture, key, 403);
-            String[] wrongArns = {fixture.arn().replace("/prod/", "/other/"),
-                    fixture.arn().replace("/GET/", "/POST/"), fixture.arn().replace("/items", "/other")};
-            for (String wrong : wrongArns) {
-                putPolicy(user, policy(wrong));
-                invoke(fixture, key, 403);
-            }
-            assertEquals(0, fixture.hits().get());
-            putPolicy(user, policy(fixture.arn()));
-            invoke(fixture, key, 200);
-            assertEquals(1, fixture.hits().get());
-            putPolicy(user, policy(fixture.arn()).replace("Allow", "Deny"));
-            invoke(fixture, key, 403);
-            assertEquals(1, fixture.hits().get());
-        }
+    void signedCallerNeedsExactRoutePermissionBeforeHttpBackend(String method) throws Exception {
+        Route route = api(method);
+        grantDecides(route, route.arn().replace("/prod/", "/other/"), route.arn().replace("/GET/", "/POST/"),
+                route.arn().replace("/items", "/other"));
     }
 
     @Test
     void trailingSlashRemainsSignificantForIdentityPermissionsAndResourceDenies() throws Exception {
-        Fixture fixture = fixture("GET");
-        String trailingArn = fixture.arn() + "/";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-slash-", "invoke",
-                policy(trailingArn))) {
-            Key key = new Key(user.accessKeyId(), user.secretAccessKey(), null);
-            invokePath(fixture, key, 200, "/items/", Map.of());
-            invoke(fixture, key, 403);
-            putPolicy(user, policy(fixture.arn() + "*"));
-            String deny = policy(trailingArn)
-                    .replace("\"Effect\":\"Allow\"", "\"Effect\":\"Deny\",\"Principal\":\"*\"");
-            fixture.api().updateRestApi(request -> request.restApiId(fixture.apiId()).patchOperations(patch ->
-                    patch.op("replace").path("/policy").value(deny)));
-            invokePath(fixture, key, 403, "/items/", Map.of());
-            invoke(fixture, key, 200);
-            assertEquals(2, fixture.hits().get());
+        Route route = api("GET");
+        String trailingArn = route.arn() + "/";
+        try (SignedIamUsers.User user = user(allows(trailingArn))) {
+            assertEquals(200, withSlash(route, key(user)));
+            invoke(route, key(user), 403);
+            putPolicy(user, allows(route.arn() + "*"));
+            apiPolicy(route, deniesAll(allows(trailingArn)));
+            assertEquals(403, withSlash(route, key(user)));
+            invoke(route, key(user), 200);
+            assertReached(route, 2);
         }
     }
 
     @Test
     void foreignCallerMatchesTrailingSlashInApiResourceGrant() throws Exception {
-        Fixture fixture = fixture("GET");
-        String account = "444455556666";
+        Route route = api("GET");
         String name = "rest-foreign-slash-" + UUID.randomUUID();
-        cleanup.register(() -> RequestScopes.runAs(account, () -> iam.deleteUser(name)));
-        RequestScopes.runAs(account, () -> iam.createUser(name, "/"));
-        AccessKey access = RequestScopes.callAs(account, () -> iam.createAccessKey(name));
-        cleanup.register(() -> RequestScopes.runAs(account, () -> iam.deleteAccessKey(name, access.getAccessKeyId())));
-        cleanup.register(() -> RequestScopes.runAs(account, () -> iam.deleteUserPolicy(name, "invoke")));
-        RequestScopes.runAs(account, () -> iam.putUserPolicy(name, "invoke", policy(fixture.arn() + "*")));
-        Key key = new Key(access.getAccessKeyId(), access.getSecretAccessKey(), null);
-        String policy = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
-                + account + ":user/" + name + "\"},\"Action\":\"execute-api:Invoke\","
-                + "\"Resource\":\"execute-api:/prod/GET/items/\"}}";
-        fixture.api().updateRestApi(request -> request.restApiId(fixture.apiId()).patchOperations(patch ->
-                patch.op("replace").path("/policy").value(policy)));
-        invokePath(fixture, key, 200, "/items/", Map.of());
-        invoke(fixture, key, 403);
-        assertEquals(1, fixture.hits().get());
+        SignedSession key = foreignUser(name, allows(route.arn() + "*"));
+        apiPolicy(route, allowsUser(FOREIGN, name, "execute-api:/prod/GET/items/"));
+        assertEquals(200, withSlash(route, key));
+        invoke(route, key, 403);
+        assertReached(route, 1);
     }
 
     @Test
     void issuedRoleSessionsRetainPolicyTokenAndRevocationChecks() throws Exception {
-        Fixture fixture = fixture("GET");
-        String name = "rest-route-role-" + UUID.randomUUID();
-        String role = invokeRole(fixture, name, "/service-role/");
-        Key denied = assume(role, policy(fixture.arn()).replace("Allow", "Deny"));
-        invoke(fixture, denied, 403);
-        Key allowed = assume(role, null);
-        invoke(fixture, new Key(allowed.accessKey(), allowed.secret(), null), 403);
-        invoke(fixture, new Key(allowed.accessKey(), allowed.secret(), "wrong-token"), 403);
-        assertEquals(0, fixture.hits().get());
-        invoke(fixture, allowed, 200);
-        SignedIamUsers.iam(endpoint, "PutRolePolicy", Map.of("RoleName", name, "PolicyName", "invoke",
-                "PolicyDocument", policy(fixture.arn()).replace("Allow", "Deny"))).then().statusCode(200);
-        invoke(fixture, allowed, 403);
-        assertEquals(1, fixture.hits().get());
+        sessionDecides(api("GET"));
     }
 
     @Test
     void verifiedLocalRootRetainsAccess() throws Exception {
-        Fixture fixture = fixture("GET");
-        invoke(fixture, new Key("test", "test", null), 200);
-        assertEquals(1, fixture.hits().get());
+        Route route = api("GET");
+        invoke(route, new SignedSession("test", "test", null), 200);
+        assertReached(route, 1);
     }
 
     @Test
     void resourcePolicyGrantAndDenyAreEnforcedAlongsideIdentity() throws Exception {
-        Fixture fixture = fixture("GET");
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-resource-", "invoke",
-                "{\"Statement\":[]}")) {
-            Key key = new Key(user.accessKeyId(), user.secretAccessKey(), null);
-            invoke(fixture, key, 403);
-            String principal = "arn:aws:iam::" + OWNER + ":user/" + user.name();
-            String policy = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + principal
-                    + "\"},\"Action\":\"execute-api:Invoke\",\"Resource\":\"execute-api:/prod/GET/items\"}}";
-            fixture.api().updateRestApi(request -> request.restApiId(fixture.apiId()).patchOperations(patch ->
-                    patch.op("replace").path("/policy").value(policy)));
-            invoke(fixture, key, 200);
-            putPolicy(user, policy(fixture.arn()));
-            fixture.api().updateRestApi(request -> request.restApiId(fixture.apiId()).patchOperations(patch ->
-                    patch.op("replace").path("/policy").value(policy.replace("Allow", "Deny"))));
-            invoke(fixture, key, 403);
-            assertEquals(1, fixture.hits().get());
+        Route route = api("GET");
+        try (SignedIamUsers.User user = user(NOTHING)) {
+            invoke(route, key(user), 403);
+            String policy = allowsUser(OWNER, user.name(), "execute-api:/prod/GET/items");
+            apiPolicy(route, policy);
+            invoke(route, key(user), 200);
+            putPolicy(user, allows(route.arn()));
+            apiPolicy(route, policy.replace("Allow", "Deny"));
+            invoke(route, key(user), 403);
+            assertReached(route, 1);
         }
     }
 
     @Test
     void foreignSignedCallerNeedsIdentityAndApiResourceGrants() throws Exception {
-        Fixture fixture = fixture("GET");
-        String account = "444455556666";
+        Route route = api("GET");
         String name = "rest-foreign-" + UUID.randomUUID();
-        cleanup.register(() -> RequestScopes.runAs(account, () -> iam.deleteUser(name)));
-        RequestScopes.runAs(account, () -> iam.createUser(name, "/"));
-        AccessKey access = RequestScopes.callAs(account, () -> iam.createAccessKey(name));
-        cleanup.register(() -> RequestScopes.runAs(account, () -> iam.deleteAccessKey(name, access.getAccessKeyId())));
-        cleanup.register(() -> RequestScopes.runAs(account, () -> iam.deleteUserPolicy(name, "invoke")));
-        RequestScopes.runAs(account, () -> iam.putUserPolicy(name, "invoke", policy(fixture.arn())));
-        Key key = new Key(access.getAccessKeyId(), access.getSecretAccessKey(), null);
-        invoke(fixture, key, 403);
-        String policy = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
-                + account + ":user/" + name + "\"},\"Action\":\"execute-api:Invoke\",\"Resource\":\""
-                + fixture.arn() + "\"}}";
-        fixture.api().updateRestApi(request -> request.restApiId(fixture.apiId()).patchOperations(patch ->
-                patch.op("replace").path("/policy").value(policy)));
-        invoke(fixture, key, 200);
-        RequestScopes.runAs(account, () -> iam.putUserPolicy(name, "invoke", "{\"Statement\":[]}"));
-        invoke(fixture, key, 403);
-        assertEquals(1, fixture.hits().get());
+        SignedSession key = foreignUser(name, allows(route.arn()));
+        invoke(route, key, 403);
+        apiPolicy(route, allowsUser(FOREIGN, name, route.arn()));
+        invoke(route, key, 200);
+        RequestScopes.runAs(FOREIGN, () -> iam.putUserPolicy(name, "invoke", NOTHING));
+        invoke(route, key, 403);
+        assertReached(route, 1);
     }
 
     @Test
     void signedCallerTransportConditionsUseConnectionInsteadOfForwardedHeaders() throws Exception {
-        Fixture fixture = fixture("GET");
-        String conditions = "\"IpAddress\":{\"aws:SourceIp\":\"127.0.0.0/8\"},"
-                + "\"Bool\":{\"aws:SecureTransport\":\"false\"}";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-transport-", "invoke",
-                conditionedPolicy(fixture.arn(), conditions))) {
-            Key key = new Key(user.accessKeyId(), user.secretAccessKey(), null);
-            invoke(fixture, key, 200, Map.of("X-Forwarded-For", "192.0.2.1", "X-Forwarded-Proto", "https"));
-            putPolicy(user, conditionedPolicy(fixture.arn(), conditions.replace("127.0.0.0/8", "192.0.2.0/24")));
-            invoke(fixture, key, 403, Map.of("X-Forwarded-For", "192.0.2.1"));
-            assertEquals(1, fixture.hits().get());
-        }
+        connectionDecides(api("GET"));
     }
 
     @Test
     void signedCallerResourcePolicyTransportDenyStopsBackend() throws Exception {
-        Fixture fixture = fixture("GET");
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-transport-deny-", "invoke",
-                policy(fixture.arn()))) {
-            String deny = conditionedPolicy(fixture.arn(), "\"Bool\":{\"aws:SecureTransport\":\"false\"}")
-                    .replace("\"Effect\":\"Allow\"", "\"Effect\":\"Deny\",\"Principal\":\"*\"");
-            fixture.api().updateRestApi(request -> request.restApiId(fixture.apiId()).patchOperations(patch ->
-                    patch.op("replace").path("/policy").value(deny)));
-            invoke(fixture, new Key(user.accessKeyId(), user.secretAccessKey(), null), 403,
-                    Map.of("X-Forwarded-Proto", "https"));
-            assertEquals(0, fixture.hits().get());
+        Route route = api("GET");
+        try (SignedIamUsers.User user = user(allows(route.arn()))) {
+            apiPolicy(route, deniesAll(allowsIf(route.arn(), "\"Bool\":{\"aws:SecureTransport\":\"false\"}")));
+            assertEquals(403, status(route, key(user), Map.of("X-Forwarded-Proto", "https")));
+            assertReached(route, 0);
         }
     }
 
-    /** A session policy condition is evaluated with the role's own policy: the matching value allows, the other refuses. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            rest-transport-session-  | "IpAddress":{"aws:SourceIp":"127.0.0.0/8"}                   | 127.0.0.0/8 | 192.0.2.0/24
-            rest-token-time-session- | "DateLessThan":{"aws:TokenIssueTime":"2100-01-01T00:00:00Z"} | 2100-01-01  | 2000-01-01
-            rest-time-session-       | "DateLessThan":{"aws:CurrentTime":"2100-01-01T00:00:00Z"}   | 2100-01-01  | 2000-01-01
+            "IpAddress":{"aws:SourceIp":"127.0.0.0/8"}                   | 127.0.0.0/8 | 192.0.2.0/24
+            "DateLessThan":{"aws:TokenIssueTime":"2100-01-01T00:00:00Z"} | 2100-01-01  | 2000-01-01
+            "DateLessThan":{"aws:CurrentTime":"2100-01-01T00:00:00Z"}    | 2100-01-01  | 2000-01-01
             """)
-    void issuedSessionEvaluatesItsPolicyConditionsAlongsideRolePolicy(String prefix, String condition, String matching,
+    void issuedSessionEvaluatesItsPolicyConditionsAlongsideRolePolicy(String condition, String matching,
                                                                      String failing) throws Exception {
-        Fixture fixture = fixture("GET");
-        String name = prefix + UUID.randomUUID();
-        String role = invokeRole(fixture, name, "/service-role/");
-        String sessionPolicy = conditionedPolicy(fixture.arn(), condition);
-        invoke(fixture, assume(role, sessionPolicy), 200);
-        invoke(fixture, assume(role, sessionPolicy.replace(matching, failing)), 403);
-        assertEquals(1, fixture.hits().get());
+        sessionConditionDecides(api("GET"), condition, matching, failing);
     }
 
     @Test
     void signedCallerTimeWindowAndResourceDenyUseServerTime() throws Exception {
-        Fixture fixture = fixture("GET");
-        String conditions = "\"DateGreaterThan\":{\"aws:CurrentTime\":\"2000-01-01T00:00:00Z\"},"
-                + "\"NumericLessThan\":{\"aws:EpochTime\":\"4102444800\"}";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rest-time-", "invoke",
-                conditionedPolicy(fixture.arn(), conditions))) {
-            Key key = new Key(user.accessKeyId(), user.secretAccessKey(), null);
-            invoke(fixture, key, 200);
-            String deny = conditionedPolicy(fixture.arn(), conditions)
-                    .replace("\"Effect\":\"Allow\"", "\"Effect\":\"Deny\",\"Principal\":\"*\"");
-            fixture.api().updateRestApi(request -> request.restApiId(fixture.apiId()).patchOperations(patch ->
-                    patch.op("replace").path("/policy").value(deny)));
-            invoke(fixture, key, 403);
-            assertEquals(1, fixture.hits().get());
+        Route route = api("GET");
+        String policy = allowsIf(route.arn(), "\"DateGreaterThan\":{\"aws:CurrentTime\":\"2000-01-01T00:00:00Z\"},"
+                + "\"NumericLessThan\":{\"aws:EpochTime\":\"4102444800\"}");
+        try (SignedIamUsers.User user = user(policy)) {
+            invoke(route, key(user), 200);
+            apiPolicy(route, deniesAll(policy));
+            invoke(route, key(user), 403);
+            assertReached(route, 1);
         }
     }
 
-    /** A role under {@code path} the owner account may assume, whose inline "invoke" policy grants {@code fixture}. */
-    private String invokeRole(Fixture fixture, String name, String path) throws Exception {
-        String trust = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
-                + OWNER + ":root\"},\"Action\":\"sts:AssumeRole\"}}";
-        cleanup.register(() -> cleanupIam("DeleteRole", Map.of("RoleName", name)));
-        String role = SignedIamUsers.iam(endpoint, "CreateRole", Map.of("RoleName", name, "Path", path,
-                "AssumeRolePolicyDocument", trust)).then().statusCode(200).extract().xmlPath()
-                .getString("CreateRoleResponse.CreateRoleResult.Role.Arn");
-        cleanup.register(() -> cleanupIam("DeleteRolePolicy", Map.of("RoleName", name, "PolicyName", "invoke")));
-        SignedIamUsers.iam(endpoint, "PutRolePolicy", Map.of("RoleName", name, "PolicyName", "invoke",
-                "PolicyDocument", policy(fixture.arn()))).then().statusCode(200);
-        return role;
+    private void tag(String kind, String name) throws Exception {
+        iam("Tag" + kind, Map.of(kind + "Name", name, "Tags.member.1.Key", "department",
+                "Tags.member.1.Value", "engineering"));
     }
 
-    private static String conditionedPolicy(String arn, String conditions) {
-        return policy(arn).replace("}}", ",\"Condition\":{" + conditions + "}}}");
+    private void untag(String kind, String name) throws Exception {
+        iam("Untag" + kind, Map.of(kind + "Name", name, "TagKeys.member.1", "department"));
     }
 
-    private void cleanupIam(String action, Map<String, String> parameters) {
-        try {
-            SignedIamUsers.iam(endpoint, action, parameters).then().statusCode(200);
-        } catch (Exception failure) {
-            throw new AssertionError("IAM cleanup failed for " + action, failure);
-        }
+    private SignedSession foreignUser(String name, String policy) {
+        AccessKey key = SignedIamUsers.createUser(iam, cleanup, FOREIGN, name, "invoke", policy);
+        return new SignedSession(key.getAccessKeyId(), key.getSecretAccessKey(), null);
     }
 
-    private Key assume(String role, String policy) throws Exception {
-        String body = "Action=AssumeRole&Version=2011-06-15&RoleSessionName=route-session&RoleArn="
-                + URLEncoder.encode(role, StandardCharsets.UTF_8);
-        if (policy != null) {
-            body += "&Policy=" + URLEncoder.encode(policy, StandardCharsets.UTF_8);
-        }
-        Response response = given().headers(AwsRequestSigner.signedAs("test", "test", "sts")
-                        .headersFor("POST", endpoint, Map.of(), body.getBytes(StandardCharsets.UTF_8)))
-                .contentType("application/x-www-form-urlencoded").body(body).post(endpoint)
-                .then().statusCode(200).extract().response();
-        String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
-        return new Key(response.xmlPath().getString(prefix + "AccessKeyId"),
-                response.xmlPath().getString(prefix + "SecretAccessKey"),
-                response.xmlPath().getString(prefix + "SessionToken"));
+    /** The policy of an API that lets {@code user} of {@code account} invoke {@code resource}. */
+    private static String allowsUser(String account, String user, String resource) {
+        return "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + account + ":user/" + user
+                + "\"},\"Action\":\"execute-api:Invoke\",\"Resource\":\"" + resource + "\"}}";
     }
 
-    private void putPolicy(SignedIamUsers.User user, String policy) throws Exception {
-        SignedIamUsers.iam(endpoint, "PutUserPolicy", Map.of("UserName", user.name(), "PolicyName", "invoke",
-                "PolicyDocument", policy)).then().statusCode(200);
+    /** The policy of an API that denies everyone what {@code policy} allows its owner. */
+    private static String deniesAll(String policy) {
+        return policy.replace("\"Effect\":\"Allow\"", "\"Effect\":\"Deny\",\"Principal\":\"*\"");
     }
 
-    private static String policy(String arn) {
-        return "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\",\"Resource\":\"" + arn + "\"}}";
+    private void apiPolicy(Route route, String policy) {
+        gateway.updateRestApi(request -> request.restApiId(route.apiId()).patchOperations(patch ->
+                patch.op("replace").path("/policy").value(policy)));
     }
 
-    private Fixture fixture(String routeKey) throws Exception {
-        HttpServer backend = HttpServer.create();
-        cleanup.register(() -> backend.stop(0));
-        backend.bind(new InetSocketAddress("127.0.0.1", 0), 0);
+    private Route api(String method) throws Exception {
         AtomicInteger hits = new AtomicInteger();
-        backend.createContext("/", exchange -> {
-            hits.incrementAndGet();
-            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, response.length);
-            try (exchange) {
-                exchange.getResponseBody().write(response);
-            }
-        });
-        backend.start();
-        LOG.infov("REST route IAM fixture listening on local port {0}", backend.getAddress().getPort());
-        ApiGatewayClient api = ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
-        cleanup.register(api::close);
-        String id = api.createRestApi(request -> request.name("rest-route-iam-" + UUID.randomUUID())).id();
-        cleanup.register(() -> api.deleteRestApi(request -> request.restApiId(id)));
-        String root = api.getResources(request -> request.restApiId(id)).items().getFirst().id();
-        String resourceId = api.createResource(request -> request.restApiId(id).parentId(root).pathPart("items")).id();
-        api.putMethod(request -> request.restApiId(id).resourceId(resourceId).httpMethod(routeKey)
+        String backend = backend(hits);
+        gateway = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
+                Apache5HttpClient.builder());
+        cleanup.register(gateway::close);
+        String id = gateway.createRestApi(request -> request.name("rest-route-iam-" + UUID.randomUUID())).id();
+        cleanup.register(() -> gateway.deleteRestApi(request -> request.restApiId(id)));
+        String root = gateway.getResources(request -> request.restApiId(id)).items().getFirst().id();
+        String items = gateway.createResource(request -> request.restApiId(id).parentId(root).pathPart("items")).id();
+        gateway.putMethod(request -> request.restApiId(id).resourceId(items).httpMethod(method)
                 .authorizationType("AWS_IAM"));
-        api.putIntegration(request -> request.restApiId(id).resourceId(resourceId).httpMethod(routeKey)
-                .type("HTTP_PROXY").integrationHttpMethod("GET")
-                .uri("http://127.0.0.1:" + backend.getAddress().getPort()));
-        api.createDeployment(request -> request.restApiId(id).stageName("prod"));
-        return new Fixture(id, "arn:aws:execute-api:us-east-1:" + OWNER + ":" + id + "/prod/GET/items", hits, api);
+        gateway.putIntegration(request -> request.restApiId(id).resourceId(items).httpMethod(method)
+                .type("HTTP_PROXY").integrationHttpMethod("GET").uri(backend));
+        gateway.createDeployment(request -> request.restApiId(id).stageName("prod"));
+        return new Route(id, "arn:aws:execute-api:us-east-1:" + OWNER + ":" + id + "/prod/GET/items", hits);
     }
 
-    private void invoke(Fixture fixture, Key key, int status) throws Exception {
-        invoke(fixture, key, status, Map.of());
+    @Override
+    protected int status(Route route, SignedSession key, Map<String, String> headers) throws Exception {
+        return get("/execute-api/" + route.apiId() + "/prod/items", key, headers);
     }
 
-    private void invoke(Fixture fixture, Key key, int status, Map<String, String> extraHeaders) throws Exception {
-        invokePath(fixture, key, status, "/items", extraHeaders);
+    private int withSlash(Route route, SignedSession key) throws Exception {
+        return get("/execute-api/" + route.apiId() + "/prod/items/", key, Map.of());
     }
-
-    private void invokePath(Fixture fixture, Key key, int status, String resourcePath,
-                            Map<String, String> extraHeaders) throws Exception {
-        String path = "/execute-api/" + fixture.apiId() + "/prod" + resourcePath;
-        String host = endpoint.getHost() + ":" + endpoint.getPort();
-        Map<String, String> headers = ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(), host,
-                new byte[0], key.accessKey(), key.secret(), "us-east-1", Instant.now());
-        RequestSpecification request = given().headers(headers).headers(extraHeaders);
-        if (key.token() != null) {
-            request.header("X-Amz-Security-Token", key.token());
-        }
-        request.get(path).then().statusCode(status);
-    }
-
-    private record Fixture(String apiId, String arn, AtomicInteger hits, ApiGatewayClient api) { }
-
-    private record Key(String accessKey, String secret, String token) { }
 }

@@ -120,9 +120,9 @@ public final class EnforcementFixtures {
      */
     public record MfaDevice(String serialNumber, String seed) {
 
-        /** A code for the current time step, which authenticates once and is then spent. */
-        public String codeNow() {
-            return Totp.codeAt(seed, Totp.stepAt(Instant.now()));
+        /** The code after the ones the device was enabled with, which authenticates once and is then spent. */
+        public String nextCode() {
+            return VirtualMfaFixtures.nextCode(seed);
         }
     }
 

@@ -1,7 +1,9 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.Session;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -10,7 +12,9 @@ import io.floci.aws.testing.SqsTestQueue;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -40,6 +44,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -258,6 +263,49 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         send(accessKey, queue).statusCode(200);
     }
 
+    /**
+     * AWS's evaluation suite records it for SQS: the policy shows a deleted role by its unique ID, and a role made
+     * again under the same name isn't granted what the policy granted the one before.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:iam::%s:role/%s", "arn:aws:sts::%s:assumed-role/%s/sx"})
+    void aRoleMadeAgainUnderItsNameIsNotGrantedWhatThePolicyGrantedTheOneBefore(String principalForm) {
+        SqsTestQueue queue = queue();
+        String name = EnforcementFixtures.uniqueName("sqs-again-");
+        String principal = principalForm.formatted(OWNER, name);
+        String session = principal.endsWith("/sx") ? ":sx" : "";
+        Session before = roleSession(name);
+        String id = roleId(name);
+        String policy = policy("Allow", principal, queue.arn());
+        queue.setPolicy(policy);
+        send(before, queue).statusCode(200);
+        assertEquals(policy, shownPolicy(queue));
+
+        EnforcementFixtures.removeRole(baseUri.getPort(), auth(OWNER, "iam"), name);
+        assertEquals(id + session, principalOf(shownPolicy(queue)));
+        Session again = roleSession(name);
+
+        send(again, queue).statusCode(403);
+        assertEquals(id + session, principalOf(shownPolicy(queue)));
+        queue.setPolicy(policy);
+        send(again, queue).statusCode(200);
+    }
+
+    @Test
+    void aUserMadeAgainUnderItsNameIsNotGrantedWhatThePolicyGrantedTheOneBefore() {
+        SqsTestQueue queue = queue();
+        String name = EnforcementFixtures.uniqueName("sqs-again-");
+        String before = user(OWNER, name, READ_ONLY);
+        queue.setPolicy(policy("Allow", "arn:aws:iam::" + OWNER + ":user/" + name, queue.arn()));
+        send(before, queue).statusCode(200);
+
+        EnforcementFixtures.removeUser(baseUri.getPort(), auth(OWNER, "iam"), name);
+        String again = user(OWNER, name, READ_ONLY);
+
+        send(again, queue).statusCode(403);
+        assertTrue(principalOf(shownPolicy(queue)).startsWith("AIDA"), shownPolicy(queue));
+    }
+
     @Test
     void aQueuePolicyDenyRefusesAUserAllowedTheAction() {
         SqsTestQueue queue = queue();
@@ -424,8 +472,36 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         return credentials.accessKeyId();
     }
 
+    /** A session named {@code sx} of a new role {@code name}, whose own policy doesn't allow a send. */
+    private Session roleSession(String name) {
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), OWNER, "/", name, READ_ONLY);
+        return EnforcementFixtures.assumeRole(baseUri.getPort(), OWNER, roleArn);
+    }
+
+    private String roleId(String name) {
+        return EnforcementFixtures.query(baseUri.getPort(), auth(OWNER, "iam"), "GetRole", "RoleName", name)
+                .statusCode(200).extract().xmlPath().getString("GetRoleResponse.GetRoleResult.Role.RoleId");
+    }
+
+    private String shownPolicy(SqsTestQueue queue) {
+        return RequestScopes.callAs(OWNER, () -> sqsService
+                .getQueueAttributes(queue.url(), List.of("Policy"), REGION).get("Policy"));
+    }
+
+    private static String principalOf(String policy) {
+        return JsonPath.from(policy).getString("Statement[0].Principal.AWS");
+    }
+
     private ValidatableResponse send(String accessKey, SqsTestQueue queue) {
-        return given().port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
+        return send(given(), accessKey, queue);
+    }
+
+    private ValidatableResponse send(Session session, SqsTestQueue queue) {
+        return send(given().header("X-Amz-Security-Token", session.sessionToken()), session.accessKeyId(), queue);
+    }
+
+    private ValidatableResponse send(RequestSpecification request, String accessKey, SqsTestQueue queue) {
+        return request.port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "SendMessage").formParam("Version", "2012-11-05")
                 .formParam("QueueUrl", queue.url()).formParam("MessageBody", "hello")

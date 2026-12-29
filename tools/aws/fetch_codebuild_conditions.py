@@ -181,7 +181,7 @@ def stale(vendored: dict, *pages: str) -> bool:
 def main(argv: list[str] | None = None, fetch: Callable[[str], str] = vendored_sources.fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
                                 "the CodeBuild user guide and the Service Reference", "request-condition-keys-sync",
-                                lambda built: f"{len(built['keys'])} keys")
+                                lambda built: f"{len(built['keys'])} keys", rows=True)
 
 
 if __name__ == "__main__":

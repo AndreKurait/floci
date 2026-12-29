@@ -253,7 +253,7 @@ class CloudTrailUserIdentityIntegrationTest {
         EnforcementFixtures.MfaDevice device = EnforcementFixtures.enableMfaDevice(baseUri.getPort(),
                 auth(ACCOUNT, "iam"), user);
         JsonNode mfaSession = sessionTokenIdentity(userKey, "SerialNumber", device.serialNumber(),
-                "TokenCode", device.codeNow());
+                "TokenCode", device.nextCode());
         assertThat(mfaSession.path("sessionContext").path("attributes").path("mfaAuthenticated").asString(),
                 equalTo("true"));
 
@@ -289,7 +289,7 @@ class CloudTrailUserIdentityIntegrationTest {
                 auth(ACCOUNT, "iam"), presenting);
 
         JsonNode withCode = assumedRoleIdentity(presentingKey, null, roleArn, "SerialNumber", device.serialNumber(),
-                "TokenCode", device.codeNow());
+                "TokenCode", device.nextCode());
         assertThat(withCode.path("type").asString(), equalTo("AssumedRole"));
         assertThat(withCode.path("sessionContext").path("attributes").path("mfaAuthenticated").asString(),
                 equalTo("true"));
@@ -302,7 +302,7 @@ class CloudTrailUserIdentityIntegrationTest {
         EnforcementFixtures.MfaDevice signedInDevice = EnforcementFixtures.enableMfaDevice(baseUri.getPort(),
                 auth(ACCOUNT, "iam"), signedIn);
         XmlPath mfaSession = sts(signedInKey, null, "GetSessionToken", "SerialNumber",
-                signedInDevice.serialNumber(), "TokenCode", signedInDevice.codeNow());
+                signedInDevice.serialNumber(), "TokenCode", signedInDevice.nextCode());
         String base = "GetSessionTokenResponse.GetSessionTokenResult.Credentials.";
         JsonNode fromMfaSession = assumedRoleIdentity(mfaSession.getString(base + "AccessKeyId"),
                 mfaSession.getString(base + "SessionToken"), roleArn);

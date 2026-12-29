@@ -67,23 +67,6 @@ class AutoScalingQueryHandlerTest {
         }
     }
 
-    @Test
-    void describeAutoScalingInstancesEmptyUsesModeledNamespace() throws Exception {
-        AutoScalingService service = new AutoScalingService();
-        service.regionResolver = new RegionResolver(REGION, "000000000000");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
-
-        Response response = handler.handle("DescribeAutoScalingInstances", new MultivaluedHashMap<>(), REGION);
-
-        assertEquals(200, response.getStatus());
-        String xml = (String) response.getEntity();
-        Element root = assertModeledNamespace(xml);
-        NodeList collections = root.getElementsByTagNameNS(XML_NAMESPACE, "AutoScalingInstances");
-        assertEquals(1, collections.getLength());
-        Element instances = (Element) collections.item(0);
-        assertEquals(0, instances.getElementsByTagName("*").getLength());
-    }
-
     @ParameterizedTest
     @MethodSource("malformedTagPropagationValues")
     void malformedTagPropagationIsRejectedBeforeServiceCalls(String action, String flag) {
@@ -350,6 +333,23 @@ class AutoScalingQueryHandlerTest {
                 group.getCapacityReservationSpecification().getCapacityReservationIds());
         assertEquals("CapacityReservationResourceGroupArns".equals(field) ? List.of(target) : List.of(),
                 group.getCapacityReservationSpecification().getCapacityReservationResourceGroupArns());
+    }
+
+    @Test
+    void describeAutoScalingInstancesEmptyUsesModeledNamespace() throws Exception {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+
+        Response response = handler.handle("DescribeAutoScalingInstances", new MultivaluedHashMap<>(), REGION);
+
+        assertEquals(200, response.getStatus());
+        String xml = (String) response.getEntity();
+        Element root = assertModeledNamespace(xml);
+        NodeList collections = root.getElementsByTagNameNS(XML_NAMESPACE, "AutoScalingInstances");
+        assertEquals(1, collections.getLength());
+        Element instances = (Element) collections.item(0);
+        assertEquals(0, instances.getElementsByTagName("*").getLength());
     }
 
     @Test

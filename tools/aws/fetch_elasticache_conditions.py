@@ -71,6 +71,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+import json_rows
 from fetch_eks_conditions import fetch_url, key_rows, text
 from fetch_memorydb_conditions import request_members
 from regen_partitions import resolve_botocore_data
@@ -398,7 +399,7 @@ def main(argv: list[str] | None = None, fetch: Callable[[str], str] = fetch_url)
         print(f"{OUTPUT.relative_to(REPO_ROOT)} matches AWS's Amazon ElastiCache pages")
         return 0
     built = build(dict(zip(PAGES, pages, strict=True)), elasticache_model())
-    OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
+    OUTPUT.write_text(json_rows.render(built), encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['keys'])} entries)")
     return 0
 

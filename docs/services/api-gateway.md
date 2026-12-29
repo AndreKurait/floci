@@ -177,6 +177,8 @@ Set the lowercase query parameter `failonwarnings=true` (SDK: `failOnWarnings`) 
 a warning-bearing definition with `BadRequestException` before creating or changing
 the API. The default is `false`. A successful import with no warnings clears any prior
 warnings; malformed definitions and fatal import errors remain errors in either mode.
+A definition that names neither its `swagger` nor its `openapi` version is refused with "Unable to determine
+OAS/Swagger version", and `PutRestApi` leaves the API as it is.
 In a Swagger 2.0 definition, a body parameter without a `name` and a property whose value is
 no schema object, such as `"id": "string"`, give no warning, as on AWS.
 
@@ -357,6 +359,11 @@ with `Invalid ARN. ARN is not well formed <value>`.
 
 `CreateStage` refuses the name of a stage the API has already with `409` `ConflictException` and leaves that stage as it is. A stack's `AWS::ApiGateway::Stage` fails the same way, on a create and on a changed `StageName`, with `AlreadyExists`. A deployment is different: `CreateDeployment` with the `stageName` of an existing stage, and an `AWS::ApiGateway::Deployment` with its `StageName`, move the stage to the new deployment and leave the settings they don't name. A stack update that changes only the `Description` or the `StageDescription` of an `AWS::ApiGateway::Deployment` keeps the deployment, as AWS documents them ("Update requires: No interruption"), so it does not publish what changed in the API: the `StageDescription`'s `Description`, `Variables`, `ClientCertificateId` and `DocumentationVersion` change on the stage. With IAM enforcement it needs `apigateway:PATCH` on the stage, and no `apigateway:POST`.
 
+What is still in use is not deleted, as on AWS. `DeleteAuthorizer`, `DeleteRequestValidator` and `DeleteModel` answer `409`
+`ConflictException` with the method that refers to it, `DeleteVpcLink` answers `400` `BadRequestException` with the method whose
+integration uses the link, and `DeleteDeployment` answers `400` `BadRequestException` while a stage or its canary release serves
+the deployment. A stack's resource of these types fails its deletion the same way, and the next deletion of the stack tries it again.
+
 `UpdateStage` gives a stage a [client certificate](#client-certificates), which it returns as `clientCertificateId`; an empty value takes it away. `CreateStage` and `UpdateStage` accept `canarySettings` (`percentTraffic` from 0 to 100, `deploymentId`, `stageVariableOverrides`, `useStageCache`), which a stage stores and returns. Floci does not split traffic to a canary: requests reach the stage's own deployment. A CloudFormation `AWS::ApiGateway::RestApi` applies `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `MinimumCompressionSize`, `Version` and `Tags` on create and update, and an `AWS::ApiGateway::Stage` applies `Variables`, `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion` and `Tags`. Once a stack has used `Tags`, an update leaves the resource with exactly the tags the template lists, and a stage's `Variables` the previous template declared and the new one drops are removed, while variables set outside the stack stay. A failed update puts the settings it changed back.
 
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
@@ -471,8 +478,15 @@ header at all, so Floci accepts any media type on this route and dispatches on `
 
 The CSV header row is addressed by name, not position. AWS's own column set is
 `Name,Key,Description,Enabled,UsagePlanIds`; a `Key` column is required, and a missing `Enabled`
-column defaults to `true`. Duplicate key values are reported in the `warnings` array, and
-`failonwarnings=true` turns those warnings into a `BadRequestException`.
+column defaults to `true`. A record whose key value an API key has already overwrites that key's name,
+description and `enabled`, as [AWS describes it](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-key-file-format.html),
+and answers its id; of two records with the same value the later one stands. A record AWS doesn't take, such as one
+whose value is shorter than 20 characters, is skipped with a line in the `warnings` array. `failonwarnings=true`
+answers such an import with a `BadRequestException` that lists the warnings, and keeps the keys it stored, as AWS does.
+`UsagePlanIds` is not applied: use `CreateUsagePlanKey`.
+
+`CreateApiKey` refuses a `value` shorter than 20 or longer than 128 characters, or with a space at either end, and a
+`name` longer than 1,024 characters, with AWS's texts. Keys stored before that rule keep working.
 
 #### `enabled` defaults to `false`
 
@@ -498,7 +512,7 @@ explicitly request values.
 
 `CreateApiKey` with the value of another key of the Region is refused with `ConflictException`
 ("API Key already exists"), and `CreateUsagePlanKey` for a key the plan already has with
-"API Key is already subscribed to Usage Plan". An import takes a value that a key already has.
+"API Key is already subscribed to Usage Plan". An import overwrites the key that has the value.
 
 #### Revocation
 
@@ -514,6 +528,9 @@ A nonterminal page includes `position`; the final page omits it, and an unknown 
 `requestContext.identity.apiKey` is only populated when the `x-api-key` header matches a key that still
 exists and has `enabled` set to `true`, so disabling a key through `UpdateApiKey` takes effect
 immediately.
+
+A route of an HTTP API can't require an API key: `CreateRoute` and `UpdateRoute` refuse `apiKeyRequired` `true` with
+"ApiKeyRequired is not currently supported for HTTP APIs", as AWS does. A route of a WebSocket API can.
 
 A method with `apiKeyRequired` rejects a request whose `x-api-key` is missing, unknown, disabled,
 deleted, or not bound to the stage by a usage plan, with `403` `{"message":"Forbidden"}` and
@@ -913,6 +930,9 @@ This is what lets a browser read a `401`/`403`/`400` as such instead of as a COR
 
 An imported Swagger 2.0 body parameter is the model for the media types in the operation's `consumes`, or for
 `application/json` without one.
+
+`PutMethod` and `UpdateMethod` refuse a `requestValidatorId` the API doesn't have with `BadRequestException`,
+"Invalid Request Validator identifier specified".
 
 A request validator's parameter check names every required parameter the request lacks in one message, in the
 order the method lists them, as AWS does (AWS's own order can differ). A query parameter that is absent or empty

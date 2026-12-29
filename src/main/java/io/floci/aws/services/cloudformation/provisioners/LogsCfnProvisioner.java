@@ -344,21 +344,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 .of("logs", ctx.region(), ctx.accountId(), CloudWatchLogsResourceType.LOG_GROUP.prefix() + name + ":*").toString());
     }
 
-    /**
-     * A log group's class is set when it is created: the resource reference says updates to {@code LogGroupClass}
-     * are not supported, so an update that asks the same group for another class fails before anything changes.
-     * An omitted class is {@code STANDARD}, the default {@code CreateLogGroup} gives.
-     */
-    private static void requireUnchangedClass(LogGroup held, String name, String logGroupClass) {
-        String requested = logGroupClass != null ? logGroupClass : DEFAULT_LOG_GROUP_CLASS;
-        String current = held == null || held.getLogGroupClass() == null
-                ? DEFAULT_LOG_GROUP_CLASS : held.getLogGroupClass();
-        if (!requested.equals(current)) {
-            throw new AwsException("ValidationError", "AWS::Logs::LogGroup cannot change the LogGroupClass of log group "
-                    + name + " from " + current + " to " + requested, 400);
-        }
-    }
-
     /** The template's {@code ResourcePolicyDocument} as JSON, or null when it has none. */
     private static String resourcePolicy(JsonNode props, ProvisionContext ctx) {
         if (props == null || !props.hasNonNull("ResourcePolicyDocument")) {
@@ -545,6 +530,21 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             putText(snapshot, DATA_PROTECTION_POLICY, heldDataProtectionPolicy(name, region));
         }
         return snapshot;
+    }
+
+    /**
+     * A log group's class is set when it is created: the resource reference says updates to {@code LogGroupClass}
+     * are not supported, so an update that asks the same group for another class fails before anything changes.
+     * An omitted class is {@code STANDARD}, the default {@code CreateLogGroup} gives.
+     */
+    private static void requireUnchangedClass(LogGroup held, String name, String logGroupClass) {
+        String requested = logGroupClass != null ? logGroupClass : DEFAULT_LOG_GROUP_CLASS;
+        String current = held == null || held.getLogGroupClass() == null
+                ? DEFAULT_LOG_GROUP_CLASS : held.getLogGroupClass();
+        if (!requested.equals(current)) {
+            throw new AwsException("ValidationError", "AWS::Logs::LogGroup cannot change the LogGroupClass of log group "
+                    + name + " from " + current + " to " + requested, 400);
+        }
     }
 
     private static void putText(ObjectNode snapshot, String field, String value) {

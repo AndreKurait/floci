@@ -9,13 +9,12 @@ import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
-import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * What EventBridge refuses in an event pattern. The grammar is that of AWS's open source event-ruler
@@ -36,9 +35,6 @@ final class EventPatternValidation {
     private static final String AFFIX_TEXT = "prefix/suffix match pattern must be a string";
     private static final String WILDCARD_TEXT = "wildcard match pattern must be a string";
     private static final String INCOMPARABLE = "Cannot compare number : ";
-    private static final int MAX_IP_ADDRESS_LENGTH = 45;
-    private static final Pattern IPV4 = Pattern.compile("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
-    private static final Pattern IPV6 = Pattern.compile("[0-9a-fA-F:]*:[0-9a-fA-F:]*");
 
     /** Names a branch of {@code $or} can't have, so that a field called {@code $or} with a filter stays one. */
     private static final Set<String> RESERVED_IN_OR = Set.of("exactly", "equals-ignore-case", "prefix", "suffix",
@@ -91,23 +87,6 @@ final class EventPatternValidation {
             }
         }
         return true;
-    }
-
-    /** Whether an event's {@code text} is an IP address, which is what a {@code cidr} filter looks at. */
-    static boolean isIpAddress(String text) {
-        if (text.length() > MAX_IP_ADDRESS_LENGTH || !hasAddressForm(text)) {
-            return false;
-        }
-        try {
-            InetAddress.ofLiteral(text);
-            return true;
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
-    }
-
-    private static boolean hasAddressForm(String text) {
-        return IPV4.matcher(text).matches() || IPV6.matcher(text).matches();
     }
 
     private static void read(String pattern, boolean orIsARelationship) {
@@ -209,7 +188,9 @@ final class EventPatternValidation {
             }
             case "cidr" -> {
                 requireText("prefix match pattern must be a string");
-                requireCidr(parser.getString());
+                CidrFilter.refusal(StringNode.valueOf(parser.getString())).ifPresent(reason -> {
+                    throw refusalWithoutPlace(reason);
+                });
             }
             case "exists" -> {
                 if (!parser.nextToken().isBoolean()) {
@@ -424,34 +405,6 @@ final class EventPatternValidation {
 
     private static int bytePosition(String text, int index) {
         return 1 + text.substring(0, index).getBytes(StandardCharsets.UTF_8).length;
-    }
-
-    private static void requireCidr(String cidr) {
-        String[] parts = cidr.split("/");
-        if (parts.length != 2) {
-            throw refusalWithoutPlace("Malformed CIDR, one '/' required");
-        }
-        int mask;
-        try {
-            mask = Integer.parseInt(parts[1]);
-        } catch (NumberFormatException e) {
-            throw refusalWithoutPlace("Malformed CIDR, mask bits must be an integer");
-        }
-        if (mask < 0) {
-            throw refusalWithoutPlace("Malformed CIDR, mask bits must not be negative");
-        }
-        if (!hasAddressForm(parts[0])) {
-            throw refusalWithoutPlace("Nonstandard IP address: " + parts[0]);
-        }
-        int width;
-        try {
-            width = InetAddress.ofLiteral(parts[0]).getAddress().length * Byte.SIZE;
-        } catch (IllegalArgumentException e) {
-            throw refusalWithoutPlace("Invalid IP address: " + parts[0]);
-        }
-        if (mask >= width) {
-            throw refusalWithoutPlace((width == 32 ? "IPv4" : "IPv6") + " mask bits must be < " + width);
-        }
     }
 
     private String readOperator(String missing) {

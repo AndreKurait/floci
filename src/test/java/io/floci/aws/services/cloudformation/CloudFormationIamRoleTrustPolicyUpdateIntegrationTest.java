@@ -3,10 +3,13 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Regression for github.com/floci-io/floci/issues/2084: updating a stack that changes an
@@ -84,6 +87,42 @@ class CloudFormationIamRoleTrustPolicyUpdateIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackStatus>" + status + "</StackStatus>"));
+    }
+
+    /** A stack whose role's trust policy leaves out an element is rolled back, and there is no role. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"Effect\": \"Allow\", | Missing required field Effect",
+            ", \"Action\": \"sts:AssumeRole\" | Missing required field Action"})
+    void aRoleWhoseTrustPolicyLeavesOutAnElementIsNotCreated(String element, String message) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "trust-policy-element-" + suffix;
+        String roleName = "trust-policy-element-role-" + suffix;
+        String template = stackWithTrustPolicy(roleName, "lambda.amazonaws.com").replaceAll("\\s+", " ");
+        assertTrue(template.contains(element), template);
+
+        createStack(stackName, template.replace(element, ""));
+        assertStackStatus(stackName, "ROLLBACK_COMPLETE");
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", "DescribeStackEvents")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString(message));
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", IAM_AUTH)
+            .formParam("Action", "GetRole")
+            .formParam("RoleName", roleName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(404);
     }
 
     @Test

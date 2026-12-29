@@ -346,11 +346,15 @@ class IamServicePersistenceTest {
         assertNotNull(reloaded.getEnableDate());
         assertEquals(created.getCreateDate(), reloaded.getCreateDate());
 
-        // And the reloaded seed still verifies a code, which is what actually matters to a caller.
-        long afterRestart = Totp.stepAt(Instant.now());
+        // And the reloaded seed still verifies a code, which is what actually matters to a caller, but none
+        // that was used before the restart.
+        assertEquals("InvalidAuthenticationCode", assertThrows(AwsException.class,
+                () -> restarted.resyncMfaDevice("mfa-persist-user", created.getSerialNumber(),
+                        Totp.codeAt(reloaded.getBase32Seed(), step - 1),
+                        Totp.codeAt(reloaded.getBase32Seed(), step))).getErrorCode());
         restarted.resyncMfaDevice("mfa-persist-user", created.getSerialNumber(),
-                Totp.codeAt(reloaded.getBase32Seed(), afterRestart - 1),
-                Totp.codeAt(reloaded.getBase32Seed(), afterRestart));
+                Totp.codeAt(reloaded.getBase32Seed(), step + 1),
+                Totp.codeAt(reloaded.getBase32Seed(), step + 2));
     }
 
     private IamService newServiceWithMfa(StorageBackend<String, IamUser> users,

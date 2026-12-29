@@ -355,6 +355,28 @@ public class CloudFormationQueryHandler {
         }
     }
 
+    // ── ContinueUpdateRollback ───────────────────────────────────────────────
+
+    private Response continueUpdateRollback(MultivaluedMap<String, String> params, String region) {
+        String stackName = params.getFirst("StackName");
+        List<String> resourcesToSkip = extractList(params, "ResourcesToSkip.member.");
+        boolean forceRollback = Boolean.parseBoolean(params.getFirst("ForceRollback"));
+        // ClientRequestToken is accepted; retried requests are not deduplicated.
+        try {
+            cfnService.continueUpdateRollback(stackName, resourcesToSkip, forceRollback, region,
+                    params.getFirst("RoleARN"), params.getFirst("ClientRequestToken"));
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+        String xml = new XmlBuilder()
+                .start("ContinueUpdateRollbackResponse", CF_NS)
+                .raw("<ContinueUpdateRollbackResult/>")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("ContinueUpdateRollbackResponse")
+                .build();
+        return Response.ok(xml).type("text/xml").build();
+    }
+
     // ── RollbackStack ─────────────────────────────────────────────────────────
 
     private Response rollbackStack(MultivaluedMap<String, String> params, String region) {
@@ -374,28 +396,6 @@ public class CloudFormationQueryHandler {
                 .end("RollbackStackResult")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("RollbackStackResponse")
-                .build();
-        return Response.ok(xml).type("text/xml").build();
-    }
-
-    // ── ContinueUpdateRollback ───────────────────────────────────────────────
-
-    private Response continueUpdateRollback(MultivaluedMap<String, String> params, String region) {
-        String stackName = params.getFirst("StackName");
-        List<String> resourcesToSkip = extractList(params, "ResourcesToSkip.member.");
-        boolean forceRollback = Boolean.parseBoolean(params.getFirst("ForceRollback"));
-        // ClientRequestToken is accepted; retried requests are not deduplicated.
-        try {
-            cfnService.continueUpdateRollback(stackName, resourcesToSkip, forceRollback, region,
-                    params.getFirst("RoleARN"), params.getFirst("ClientRequestToken"));
-        } catch (AwsException e) {
-            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
-        }
-        String xml = new XmlBuilder()
-                .start("ContinueUpdateRollbackResponse", CF_NS)
-                .raw("<ContinueUpdateRollbackResult/>")
-                .raw(AwsQueryResponse.responseMetadata())
-                .end("ContinueUpdateRollbackResponse")
                 .build();
         return Response.ok(xml).type("text/xml").build();
     }

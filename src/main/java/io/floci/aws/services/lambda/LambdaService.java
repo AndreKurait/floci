@@ -34,7 +34,9 @@ import io.floci.aws.services.efs.EfsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PolicyDocument;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.lambda.DestinationConfigurationAccess.Setting;
 import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.Encryption;
@@ -285,6 +287,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final CustomResourceLiveness customResourceLiveness;
     private final DurableExecutionService durableExecutionService;
     private final ObjectMapper objectMapper;
+    /** Holds the principals resource policies name; null where nothing does, as in tests of the functions alone. */
+    private IamService iamService;
     // Floci's ECR, which an image function's tag is resolved to a digest through; null in a test without it.
     private final EcrService ecrService;
     // null in unit tests, which check no execution role
@@ -892,7 +896,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         fn.setPackageType(packageType);
         fn.setState("Active");
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
         fn.setCodeSigningConfigArn(codeSigningConfigArn);
 
         // Handle environment variables
@@ -1193,7 +1197,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             function.setAccountId(regionResolver.getAccountId());
             function.setCodeSigningConfigArn(codeSigningConfigArn);
             function.setLastModified(System.currentTimeMillis());
-            function.setRevisionId(UUID.randomUUID().toString());
+            function.revise();
             // The account-aware lookup may have migrated a legacy record whose model predates
             // accountId. The lookup already proved ownership from the ARN, so keep the write in
             // the caller's partition instead of falling back to the default account.
@@ -1519,7 +1523,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
 
         // Drain warm containers — they have stale code mounted
         warmPool.drainEnvironment(fn);
@@ -1561,13 +1565,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * mutating {@code fn}.
      */
     private static void requireMatchingRevisionId(LambdaFunction fn, Map<String, Object> request) {
-        if (request.containsKey("RevisionId")) {
-            String incomingRevision = (String) request.get("RevisionId");
-            if (incomingRevision != null && !incomingRevision.equals(fn.getRevisionId())) {
-                throw new AwsException("PreconditionFailedException",
-                        "The Revision Id provided does not match the latest Revision Id. "
-                        + "Call the GetFunction/GetAlias API to retrieve the latest Revision Id", 412);
-            }
+        requireRevision((String) request.get("RevisionId"), fn.getRevisionId(), "GetFunction/GetAlias");
+    }
+
+    /** Refuses a change the caller made for the revision {@code given} once another one is the {@code latest}. */
+    private static void requireRevision(String given, String latest, String reader) {
+        if (given != null && !given.equals(latest)) {
+            throw new AwsException("PreconditionFailedException",
+                    "The Revision Id provided does not match the latest Revision Id. Call the " + reader
+                            + " API to retrieve the latest Revision Id", 412);
         }
     }
 
@@ -1827,7 +1833,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
 
         // Drain warm containers so the next invocation picks up the new configuration
         warmPool.drainEnvironment(fn);
@@ -3641,7 +3647,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     private LambdaFunction latestPublishedFrom(String region, LambdaFunction fn, String description,
                                                boolean anyDescription) {
-        String current = fn.getRevisionId();
+        String current = fn.writtenRevision();
         if (current == null) {
             return null;
         }
@@ -3744,7 +3750,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     public LambdaFunction publishVersion(String region, String functionName, String description,
                                          String expectedCodeSha256) {
-        return publishVersionOrLast(region, functionName, description, expectedCodeSha256).version();
+        return publishVersion(region, functionName, description, expectedCodeSha256, null);
+    }
+
+    /** As {@link #publishVersion(String, String, String, String)}, only while {@code revisionId} is the latest. */
+    public LambdaFunction publishVersion(String region, String functionName, String description,
+                                         String expectedCodeSha256, String revisionId) {
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, revisionId, false)
+                .version();
     }
 
     /** What PublishVersion gave: a version it {@code created}, or the last one, as nothing had changed since. */
@@ -3753,25 +3766,27 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     /** As {@link #publishVersion(String, String, String, String)}, for a caller that has to know which one it got. */
     public PublishedVersion publishVersionOrLast(String region, String functionName, String description,
                                                  String expectedCodeSha256) {
-        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, false);
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, null, false);
     }
 
     /** As {@link #publishVersionOrLast}, where another description alone gives the last version too. */
     public PublishedVersion publishChangedVersionOrLast(String region, String functionName, String description,
                                                         String expectedCodeSha256) {
-        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, true);
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, null, true);
     }
 
     private PublishedVersion publishVersionOrLast(String region, String functionName, String description,
-                                                  String expectedCodeSha256, boolean anyDescription) {
-        LambdaFunction fn = getFunction(region, functionName);
-        functionName = fn.getFunctionName();
+                                                  String expectedCodeSha256, String revisionId,
+                                                  boolean anyDescription) {
+        LambdaFunction observed = getFunction(region, functionName);
+        functionName = observed.getFunctionName();
         // Shares the per-function lock deleteFunction and extractZipCodeBytes take around their
         // own codeLocalPath-affecting work: without it, a version could be published in the
         // narrow window between reclaimLegacyCodeDirectoryIfUnused's check and its actual
         // delete, persisting a snapshot.codeLocalPath (below) that names a directory about to
         // be removed as unreferenced.
-        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+        synchronized (lockForConcurrencyOp(observed.getFunctionArn())) {
+            LambdaFunction fn = getFunction(region, functionName);
             // Inside the lock UpdateFunctionCode and UpdateFunctionConfiguration now take, so the
             // hash cannot be checked against one version of $LATEST and the snapshot then taken
             // from another. Checking it outside would let an overlapping deploy publish code the
@@ -3786,6 +3801,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                         "CodeSHA256 (" + expectedCodeSha256 + ") is different from current CodeSHA256 in $LATEST",
                         400);
             }
+            requireRevision(revisionId, fn.getRevisionId(), "GetFunction/GetAlias");
 
             LambdaFunction unchanged = latestPublishedFrom(region, fn, description, anyDescription);
             if (unchanged != null) {
@@ -3825,7 +3841,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setFileSystemConfigs(new ArrayList<>(fn.getFileSystemConfigs()));
             snapshot.setLastModified(System.currentTimeMillis());
             snapshot.setRevisionId(UUID.randomUUID().toString());
-            snapshot.setSourceRevisionId(fn.getRevisionId());
+            snapshot.setSourceRevisionId(fn.writtenRevision());
 
             // Everything that determines what actually runs. Without these the snapshot describes a
             // function with no code: a version-qualified invoke resolves to it, launches a container
@@ -3877,6 +3893,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (migrateLegacyCounter) {
                 versionCounters.remove(legacyCounterKey);
             }
+            fn.revisePublished();
+            functionStore.save(region, fn);
             LOG.infov("Published version {0} for function {1}", version, functionName);
             if (initializesEnvironment) {
                 String lockKey = fn.getFunctionArn();
@@ -4954,7 +4972,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public LambdaAlias updateAlias(String region, String functionName, String aliasName,
                                    String functionVersion, String description,
                                    Map<String, Double> routingConfig) {
+        return updateAlias(region, functionName, aliasName, functionVersion, description, routingConfig, null);
+    }
+
+    /** As the method above, only while {@code revisionId} is the alias's latest revision. */
+    public LambdaAlias updateAlias(String region, String functionName, String aliasName,
+                                   String functionVersion, String description,
+                                   Map<String, Double> routingConfig, String revisionId) {
         return rewriteAlias(region, functionName, aliasName, functionVersion, description, (fn, alias) -> {
+            requireRevision(revisionId, alias.getRevisionId(), "GetFunction/GetAlias");
             warmPool.validateProvisionedAliasUpdate(fn, aliasName, functionVersion);
             if (functionVersion != null) alias.setFunctionVersion(functionVersion);
             if (description != null) alias.setDescription(description);
@@ -5824,6 +5850,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (statementId == null || statementId.isBlank()) {
                 throw new AwsException("InvalidParameterValueException", "StatementId is required", 400);
             }
+            requireRevision((String) request.get("RevisionId"), policyRevision(policyOf(fn, ref.qualifier())),
+                    "GetPolicy");
             fn.getPolicies().stream()
                     .filter(s -> scopedTo(s, fn, ref.qualifier()))
                     .filter(s -> statementId.equals(s.get("Sid")))
@@ -5849,7 +5877,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
             List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
             next.add(statement);
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, List.of(statement));
             LOG.infov("Added permission {0} to function {1}", statementId, functionName);
             return statement;
         });
@@ -5924,10 +5952,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                             observed.getFunctionName(), "$LATEST")
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "Function not found: " + functionName, 404));
-            List<Map<String, Object>> statements = fn.getPolicies().stream()
-                    .filter(statement -> scopedTo(statement, fn, ref.qualifier()))
-                    .<Map<String, Object>>map(LinkedHashMap::new)
-                    .toList();
+            List<Map<String, Object>> statements = policyOf(fn, ref.qualifier());
             if (statements.isEmpty()) {
                 throw new AwsException("ResourceNotFoundException",
                         "The resource you requested does not exist.", 404);
@@ -5935,9 +5960,27 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             Map<String, Object> policy = new LinkedHashMap<>();
             policy.put("Version", "2012-10-17");
             policy.put("Id", "default");
-            policy.put("Statement", statements);
-            return Map.of("policy", policy, "revisionId", fn.getRevisionId());
+            policy.put("Statement", statements.stream().map(statement -> shownStatement(fn, statement)).toList());
+            // Of the statements as they are stored: a role deleted since changes what is shown and nothing here.
+            return Map.of("policy", policy, "revisionId", policyRevision(statements));
         }
+    }
+
+    /** The statements of the policy of {@code fn} or one of its qualifiers. Call it holding the policy lock. */
+    private static List<Map<String, Object>> policyOf(LambdaFunction fn, String qualifier) {
+        return fn.getPolicies().stream()
+                .filter(statement -> scopedTo(statement, fn, qualifier))
+                .<Map<String, Object>>map(LinkedHashMap::new)
+                .toList();
+    }
+
+    /**
+     * The revision of a policy, or null without one. It is made of the statements, so whoever changes them moves it,
+     * and no change of the function's code, configuration or another qualifier's policy does.
+     */
+    private String policyRevision(List<Map<String, Object>> statements) {
+        return statements.isEmpty() ? null : UUID.nameUUIDFromBytes(objectMapper.writer()
+                .with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsBytes(statements)).toString();
     }
 
     /**
@@ -5956,7 +5999,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             // Read in place, as getPolicy does: the lookup above has migrated any legacy record.
             return functionStore.getReadOnlyForAccount(accountId, region, functionName, "$LATEST")
                     .map(fn -> fn.getPolicies().stream()
-                            .<Map<String, Object>>map(LinkedHashMap::new)
+                            .map(statement -> shownStatement(fn, statement))
                             .toList())
                     .orElse(List.of());
         }
@@ -5972,7 +6015,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         synchronized (lockForPolicyMutation(observed.get().getFunctionArn())) {
             return functionStore.getReadOnlyForAccount(accountId, region, functionName, "$LATEST")
                     .map(fn -> fn.getPolicies().stream()
-                            .<Map<String, Object>>map(LinkedHashMap::new)
+                            .map(statement -> shownStatement(fn, statement))
                             .toList())
                     .orElse(List.of());
         }
@@ -6057,12 +6100,18 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 next.removeIf(existing -> statementId.equals(existing.get("Sid")) && scopedTo(existing, fn, null));
             }
             next.add(statement);
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, List.of(statement));
             LOG.infov("Restored permission {0} on function {1}", statementId, functionName);
         });
     }
 
     public void removePermission(String region, String functionName, String qualifier, String statementId) {
+        removePermission(region, functionName, qualifier, statementId, null);
+    }
+
+    /** As the method above, only while {@code revisionId} is the policy's latest revision. */
+    public void removePermission(String region, String functionName, String qualifier, String statementId,
+                                 String revisionId) {
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         LambdaFunction observed = getFunction(region, ref.name());
         runWithPolicyWriteLocks(observed.getFunctionArn(), () -> {
@@ -6074,7 +6123,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 throw new AwsException("ResourceNotFoundException",
                         "Statement " + statementId + " not found in function " + functionName, 404);
             }
-            commitPolicies(region, fn, next);
+            requireRevision(revisionId, policyRevision(policyOf(fn, ref.qualifier())), "GetPolicy");
+            commitPolicies(region, fn, next, List.of());
             LOG.infov("Removed permission {0} from function {1}", statementId, functionName);
         });
     }
@@ -6083,17 +6133,62 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * Publishes {@code next} as the function's whole statement list and stores the function. The list is never changed
      * in place, and when the store refuses the write the list the store holds is put back, so the policy IAM evaluates
      * is always one the store accepted. Call it holding {@link #lockForPolicyMutation}, which every reader of the list
-     * and every writer of it takes, so nothing reads or stores the new list while it is being committed.
+     * and every writer of it takes, so nothing reads or stores the new list while it is being committed. The statements
+     * {@code written} among them get the unique ids of the principals they name, and the others keep theirs.
      */
-    private void commitPolicies(String region, LambdaFunction fn, List<Map<String, Object>> next) {
+    private void commitPolicies(String region, LambdaFunction fn, List<Map<String, Object>> next,
+                                List<Map<String, Object>> written) {
         List<Map<String, Object>> previous = fn.getPolicies();
+        Map<String, Map<String, String>> previousIds = fn.getPolicyPrincipalIds();
+        Map<String, Map<String, String>> ids = new HashMap<>();
+        for (Map<String, Object> statement : next) {
+            Map<String, String> kept = written.contains(statement)
+                    ? PolicyPrincipalIds.keptBy(iamService, documentOf(statement)) : principalIds(fn, statement);
+            if (kept != null) {
+                ids.computeIfAbsent(statementKey(statement), key -> new HashMap<>()).putAll(kept);
+            }
+        }
         fn.setPolicies(Collections.unmodifiableList(next));
+        fn.setPolicyPrincipalIds(ids.isEmpty() ? null : ids);
         try {
             functionStore.save(region, fn);
         } catch (RuntimeException | Error failure) {
             fn.setPolicies(previous);
+            fn.setPolicyPrincipalIds(previousIds);
             throw failure;
         }
+    }
+
+    @Inject
+    void policyPrincipals(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /** What tells a statement from the others of its function: the function, version or alias it is of, and its Sid. */
+    private static String statementKey(Map<String, Object> statement) {
+        return statement.get("Resource") + " " + Objects.toString(statement.get("Sid"), "");
+    }
+
+    private static Map<String, String> principalIds(LambdaFunction fn, Map<String, Object> statement) {
+        Map<String, Map<String, String>> ids = fn.getPolicyPrincipalIds();
+        return ids == null ? null : ids.get(statementKey(statement));
+    }
+
+    private String documentOf(Map<String, Object> statement) {
+        return objectMapper.writeValueAsString(Map.of("Statement", statement));
+    }
+
+    /** A copy of a stored statement as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). */
+    private Map<String, Object> shownStatement(LambdaFunction fn, Map<String, Object> statement) {
+        Map<String, String> ids = principalIds(fn, statement);
+        if (ids == null) {
+            return new LinkedHashMap<>(statement);
+        }
+        String policy = documentOf(statement);
+        String shown = PolicyPrincipalIds.shownBy(iamService, policy, ids);
+        return shown.equals(policy) ? new LinkedHashMap<>(statement)
+                : objectMapper.convertValue(objectMapper.readTree(shown).get("Statement"),
+                        new TypeReference<LinkedHashMap<String, Object>>() {});
     }
 
     /**
@@ -6153,8 +6248,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * <p>TODO: only CloudFormation calls this and {@link #deleteResourcePolicy}. Lambda's
      * {@code PutResourcePolicy}, {@code GetResourcePolicy} and {@code DeleteResourcePolicy} routes
      * ({@code LambdaWebController}) serve web functions only. Serving these functions there also needs what
-     * AWS does and this does not: a policy {@code RevisionId} that advances on each write ({@link #addPermission}
-     * does not advance one either), 204 on deleting an absent policy (aws-emulator-evaluation-suite
+     * AWS does and this does not: a write for one {@code RevisionId} alone, as {@link #addPermission} has it,
+     * 204 on deleting an absent policy (aws-emulator-evaluation-suite
      * {@code check_resource_policy_lifecycle}, {@code check_resource_policy_revisionid_precondition}), and
      * {@code ValidationException} for an empty document ({@code check_put_resource_policy_empty_document_rejected}).
      * {@code LambdaWebService.validatePolicy} runs more of AWS's checks for web functions than
@@ -6198,7 +6293,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
             next.removeIf(existing -> scopedTo(existing, fn, ref.qualifier()));
             next.addAll(statements);
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, statements);
             LOG.infov("Put resource policy ({0} statements) on {1}", statements.size(), targetArn);
             return targetArn;
         });
@@ -6224,7 +6319,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 throw new AwsException("ResourceNotFoundException",
                         "The resource you requested does not exist.", 404);
             }
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, List.of());
             LOG.infov("Deleted resource policy on {0}", targetArn);
         });
     }
@@ -6254,7 +6349,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         List<Map<String, Object>> next = new ArrayList<>(fn.get().getPolicies());
         if (next.removeIf(statement -> scopedTo(statement, fn.get(), qualifier))) {
-            commitPolicies(region, fn.get(), next);
+            commitPolicies(region, fn.get(), next, List.of());
         }
     }
 
@@ -6961,7 +7056,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 } else {
                     deployPackage(fn, zip, region);
                     fn.setLastModified(Instant.now().toEpochMilli());
-                    fn.setRevisionId(UUID.randomUUID().toString());
+                    fn.revise();
                     functionStore.saveForAccount(ownerAccount(fn), region, fn);
 
                     // Push to warm workers

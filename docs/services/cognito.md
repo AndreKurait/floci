@@ -893,8 +893,10 @@ an email address or a `+`-prefixed phone number picks its own medium, and any ot
 pool's first recovery mechanism, or email when the pool sets none. `ConfirmForgotPassword` answers an
 unknown username as it answers a known one: with `ExpiredCodeException` until `ForgotPassword` was
 called for it, and with `CodeMismatchException` afterwards. Both answer a disabled user, and one without a
-verified email address or phone number, in the same way. With `LEGACY`, or when the setting is
-omitted, an unknown username returns
+verified email address or phone number, in the same way. `ResendConfirmationCode` answers an unknown
+username and a disabled user with simulated `CodeDeliveryDetails` for an attribute in the pool's
+`AutoVerifiedAttributes`, and `ConfirmSignUp` an unknown username with `NotAuthorizedException`.
+With `LEGACY`, or when the setting is omitted, an unknown username returns
 `UserNotFoundException`. See [AWS's user-existence error behavior](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-managing-errors.html).
 
 ## Custom Message Trigger

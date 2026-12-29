@@ -519,17 +519,6 @@ public class CloudWatchLogsHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleDeleteAccountPolicy(JsonNode request, String region) {
-        JsonNode dryRun = request.get("dryRun");
-        if (dryRun != null && !dryRun.isNull()) {
-            throw new AwsException("InvalidParameterException",
-                    "dryRun is valid only for RETENTION_POLICY, which is not supported.", 400);
-        }
-        crossAccountService.deleteAccountPolicy(stringMember(request, "policyName"),
-                stringMember(request, "policyType"), false, region);
-        return Response.ok(objectMapper.createObjectNode()).build();
-    }
-
     private Response handleDescribeAccountPolicies(JsonNode request, String region) {
         String policyType = JsonNodes.asText(request.path("policyType"), null);
         String policyName = JsonNodes.asText(request.path("policyName"), null);
@@ -539,6 +528,17 @@ public class CloudWatchLogsHandler {
             policies.add(buildAccountPolicy(policy));
         }
         return Response.ok(response).build();
+    }
+
+    private Response handleDeleteAccountPolicy(JsonNode request, String region) {
+        JsonNode dryRun = request.get("dryRun");
+        if (dryRun != null && !dryRun.isNull()) {
+            throw new AwsException("InvalidParameterException",
+                    "dryRun is valid only for RETENTION_POLICY, which is not supported.", 400);
+        }
+        crossAccountService.deleteAccountPolicy(stringMember(request, "policyName"),
+                stringMember(request, "policyType"), false, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private ObjectNode buildDestination(LogDestination destination) {

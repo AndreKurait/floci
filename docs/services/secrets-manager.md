@@ -413,6 +413,11 @@ aws secretsmanager validate-resource-policy \
   principal that is neither `*`, an account, a role's or user's unique ID nor a whole ARN. A role or a user it names has
   to exist in Floci, in whichever account. A policy stored earlier stays as it is, and a stack's rollback puts the
   earlier one back unchecked.
+- **A resource policy keeps each role, user or role session its `Principal` element names by the principal's unique
+  ID**, as [a queue's policy does](sqs.md#queue-policies-under-iam-enforcement): `GetResourcePolicy` shows the ID once
+  IAM holds the principal no more, and a role or user made again under the same name is neither granted nor denied by
+  what the policy said of the one before. A policy put by an earlier Floci version names its principals by their ARNs
+  until it is put again.
 - **`GetResourcePolicy` gives the policy back in Secrets Manager's form**: indented, its elements in a fixed order and
   `Effect` spelled `Allow` or `Deny`, which is also how it is read when it decides a request.
 - **A request is held to the API model**, generated from botocore's: a value outside a member's length, range, pattern

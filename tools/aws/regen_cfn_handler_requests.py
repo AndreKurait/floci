@@ -215,6 +215,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from pathlib import Path
 
+import json_rows
 from regen_cfn_property_types import OUTPUT as PROPERTY_TYPES, REQUEST_OUTPUT as REQUEST_PROPERTY_TYPES
 from regen_cfn_schema_surface import INVENTORY, OUTPUT as SURFACE, inventory_types
 from regen_partitions import resolve_botocore_data, service_model
@@ -2654,7 +2655,7 @@ def main(argv: list[str] | None = None) -> int:
     models = Models(resolve_botocore_data(args.botocore_data)[0])
     built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties(),
                   models.members, property_shapes(), models.secret, models.requires)
-    text = json.dumps(built, indent=2) + "\n"
+    text = json_rows.render(built)
     if args.check:
         if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:
             print(f"error: {args.output.name} is not what its vendored sources give: run "

@@ -102,6 +102,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -694,6 +695,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return resourceStore.scan(k -> k.startsWith(prefix));
     }
 
+    /** A method and the resource it is on, for the refusal to delete what it refers to. */
+    private record MethodUse(String path, String resourceId, MethodConfig method) {}
+
+    private Optional<MethodUse> firstUse(String region, String apiId, Predicate<MethodConfig> uses) {
+        return getResources(region, apiId).stream()
+                .sorted(Comparator.comparing(ApiGatewayResource::getPath))
+                .flatMap(resource -> resource.getResourceMethods().values().stream().filter(uses)
+                        .map(method -> new MethodUse(resource.getPath(), resource.getId(), method)))
+                .findFirst();
+    }
+
     public PaginatedResult<ApiGatewayResource> getResourcePage(String region, String apiId, Integer limit,
                                                                String position) {
         return pageById(getResources(region, apiId), ApiGatewayResource::getId, limit, position);
@@ -946,12 +958,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
 
     /** AWS PutMethod: a verb already on the resource is a ConflictException, not an overwrite. */
     public MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
-        return putMethod(region, apiId, resourceId, httpMethod, request, false);
+        return putMethod(region, apiId, resourceId, httpMethod, request, false, false);
     }
 
     /** Internal callers (OpenAPI import, CloudFormation update) re-define methods and rely on {@code replace}. */
     public MethodConfig putMethodReplacing(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
-        return putMethod(region, apiId, resourceId, httpMethod, request, true);
+        return putMethod(region, apiId, resourceId, httpMethod, request, true, false);
+    }
+
+    /** Puts the method a stack goes back to, also one that an earlier version took and that is refused now. */
+    public MethodConfig putFormerMethod(String region, String apiId, String resourceId, String httpMethod,
+                                        Map<String, Object> request) {
+        return putMethod(region, apiId, resourceId, httpMethod, request, true, true);
     }
 
     /**
@@ -972,7 +990,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
     }
 
-    private synchronized MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request, boolean replace) {
+    private synchronized MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod,
+                                                Map<String, Object> request, boolean replace, boolean former) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         if (!replace && resource.getResourceMethods().containsKey(httpMethod.toUpperCase())) {
             throw new AwsException("ConflictException", "Method already exists for this resource", 409);
@@ -992,6 +1011,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             method.setAuthorizationScopes(scopes.stream().map(String::valueOf).toList());
         }
         method.setRequestValidatorId((String) request.get("requestValidatorId"));
+        if (!former) {
+            requireMethodValidator(region, apiId, method.getRequestValidatorId(),
+                    resource.getResourceMethods().get(method.getHttpMethod()));
+        }
         method.setApiKeyRequired(Boolean.TRUE.equals(request.get("apiKeyRequired")));
 
         @SuppressWarnings("unchecked")
@@ -1006,6 +1029,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         resource.getResourceMethods().put(httpMethod.toUpperCase(), method);
         resourceStore.put(resourceKey(region, apiId, resourceId), resource);
         return method;
+    }
+
+    /**
+     * Refuses a request validator the API doesn't have: no request of the method would be validated. A stack names
+     * the validator in each update of its method, so one that {@code held} has already is left.
+     */
+    private void requireMethodValidator(String region, String apiId, String validatorId, MethodConfig held) {
+        if (validatorId != null && (held == null || !validatorId.equals(held.getRequestValidatorId()))
+                && requestValidatorStore.get(requestValidatorKey(region, apiId, validatorId)).isEmpty()) {
+            throw new AwsException("BadRequestException", "Invalid Request Validator identifier specified", 400);
+        }
     }
 
     public MethodConfig getMethod(String region, String apiId, String resourceId, String httpMethod) {
@@ -1367,8 +1401,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 .orElseThrow(() -> ApiGatewayErrors.notFound("Deployment"));
     }
 
-    public void deleteDeployment(String region, String apiId, String deploymentId) {
+    /** A deployment that a stage or its canary release serves stays, as on AWS. */
+    public synchronized void deleteDeployment(String region, String apiId, String deploymentId) {
         getDeployment(region, apiId, deploymentId);
+        for (Stage stage : getStages(region, apiId)) {
+            Stage.CanarySettings canary = stage.getCanarySettings();
+            if (deploymentId.equals(stage.getDeploymentId())
+                    || canary != null && deploymentId.equals(canary.deploymentId())) {
+                throw new AwsException("BadRequestException",
+                        "Active stages pointing to this deployment must be moved or deleted", 400);
+            }
+        }
         deploymentStore.delete(deploymentKey(region, apiId, deploymentId));
         deploymentModelStore.delete(deploymentKey(region, apiId, deploymentId));
     }
@@ -2303,8 +2346,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return new PaginatedResult<>(List.copyOf(sorted.subList(start, end)), nextPosition);
     }
 
-    public void deleteAuthorizer(String region, String apiId, String authorizerId) {
-        getAuthorizer(region, apiId, authorizerId);
+    public synchronized void deleteAuthorizer(String region, String apiId, String authorizerId) {
+        Authorizer authorizer = getAuthorizer(region, apiId, authorizerId);
+        firstUse(region, apiId, method -> authorizerId.equals(method.getAuthorizerId())).ifPresent(use -> {
+            throw new AwsException("ConflictException", "Cannot delete authorizer '" + authorizer.getName()
+                    + "', is referenced in method: " + use.method().getHttpMethod() + "/" + use.path(), 409);
+        });
         authorizerStore.delete(authorizerKey(region, apiId, authorizerId));
     }
 
@@ -2465,9 +2512,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     // ──────────────────────────── API Keys ────────────────────────────
 
     public ApiKey createApiKey(String region, Map<String, Object> request) {
+        String supplied = (String) request.get("value");
+        String value = supplied == null || supplied.isBlank() ? null : supplied;
+        apiKeyRefusal((String) request.get("name"), value)
+                .ifPresent(refusal -> {
+                    throw new AwsException("BadRequestException", refusal, 400);
+                });
         synchronized (usagePlanLock) {
-            String value = (String) request.get("value");
-            if (value != null && !value.isBlank()
+            if (value != null
                     && getApiKeys(region).stream().anyMatch(key -> value.equals(key.getValue()))) {
                 throw new AwsException("ConflictException", "API Key already exists", 409);
             }
@@ -2513,70 +2565,136 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return apiKey;
     }
 
-    /** Result of ImportApiKeys: the generated key ids plus any non-fatal warnings raised for the CSV. */
+    /** Result of ImportApiKeys: the ids of the keys plus any non-fatal warnings raised for the CSV. */
     public record ImportApiKeysResult(List<String> ids, List<String> warnings) {}
+
+    /** One record of an imported file. */
+    private record ImportedApiKey(String name, String value, String description, boolean enabled) {}
 
     /**
      * Imports API keys from the AWS CSV format. AWS ships a TitleCase header
      * ({@code Name,Key,Description,Enabled,UsagePlanIds}); columns are addressed by name rather than
-     * position, and {@code value} is accepted as an alias for {@code Key}.
+     * position, and {@code value} is accepted as an alias for {@code Key}. A key whose value is there already
+     * is overwritten, not added a second time: the older one would stay usable however the file sets it. Of two
+     * records with one value the later stands. A record AWS can't take is skipped with a warning, and
+     * {@code failOnWarnings} refuses the call but keeps the keys it stored, as AWS does.
      */
-    public ImportApiKeysResult importApiKeys(String region, String csv) {
-        List<List<String>> rows;
-        try {
-            rows = ApiKeyCsvParser.parse(csv);
-        } catch (IllegalArgumentException e) {
-            throw new AwsException("BadRequestException", "Invalid CSV: " + e.getMessage(), 400);
+    public ImportApiKeysResult importApiKeys(String region, String csv, boolean failOnWarnings) {
+        List<String> warnings = new ArrayList<>();
+        List<ImportedApiKey> imported = readApiKeys(csv, warnings);
+        Set<String> ids = new LinkedHashSet<>();
+        synchronized (usagePlanLock) {
+            for (ImportedApiKey key : imported) {
+                storeImportedApiKey(region, key).forEach(stored -> ids.add(stored.getId()));
+            }
         }
-        if (rows.isEmpty()) {
-            throw new AwsException("BadRequestException", "CSV body is empty", 400);
+        if (failOnWarnings && !warnings.isEmpty()) {
+            throw new AwsException("BadRequestException",
+                    "Warnings found during import:\n\t" + String.join("\n\t", warnings), 400);
         }
+        return new ImportApiKeysResult(List.copyOf(ids), warnings);
+    }
+
+    private static List<ImportedApiKey> readApiKeys(String csv, List<String> warnings) {
+        if (csv == null || csv.isEmpty()) {
+            throw new AwsException("BadRequestException", "1 validation error detected: Value null at 'body' failed "
+                    + "to satisfy constraint: Member must not be null", 400);
+        }
+        List<List<String>> rows = csvRows(csv);
         List<String> header = rows.get(0);
         Map<String, Integer> columns = new HashMap<>();
         for (int i = 0; i < header.size(); i++) {
-            String column = header.get(i);
-            if (column == null) {
-                continue;
-            }
-            columns.putIfAbsent(column.trim().toLowerCase(Locale.ROOT), i);
+            columns.putIfAbsent(header.get(i).trim().toLowerCase(Locale.ROOT), i);
         }
         int nameIndex = columns.getOrDefault("name", -1);
         int keyIndex = columns.containsKey("key") ? columns.get("key") : columns.getOrDefault("value", -1);
-        if (nameIndex < 0 || keyIndex < 0) {
+        if (keyIndex < 0 || nameIndex < 0) {
             throw new AwsException("BadRequestException",
-                    "Invalid API Key import content specified for format: csv", 400);
+                    "Missing required column '" + (keyIndex < 0 ? "Key" : "Name") + "' ", 400);
         }
         int descriptionIndex = columns.getOrDefault("description", -1);
         int enabledIndex = columns.getOrDefault("enabled", -1);
 
-        List<String> ids = new ArrayList<>();
-        List<String> warnings = new ArrayList<>();
-        Set<String> seenValues = new HashSet<>();
+        Map<String, ImportedApiKey> imported = new LinkedHashMap<>();
         for (int i = 1; i < rows.size(); i++) {
             List<String> row = rows.get(i);
+            if (row.size() == 1 && row.get(0).isBlank()) {
+                continue;
+            }
             String name = csvCell(row, nameIndex);
             String value = csvCell(row, keyIndex);
-            if (name.isEmpty() || value.isEmpty()) {
-                throw new AwsException("BadRequestException", "Invalid CSV row", 400);
+            Optional<String> refusal = name.isEmpty() ? Optional.of("API Key name must be specified")
+                    : apiKeyRefusal(name, value);
+            if (refusal.isPresent()) {
+                warnings.add("Skipped invalid record: " + i + ". " + refusal.get());
+                continue;
             }
-            if (!seenValues.add(value)) {
-                warnings.add("Duplicate key value on row " + i + " for API key '" + name + "'");
-            }
+            String description = csvCell(row, descriptionIndex);
             String enabled = csvCell(row, enabledIndex);
-            Map<String, Object> request = new HashMap<>();
-            request.put("name", name);
-            request.put("value", value);
             // Absent or blank Enabled means enabled, matching the AWS default.
-            request.put("enabled", enabled.isEmpty() || Boolean.parseBoolean(enabled));
+            imported.put(value, new ImportedApiKey(name, value, description.isEmpty() ? null : description,
+                    enabled.isEmpty() || Boolean.parseBoolean(enabled)));
+        }
+        return List.copyOf(imported.values());
+    }
+
+    private static List<List<String>> csvRows(String csv) {
+        boolean text = csv.chars().noneMatch(c -> c < ' ' && c != '\n' && c != '\r' && c != '\t');
+        try {
+            if (text) {
+                return ApiKeyCsvParser.parse(csv);
+            }
+        } catch (IllegalArgumentException unclosedQuote) {
+            LOG.debugv("The imported API keys are no CSV: {0}", unclosedQuote.getMessage());
+        }
+        throw new AwsException("BadRequestException",
+                "Invalid API Key import content specified for format: csv", 400);
+    }
+
+    /**
+     * What AWS answers for a key's name or value it doesn't take, the same alone and in an imported file.
+     *
+     * @param value null for a key whose value is generated
+     */
+    private static Optional<String> apiKeyRefusal(String name, String value) {
+        if (name != null && name.length() > 1024) {
+            return Optional.of("Invalid API Key name, can be at most 1024 characters.");
+        }
+        if (value == null) {
+            return Optional.empty();
+        }
+        if (value.length() < 20) {
+            return Optional.of("API Key value should be at least 20 characters");
+        }
+        if (value.length() > 128) {
+            return Optional.of("API Key value exceeds maximum size of 128 characters");
+        }
+        return value.equals(value.strip()) ? Optional.empty()
+                : Optional.of("Invalid API Key value specified. Must not have leading or trailing space.");
+    }
+
+    /** The keys that have the record's value now: the new one, or each one that had it. Under the plan lock. */
+    private List<ApiKey> storeImportedApiKey(String region, ImportedApiKey imported) {
+        List<ApiKey> standing = getApiKeys(region).stream()
+                .filter(key -> imported.value().equals(key.getValue())).toList();
+        if (standing.isEmpty()) {
+            Map<String, Object> request = new HashMap<>();
+            request.put("name", imported.name());
+            request.put("value", imported.value());
+            request.put("enabled", imported.enabled());
             // The CSV Key column is the key VALUE; AWS generates a separate id for the key itself.
             request.put("generateDistinctId", true);
-            String description = csvCell(row, descriptionIndex);
-            if (!description.isEmpty()) {
-                request.put("description", description);
-            }
-            ids.add(storeApiKey(region, request).getId());
+            request.put("description", imported.description());
+            return List.of(storeApiKey(region, request));
         }
-        return new ImportApiKeysResult(ids, warnings);
+        for (ApiKey key : standing) {
+            key.setName(imported.name());
+            key.setDescription(imported.description());
+            key.setEnabled(imported.enabled());
+            key.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
+            apiKeyStore.put(apiKeyGlobalKey(region, key.getId()), key);
+        }
+        return standing;
     }
 
     /** Reads one CSV cell by column index, tolerating rows shorter than the header. */
@@ -3561,8 +3679,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return pageById(getRequestValidators(region, apiId), RequestValidator::getId, limit, position);
     }
 
-    public void deleteRequestValidator(String region, String apiId, String validatorId) {
-        getRequestValidator(region, apiId, validatorId);
+    public synchronized void deleteRequestValidator(String region, String apiId, String validatorId) {
+        RequestValidator validator = getRequestValidator(region, apiId, validatorId);
+        firstUse(region, apiId, method -> validatorId.equals(method.getRequestValidatorId())).ifPresent(use -> {
+            throw new AwsException("ConflictException", "Cannot delete Request Validator '" + validator.getName()
+                    + "' referenced in method: " + use.method().getHttpMethod() + "/" + use.path(), 409);
+        });
         requestValidatorStore.delete(requestValidatorKey(region, apiId, validatorId));
     }
 
@@ -3737,8 +3859,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return pageById(getModels(region, apiId), Model::getId, limit, position);
     }
 
-    public void deleteModel(String region, String apiId, String modelName) {
+    public synchronized void deleteModel(String region, String apiId, String modelName) {
         getModel(region, apiId, modelName);
+        firstUse(region, apiId, method -> method.getRequestModels() != null
+                && method.getRequestModels().containsValue(modelName)).ifPresent(use -> {
+            throw new AwsException("ConflictException", "Cannot delete model '" + modelName
+                    + "', is referenced in method request: " + use.path() + "/" + use.method().getHttpMethod(), 409);
+        });
         modelStore.delete(modelKey(region, apiId, modelName));
     }
 
@@ -3909,6 +4036,66 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 .orElseThrow(() -> ApiGatewayErrors.notFound("Documentation part"));
     }
 
+    public PaginatedResult<DocumentationPart> getDocumentationParts(String region, String apiId, String type, String name,
+                                                        String path, String locationStatus, Integer limit,
+                                                        String position) {
+        getRestApi(region, apiId);
+        ObjectNode modeledRequest = JSON.createObjectNode().put("restApiId", apiId);
+        if (type != null) {
+            modeledRequest.put("type", type);
+        }
+        if (name != null) {
+            modeledRequest.put("nameQuery", name);
+        }
+        if (path != null) {
+            modeledRequest.put("path", path);
+        }
+        if (locationStatus != null) {
+            modeledRequest.put("locationStatus", locationStatus);
+        }
+        if (limit != null) {
+            modeledRequest.put("limit", limit);
+        }
+        if (position != null) {
+            modeledRequest.put("position", position);
+        }
+        ApiGatewayDocumentationRequestShapes.check("GetDocumentationParts", modeledRequest);
+        String prefix = region + "::" + apiId + "::";
+        List<DocumentationPart> parts = documentationPartStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(part -> type == null || type.equals(part.getLocation().get("type")))
+                .filter(part -> name == null || name.equals(part.getLocation().get("name")))
+                .filter(part -> path == null || path.equals(part.getLocation().get("path")))
+                .filter(part -> !"UNDOCUMENTED".equals(locationStatus))
+                .toList();
+
+        return pageById(parts, DocumentationPart::getId, limit, position);
+    }
+
+    public synchronized DocumentationPart updateDocumentationPart(String region, String apiId, String partId,
+                                                                   List<Map<String, String>> patchOperations) {
+        DocumentationPart part = getDocumentationPart(region, apiId, partId);
+        String properties = part.getProperties();
+        if (patchOperations != null) {
+            for (Map<String, String> operation : patchOperations) {
+                if (!"replace".equals(operation.get("op")) || !"/properties".equals(operation.get("path"))) {
+                    throw new AwsException("BadRequestException", "Unsupported documentation part patch operation", 400);
+                }
+                properties = documentationPartProperties(operation.get("value"));
+            }
+        }
+        DocumentationPart updated = new DocumentationPart();
+        updated.setId(part.getId());
+        updated.setLocation(part.getLocation());
+        updated.setProperties(properties);
+        documentationPartStore.putAllAtomically(Map.of(documentationPartKey(region, apiId, partId), updated));
+        return updated;
+    }
+
+    public synchronized void deleteDocumentationPart(String region, String apiId, String partId) {
+        getDocumentationPart(region, apiId, partId);
+        documentationPartStore.deleteAllAtomically(Set.of(documentationPartKey(region, apiId, partId)));
+    }
+
     public synchronized DocumentationVersion createDocumentationVersion(String region, String apiId,
                                                                          Map<String, Object> request) {
         ObjectNode modeled = request == null ? JSON.createObjectNode() : JSON.valueToTree(request);
@@ -4060,66 +4247,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         Optional<Deployment> result = scoped.isPresent() ? scoped : deploymentStore.getLegacyForAccount(account, key);
         return result.filter(deployment -> id.equals(deployment.id()))
                 .orElseThrow(() -> new AwsException("NotFoundException", "Invalid deployment identifier specified", 404));
-    }
-
-    public PaginatedResult<DocumentationPart> getDocumentationParts(String region, String apiId, String type, String name,
-                                                        String path, String locationStatus, Integer limit,
-                                                        String position) {
-        getRestApi(region, apiId);
-        ObjectNode modeledRequest = JSON.createObjectNode().put("restApiId", apiId);
-        if (type != null) {
-            modeledRequest.put("type", type);
-        }
-        if (name != null) {
-            modeledRequest.put("nameQuery", name);
-        }
-        if (path != null) {
-            modeledRequest.put("path", path);
-        }
-        if (locationStatus != null) {
-            modeledRequest.put("locationStatus", locationStatus);
-        }
-        if (limit != null) {
-            modeledRequest.put("limit", limit);
-        }
-        if (position != null) {
-            modeledRequest.put("position", position);
-        }
-        ApiGatewayDocumentationRequestShapes.check("GetDocumentationParts", modeledRequest);
-        String prefix = region + "::" + apiId + "::";
-        List<DocumentationPart> parts = documentationPartStore.scan(key -> key.startsWith(prefix)).stream()
-                .filter(part -> type == null || type.equals(part.getLocation().get("type")))
-                .filter(part -> name == null || name.equals(part.getLocation().get("name")))
-                .filter(part -> path == null || path.equals(part.getLocation().get("path")))
-                .filter(part -> !"UNDOCUMENTED".equals(locationStatus))
-                .toList();
-
-        return pageById(parts, DocumentationPart::getId, limit, position);
-    }
-
-    public synchronized DocumentationPart updateDocumentationPart(String region, String apiId, String partId,
-                                                                   List<Map<String, String>> patchOperations) {
-        DocumentationPart part = getDocumentationPart(region, apiId, partId);
-        String properties = part.getProperties();
-        if (patchOperations != null) {
-            for (Map<String, String> operation : patchOperations) {
-                if (!"replace".equals(operation.get("op")) || !"/properties".equals(operation.get("path"))) {
-                    throw new AwsException("BadRequestException", "Unsupported documentation part patch operation", 400);
-                }
-                properties = documentationPartProperties(operation.get("value"));
-            }
-        }
-        DocumentationPart updated = new DocumentationPart();
-        updated.setId(part.getId());
-        updated.setLocation(part.getLocation());
-        updated.setProperties(properties);
-        documentationPartStore.putAllAtomically(Map.of(documentationPartKey(region, apiId, partId), updated));
-        return updated;
-    }
-
-    public synchronized void deleteDocumentationPart(String region, String apiId, String partId) {
-        getDocumentationPart(region, apiId, partId);
-        documentationPartStore.deleteAllAtomically(Set.of(documentationPartKey(region, apiId, partId)));
     }
 
     /** The API that has the documentation part, which a stack knows by its id alone. */
@@ -5988,6 +6115,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     throw new AwsException("BadRequestException",
                             "a " + opType + " of " + path + " requires a value", 400);
                 }
+                if (sets && "/requestValidatorId".equals(path) && value != null && !value.isEmpty()) {
+                    requireMethodValidator(region, apiId, value, method);
+                }
                 if ("/apiKeyRequired".equals(path)) {
                     if (value == null || (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))) {
                         throw new AwsException("BadRequestException", "Invalid boolean value '" + value + "' for apiKeyRequired. Must be 'true' or 'false'", 400);
@@ -6777,12 +6907,39 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         entries.forEach(store::put);
     }
 
+    private static final Pattern SWAGGER_FIRST_KEY = firstKey("swagger");
+
+    private static final Pattern OPENAPI_FIRST_KEY = firstKey("openapi");
+
     /**
-     * A document whose first key is {@code swagger}, as JSON or YAML. Skips any leading YAML
+     * A document whose first key is {@code key}, as JSON or YAML. Skips any leading YAML
      * document marker ({@code ---}) and {@code #} comment lines, in either order, before the key.
      */
-    private static final Pattern SWAGGER_FIRST_KEY = Pattern.compile(
-            "\\A(?:\\s*+(?:---[ \\t]*+(?:#[^\\r\\n]*+)?(?:\\r\\n|\\r|\\n)|#[^\\r\\n]*+(?:\\r\\n|\\r|\\n)))*+\\s*+(?:\\{\\s*+)?[\"']?swagger[\"']?\\s*:");
+    private static Pattern firstKey(String key) {
+        return Pattern.compile("\\A(?:\\s*+(?:---[ \\t]*+(?:#[^\\r\\n]*+)?(?:\\r\\n|\\r|\\n)"
+                + "|#[^\\r\\n]*+(?:\\r\\n|\\r|\\n)))*+\\s*+(?:\\{\\s*+)?[\"']?" + key + "[\"']?\\s*:");
+    }
+
+    /**
+     * Refuses a definition that names neither the {@code swagger} nor the {@code openapi} version it is written in,
+     * as an import or a put does. Read as a definition it has no paths, so an overwrite would empty the API.
+     */
+    static void requireDefinitionVersion(String definition) {
+        if (definition == null || SWAGGER_FIRST_KEY.matcher(definition).find()
+                || OPENAPI_FIRST_KEY.matcher(definition).find()) {
+            return;
+        }
+        Object read;
+        try {
+            read = Json.mapper().convertValue(DeserializationUtils.deserializeIntoTree(definition, null), Object.class);
+        } catch (RuntimeException unreadable) {
+            LOG.debugv("The definition cannot be read: {0}", unreadable.getMessage());
+            read = null;
+        }
+        if (!(read instanceof Map<?, ?> root && (root.containsKey("swagger") || root.containsKey("openapi")))) {
+            throw new AwsException("BadRequestException", "Unable to determine OAS/Swagger version", 400);
+        }
+    }
 
     private record ParsedOpenApi(OpenAPI openAPI, List<String> warnings) {}
 
@@ -8010,8 +8167,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return link;
     }
 
-    public void deleteVpcLink(String region, String vpcLinkId) {
+    public synchronized void deleteVpcLink(String region, String vpcLinkId) {
         getVpcLink(region, vpcLinkId);
+        for (RestApi api : getRestApis(region)) {
+            firstUse(region, api.getId(), method -> method.getMethodIntegration() != null
+                    && vpcLinkId.equals(method.getMethodIntegration().getConnectionId())).ifPresent(use -> {
+                throw new AwsException("BadRequestException", "Cannot delete vpc link. Vpc link '" + vpcLinkId
+                        + "', is referenced in [" + api.getId() + ":" + use.method().getHttpMethod() + ":"
+                        + use.resourceId() + "] in format of [RESTApiId:Method:Resource].", 400);
+            });
+        }
         vpcLinkStore.delete(vpcLinkKey(region, vpcLinkId));
     }
 

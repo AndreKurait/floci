@@ -17,25 +17,30 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentMatchers;
+import org.mockito.stubbing.Answer;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
-/** ForgotPassword and ConfirmForgotPassword on an app client with {@code PreventUserExistenceErrors}. */
+/** Password recovery and sign-up confirmation on an app client with {@code PreventUserExistenceErrors}. */
 @ResourceLock(ParallelLocks.PORTS)
 class CognitoHiddenUserRecoveryTest {
     private static final String NEXT = "Next1234!";
@@ -52,10 +57,13 @@ class CognitoHiddenUserRecoveryTest {
     void setUp() {
         clock = new MutableClock();
         CognitoMessageDispatcher messages = inlineMock(CognitoMessageDispatcher.class);
-        doAnswer(sent -> {
+        Answer<Void> keepsCode = sent -> {
             sentCode.set(sent.getArgument(3));
             return null;
-        }).when(messages).dispatch(any(), any(), any(), anyString(), any(), any());
+        };
+        doAnswer(keepsCode).when(messages).dispatch(any(), any(), any(), anyString(), any(), any());
+        doAnswer(keepsCode).when(messages).dispatch(any(), any(), any(), anyString(), any(), any(),
+                ArgumentMatchers.<Supplier<String>>any());
         service = new CognitoService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 AccountAwareStorageBackend.inMemory("000000000000"), new InMemoryStorage<>(), new InMemoryStorage<>(),
@@ -141,6 +149,73 @@ class CognitoHiddenUserRecoveryTest {
                 () -> service.forgotPassword(client.getClientId(), "nora", Map.of()));
         service.forgotPassword(client.getClientId(), "dora", Map.of());
         confirm("dora", sentCode.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"email, nobody", "email, nobody@example.com", "email, +15555550111", "phone_number, nobody",
+            "phone_number, nobody@example.com", "phone_number, +15555550111"})
+    void aResentSignUpCodeIsReportedForAMadeUpUserToo(String verified, String username) {
+        signUpPool(List.of(verified));
+        signUp("nora");
+        Map<String, String> sent = service.resendConfirmationCode(client.getClientId(), "nora");
+        sentCode.set(null);
+
+        Map<String, String> simulated = service.resendConfirmationCode(client.getClientId(), username);
+
+        assertEquals(sent.keySet(), simulated.keySet());
+        assertEquals(sent.get("AttributeName"), simulated.get("AttributeName"));
+        assertEquals(sent.get("DeliveryMedium"), simulated.get("DeliveryMedium"));
+        assertTrue(simulated.get("Destination").matches("email".equals(verified) ? "[a-z]\\*\\*\\*@[a-z]\\*\\*\\*"
+                : "\\+\\*{7}[0-9]{4}"), simulated.get("Destination"));
+        assertEquals(simulated, service.resendConfirmationCode(client.getClientId(), username));
+        assertNull(sentCode.get());
+    }
+
+    @Test
+    void aDisabledUserIsResentNoSignUpCode() {
+        signUpPool(List.of("email"));
+        signUp("nora");
+        String code = sentCode.getAndSet(null);
+        service.adminDisableUser(pool.getId(), "nora");
+
+        assertEquals("email", service.resendConfirmationCode(client.getClientId(), "nora").get("AttributeName"));
+        assertNull(sentCode.get());
+        service.adminEnableUser(pool.getId(), "nora");
+        service.confirmSignUp(client.getClientId(), "nora", code);
+    }
+
+    @Test
+    void aPoolThatVerifiesNothingRefusesToResendForAMadeUpUserToo() {
+        signUp("nora");
+        for (String username : List.of("nora", "nobody")) {
+            assertRefused("NotAuthorizedException", 400, "Cannot resend codes. Auto verification not turned on.",
+                    () -> service.resendConfirmationCode(client.getClientId(), username));
+        }
+    }
+
+    @Test
+    void onlyAClientThatReportsUnknownUsersDoesSoWhenASignUpIsConfirmed() {
+        signUpPool(List.of("email"));
+        assertRefused("NotAuthorizedException", 400, "Username/client id combination not found.",
+                () -> service.confirmSignUp(client.getClientId(), "nobody", "123456"));
+
+        client.setPreventUserExistenceErrors("LEGACY");
+        assertRefused("UserNotFoundException", 400, "Username/client id combination not found.",
+                () -> service.confirmSignUp(client.getClientId(), "nobody", "123456"));
+        assertRefused("UserNotFoundException", 400, "Username/client id combination not found.",
+                () -> service.resendConfirmationCode(client.getClientId(), "nobody"));
+    }
+
+    private void signUpPool(List<String> autoVerifiedAttributes) {
+        pool = service.createUserPool(Map.of("PoolName", "Sign-up", "AutoVerifiedAttributes", autoVerifiedAttributes),
+                "us-east-1");
+        client = service.createUserPoolClient(pool.getId(), "app", false, false, List.of(), List.of());
+        client.setPreventUserExistenceErrors("ENABLED");
+    }
+
+    private void signUp(String username) {
+        service.signUp(client.getClientId(), username, "Right1234!",
+                Map.of("email", "nora@example.com", "phone_number", "+15555550100"), Map.of(), Map.of());
     }
 
     /** What {@code username} is answered by a caller who has no code: before a request, after one, and after two. */

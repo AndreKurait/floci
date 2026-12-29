@@ -436,6 +436,7 @@ public class ApiGatewayController {
                                   String body) {
         String region = regionResolver.resolveRegion(headers);
         if ("import".equals(mode)) {
+            ApiGatewayService.requireDefinitionVersion(body);
             RestApi api = service.importRestApi(region, body, failOnWarnings,
                     RestApiImportParameters.of(uriInfo.getQueryParameters()::getFirst));
             return Response.status(201).entity(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
@@ -463,6 +464,7 @@ public class ApiGatewayController {
                                @Context UriInfo uriInfo,
                                String body) {
         String region = regionResolver.resolveRegion(headers);
+        ApiGatewayService.requireDefinitionVersion(body);
         RestApi api = service.putRestApi(region, apiId, mode, body, failOnWarnings,
                 RestApiImportParameters.of(uriInfo.getQueryParameters()::getFirst));
         return Response.ok(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
@@ -847,14 +849,15 @@ public class ApiGatewayController {
     }
 
     private Response importApiKeys(HttpHeaders headers, String mode, String format, boolean failOnWarnings, String body) {
-        if (!"import".equals(mode) || !"csv".equals(format)) {
+        if (format != null && !"csv".equals(format)) {
+            throw new AwsException("BadRequestException", "1 validation error detected: Value '" + format
+                    + "' at 'format' failed to satisfy constraint: Member must satisfy enum value set: [csv]", 400);
+        }
+        if (!"import".equals(mode) || format == null) {
             throw new AwsException("BadRequestException", "mode=import and format=csv are required", 400);
         }
         String region = regionResolver.resolveRegion(headers);
-        ApiGatewayService.ImportApiKeysResult result = service.importApiKeys(region, body);
-        if (failOnWarnings && !result.warnings().isEmpty()) {
-            throw new AwsException("BadRequestException", String.join("; ", result.warnings()), 400);
-        }
+        ApiGatewayService.ImportApiKeysResult result = service.importApiKeys(region, body, failOnWarnings);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode idArray = root.putArray("ids");
         result.ids().forEach(idArray::add);
@@ -1294,6 +1297,66 @@ public class ApiGatewayController {
     // ──────────────────────────── Documentation Parts (v1) ────────────────────────────
 
     @POST
+    @Path("/restapis/{apiId}/documentation/parts")
+    public Response createDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                            String body) {
+        String region = regionResolver.resolveRegion(headers);
+        try {
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
+            if (request != null && request.get("location") instanceof Map<?, ?> location) {
+                location.values().removeIf(Objects::isNull);
+            }
+            DocumentationPart part = service.createDocumentationPart(region, apiId, request);
+            return Response.status(201).entity(objectMapper.valueToTree(part).toString())
+                    .type(MediaType.APPLICATION_JSON).build();
+        } catch (JacksonException e) {
+            throw new AwsException("BadRequestException", e.getMessage(), 400);
+        }
+    }
+
+    @GET
+    @Path("/restapis/{apiId}/documentation/parts")
+    public Response getDocumentationParts(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                          @QueryParam("type") String type, @QueryParam("name") String name,
+                                          @QueryParam("path") String path,
+                                          @QueryParam("locationStatus") String locationStatus,
+                                          @QueryParam("limit") String limit, @QueryParam("position") String position,
+                                          @Context UriInfo uriInfo) {
+        String region = regionResolver.resolveRegion(headers);
+        PaginatedResult<DocumentationPart> page = service.getDocumentationParts(region, apiId, type, name,
+                path, locationStatus, pageLimit(limit), requestedPosition(position, uriInfo));
+        return pageResponse(page, part -> objectMapper.valueToTree(part));
+    }
+
+    @GET
+    @Path("/restapis/{apiId}/documentation/parts/{partId}")
+    public Response getDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                         @PathParam("partId") String partId) {
+        String region = regionResolver.resolveRegion(headers);
+        DocumentationPart part = service.getDocumentationPart(region, apiId, partId);
+        return Response.ok(objectMapper.valueToTree(part).toString()).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    @PATCH
+    @Path("/restapis/{apiId}/documentation/parts/{partId}")
+    public Response updateDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                            @PathParam("partId") String partId, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        List<Map<String, String>> operations = parsePatchOperations(body, "updateDocumentationPartInput");
+        DocumentationPart part = service.updateDocumentationPart(region, apiId, partId, operations);
+        return Response.ok(objectMapper.valueToTree(part).toString()).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    @DELETE
+    @Path("/restapis/{apiId}/documentation/parts/{partId}")
+    public Response deleteDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                            @PathParam("partId") String partId) {
+        String region = regionResolver.resolveRegion(headers);
+        service.deleteDocumentationPart(region, apiId, partId);
+        return Response.accepted().build();
+    }
+
+    @POST
     @Path("/restapis/{apiId}/documentation/versions")
     public Response createDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
                                                  String body) {
@@ -1373,66 +1436,6 @@ public class ApiGatewayController {
         response.set("ids", objectMapper.valueToTree(result.ids()));
         response.set("warnings", objectMapper.valueToTree(result.warnings()));
         return Response.ok(response.toString()).type(MediaType.APPLICATION_JSON).build();
-    }
-
-    @POST
-    @Path("/restapis/{apiId}/documentation/parts")
-    public Response createDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                            String body) {
-        String region = regionResolver.resolveRegion(headers);
-        try {
-            Map<String, Object> request = JsonNodes.members(objectMapper, body);
-            if (request != null && request.get("location") instanceof Map<?, ?> location) {
-                location.values().removeIf(Objects::isNull);
-            }
-            DocumentationPart part = service.createDocumentationPart(region, apiId, request);
-            return Response.status(201).entity(objectMapper.valueToTree(part).toString())
-                    .type(MediaType.APPLICATION_JSON).build();
-        } catch (JacksonException e) {
-            throw new AwsException("BadRequestException", e.getMessage(), 400);
-        }
-    }
-
-    @GET
-    @Path("/restapis/{apiId}/documentation/parts")
-    public Response getDocumentationParts(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                          @QueryParam("type") String type, @QueryParam("name") String name,
-                                          @QueryParam("path") String path,
-                                          @QueryParam("locationStatus") String locationStatus,
-                                          @QueryParam("limit") String limit, @QueryParam("position") String position,
-                                          @Context UriInfo uriInfo) {
-        String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<DocumentationPart> page = service.getDocumentationParts(region, apiId, type, name,
-                path, locationStatus, pageLimit(limit), requestedPosition(position, uriInfo));
-        return pageResponse(page, part -> objectMapper.valueToTree(part));
-    }
-
-    @GET
-    @Path("/restapis/{apiId}/documentation/parts/{partId}")
-    public Response getDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                         @PathParam("partId") String partId) {
-        String region = regionResolver.resolveRegion(headers);
-        DocumentationPart part = service.getDocumentationPart(region, apiId, partId);
-        return Response.ok(objectMapper.valueToTree(part).toString()).type(MediaType.APPLICATION_JSON).build();
-    }
-
-    @PATCH
-    @Path("/restapis/{apiId}/documentation/parts/{partId}")
-    public Response updateDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                            @PathParam("partId") String partId, String body) {
-        String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> operations = parsePatchOperations(body, "updateDocumentationPartInput");
-        DocumentationPart part = service.updateDocumentationPart(region, apiId, partId, operations);
-        return Response.ok(objectMapper.valueToTree(part).toString()).type(MediaType.APPLICATION_JSON).build();
-    }
-
-    @DELETE
-    @Path("/restapis/{apiId}/documentation/parts/{partId}")
-    public Response deleteDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                            @PathParam("partId") String partId) {
-        String region = regionResolver.resolveRegion(headers);
-        service.deleteDocumentationPart(region, apiId, partId);
-        return Response.accepted().build();
     }
 
     private static Response json(int status, ObjectNode body) {

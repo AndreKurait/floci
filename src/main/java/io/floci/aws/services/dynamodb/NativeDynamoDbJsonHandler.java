@@ -3195,6 +3195,11 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
+    private static String witnessAction(JsonNode update, String action) {
+        return update.hasNonNull(action) ? action + "GlobalTableWitnessGroupMemberAction(regionName="
+                + textOrNull(update.get(action), "RegionName") + ")" : null;
+    }
+
     private static void addMissingRegionError(JsonNode update, String action, String path, List<String> violations) {
         if (update.hasNonNull(action) && !update.get(action).hasNonNull("RegionName")) {
             violations.add(SmithyValidationErrors.notNull(path + ".regionName"));
@@ -3257,11 +3262,6 @@ public class NativeDynamoDbJsonHandler {
             addMissingRegionError(update, "Create", member + ".create", violations);
             addMissingRegionError(update, "Delete", member + ".delete", violations);
         });
-    }
-
-    private static String witnessAction(JsonNode update, String action) {
-        return update.hasNonNull(action) ? action + "GlobalTableWitnessGroupMemberAction(regionName="
-                + textOrNull(update.get(action), "RegionName") + ")" : null;
     }
 
     private static List<String> sseSpecificationViolations(JsonNode sse) {

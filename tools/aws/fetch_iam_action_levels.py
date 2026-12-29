@@ -118,7 +118,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url, permissions: Path = PER
                                 FIELDS, fetch, lambda page: build(page, listed), "AWS's Service Reference",
                                 "cfn-handler-requests-sync",
                                 lambda built: f"{sum(map(len, built['writes'].values()))} writing actions, "
-                                              f"{sum(map(len, built['tagging'].values()))} tagging actions")
+                                              f"{sum(map(len, built['tagging'].values()))} tagging actions", rows=True)
 
 
 if __name__ == "__main__":

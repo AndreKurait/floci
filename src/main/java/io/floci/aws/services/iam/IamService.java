@@ -424,9 +424,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             "This policy has more than one version. Before you delete a policy, you must delete"
                     + " the policy's versions. The default version is deleted with the policy.";
     /**
-     * What a managed policy delete answers while an entity still has it attached, AWS's own
-     * sentence. It is also what clearing the policy's other versions answers, since the clearing
-     * is only ever on the way to the delete.
+     * What a managed policy delete answers while an entity still has it, attached or as its permissions
+     * boundary, AWS's own sentence for both. It is also what clearing the policy's other versions answers,
+     * since the clearing is only ever on the way to the delete.
      */
     private static final String POLICY_STILL_ATTACHED =
             "Cannot delete a policy attached to entities.";
@@ -1169,11 +1169,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public IamUser createUser(String userName, String path, String permissionsBoundaryArn) {
-        if (permissionsBoundaryArn != null) {
-            permissionsBoundaryArn = requireNotReserved(
-                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY), IamResourceType.USER).getArn();
-        }
         synchronized (resourceNameLock) {
+            if (permissionsBoundaryArn != null) {
+                permissionsBoundaryArn = requireNotReserved(
+                        requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY), IamResourceType.USER).getArn();
+            }
             if (containsNameIgnoreCase(users, IamUser::getUserName, userName)) {
                 throw new AwsException("EntityAlreadyExists",
                         "User with name " + userName + " already exists.", 409);
@@ -1685,11 +1685,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         IamPolicyDocuments.checkTrustPolicy(assumeRolePolicyDocument);
         requireTrustPolicyWithinQuota(assumeRolePolicyDocument);
         validateRoleDescription(description);
-        if (permissionsBoundaryArn != null) {
-            // validate before creation
-            permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE, true);
-        }
         synchronized (resourceNameLock) {
+            if (permissionsBoundaryArn != null) {
+                // validate before creation, under the lock DeletePolicy holds
+                permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE, true);
+            }
             if (containsNameIgnoreCase(roles, IamRole::getRoleName, roleName)) {
                 throw new AwsException("EntityAlreadyExists",
                         "Role with name " + roleName + " already exists.", 409);
@@ -1992,6 +1992,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .filter(held -> AwsArnUtils.parse(held.arn()).resource()
                         .equals(AwsArnUtils.parse(principalArn).resource()))
                 .map(HeldPrincipal::id);
+    }
+
+    /**
+     * What a policy naming the role session {@code sessionArn} keeps it by: the unique id of the role IAM holds under
+     * the session's account and role name, a colon and the session's name, as AWS's evaluation suite records a queue
+     * policy showing one whose role is deleted. Empty for any other ARN, and when IAM holds no such role.
+     */
+    public Optional<String> heldSessionId(String sessionArn) {
+        Optional<AwsArnUtils.Arn> role = AwsArnShapes.assumedRoleToRoleArn(sessionArn).map(AwsArnUtils::parse);
+        if (role.isEmpty() || !AwsArnShapes.isSessionPrincipal(AwsArnUtils.parse(sessionArn))) {
+            return Optional.empty();
+        }
+        String sessionName = AwsArnUtils.parse(sessionArn).resourceId();
+        return findRole(role.get().accountId(), role.get().resourceId())
+                .map(held -> held.getRoleId() + ":" + sessionName);
     }
 
     /**
@@ -2914,7 +2929,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * Deletes a customer-managed policy, which AWS does only once nothing is left on it: no
-     * entity attached to it, and no version beside the default one the delete takes with it. A
+     * entity attached to it, none that has it as its permissions boundary, and no version beside the
+     * default one the delete takes with it. A
      * policy an update published a new document for still holds the document before it, and that
      * is enough to refuse the delete, so whoever wants the policy gone clears those versions
      * first; {@link #clearNonDefaultPolicyVersions} is what Floci's own stacks do it with.
@@ -2931,14 +2947,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             rejectIfAwsManaged(policyArn);
             IamPolicy policy = getPolicy(policyArn);
-            if (policy.getAttachmentCount() > 0) {
-                throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
-            }
+            requireHeldByNoEntity(policy);
             if (hasAVersionBesideItsDefault(policy)) {
                 throw new AwsException("DeleteConflict", MUST_DELETE_POLICY_VERSIONS_FIRST, 409);
             }
             policies.delete(policyArn);
             LOG.infov("Deleted IAM policy: {0}", policyArn);
+        }
+    }
+
+    /** Refuses the delete of a policy that an entity has, attached to it or as its permissions boundary. */
+    private void requireHeldByNoEntity(IamPolicy policy) {
+        if (policy.getAttachmentCount() > 0 || permissionsBoundaryUsageCounts().containsKey(policy.getArn())) {
+            throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
         }
     }
 
@@ -2975,13 +2996,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             rejectIfAwsManaged(policyArn);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
             // Asked before a single version goes. The delete this clears the way for is refused
-            // while anything still has the policy attached, a principal the caller never recorded
+            // while anything still has the policy, a principal the caller never recorded
             // included, and a clearing that ran first would have spent the history on a delete
             // that was never going to happen. It is the published order too: detach, then the
             // versions, then the policy.
-            if (policy.getAttachmentCount() > 0) {
-                throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
-            }
+            requireHeldByNoEntity(policy);
             Map<String, PolicyVersion> versions = policy.getVersions();
             boolean cleared;
             synchronized (versions) {
@@ -6222,7 +6241,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             // Codes are checked last, so a request that would be rejected for the device's state
             // does not depend on the caller having got the codes right.
-            requireConsecutiveCodes(device, code1, code2, ENABLE_DRIFT_STEPS);
+            spendConsecutiveCodes(device, code1, code2, ENABLE_DRIFT_STEPS);
             device.setUserName(userName);
             device.setEnableDate(Instant.now());
             virtualMfaDevices.put(serialNumber, device);
@@ -6255,7 +6274,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Re-synchronizes an assigned device. This is the same pair-of-codes check as
      * {@link #enableMfaDevice}, over a wider drift window: a device needing resync is by
      * definition one whose clock has wandered, so accepting only the current window would reject
-     * exactly the case the operation exists to fix.
+     * exactly the case the operation exists to fix. The pair is spent as well, so of several calls
+     * with the same one a single call succeeds, as AWS records it.
      */
     public void resyncMfaDevice(String userName, String serialNumber, String code1, String code2) {
         validateIamResourceName(userName, "UserName");
@@ -6267,7 +6287,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         "Device with serial number " + serialNumber + " is not assigned to user "
                                 + userName + ".", 404);
             }
-            requireConsecutiveCodes(device, code1, code2, RESYNC_DRIFT_STEPS);
+            spendConsecutiveCodes(device, code1, code2, RESYNC_DRIFT_STEPS);
+            virtualMfaDevices.put(serialNumber, device);
         }
     }
 
@@ -6317,16 +6338,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Rejects the request unless the two codes are consecutive outputs of the device's seed,
-     * allowing the counter to start anywhere within {@code driftSteps} of the current window.
+     * Rejects the request unless the two codes are consecutive outputs of the device's seed that it was not used
+     * with before, allowing the counter to start anywhere within {@code driftSteps} of the current window, and
+     * marks them as used on the device, which the caller stores.
      */
-    private void requireConsecutiveCodes(VirtualMfaDevice device, String code1, String code2, int driftSteps) {
-        if (!VirtualMfaCodes.matchesConsecutiveCodes(device.getBase32Seed(), code1, code2,
-                driftSteps, Instant.now())) {
+    private void spendConsecutiveCodes(VirtualMfaDevice device, String code1, String code2, int driftSteps) {
+        OptionalLong step = VirtualMfaCodes.stepOfConsecutiveCodes(device.getBase32Seed(), code1, code2,
+                driftSteps, Instant.now(), device.getLastUsedTotpStep());
+        if (step.isEmpty()) {
             // Recorded on EnableMFADevice and ResyncMFADevice, 2026-11-05, wholly fixed text.
             throw new AwsException("InvalidAuthenticationCode",
                     "Authentication code for device is not valid.", 403);
         }
+        device.setLastUsedTotpStep(step.getAsLong());
     }
 
     /**

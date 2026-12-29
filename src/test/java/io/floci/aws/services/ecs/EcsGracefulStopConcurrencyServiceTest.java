@@ -217,28 +217,6 @@ class EcsGracefulStopConcurrencyServiceTest {
     }
 
     @Test
-    void teardownPreparationPausesReconciliationUntilReset() throws Exception {
-        EcsService service = newService();
-        createService(service, "draining", 1);
-        tick(service);
-        EcsTask original = onlyRunningTask(service, "draining");
-
-        service.beginTeardown();
-        assertTrue(service.isReconcilerShutdown(), "preparation stops the scheduler before other owners drain");
-        service.updateService(CLUSTER, "draining", null, 2, null, REGION);
-        tick(service);
-        service.reconcileServices();
-        verify(containerManager, times(1)).startTask(any(), any(), any(), anyString());
-
-        service.stopManagedContainers();
-        verify(containerManager).stopTask(handleOf(original));
-        service.clear();
-        service.afterReset();
-        tick(service);
-        assertEquals(2, runningTasks(service, "draining").size(), "reset resumes the desired service count");
-    }
-
-    @Test
     void teardownPreparationWaitsForThePassThatLaunchesATaskBeforeStoppingContainers() throws Exception {
         EcsService service = newService();
         createService(service, "launching", 1);
@@ -473,6 +451,28 @@ class EcsGracefulStopConcurrencyServiceTest {
         await().atMost(TICK_BUDGET).until(() -> "STOPPED".equals(lastStatus(service, old)));
         assertEquals("RUNNING", lastStatus(service, replacement));
         assertEquals(List.of("PRIMARY COMPLETED"), deployments(service, checked));
+    }
+
+    @Test
+    void teardownPreparationPausesReconciliationUntilReset() throws Exception {
+        EcsService service = newService();
+        createService(service, "draining", 1);
+        tick(service);
+        EcsTask original = onlyRunningTask(service, "draining");
+
+        service.beginTeardown();
+        assertTrue(service.isReconcilerShutdown(), "preparation stops the scheduler before other owners drain");
+        service.updateService(CLUSTER, "draining", null, 2, null, REGION);
+        tick(service);
+        service.reconcileServices();
+        verify(containerManager, times(1)).startTask(any(), any(), any(), anyString());
+
+        service.stopManagedContainers();
+        verify(containerManager).stopTask(handleOf(original));
+        service.clear();
+        service.afterReset();
+        tick(service);
+        assertEquals(2, runningTasks(service, "draining").size(), "reset resumes the desired service count");
     }
 
     private static List<String> deployments(EcsService service, EcsServiceModel svc) {

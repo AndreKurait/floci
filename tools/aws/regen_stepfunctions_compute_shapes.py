@@ -6,9 +6,9 @@ output closures are retained so the Query adapter uses the SDK's field names,
 collection names and scalar types rather than guessing from XML element names.
 """
 import argparse
-import json
 from pathlib import Path
 
+import json_rows
 from regen_partitions import resolve_botocore_data, strip_source
 from request_shapes import load_model
 
@@ -75,7 +75,7 @@ def main():
     parser.add_argument("--output", type=Path, default=OUTPUT)
     args = parser.parse_args()
     data, provenance = resolve_botocore_data(args.botocore_data)
-    fresh = json.dumps(build(data, provenance), indent=2) + "\n"
+    fresh = json_rows.render(build(data, provenance), 4)
     if args.check:
         if not args.output.is_file() or strip_source(args.output.read_text()) != strip_source(fresh):
             raise SystemExit("Step Functions compute task models are stale")

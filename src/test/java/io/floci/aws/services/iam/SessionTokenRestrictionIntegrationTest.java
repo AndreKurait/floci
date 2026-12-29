@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.VirtualMfaFixtures;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -60,7 +61,7 @@ class SessionTokenRestrictionIntegrationTest {
                             .authenticationCode1(Totp.codeAt(seed, step - 1)).authenticationCode2(Totp.codeAt(seed, step)));
                     enabled = true;
                     credentials = issuer.getSessionToken(b -> b.serialNumber(serial)
-                            .tokenCode(Totp.codeAt(seed, Totp.stepAt(Instant.now())))).credentials();
+                            .tokenCode(VirtualMfaFixtures.nextCode(seed))).credentials();
                 } else {
                     credentials = issuer.getSessionToken().credentials();
                 }

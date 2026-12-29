@@ -674,4 +674,23 @@ class ApiGatewayV2IntegrationTest {
         given().when().delete("/v2/apis/MYV2CUSTOM").then().statusCode(204);
         given().when().delete("/v2/apis/MYV2OVERRIDE").then().statusCode(204);
     }
+
+    @Test @Order(109)
+    void aRouteOfAnHttpApiCannotRequireAnApiKey() {
+        String refusal = "ApiKeyRequired is not currently supported for HTTP APIs. Please set ApiKeyRequired to false "
+                + "for route ";
+        String api = given().contentType(ContentType.JSON).body("{\"name\":\"keys\",\"protocolType\":\"HTTP\"}")
+                .post("/v2/apis").then().statusCode(201).extract().path("apiId");
+        String routes = "/v2/apis/" + api + "/routes";
+        given().contentType(ContentType.JSON).body("{\"routeKey\":\"GET /keyed\",\"apiKeyRequired\":true}")
+                .post(routes).then().statusCode(400).body("message", equalTo(refusal + "null"));
+        String route = given().contentType(ContentType.JSON)
+                .body("{\"routeKey\":\"GET /open\",\"apiKeyRequired\":false}")
+                .post(routes).then().statusCode(201).extract().path("routeId");
+        given().contentType(ContentType.JSON).body("{\"operationName\":\"list\",\"apiKeyRequired\":true}")
+                .patch(routes + "/" + route).then().statusCode(400).body("message", equalTo(refusal + route));
+        given().get(routes).then().statusCode(200).body("items.routeKey", contains("GET /open"))
+                .body("items[0].apiKeyRequired", equalTo(false)).body("items[0].operationName", nullValue());
+        given().delete("/v2/apis/" + api).then().statusCode(204);
+    }
 }

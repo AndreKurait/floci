@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -120,10 +121,11 @@ final class EmrServiceFixture {
         boolean metadata;
         // What a relay's start throws, if anything.
         RuntimeException metadataFailure;
-        // Each relay started: its cluster and image; each instance given an address, by id; each address released.
+        // Each relay started: its cluster and image; each instance given an address, by id; each address released. A
+        // cluster's nodes ask for theirs and release them on threads of their own.
         final List<List<String>> relays = new ArrayList<>();
-        final List<Instance> given = new ArrayList<>();
-        final List<String> released = new ArrayList<>();
+        final List<Instance> given = Collections.synchronizedList(new ArrayList<>());
+        final List<String> released = Collections.synchronizedList(new ArrayList<>());
         // Where each port of a primary node's web interfaces is reached, once the node is ready.
         final Map<Integer, ContainerLifecycleManager.EndpointInfo> webInterfaces = new HashMap<>();
         // The clusters whose history is kept; where each port of a kept history's container is reached, once it
@@ -157,8 +159,10 @@ final class EmrServiceFixture {
 
         @Override
         public String metadataAddress(String clusterId, Instance instance) {
-            given.add(instance);
-            return "169.254.0." + given.size();
+            synchronized (given) {
+                given.add(instance);
+                return "169.254.0." + given.size();
+            }
         }
 
         @Override

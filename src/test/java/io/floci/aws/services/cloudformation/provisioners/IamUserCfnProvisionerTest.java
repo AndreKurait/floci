@@ -436,6 +436,67 @@ class IamUserCfnProvisionerTest {
         assertEquals(Map.of("keep-tag", "old", "drop-tag", "restore-me"), realIam.getUser("app-user").getTags());
     }
 
+    /** The update writes the tag under its old key, and fails after that. */
+    @Test
+    void failedUpdateRestoresATagWhoseKeyChangedCase() {
+        StackResource r = resource();
+        owner.provision(r, appUser(TEAM.formatted("before")), ctx());
+        TagFixtures.gave(r, "team");
+        failOnce().when(realIam).createLoginProfile(eq("app-user"), anyString(), anyBoolean());
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser("\"Tags\": [{\"Key\": \"TEAM\", \"Value\": \"after\"}], " + NEW_PASSWORD),
+                updateCtx("app-user")));
+
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals(Map.of("team", "before"), realIam.getUser("app-user").getTags());
+    }
+
+    /** Someone changes the boundary while the update runs, so the undo leaves it and reports that. */
+    @Test
+    void failedUpdateKeepsABoundaryChangedMeanwhile() {
+        String before = createPolicy("before");
+        String after = createPolicy("after");
+        String other = createPolicy("other");
+        StackResource r = resource();
+        owner.provision(r, appUser(boundary(before) + "\"Path\": \"/before/\""), ctx());
+        doAnswer(call -> {
+            realIam.putUserPermissionsBoundary("app-user", other);
+            throw new AwsException("ServiceFailure", "tag failed", 500);
+        }).when(realIam).tagUser(any(), any());
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(boundary(after) + "\"Path\": \"/after/\", " + TEAM.formatted("after")),
+                updateCtx("app-user")));
+
+        assertEquals("tag failed", failure.getMessage());
+        assertEquals(List.of("Cannot restore the permissions boundary of user app-user because it was changed after "
+                + "the update."), Stream.of(failure.getSuppressed()).map(Throwable::getMessage).toList());
+        assertEquals("Could not restore user after failed update: tag failed",
+                r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        assertEquals(other, realIam.getUser("app-user").getPermissionsBoundaryArn());
+        assertEquals("/before/", realIam.getUser("app-user").getPath());
+    }
+
+    @Test
+    void failedCreateDeletesTheUserAndItsGrants() {
+        String arn = createPolicy("added");
+        realIam.createGroup("developers", "/");
+        doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
+        StackResource r = resource();
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                appUser(boundary(arn) + managed(arn) + ", \"Groups\": [\"developers\"], "
+                        + inline("app", DOCUMENT) + ", " + TEAM.formatted("after")), ctx()));
+
+        assertEquals("tag failed", failure.getMessage());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals("NoSuchEntity",
+                assertThrows(AwsException.class, () -> realIam.getUser("app-user")).getErrorCode());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
+    }
+
     @Test
     void updateReconcilesPathChange() {
         IamUser existing = new IamUser("AIDAuser", "my-user", "/", "arn:aws:iam::" + ACCOUNT_ID + ":user/my-user");
@@ -1884,67 +1945,6 @@ class IamUserCfnProvisionerTest {
     private static final String OLD_PASSWORD =
             "\"LoginProfile\": {\"Password\": \"0ld$ecret!\", \"PasswordResetRequired\": true}";
     private static final String NEW_PASSWORD = "\"LoginProfile\": {\"Password\": \"N3w$ecret!\"}";
-
-    /** The update writes the tag under its old key, and fails after that. */
-    @Test
-    void failedUpdateRestoresATagWhoseKeyChangedCase() {
-        StackResource r = resource();
-        owner.provision(r, appUser(TEAM.formatted("before")), ctx());
-        TagFixtures.gave(r, "team");
-        failOnce().when(realIam).createLoginProfile(eq("app-user"), anyString(), anyBoolean());
-
-        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
-                appUser("\"Tags\": [{\"Key\": \"TEAM\", \"Value\": \"after\"}], " + NEW_PASSWORD),
-                updateCtx("app-user")));
-
-        assertEquals(0, failure.getSuppressed().length);
-        assertEquals(Map.of("team", "before"), realIam.getUser("app-user").getTags());
-    }
-
-    /** Someone changes the boundary while the update runs, so the undo leaves it and reports that. */
-    @Test
-    void failedUpdateKeepsABoundaryChangedMeanwhile() {
-        String before = createPolicy("before");
-        String after = createPolicy("after");
-        String other = createPolicy("other");
-        StackResource r = resource();
-        owner.provision(r, appUser(boundary(before) + "\"Path\": \"/before/\""), ctx());
-        doAnswer(call -> {
-            realIam.putUserPermissionsBoundary("app-user", other);
-            throw new AwsException("ServiceFailure", "tag failed", 500);
-        }).when(realIam).tagUser(any(), any());
-
-        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
-                appUser(boundary(after) + "\"Path\": \"/after/\", " + TEAM.formatted("after")),
-                updateCtx("app-user")));
-
-        assertEquals("tag failed", failure.getMessage());
-        assertEquals(List.of("Cannot restore the permissions boundary of user app-user because it was changed after "
-                + "the update."), Stream.of(failure.getSuppressed()).map(Throwable::getMessage).toList());
-        assertEquals("Could not restore user after failed update: tag failed",
-                r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
-        assertEquals(other, realIam.getUser("app-user").getPermissionsBoundaryArn());
-        assertEquals("/before/", realIam.getUser("app-user").getPath());
-    }
-
-    @Test
-    void failedCreateDeletesTheUserAndItsGrants() {
-        String arn = createPolicy("added");
-        realIam.createGroup("developers", "/");
-        doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
-        StackResource r = resource();
-
-        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
-                appUser(boundary(arn) + managed(arn) + ", \"Groups\": [\"developers\"], "
-                        + inline("app", DOCUMENT) + ", " + TEAM.formatted("after")), ctx()));
-
-        assertEquals("tag failed", failure.getMessage());
-        assertEquals(0, failure.getSuppressed().length);
-        assertEquals("NoSuchEntity",
-                assertThrows(AwsException.class, () -> realIam.getUser("app-user")).getErrorCode());
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
-        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
-    }
 
     private static final String DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";

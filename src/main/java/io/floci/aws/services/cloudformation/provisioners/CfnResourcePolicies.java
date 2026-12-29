@@ -103,7 +103,7 @@ public class CfnResourcePolicies {
 
         @Override
         public String find(String id, String region) {
-            return secrets.getResourcePolicy(id, region).getResourcePolicy();
+            return secrets.shownResourcePolicy(secrets.getResourcePolicy(id, region));
         }
 
         @Override

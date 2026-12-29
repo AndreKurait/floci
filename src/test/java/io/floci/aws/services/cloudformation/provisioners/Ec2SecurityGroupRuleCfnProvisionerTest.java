@@ -533,11 +533,6 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-first");
     }
 
-    private ObjectNode https() {
-        return mapper.createObjectNode().put("GroupId", "sg-123").put("IpProtocol", "tcp")
-                .put("FromPort", 443).put("ToPort", 443).put("CidrIp", "10.0.0.0/16");
-    }
-
     private SecurityGroupRule standingHttps() {
         SecurityGroupRule standing = rule("sgr-first");
         standing.setIpProtocol("tcp");
@@ -762,6 +757,11 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         doReturn(List.of(rule("sgr-https"))).when(ec2)
                 .authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList());
         return ctx;
+    }
+
+    private ObjectNode https() {
+        return mapper.createObjectNode().put("GroupId", "sg-123").put("IpProtocol", "tcp")
+                .put("FromPort", 443).put("ToPort", 443).put("CidrIp", "10.0.0.0/16");
     }
 
     /** A context for a group whose one rule allows all outbound traffic, and an authorize that repeats it. */

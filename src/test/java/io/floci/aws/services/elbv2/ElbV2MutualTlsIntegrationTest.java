@@ -1,49 +1,32 @@
 package io.floci.aws.services.elbv2;
 
-import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
-import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.ClientCertificates;
 import io.floci.aws.testing.ClientCertificates.Identity;
-import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.vertx.core.Vertx;
-import io.vertx.core.http.HttpServer;
-import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ElasticLoadBalancingV2Exception;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.MutualAuthenticationAttributes;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ProtocolEnum;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TrustStore;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TrustStoreInUseException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TrustStoreNotFoundException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TrustStoreRevocation;
-import software.amazon.awssdk.services.s3.S3Client;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
-import java.io.IOException;
-import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
@@ -58,53 +41,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
-class ElbV2MutualTlsIntegrationTest {
+class ElbV2MutualTlsIntegrationTest extends ElbV2TlsListenerFixture {
 
-    private static final String ACCOUNT = "555566668135";
-    private static final String BUCKET = "mutual-tls-files-555566668135";
     private static final String HEADER = "x-amzn-mtls-clientcert";
-    /** What {@link #get} gives for a connection that the listener ended without an answer. */
-    private static final String REFUSED = "refused";
 
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    @Inject
-    Vertx vertx;
-
-    private ElasticLoadBalancingV2Client elb;
-    private S3Client s3;
-    private AcmClient acm;
-    private HttpServer target;
-    private String targetGroup;
     private int port;
-    private Identity root;
+    private String targetGroup;
 
-    @BeforeEach
-    void start() throws Exception {
-        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), ACCOUNT, Region.US_EAST_1);
-        s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT, Region.US_EAST_1);
-        acm = AwsTestClients.create(AcmClient.builder(), ACCOUNT, Region.US_EAST_1);
-        target = vertx.createHttpServer().requestHandler(request -> request.response().end(
-                        "served" + request.headers().entries().stream()
-                                .filter(header -> header.getKey().toLowerCase().startsWith(HEADER))
-                                .map(header -> "\n" + header.getKey().toLowerCase() + ": " + header.getValue())
-                                .sorted().collect(Collectors.joining())))
-                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        targetGroup = elb.createTargetGroup(r -> r.name("mutual-tls").protocol(ProtocolEnum.HTTP)
-                .port(target.actualPort()).targetType(TargetTypeEnum.IP).vpcId("vpc-0a1b2c3d4e5f60718"))
-                .targetGroups().getFirst().targetGroupArn();
-        cleanup.register(() -> elb.deleteTargetGroup(r -> r.targetGroupArn(targetGroup)));
-        elb.registerTargets(r -> r.targetGroupArn(targetGroup)
-                .targets(t -> t.id("127.0.0.1").port(target.actualPort())));
-        s3.createBucket(r -> r.bucket(BUCKET));
-        port = FreePorts.anyInterfacePort();
-        root = ClientCertificates.root("Clients");
+    @Override
+    int port() {
+        return port;
     }
 
-    @AfterEach
-    void stop() throws Exception {
-        target.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    /** The target answers "served" and the headers about the client's certificate that it got. */
+    @BeforeEach
+    void startTarget() throws Exception {
+        port = FreePorts.anyInterfacePort();
+        targetGroup = targetGroup("mutual-tls", request -> request.response().end(
+                "served" + request.headers().entries().stream()
+                        .filter(header -> header.getKey().toLowerCase().startsWith(HEADER))
+                        .map(header -> "\n" + header.getKey().toLowerCase() + ": " + header.getValue())
+                        .sorted().collect(Collectors.joining())));
     }
 
     @Test
@@ -157,7 +114,8 @@ class ElbV2MutualTlsIntegrationTest {
                 .totalRevokedEntries());
         assertEquals(REFUSED, get(balancer, context));
 
-        elb.removeTrustStoreRevocations(r -> r.trustStoreArn(store.trustStoreArn()).revocationIds(added.revocationId()));
+        elb.removeTrustStoreRevocations(r -> r.trustStoreArn(store.trustStoreArn())
+                .revocationIds(added.revocationId()));
         assertTrue(get(balancer, context).startsWith("served"));
 
         s3.putObject(r -> r.bucket(BUCKET).key("other.pem"), RequestBody.fromString(
@@ -186,12 +144,13 @@ class ElbV2MutualTlsIntegrationTest {
         elb.modifyListener(r -> r.listenerArn(listener).port(port).protocol(ProtocolEnum.HTTPS)
                 .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(targetGroup)));
         elb.addListenerCertificates(r -> r.listenerArn(listener).certificates(c -> c.certificateArn(
-                certificate("another.example.test").arn())));
+                certificate("another.example.test", List.of()).arn())));
         assertEquals("verify", mutual(listener).mode());
         assertEquals(REFUSED, get(balancer, without));
         assertTrue(get(balancer, with).startsWith("served"));
 
-        assertThrows(TrustStoreInUseException.class, () -> elb.deleteTrustStore(r -> r.trustStoreArn(store.trustStoreArn())));
+        assertThrows(TrustStoreInUseException.class,
+                () -> elb.deleteTrustStore(r -> r.trustStoreArn(store.trustStoreArn())));
         assertEquals(List.of(listener), elb.describeTrustStoreAssociations(r -> r.trustStoreArn(store.trustStoreArn()))
                 .trustStoreAssociations().stream().map(association -> association.resourceArn()).toList());
 
@@ -251,8 +210,9 @@ class ElbV2MutualTlsIntegrationTest {
         Balancer balancer = balancer("mutual-checks");
         assertEquals("InvalidConfigurationRequest", failure(() -> listener(balancer,
                 MutualAuthenticationAttributes.builder().mode("verify").build())));
-        assertThrows(TrustStoreNotFoundException.class, () -> listener(balancer, MutualAuthenticationAttributes.builder()
-                .mode("verify").trustStoreArn(store.trustStoreArn() + "0").build()));
+        assertThrows(TrustStoreNotFoundException.class, () -> listener(balancer,
+                MutualAuthenticationAttributes.builder().mode("verify")
+                        .trustStoreArn(store.trustStoreArn() + "0").build()));
         assertThrows(TrustStoreNotFoundException.class, () -> AwsTestClients.create(
                 ElasticLoadBalancingV2Client.builder(), "555566668136", Region.US_EAST_1)
                 .describeTrustStores(r -> r.trustStoreArns(store.trustStoreArn())), "Another account's");
@@ -267,91 +227,16 @@ class ElbV2MutualTlsIntegrationTest {
         void run() throws Exception;
     }
 
-    private TrustStore trustStore(String name, String bundle) {
-        s3.putObject(r -> r.bucket(BUCKET).key(name + ".pem"), RequestBody.fromString(bundle));
-        TrustStore store = elb.createTrustStore(r -> r.name(name).caCertificatesBundleS3Bucket(BUCKET)
-                .caCertificatesBundleS3Key(name + ".pem")).trustStores().getFirst();
-        cleanup.register(() -> elb.describeTrustStores(all -> { }).trustStores().stream()
-                .filter(held -> held.trustStoreArn().equals(store.trustStoreArn()))
-                .forEach(held -> elb.deleteTrustStore(r -> r.trustStoreArn(held.trustStoreArn()))));
-        return store;
-    }
-
-    private static MutualAuthenticationAttributes verify(TrustStore store) {
-        return MutualAuthenticationAttributes.builder().mode("verify").trustStoreArn(store.trustStoreArn()).build();
-    }
-
     private MutualAuthenticationAttributes mutual(String listener) {
         return elb.describeListeners(r -> r.listenerArns(listener)).listeners().getFirst().mutualAuthentication();
     }
 
-    private record ServerCertificate(String arn, String pem) {}
-
-    private ServerCertificate certificate(String host) {
-        CertificateGenerator.GeneratedCertificate pair = new CertificateGenerator().generateSelfSignedCertificate(
-                host, List.of(), KeyAlgorithm.RSA_2048);
-        String arn = acm.importCertificate(r -> r.certificate(SdkBytes.fromUtf8String(pair.certificatePem()))
-                .privateKey(SdkBytes.fromUtf8String(pair.privateKeyPem()))).certificateArn();
-        return new ServerCertificate(arn, pair.certificatePem());
-    }
-
     private Balancer balancer(String name) {
-        LoadBalancer created = elb.createLoadBalancer(r -> r.name(name)
-                .subnets(Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT),
-                        Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT))).loadBalancers().getFirst();
-        cleanup.register(() -> elb.deleteLoadBalancer(r -> r.loadBalancerArn(created.loadBalancerArn())));
-        return new Balancer(created.loadBalancerArn(), created.dnsName(), certificate(created.dnsName()), port);
-    }
-
-    private record Balancer(String arn, String host, ServerCertificate certificate, int port) {
-
-        SSLContext context(Identity... presented) throws Exception {
-            return ClientCertificates.context(certificate.pem(), presented);
-        }
-
-        SSLSocket connect(SSLContext context) throws IOException {
-            return ElbV2TlsReadiness.openTlsConnection(context, host, port, 5000, "HTTPS");
-        }
+        return balancer(loadBalancer(name), List.of());
     }
 
     private String listener(Balancer balancer, MutualAuthenticationAttributes mutual) {
-        return elb.createListener(r -> r.loadBalancerArn(balancer.arn()).protocol(ProtocolEnum.HTTPS).port(port)
-                .certificates(c -> c.certificateArn(balancer.certificate().arn())).mutualAuthentication(mutual)
-                .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(targetGroup)))
-                .listeners().getFirst().listenerArn();
-    }
-
-    private static String awaitServed(Balancer balancer, SSLContext context) {
-        String[] answer = new String[1];
-        ElbV2TlsReadiness.await(() -> {
-            answer[0] = get(balancer, context);
-            assertTrue(answer[0].startsWith("served"), answer[0]);
-        });
-        return answer[0];
-    }
-
-    private static String get(Balancer balancer, SSLContext context, String... headers) throws Exception {
-        try (SSLSocket socket = balancer.connect(context)) {
-            return exchange(socket, balancer.host(), headers);
-        }
-    }
-
-    /** The body of the answer to a GET, or {@link #REFUSED}. */
-    private static String exchange(SSLSocket socket, String host, String... headers) throws IOException {
-        StringBuilder request = new StringBuilder("GET / HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n");
-        for (String header : headers) {
-            request.append(header).append("\r\n");
-        }
-        String answer;
-        try {
-            socket.getOutputStream().write(request.append("\r\n").toString().getBytes(StandardCharsets.US_ASCII));
-            answer = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        } catch (SocketTimeoutException silent) {
-            throw silent;
-        } catch (IOException closed) {
-            return REFUSED;
-        }
-        return answer.isEmpty() ? REFUSED : answer.substring(answer.indexOf("\r\n\r\n") + 4);
+        return listener(balancer, mutual, targetGroup);
     }
 
     private static String value(String answer, String header) {

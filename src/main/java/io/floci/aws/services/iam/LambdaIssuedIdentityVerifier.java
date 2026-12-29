@@ -130,7 +130,7 @@ public class LambdaIssuedIdentityVerifier {
             require(!function.isHotReload() && Objects.equals(binding.functionArn(), function.getFunctionArn())
                     && Objects.equals(binding.roleArn(), function.getRole())
                     && Objects.equals(binding.codeSha256(), function.getCodeSha256())
-                    && Objects.equals(binding.revisionId(), function.getRevisionId()));
+                    && Objects.equals(binding.revisionId(), function.writtenRevision()));
             InspectContainerResponse container = containers.getDockerClient().inspectContainerCmd(binding.containerId()).exec();
             require(binding.containerId().equals(container.getId()) && container.getState() != null
                     && Boolean.TRUE.equals(container.getState().getRunning())

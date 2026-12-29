@@ -73,6 +73,11 @@ final class CognitoErrors {
         return new AwsException("UserNotFoundException", "Username/client id combination not found.", 400);
     }
 
+    /** What ConfirmSignUp answers {@link #usernameClientNotFound} with when the client hides unknown users. */
+    static AwsException hiddenUserNotConfirmed() {
+        return new AwsException("NotAuthorizedException", "Username/client id combination not found.", 400);
+    }
+
     /** An unknown user whom the UserMigration function refused, with the message it raised. */
     static AwsException userMigrationFailed(String errorMessage) {
         return new AwsException("UserNotFoundException",

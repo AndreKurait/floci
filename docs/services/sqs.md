@@ -314,6 +314,16 @@ denies everyone: it calls `GetQueueUrl`, `GetQueueAttributes` and `SetQueueAttri
 policy. A `QueueUrl` whose path names another account is a
 cross-account call: the queue's policy and the caller's identity policies both have to allow it.
 
+A queue's policy keeps each role or user its `Principal` element names by the principal's unique ID, and a role session
+by its role's, as the IAM User Guide says of a role's ARN ("transforms to the role's unique principal ID when you save
+the policy") and AWS's evaluation suite records for a queue whose policy names a
+[deleted role](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/iam/check_session_of_a_deleted_role_against_resource_policies.py).
+`GetQueueAttributes` shows the ARN IAM holds the principal under, and the ID (`AROA...`, `AIDA...`, or
+`AROA...:<session name>`) once IAM holds it no more. A role or user made again under the same name is neither granted
+nor denied by what the policy said of the one before: set the policy again to name the new one. A user renamed or moved
+to another path goes on being named, under its new ARN. A policy set by an earlier Floci version names its principals
+by their ARNs until it is set again.
+
 `GetQueueUrl` and `CreateQueue` authorize the queue named by `QueueName`, including
 legacy Query GET and POST requests and SDK JSON requests. An unrelated `QueueUrl`
 does not select their authorization resource. Other queue operations continue to

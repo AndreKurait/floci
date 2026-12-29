@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -46,14 +47,21 @@ public class LambdaFunction {
     private Map<String, String> environment = new HashMap<>();
     private volatile Map<String, String> tags = new HashMap<>();
     private List<Map<String, Object>> policies = new ArrayList<>();
+    /**
+     * The unique id of each role, user and role session a statement of {@link #policies} names, by the ARN it names it
+     * by, for each statement that names one: statements of one function can be of different times.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, Map<String, String>> policyPrincipalIds;
     private long lastModified;
     private String revisionId;
     /**
      * For a published version, the {@code revisionId} that {@code $LATEST} carried when this
      * version was cut. AWS does not publish a second version when nothing has changed since the
      * last one, and {@code $LATEST}'s revision is regenerated on every code and configuration
-     * update, so matching it is exactly the "unchanged since" test (issue #2822). Null on
-     * {@code $LATEST} itself, and on versions published before this was recorded.
+     * update, so matching it is exactly the "unchanged since" test (issue #2822). On {@code $LATEST}
+     * itself the revision its code and configuration were last written with, once a publish has moved
+     * its revision since, else null. Null on versions published before this was recorded.
      */
     private String sourceRevisionId;
     private String version = "$LATEST";
@@ -181,6 +189,11 @@ public class LambdaFunction {
     public List<Map<String, Object>> getPolicies() { return policies; }
     public void setPolicies(List<Map<String, Object>> policies) { this.policies = policies; }
 
+    public Map<String, Map<String, String>> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, Map<String, String>> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
+
     public long getLastModified() { return lastModified; }
     public void setLastModified(long lastModified) { this.lastModified = lastModified; }
 
@@ -188,6 +201,23 @@ public class LambdaFunction {
     public String getSourceRevisionId() { return sourceRevisionId; }
     public void setSourceRevisionId(String sourceRevisionId) { this.sourceRevisionId = sourceRevisionId; }
     public void setRevisionId(String revisionId) { this.revisionId = revisionId; }
+
+    /** Gives the function a new revision for new code or another configuration. */
+    public void revise() {
+        revisionId = UUID.randomUUID().toString();
+        sourceRevisionId = null;
+    }
+
+    /** Gives {@code $LATEST} a new revision for a version published of it; its code and configuration stay. */
+    public void revisePublished() {
+        sourceRevisionId = writtenRevision();
+        revisionId = UUID.randomUUID().toString();
+    }
+
+    /** The revision that new code or another configuration last gave, which a publish of {@code $LATEST} keeps. */
+    public String writtenRevision() {
+        return "$LATEST".equals(version) && sourceRevisionId != null ? sourceRevisionId : revisionId;
+    }
 
     public String getVersion() { return version; }
     public void setVersion(String version) { this.version = version; }

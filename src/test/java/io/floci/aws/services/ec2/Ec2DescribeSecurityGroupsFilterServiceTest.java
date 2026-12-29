@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
@@ -16,13 +15,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -31,11 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * are those of the Filter.N lists on the DescribeSecurityGroups and GetSecurityGroupsForVpc pages of the EC2 API
  * reference.
  */
-class Ec2DescribeSecurityGroupsFilterServiceTest {
+class Ec2DescribeSecurityGroupsFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that no group has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = mockModeService();
 
@@ -69,6 +65,16 @@ class Ec2DescribeSecurityGroupsFilterServiceTest {
         service.authorizeSecurityGroupEgress(REGION, app.getGroupId(), List.of(
                 cidrRule("tcp", 5432, 5432, "10.60.9.0/24"), prefixRule("tcp", 443, 443),
                 groupRule("tcp", 6379, 6379, web)));
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        createGroups();
+        return List.of(
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_SECURITY_GROUPS_FILTER_NAMES), this::described,
+                        "primary-vpc-id", "ip-permission.nothing", "egress.ip-permission.nothing"),
+                new FilteredCall(withTag(Ec2Service.GET_SECURITY_GROUPS_FOR_VPC_FILTER_NAMES), this::forVpc,
+                        "ip-permission.cidr"));
     }
 
     @Test
@@ -162,50 +168,6 @@ class Ec2DescribeSecurityGroupsFilterServiceTest {
     }
 
     @Test
-    void noAcceptedFilterNameMatchesEveryGroupForAValueNoGroupHas() {
-        createGroups();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_SECURITY_GROUPS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == allOfThem().size()) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoGroupWhateverItsName() {
-        createGroups();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_SECURITY_GROUPS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameDescribeSecurityGroupsDoesNotTakeIsRefused() {
-        createGroups();
-
-        for (String name : List.of("not-a-filter", "primary-vpc-id", "ip-permission.nothing",
-                "egress.ip-permission.nothing")) {
-            AwsException refused = assertThrows(AwsException.class, () -> described(name, "anything"), name);
-
-            assertEquals("InvalidParameterValue", refused.getErrorCode(), name);
-        }
-    }
-
-    @Test
     void getSecurityGroupsForVpcAnswersPrimaryVpcIdAndOwnerId() {
         createGroups();
 
@@ -218,38 +180,6 @@ class Ec2DescribeSecurityGroupsFilterServiceTest {
         assertEquals(Set.of(), forVpc("owner-id", "999999999999"));
     }
 
-    @Test
-    void getSecurityGroupsForVpcMatchesNoGroupForAValueNoGroupHasOrNoValueAtAll() {
-        createGroups();
-        Set<String> names = new TreeSet<>(Ec2Service.GET_SECURITY_GROUPS_FOR_VPC_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        List<String> matchingWithoutValues = new ArrayList<>();
-        for (String name : names) {
-            if (!forVpc(name, NO_SUCH_VALUE).isEmpty()) {
-                matchingEverything.add(name);
-            }
-            if (!forVpcWithValues(name, List.of()).isEmpty()) {
-                matchingWithoutValues.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-        assertEquals(List.of(), matchingWithoutValues);
-    }
-
-    @Test
-    void getSecurityGroupsForVpcRefusesAFilterNameItDoesNotTake() {
-        createGroups();
-
-        for (String name : List.of("not-a-filter", "ip-permission.cidr")) {
-            AwsException refused = assertThrows(AwsException.class, () -> forVpc(name, "anything"), name);
-
-            assertEquals("InvalidParameterValue", refused.getErrorCode(), name);
-        }
-    }
-
     private Set<String> ids(SecurityGroup... groups) {
         return List.of(groups).stream().map(SecurityGroup::getGroupId).collect(Collectors.toSet());
     }
@@ -259,11 +189,7 @@ class Ec2DescribeSecurityGroupsFilterServiceTest {
     }
 
     private Set<String> described(String filterName, String... values) {
-        return describedWithValues(filterName, List.of(values));
-    }
-
-    private Set<String> describedWithValues(String filterName, List<String> values) {
-        return describedBy(new SimpleEntry<>(filterName, values));
+        return describedBy(new SimpleEntry<>(filterName, List.of(values)));
     }
 
     @SafeVarargs
@@ -275,12 +201,8 @@ class Ec2DescribeSecurityGroupsFilterServiceTest {
                 .map(SecurityGroup::getGroupId).collect(Collectors.toSet());
     }
 
-    private Set<String> forVpc(String filterName, String value) {
-        return forVpcWithValues(filterName, List.of(value));
-    }
-
-    private Set<String> forVpcWithValues(String filterName, List<String> values) {
-        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, values));
+    private Set<String> forVpc(String filterName, String... values) {
+        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, List.of(values)));
         return service.getSecurityGroupsForVpc(REGION, vpc.getVpcId(), filters).stream()
                 .map(SecurityGroup::getGroupId).collect(Collectors.toSet());
     }

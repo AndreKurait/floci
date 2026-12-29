@@ -224,6 +224,26 @@ class EventBridgeKeyIamIntegrationTest {
         assertTrue(request.isMade(root, name));
     }
 
+    // Catches: a new value of a connection encrypted with the key it has for a caller who may not use the key, or the
+    // key asked for where the value stays.
+    @Test
+    void anotherValueUnderTheKeyOfAConnectionNeedsThePermissionsOnTheKey() {
+        EventBridgeKeyRequest.CREATE_CONNECTION.send(root, name, key);
+        List<String> needed = needed(EventBridgeKeyRequest.CREATE_CONNECTION);
+        for (String missing : needed) {
+            allow(statement("Allow", without(needed, missing), key));
+            EventBridgeException refused = assertThrows(EventBridgeException.class, () -> giveAnotherValue("refused"));
+            assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+            assertTrue(refused.awsErrorDetails().errorMessage().contains(refused(missing, key)), refused.getMessage());
+            assertNull(root.describeConnection(read -> read.name(name)).description());
+        }
+        allow();
+        caller.updateConnection(update -> update.name(name).description("the same value"));
+        allow(statement("Allow", needed, key));
+        giveAnotherValue("changed");
+        assertEquals("changed", root.describeConnection(read -> read.name(name)).description());
+    }
+
     // Catches: a connection refused to a user with AWS's own policy for EventBridge.
     @Test
     void theManagedPolicyForEventBridgeIsEnoughForAConnection() {
@@ -395,6 +415,11 @@ class EventBridgeKeyIamIntegrationTest {
 
     private String usedByEvents() {
         return KmsKeyFixtures.allowing(account, EVENTS, List.of("kms:*"));
+    }
+
+    private void giveAnotherValue(String description) {
+        caller.updateConnection(update -> update.name(name).description(description).authParameters(given -> given
+                .apiKeyAuthParameters(apiKey -> apiKey.apiKeyName("x-orders").apiKeyValue("another"))));
     }
 
     private String key() {

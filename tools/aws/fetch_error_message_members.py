@@ -158,7 +158,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url,
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT,
                                 lambda fetch_text: {ARCHIVE: read_all(fetch_archive(ARCHIVE))}, FIELDS, fetch,
                                 lambda pages: build(pages(ARCHIVE)), "AWS's evaluation suite",
-                                "error-message-members-sync", lambda built: f"{len(built['services'])} services")
+                                "error-message-members-sync", lambda built: f"{len(built['services'])} services",
+                                rows=True)
 
 
 if __name__ == "__main__":

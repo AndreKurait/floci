@@ -95,23 +95,6 @@ public class GlueCustomEntityService {
         return get(regions.getAccountId(), region, name).response();
     }
 
-    public synchronized Map<String, Object> delete(JsonNode request, String region) {
-        requireObject(request);
-        String name = patternString(request.get("Name"), "Name");
-        String account = regions.getAccountId();
-        CustomEntityType definition = get(account, region, name);
-        store.deleteAllAtomicallyForAccounts(Map.of(account, Set.of(key(region, name))));
-        if (tagging != null) {
-            try {
-                tagging.replaceResourceTags(arn(region, name), Map.of(), region);
-            } catch (RuntimeException failure) {
-                rollback(failure, () -> store.putAllAtomicallyForAccount(account, Map.of(key(region, name), definition)));
-                throw failure;
-            }
-        }
-        return Map.of("Name", name);
-    }
-
     public synchronized Map<String, Object> batchGet(JsonNode request, String region) {
         requireObject(request);
         List<String> names = patternStrings(request.get("Names"), "Names", 50);
@@ -128,6 +111,23 @@ public class GlueCustomEntityService {
             response.put("CustomEntityTypesNotFound", missing);
         }
         return response;
+    }
+
+    public synchronized Map<String, Object> delete(JsonNode request, String region) {
+        requireObject(request);
+        String name = patternString(request.get("Name"), "Name");
+        String account = regions.getAccountId();
+        CustomEntityType definition = get(account, region, name);
+        store.deleteAllAtomicallyForAccounts(Map.of(account, Set.of(key(region, name))));
+        if (tagging != null) {
+            try {
+                tagging.replaceResourceTags(arn(region, name), Map.of(), region);
+            } catch (RuntimeException failure) {
+                rollback(failure, () -> store.putAllAtomicallyForAccount(account, Map.of(key(region, name), definition)));
+                throw failure;
+            }
+        }
+        return Map.of("Name", name);
     }
 
     public synchronized Map<String, Object> list(JsonNode request, String region) {

@@ -1,9 +1,11 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.TrustingPostgres;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
+import io.floci.aws.services.amplifygen3.Gen3PostgRest.Api;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,6 +13,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -18,10 +21,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
- * The PostgreSQL containers behind the branches, one for each. They are on a backend network of their own
- * ({@link TrustingPostgres}), whatever network the builds and servers are on, since they trust their connections.
+ * The PostgreSQL containers behind the branches, one for each, with a PostgREST next to those whose Data API is used.
+ * Both are on a backend network of their own ({@link BackendNetworks}), whatever network the builds and servers are
+ * on, since the databases trust their connections.
  */
 @ApplicationScoped
 public class Gen3Databases {
@@ -36,8 +41,8 @@ public class Gen3Databases {
 
     /**
      * The roles, schemas, users and functions a backend starts with (Amplify User Guide, "API keys and roles",
-     * "Tables and migrations" and "Manage users"). The claims are where PostgREST puts those of a request's token.
-     * It runs at each start, so a database that has them already keeps them.
+     * "Tables and migrations", "Secure your data", "PostgreSQL differences" and "Manage users"). The claims are where
+     * PostgREST puts those of a request's token. It runs at each start, so a database that has them already keeps them.
      */
     private static final String SETUP = """
             DO $$
@@ -53,6 +58,18 @@ public class Gen3Databases {
             $$;
             ALTER ROLE service_role BYPASSRLS;
             ALTER ROLE amplify_admin LOGIN BYPASSRLS;
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'data_api') THEN
+                    CREATE ROLE data_api LOGIN NOINHERIT;
+                END IF;
+            END
+            $$;
+            GRANT anon, authenticated, service_role TO data_api;
+            ALTER ROLE data_api SET idle_in_transaction_session_timeout = '60s';
+            ALTER ROLE anon SET statement_timeout = '3s';
+            ALTER ROLE authenticated SET statement_timeout = '8s';
+            ALTER ROLE service_role SET statement_timeout = '120s';
             GRANT CREATE ON DATABASE amplify TO amplify_admin;
             ALTER SCHEMA public OWNER TO amplify_admin;
             CREATE SCHEMA IF NOT EXISTS auth;
@@ -91,18 +108,39 @@ public class Gen3Databases {
                 GRANT ALL ON TABLES TO service_role;
             ALTER DEFAULT PRIVILEGES FOR ROLE amplify_admin IN SCHEMA public
                 GRANT ALL ON SEQUENCES TO service_role;
+            ALTER DEFAULT PRIVILEGES FOR ROLE amplify_admin REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+            ALTER DEFAULT PRIVILEGES FOR ROLE amplify_admin IN SCHEMA public
+                GRANT EXECUTE ON FUNCTIONS TO service_role;
+            CREATE OR REPLACE FUNCTION amplify.secure_new_tables() RETURNS event_trigger LANGUAGE plpgsql
+                SET search_path = '' AS $$
+            DECLARE
+                made record;
+            BEGIN
+                FOR made IN SELECT objid FROM pg_catalog.pg_event_trigger_ddl_commands()
+                        WHERE object_type = 'table' AND schema_name = 'public' LOOP
+                    EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', made.objid::regclass);
+                END LOOP;
+            END
+            $$;
+            DROP EVENT TRIGGER IF EXISTS amplify_secure_new_tables;
+            CREATE EVENT TRIGGER amplify_secure_new_tables ON ddl_command_end
+                WHEN TAG IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
+                EXECUTE FUNCTION amplify.secure_new_tables();
             """;
 
     private final TrustingPostgres postgres;
+    private final Gen3PostgRest postgRest;
     private final EmulatorConfig config;
     private final Map<String, EndpointInfo> running = new ConcurrentHashMap<>();
-    /** Held while the database of a branch starts or stops, by its ID. */
+    private final Map<String, Api> apis = new ConcurrentHashMap<>();
+    /** Held while the database or the Data API of a branch starts or stops, by its ID. */
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
     private volatile boolean stopping;
 
     @Inject
-    public Gen3Databases(TrustingPostgres postgres, EmulatorConfig config) {
+    public Gen3Databases(TrustingPostgres postgres, Gen3PostgRest postgRest, EmulatorConfig config) {
         this.postgres = postgres;
+        this.postgRest = postgRest;
         this.config = config;
     }
 
@@ -117,13 +155,69 @@ public class Gen3Databases {
                 return known;
             }
             running.remove(branch.id());
-            EndpointInfo endpoint = postgres.start(new TrustingPostgres.Database(AmplifyGen3Service.SERVICE,
-                    branch.id(), branch.accountId(), branch.region(), config.services().amplifygen3().databaseImage(),
-                    Optional.empty(), Optional.empty(), Optional.empty(), SUPERUSER, DATABASE), Gen3Databases::setUp);
+            // It knows the database by an address that a new one need not have.
+            stopApi(branch.id());
+            EndpointInfo endpoint = postgres.start(database(branch), Gen3Databases::setUp);
             running.put(branch.id(), endpoint);
             LOG.infov("The database of {0} serves from {1}", branch.arn(), endpoint);
             return endpoint;
         }
+    }
+
+    /**
+     * The Data API of the branch, started with its database when it does not run.
+     *
+     * @param wanted whether the branch still exists. One that is deleted gets no containers any more.
+     */
+    Api api(Gen3Branch branch, BooleanSupplier wanted) throws IOException, SQLException {
+        Api known = apis.get(branch.id());
+        if (known != null) {
+            return known;
+        }
+        synchronized (lock(branch.id())) {
+            requireWanted(wanted);
+            known = apis.get(branch.id());
+            if (known != null) {
+                return known;
+            }
+            wake(branch);
+            Api api = postgRest.start(branch, postgres.networkAddress(database(branch)));
+            apis.put(branch.id(), api);
+            LOG.infov("The Data API of {0} serves from {1}", branch.arn(), api.endpoint());
+            return api;
+        }
+    }
+
+    /** The Data API after {@code failed} did not answer or had no database: that one, if both do run after all. */
+    Api revived(Gen3Branch branch, Api failed, BooleanSupplier wanted) throws IOException, SQLException {
+        synchronized (lock(branch.id())) {
+            requireWanted(wanted);
+            if (failed.equals(apis.get(branch.id()))) {
+                wake(branch);
+                if (!postgRest.answers(failed)) {
+                    apis.remove(branch.id(), failed);
+                }
+            }
+            return api(branch, wanted);
+        }
+    }
+
+    private static void requireWanted(BooleanSupplier wanted) throws SQLException {
+        if (!wanted.getAsBoolean()) {
+            throw new SQLException("The branch was deleted.");
+        }
+    }
+
+    /** Called with the lock of the branch. */
+    private void stopApi(String branchId) {
+        apis.remove(branchId);
+        postgRest.stop(branchId);
+    }
+
+    private TrustingPostgres.Database database(Gen3Branch branch) {
+        return new TrustingPostgres.Database(AmplifyGen3Service.SERVICE, branch.id(), branch.accountId(),
+                branch.region(), config.services().amplifygen3().databaseImage(), Optional.empty(), Optional.empty(),
+                Optional.empty(), SUPERUSER, DATABASE);
     }
 
     /** Whether a database still runs. One that Docker or someone stopped refuses the connection. */
@@ -154,8 +248,12 @@ public class Gen3Databases {
     /** Stops the database of a branch and removes its data. Waits for one that is starting. */
     void remove(Gen3Branch branch) {
         synchronized (lock(branch.id())) {
-            postgres.stop(AmplifyGen3Service.SERVICE, branch.id(), true);
-            running.remove(branch.id());
+            try {
+                stopApi(branch.id());
+            } finally {
+                postgres.stop(AmplifyGen3Service.SERVICE, branch.id(), true);
+                running.remove(branch.id());
+            }
         }
         locks.remove(branch.id());
     }
@@ -184,7 +282,11 @@ public class Gen3Databases {
                     continue;
                 }
                 try {
-                    postgres.stop(AmplifyGen3Service.SERVICE, id, drop);
+                    try {
+                        stopApi(id);
+                    } finally {
+                        postgres.stop(AmplifyGen3Service.SERVICE, id, drop);
+                    }
                 } catch (RuntimeException e) {
                     LOG.warnv(e, "The database {0} of an Amplify Gen 3 branch could not be stopped", id);
                 }

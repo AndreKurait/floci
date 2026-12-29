@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -8,16 +7,14 @@ import io.floci.aws.services.ec2.model.Vpc;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The DescribeInternetGateways and DescribeNatGateways filters whose names the service accepts, each answered from
@@ -28,11 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeNatGateways.html">
  * DescribeNatGateways</a> API reference pages.
  */
-class Ec2DescribeGatewaysFilterServiceTest {
+class Ec2DescribeGatewaysFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that no gateway has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = mockModeService();
 
@@ -58,15 +53,25 @@ class Ec2DescribeGatewaysFilterServiceTest {
         otherGateway = service.createNatGateway(REGION, otherSubnet.getSubnetId(), null, "private", List.of());
     }
 
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        createInternetGateways();
+        createNatGateways();
+        return List.of(
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_INTERNET_GATEWAYS_FILTER_NAMES),
+                        this::internetGateways),
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_NAT_GATEWAYS_FILTER_NAMES), this::natGateways));
+    }
+
     @Test
     void internetGatewayAttachmentFiltersReturnOnlyGatewaysAttachedAsAsked() {
         createInternetGateways();
 
-        assertEquals(Set.of(attached.getInternetGatewayId()), describedInternetGateways("attachment.state", "available"));
+        assertEquals(Set.of(attached.getInternetGatewayId()), internetGateways("attachment.state", "available"));
         assertEquals(Set.of(attached.getInternetGatewayId()),
-                describedInternetGateways("attachment.vpc-id", vpc.getVpcId()));
-        assertEquals(Set.of(), describedInternetGateways("attachment.state", "attaching"));
-        assertEquals(Set.of(), describedInternetGateways("attachment.vpc-id", "vpc-0123456789abcdef0"));
+                internetGateways("attachment.vpc-id", vpc.getVpcId()));
+        assertEquals(Set.of(), internetGateways("attachment.state", "attaching"));
+        assertEquals(Set.of(), internetGateways("attachment.vpc-id", "vpc-0123456789abcdef0"));
     }
 
     @Test
@@ -74,50 +79,8 @@ class Ec2DescribeGatewaysFilterServiceTest {
         createInternetGateways();
 
         assertEquals(Set.of(attached.getInternetGatewayId(), detached.getInternetGatewayId()),
-                describedInternetGateways("owner-id", attached.getOwnerId()));
-        assertEquals(Set.of(), describedInternetGateways("owner-id", "999999999999"));
-    }
-
-    @Test
-    void noAcceptedInternetGatewayFilterNameMatchesEveryGatewayForAValueNoGatewayHas() {
-        createInternetGateways();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_INTERNET_GATEWAYS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (describedInternetGateways(name, NO_SUCH_VALUE).size() == 2) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void anInternetGatewayFilterWithoutValuesMatchesNoGatewayWhateverItsName() {
-        createInternetGateways();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_INTERNET_GATEWAYS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedInternetGatewaysWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void anInternetGatewayFilterNameNoneTakesIsRefused() {
-        createInternetGateways();
-
-        AwsException refused = assertThrows(AwsException.class,
-                () -> describedInternetGateways("not-a-filter", "anything"));
-
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
+                internetGateways("owner-id", attached.getOwnerId()));
+        assertEquals(Set.of(), internetGateways("owner-id", "999999999999"));
     }
 
     @Test
@@ -125,80 +88,31 @@ class Ec2DescribeGatewaysFilterServiceTest {
         createNatGateways();
 
         assertEquals(Set.of(privateGateway.getNatGatewayId(), otherGateway.getNatGatewayId()),
-                describedNatGateways("state", "available"));
-        assertEquals(Set.of(), describedNatGateways("state", "failed"));
-        assertEquals(Set.of(privateGateway.getNatGatewayId()), describedNatGateways("subnet-id", subnet.getSubnetId()));
+                natGateways("state", "available"));
+        assertEquals(Set.of(), natGateways("state", "failed"));
+        assertEquals(Set.of(privateGateway.getNatGatewayId()), natGateways("subnet-id", subnet.getSubnetId()));
         assertEquals(Set.of(otherGateway.getNatGatewayId()),
-                describedNatGateways("nat-gateway-id", otherGateway.getNatGatewayId()));
+                natGateways("nat-gateway-id", otherGateway.getNatGatewayId()));
         assertEquals(Set.of(privateGateway.getNatGatewayId(), otherGateway.getNatGatewayId()),
-                describedNatGateways("vpc-id", vpc.getVpcId()));
-        assertEquals(Set.of(), describedNatGateways("vpc-id", "vpc-0123456789abcdef0"));
+                natGateways("vpc-id", vpc.getVpcId()));
+        assertEquals(Set.of(), natGateways("vpc-id", "vpc-0123456789abcdef0"));
         assertEquals(Set.of(privateGateway.getNatGatewayId(), otherGateway.getNatGatewayId()),
-                describedNatGateways("connectivity-type", "private"));
-        assertEquals(Set.of(), describedNatGateways("connectivity-type", "public"));
-    }
-
-    @Test
-    void noAcceptedNatGatewayFilterNameMatchesEveryGatewayForAValueNoGatewayHas() {
-        createNatGateways();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_NAT_GATEWAYS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (describedNatGateways(name, NO_SUCH_VALUE).size() == 2) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aNatGatewayFilterWithoutValuesMatchesNoGatewayWhateverItsName() {
-        createNatGateways();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_NAT_GATEWAYS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedNatGatewaysWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aNatGatewayFilterNameNoneTakesIsRefused() {
-        createNatGateways();
-
-        AwsException refused = assertThrows(AwsException.class, () -> describedNatGateways("not-a-filter", "anything"));
-
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-    }
-
-    private Set<String> describedInternetGateways(String filterName, String value) {
-        return describedInternetGatewaysWithValues(filterName, List.of(value));
+                natGateways("connectivity-type", "private"));
+        assertEquals(Set.of(), natGateways("connectivity-type", "public"));
     }
 
     /** Scoped to the two gateways with an internet-gateway-id filter: the default VPC has a gateway of its own. */
-    private Set<String> describedInternetGatewaysWithValues(String filterName, List<String> values) {
+    private Set<String> internetGateways(String filterName, String... values) {
         List<Map.Entry<String, List<String>>> filters = List.of(
                 new SimpleEntry<>("internet-gateway-id",
                         List.of(attached.getInternetGatewayId(), detached.getInternetGatewayId())),
-                new SimpleEntry<>(filterName, values));
+                new SimpleEntry<>(filterName, List.of(values)));
         return service.describeInternetGateways(REGION, List.of(), filters).stream()
                 .map(InternetGateway::getInternetGatewayId).collect(Collectors.toSet());
     }
 
-    private Set<String> describedNatGateways(String filterName, String value) {
-        return describedNatGatewaysWithValues(filterName, List.of(value));
-    }
-
-    private Set<String> describedNatGatewaysWithValues(String filterName, List<String> values) {
-        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, values));
+    private Set<String> natGateways(String filterName, String... values) {
+        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, List.of(values)));
         return service.describeNatGateways(REGION, List.of(), filters).stream()
                 .map(NatGateway::getNatGatewayId).collect(Collectors.toSet());
     }

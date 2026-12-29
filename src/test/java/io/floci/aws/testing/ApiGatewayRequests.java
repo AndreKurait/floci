@@ -37,6 +37,12 @@ public final class ApiGatewayRequests {
         return apiId;
     }
 
+    /** The two paths that serve the root of a REST API's stage. */
+    public static List<String> stagePaths(String apiId, String stageName) {
+        return List.of("/execute-api/" + apiId + "/" + stageName + "/",
+                "/restapis/" + apiId + "/" + stageName + "/_user_request_/");
+    }
+
     /** Reads the REST API. */
     public static ValidatableResponse getRestApi(String apiId) {
         return given()

@@ -350,6 +350,32 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
         return taskToken;
     }
 
+    private static void sendTaskHeartbeat(String taskToken) {
+        given()
+                .header("X-Amz-Target", "AWSStepFunctions.SendTaskHeartbeat")
+                .contentType(SFN_CONTENT_TYPE)
+                .body("""
+                        {"taskToken": %s}
+                        """.formatted(quote(taskToken)))
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200);
+    }
+
+    private static void sendTaskSuccess(String taskToken, String output) {
+        given()
+                .header("X-Amz-Target", "AWSStepFunctions.SendTaskSuccess")
+                .contentType(SFN_CONTENT_TYPE)
+                .body("""
+                        {"taskToken": %s, "output": %s}
+                        """.formatted(quote(taskToken), quote(output)))
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200);
+    }
+
     private static String createStateMachine(String name, String definition) {
         Response resp = given()
                 .header("X-Amz-Target", "AWSStepFunctions.CreateStateMachine")
@@ -380,31 +406,5 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
                 .pollInterval(Duration.ofMillis(100))
                 .until(() -> mapper.readTree(getExecutionHistory(execArn).body().asString()).path("events"),
                         events -> eventTypes(events).contains(type));
-    }
-
-    private static void sendTaskHeartbeat(String taskToken) {
-        given()
-                .header("X-Amz-Target", "AWSStepFunctions.SendTaskHeartbeat")
-                .contentType(SFN_CONTENT_TYPE)
-                .body("""
-                        {"taskToken": %s}
-                        """.formatted(quote(taskToken)))
-                .when()
-                .post("/")
-                .then()
-                .statusCode(200);
-    }
-
-    private static void sendTaskSuccess(String taskToken, String output) {
-        given()
-                .header("X-Amz-Target", "AWSStepFunctions.SendTaskSuccess")
-                .contentType(SFN_CONTENT_TYPE)
-                .body("""
-                        {"taskToken": %s, "output": %s}
-                        """.formatted(quote(taskToken), quote(output)))
-                .when()
-                .post("/")
-                .then()
-                .statusCode(200);
     }
 }

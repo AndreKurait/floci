@@ -138,16 +138,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private final ElbV2VpcNetworkManager vpcNetworks;
 
-    public ElbV2Service() {
-        this(null, null);
-    }
-
     public ElbV2Service(ElbV2VpcNetworkManager vpcNetworks) {
         this(vpcNetworks, null);
-    }
-
-    public ElbV2Service(ElbV2LoadBalancerAddresses addresses) {
-        this(null, addresses);
     }
 
     @Inject
@@ -248,6 +240,31 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** The accounts of {@code floci.services.elbv2.single-zone-alb-accounts}; see {@link #minimumAlbZones}. */
     private Set<String> singleZoneAlbAccounts = Set.of();
 
+    public ElbV2Service() {
+        this(null, null);
+    }
+
+    public ElbV2Service(ElbV2LoadBalancerAddresses addresses) {
+        this(null, addresses);
+    }
+
+    /** DNS selects the resource owner independently of a management request's account. */
+    List<LoadBalancer> findByDnsName(String name) {
+        if (name == null || name.isBlank()) {
+            return List.of();
+        }
+        String normalized = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+        if (normalized.regionMatches(true, 0, "dualstack.", 0, "dualstack.".length())) {
+            normalized = normalized.substring("dualstack.".length());
+        }
+        String target = normalized;
+        Collection<Map<String, LoadBalancer>> regions =
+                loadBalancerStore != null ? loadBalancerStore.scanAllAccounts() : loadBalancers.values();
+        return regions.stream().flatMap(region -> region.values().stream())
+                .filter(lb -> target.equalsIgnoreCase(lb.getDnsName()))
+                .toList();
+    }
+
     /**
      * Reads {@code floci.services.elbv2.single-zone-alb-accounts} and refuses, at startup, a value that
      * is not a 12-digit account id, so a typo cannot silently leave the exception off.
@@ -294,29 +311,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         Map<String, EmulatorConfig.AlbZoneRule> regions = config.services().elbv2().albZoneRuleByRegion();
         return regions == null ? null : regions.get(region);
-    }
-
-    /**
-     * The regional ALB zone policy: {@code floci.services.elbv2.alb-zone-rule-by-region} for the
-     * region, then {@code floci.services.elbv2.alb-zone-rule}, then the default requirement for two Availability Zones.
-     */
-    public boolean requiresTwoAlbZones(String region) {
-        EmulatorConfig.AlbZoneRule rule = EmulatorConfig.AlbZoneRule.AWS;
-        if (config != null) {
-            EmulatorConfig.ElbV2ServiceConfig settings = config.services().elbv2();
-            if (settings.albZoneRule() != null) {
-                rule = settings.albZoneRule();
-            }
-            EmulatorConfig.AlbZoneRule regional = regionalAlbZoneRule(region);
-            if (regional != null) {
-                rule = regional;
-            }
-        }
-        return switch (rule) {
-            case AWS -> true;
-            case ALLOW_SINGLE_ZONE -> false;
-            case REQUIRE_TWO_ZONES -> true;
-        };
     }
 
     @PostConstruct
@@ -807,7 +801,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 .orElse(null);
         if (existing != null) {
             if (returnMatching) {
-                if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)
+                if (sameCreateSettings(region, existing, lbType, lbScheme, ipType, subnets, securityGroups,
+                                initialTags)
                         && ElbV2MappedAddresses.of(existing.getAvailabilityZones()).equals(addresses)
                         && Objects.equals(existing.getIpv4IpamPoolId(), ipv4IpamPoolId)
                         && Objects.equals(prefixForIpv6SourceNat(existing), enablePrefixForIpv6SourceNat == null
@@ -865,7 +860,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return lb;
     }
 
-    private boolean sameCreateSettings(LoadBalancer existing, String type, String scheme,
+    private boolean sameCreateSettings(String region, LoadBalancer existing, String type, String scheme,
                                        String ipAddressType, List<String> subnets,
                                        List<String> securityGroups, Map<String, String> requestedTags) {
         Set<String> existingSubnets = existing.getAvailabilityZones() == null ? Set.of()
@@ -881,9 +876,18 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 && scheme.equals(existing.getScheme())
                 && ipAddressType.equals(existing.getIpAddressType())
                 && existingSubnets.equals(new HashSet<>(requestedSubnets))
-                && existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups))
+                && (existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups))
+                        || (securityGroups == null || securityGroups.isEmpty())
+                                && hasOnlyDefaultGroup(region, existing, existingGroups))
                 && tags.getOrDefault(existing.getLoadBalancerArn(), Map.of())
                         .equals(requestedTags == null ? Map.of() : requestedTags);
+    }
+
+    /** Whether it has the group {@link ElbV2VpcNetworkManager} gives an Application Load Balancer made without one. */
+    private boolean hasOnlyDefaultGroup(String region, LoadBalancer lb, Set<String> groups) {
+        return "application".equals(lb.getType()) && lb.getVpcId() != null
+                && ec2Service.defaultSecurityGroupOf(region, lb.getVpcId())
+                        .filter(group -> groups.equals(Set.of(group.getGroupId()))).isPresent();
     }
 
     /**
@@ -914,7 +918,28 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
-
+    /**
+     * The regional ALB zone policy: {@code floci.services.elbv2.alb-zone-rule-by-region} for the
+     * region, then {@code floci.services.elbv2.alb-zone-rule}, then the default requirement for two Availability Zones.
+     */
+    public boolean requiresTwoAlbZones(String region) {
+        EmulatorConfig.AlbZoneRule rule = EmulatorConfig.AlbZoneRule.AWS;
+        if (config != null) {
+            EmulatorConfig.ElbV2ServiceConfig settings = config.services().elbv2();
+            if (settings.albZoneRule() != null) {
+                rule = settings.albZoneRule();
+            }
+            EmulatorConfig.AlbZoneRule regional = regionalAlbZoneRule(region);
+            if (regional != null) {
+                rule = regional;
+            }
+        }
+        return switch (rule) {
+            case AWS -> true;
+            case ALLOW_SINGLE_ZONE -> false;
+            case REQUIRE_TWO_ZONES -> true;
+        };
+    }
 
     /** Checks a replacement ALB subnet set before its existing load balancer is removed. */
     public void validateAlbSubnets(String region, List<String> subnetIds) {
@@ -1055,23 +1080,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             return false;
         }
         return config.services().elbv2().dnsNameStrategy() == EmulatorConfig.ElbV2ServiceConfig.DnsNameStrategy.AWS;
-    }
-
-    /** DNS selects the resource owner independently of a management request's account. */
-    List<LoadBalancer> findByDnsName(String name) {
-        if (name == null || name.isBlank()) {
-            return List.of();
-        }
-        String normalized = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
-        if (normalized.regionMatches(true, 0, "dualstack.", 0, "dualstack.".length())) {
-            normalized = normalized.substring("dualstack.".length());
-        }
-        String target = normalized;
-        Collection<Map<String, LoadBalancer>> regions =
-                loadBalancerStore != null ? loadBalancerStore.scanAllAccounts() : loadBalancers.values();
-        return regions.stream().flatMap(region -> region.values().stream())
-                .filter(lb -> target.equalsIgnoreCase(lb.getDnsName()))
-                .toList();
     }
 
     /** DNS inspects the selected load balancer's listeners across management accounts. */
@@ -2142,7 +2150,11 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             TargetGroup existing = regionTgs.values().stream()
                     .filter(group -> group.getTargetGroupName().equals(name)).findFirst().orElse(null);
             if (existing != null) {
-                if (returnMatching && createSettings(existing).equals(createSettings(tg))) {
+                // An earlier version gave an HTTPS group an HTTP check by default. The same request still finds it.
+                boolean sameCheck = checkProtocol.equals(existing.getHealthCheckProtocol())
+                        || healthCheckProtocol == null && "HTTPS".equals(groupProtocol)
+                                && "HTTP".equals(existing.getHealthCheckProtocol());
+                if (returnMatching && sameCheck && createSettings(existing).equals(createSettings(tg))) {
                     return existing;
                 }
                 throw new AwsException("DuplicateTargetGroupName",
@@ -2159,12 +2171,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return tg;
     }
 
+    /** The settings a repeated CreateTargetGroup has to name again, but for the health check's protocol. */
     private static List<Object> createSettings(TargetGroup tg) {
         return Arrays.asList(tg.getProtocol(), tg.getProtocolVersion(), tg.getPort(), tg.getVpcId(), tg.getTargetType(),
                 tg.getIpAddressType(), tg.getTargetControlPort(), tg.getHealthCheckEnabled(),
-                tg.getHealthCheckProtocol(), tg.getHealthCheckPort(), tg.getHealthCheckPath(),
-                tg.getHealthCheckIntervalSeconds(), tg.getHealthCheckTimeoutSeconds(), tg.getHealthyThresholdCount(),
-                tg.getUnhealthyThresholdCount(), tg.getMatcher(), tg.getGrpcMatcher());
+                tg.getHealthCheckPort(), tg.getHealthCheckPath(), tg.getHealthCheckIntervalSeconds(),
+                tg.getHealthCheckTimeoutSeconds(), tg.getHealthyThresholdCount(), tg.getUnhealthyThresholdCount(),
+                tg.getMatcher(), tg.getGrpcMatcher());
     }
 
     public List<TargetGroup> describeTargetGroups(String region, String lbArn, List<String> tgArns,
@@ -2321,13 +2334,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     /**
-     * The health check protocol a target group gets when the request names none: "For Application Load Balancers,
-     * the default is HTTP. For Network Load Balancers and Gateway Load Balancers, the default is TCP." An HTTP or
-     * HTTPS target group is an Application Load Balancer's, and one whose target is an Application Load Balancer
-     * supports only HTTP and HTTPS checks.
+     * The health check protocol a target group gets when the request names none: its own for HTTP and HTTPS, HTTP
+     * where the target is an Application Load Balancer, which has no TCP checks, and TCP for the others.
+     * API_CreateTargetGroup gives HTTP as the default for Application Load Balancers, but AWS answers HTTPS for an
+     * HTTPS group: its targets speak TLS, and a check in cleartext would never pass.
      */
     static String defaultHealthCheckProtocol(String protocol, String targetType) {
-        return isHttpProtocol(protocol) || "alb".equals(targetType) ? "HTTP" : "TCP";
+        if (isHttpProtocol(protocol)) {
+            return protocol;
+        }
+        return "alb".equals(targetType) ? "HTTP" : "TCP";
     }
 
     /**

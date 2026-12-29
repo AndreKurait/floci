@@ -3037,6 +3037,19 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * {@link #authorizeAdditionalResource(String, String, String, ResourcePolicyDecision, String)} for an S3 object
+     * the request reads beside its own target, a copy's source, with the tags of the version {@code versionId} names,
+     * or the current one, as {@code s3:ExistingObjectTag/<key>} where the action takes the key, and for a version
+     * action with the version ({@link IamConditionContextResolver#objectVersionConditions}), as the object's own
+     * request carries them, so the version's ACL is the one its grants are read from.
+     */
+    public void authorizeObjectResource(String authorizationHeader, String action, String resource, String versionId,
+                                        ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId) {
+        authorizeObjectResource(authorizationHeader, action, resource, versionId, resourcePolicyDecision,
+                resourceOwnerAccountId, null);
+    }
+
+    /**
      * Authorizes a resource a handler reads entry by entry, one of many the request does not name, as {@link #filter}
      * checks one a request names: with the condition keys of the tags its service holds on it ({@code
      * aws:ResourceTag/<key>}, {@code secretsmanager:ResourceTag/<key>}) and of what else it holds of it
@@ -3276,66 +3289,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 requestConditions);
     }
 
-    /**
-     * Authorizes a secondary resource for a request {@link #filter} never sees, such as a WebSocket upgrade,
-     * with the condition keys the request carries in the members {@code request-condition-keys.json} names
-     * for {@code action}, read through {@code parameter}, and those {@code resource} gives it, its tags among them
-     * ({@link IamConditionContextResolver#withResourceContext}).
-     */
-    public void authorizeRequestParameters(
-            String authorizationHeader,
-            String action,
-            String resource,
-            Function<String, String> parameter) {
-        Map<String, List<String>> context = conditionContextResolver.withResourceContext(
-                IamConditionContextResolver.requestConditions(action, parameter), action, resource);
-        authorizeAdditionalResource(authorizationHeader, action, resource, context == null ? Map.of() : context);
-    }
-
-    /**
-     * Authorizes a browser POST upload, a PostObject, on {@code resource} as the actions the IAM table gives it
-     * ({@link IamAuthorizedActions#postObject}: {@code s3:PutObject}).
-     * Its credential is only in the form body, so {@link #filter} never sees it, and a denial is
-     * recorded in CloudTrail here, under {@code PostObject}, as the denials {@link #filter} refuses
-     * are recorded under their operation. AWS's S3 developer guide lists PostObject among "the
-     * object-level API actions that are logged as CloudTrail events". The denial is recorded in
-     * {@code region}, the one the form's credential names, as a presigned URL's is in the one its
-     * query credential names.
-     */
-    public void authorizePostObject(String authorizationHeader, String resource, String region) {
-        authorizePostObject(authorizationHeader, resource, region, null);
-    }
-
-    /**
-     * {@link #authorizePostObject(String, String, String)} with {@code formConditions}, the keys the form gives, its
-     * own signing facts among them and none of the outer HTTP headers', and each checked resource's own
-     * ({@link IamConditionContextResolver#withResourceContext}), as {@link #filter} checks a resource a request names:
-     * an access point's tags for the object through it.
-     */
-    public void authorizePostObject(String authorizationHeader, String resource, String region,
-                                    Map<String, List<String>> formConditions) {
-        for (String action : IamAuthorizedActions.postObject()) {
-            for (String checked : throughAccessPoint(resource)) {
-                authorizeAdditionalResource(authorizationHeader, action, checked, null, null,
-                        new DeniedEvent("PostObject", region), postObjectContext(formConditions, action, checked),
-                        false, requestConnection());
-            }
-        }
-    }
-
-    /**
-     * {@link #authorizeAdditionalResource(String, String, String, ResourcePolicyDecision, String)} for an S3 object
-     * the request reads beside its own target, a copy's source, with the tags of the version {@code versionId} names,
-     * or the current one, as {@code s3:ExistingObjectTag/<key>} where the action takes the key, and for a version
-     * action with the version ({@link IamConditionContextResolver#objectVersionConditions}), as the object's own
-     * request carries them, so the version's ACL is the one its grants are read from.
-     */
-    public void authorizeObjectResource(String authorizationHeader, String action, String resource, String versionId,
-                                        ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId) {
-        authorizeObjectResource(authorizationHeader, action, resource, versionId, resourcePolicyDecision,
-                resourceOwnerAccountId, null);
-    }
-
     public void authorizeObjectResource(String authorizationHeader, String action, String resource, String versionId,
                                         ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId,
                                         Map<String, List<String>> authenticationConditions) {
@@ -3417,6 +3370,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * As {@link #forwardedRefusal(String, IamAuthorizedActions.Forwarded, String, String, String, JsonNode)}, for a
+     * request no operation of AWS's models describes, which carries the condition keys {@code conditions} gives beside
+     * those every forwarded request does: the accept Secrets Manager makes on a replica in another account.
+     */
+    public Optional<String> forwardedRefusalWith(String authorizationHeader, IamAuthorizedActions.Forwarded use,
+                                                 String name, String account, String region,
+                                                 Map<String, List<String>> conditions) {
+        return forwardedTarget(authorizationHeader, use, name, account, region).flatMap(target -> {
+            Map<String, List<String>> context = new HashMap<>(
+                    forwardedContext(authorizationHeader, use, target, region, null));
+            context.putAll(conditions);
+            return policiesRefusal(authorizationHeader, use, target, context, null);
+        });
+    }
+
+    /**
      * As {@link #forwardedRefusal(String, IamAuthorizedActions.Forwarded, String, String, String, JsonNode)}, on
      * {@code target}, the ARN of a resource the caller has found, and with a signer that cannot be told refused rather
      * than not checked: a header without a readable credential and its scope, or one naming a key IAM does not know.
@@ -3433,22 +3402,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return Optional.of(INVALID_SECURITY_TOKEN);
         }
         return policiesRefusal(authorizationHeader, use, target, region, request);
-    }
-
-    /**
-     * As {@link #forwardedRefusal(String, IamAuthorizedActions.Forwarded, String, String, String, JsonNode)}, for a
-     * request no operation of AWS's models describes, which carries the condition keys {@code conditions} gives beside
-     * those every forwarded request does: the accept Secrets Manager makes on a replica in another account.
-     */
-    public Optional<String> forwardedRefusalWith(String authorizationHeader, IamAuthorizedActions.Forwarded use,
-                                                 String name, String account, String region,
-                                                 Map<String, List<String>> conditions) {
-        return forwardedTarget(authorizationHeader, use, name, account, region).flatMap(target -> {
-            Map<String, List<String>> context = new HashMap<>(
-                    forwardedContext(authorizationHeader, use, target, region, null));
-            context.putAll(conditions);
-            return policiesRefusal(authorizationHeader, use, target, context, null);
-        });
     }
 
     /**
@@ -3519,6 +3472,53 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return conditionContextResolver.forwardedConditions(use, target, region, requestPartition(),
                 resolveCredentialAccountId(callerKeyId(authorizationHeader), authorizationHeader), request,
                 requestContext.getForwardedVia());
+    }
+
+    /**
+     * Authorizes a secondary resource for a request {@link #filter} never sees, such as a WebSocket upgrade,
+     * with the condition keys the request carries in the members {@code request-condition-keys.json} names
+     * for {@code action}, read through {@code parameter}, and those {@code resource} gives it, its tags among them
+     * ({@link IamConditionContextResolver#withResourceContext}).
+     */
+    public void authorizeRequestParameters(
+            String authorizationHeader,
+            String action,
+            String resource,
+            Function<String, String> parameter) {
+        Map<String, List<String>> context = conditionContextResolver.withResourceContext(
+                IamConditionContextResolver.requestConditions(action, parameter), action, resource);
+        authorizeAdditionalResource(authorizationHeader, action, resource, context == null ? Map.of() : context);
+    }
+
+    /**
+     * Authorizes a browser POST upload, a PostObject, on {@code resource} as the actions the IAM table gives it
+     * ({@link IamAuthorizedActions#postObject}: {@code s3:PutObject}).
+     * Its credential is only in the form body, so {@link #filter} never sees it, and a denial is
+     * recorded in CloudTrail here, under {@code PostObject}, as the denials {@link #filter} refuses
+     * are recorded under their operation. AWS's S3 developer guide lists PostObject among "the
+     * object-level API actions that are logged as CloudTrail events". The denial is recorded in
+     * {@code region}, the one the form's credential names, as a presigned URL's is in the one its
+     * query credential names.
+     */
+    public void authorizePostObject(String authorizationHeader, String resource, String region) {
+        authorizePostObject(authorizationHeader, resource, region, null);
+    }
+
+    /**
+     * {@link #authorizePostObject(String, String, String)} with {@code formConditions}, the keys the form gives, its
+     * own signing facts among them and none of the outer HTTP headers', and each checked resource's own
+     * ({@link IamConditionContextResolver#withResourceContext}), as {@link #filter} checks a resource a request names:
+     * an access point's tags for the object through it.
+     */
+    public void authorizePostObject(String authorizationHeader, String resource, String region,
+                                    Map<String, List<String>> formConditions) {
+        for (String action : IamAuthorizedActions.postObject()) {
+            for (String checked : throughAccessPoint(resource)) {
+                authorizeAdditionalResource(authorizationHeader, action, checked, null, null,
+                        new DeniedEvent("PostObject", region), postObjectContext(formConditions, action, checked),
+                        false, requestConnection());
+            }
+        }
     }
 
     private void authorizeAdditionalResource(
@@ -4441,6 +4441,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return callerOf(akid, accountId, now, false);
     }
 
+    /**
+     * Whether {@code principal} is the root of the account that owns {@code resource} ({@code accountRelationship})
+     * making a call it makes past the resource's policy
+     * ({@link IamAuthorizedActions#rootPastPolicy(String, String, String)}).
+     */
+    private static boolean rootPastPolicy(RequestPrincipal principal, ResourceAccountRelationship accountRelationship,
+                                          String action, String resource) {
+        return accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT && principal != null
+                && IamAuthorizedActions.rootPastPolicy(principal.arn(), action, resource);
+    }
+
     private Caller callerOf(String akid, String accountId, Instant now, boolean authenticatedDelegation) {
         List<List<String>> scpLevels = iamService.effectiveScpLevels(accountId);
         boolean accountRootPrincipal = false;
@@ -4728,17 +4739,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return new Decided(withEndpointPolicy(evaluator.explain(caller.context(), effectiveDecision,
                 accountRelationship, action, resource, effectiveContext), routedConnection, principal, action,
                 resource, effectiveContext), effectiveOwnerAccountId, action, resource);
-    }
-
-    /**
-     * Whether {@code principal} is the root of the account that owns {@code resource} ({@code accountRelationship})
-     * making a call it makes past the resource's policy
-     * ({@link IamAuthorizedActions#rootPastPolicy(String, String, String)}).
-     */
-    private static boolean rootPastPolicy(RequestPrincipal principal, ResourceAccountRelationship accountRelationship,
-                                          String action, String resource) {
-        return accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT && principal != null
-                && IamAuthorizedActions.rootPastPolicy(principal.arn(), action, resource);
     }
 
     /**

@@ -72,7 +72,8 @@ def prepare(model: dict) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
-                               description=__doc__, constraints=True, sensitive=True, prepare=prepare)
+                               description=__doc__, constraints=True, sensitive=True, prepare=prepare,
+                               rows=True)
 
 
 if __name__ == "__main__":

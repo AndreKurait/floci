@@ -137,6 +137,20 @@ public class CloudWatchLogsCrossAccountService {
         return describeDestinations(namePrefix, Integer.valueOf(limit), nextToken, region);
     }
 
+    public synchronized void deleteDestination(String name, String region) {
+        validateDestinationName(name);
+        String arn = regionResolver.buildArn("logs", region, CloudWatchLogsResourceType.DESTINATION.prefix() + name);
+        resolveDestination(arn, region);
+        if (destinations instanceof AccountAwareStorageBackend<?> raw) {
+            @SuppressWarnings("unchecked")
+            AccountAwareStorageBackend<LogDestination> aware = (AccountAwareStorageBackend<LogDestination>) raw;
+            aware.deleteMatchingIncludingLegacyAtomically(destination -> arn.equals(destination.getArn())
+                    && name.equals(destination.getDestinationName()));
+        } else {
+            destinations.delete(destinationKey(region, name));
+        }
+    }
+
     public static boolean isCrossAccountDestinationArn(String arn) {
         if (!AwsArnUtils.isArn(arn)) {
             return false;
@@ -144,11 +158,6 @@ public class CloudWatchLogsCrossAccountService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return "logs".equals(parsed.service()) && parsed.resource().startsWith(CloudWatchLogsResourceType.DESTINATION.prefix());
     }
-
-    private static AwsException destinationNotFound() {
-        return new AwsException("ResourceNotFoundException", "The specified destination does not exist.", 400);
-    }
-
 
     public synchronized Map<String, String> listDestinationTags(String arn, String region) {
         return new LinkedHashMap<>(destinationByArn(arn, region).getTags());
@@ -221,6 +230,9 @@ public class CloudWatchLogsCrossAccountService {
                 .orElseThrow(CloudWatchLogsCrossAccountService::destinationNotFound);
     }
 
+    private static AwsException destinationNotFound() {
+        return new AwsException("ResourceNotFoundException", "The specified destination does not exist.", 400);
+    }
 
     public synchronized void putDestinationPolicy(String destinationName, String accessPolicy, String region) {
         validateDestinationName(destinationName);
@@ -282,20 +294,6 @@ public class CloudWatchLogsCrossAccountService {
         return Pagination.paginateExpiring(values, LogDestination::getDestinationName,
                 limit == null ? 50 : limit, nextToken, scope, clock, Duration.ofHours(24), destinationMarkers,
                 ignored -> invalid("Invalid nextToken."));
-    }
-
-    public synchronized void deleteDestination(String name, String region) {
-        validateDestinationName(name);
-        String arn = regionResolver.buildArn("logs", region, CloudWatchLogsResourceType.DESTINATION.prefix() + name);
-        resolveDestination(arn, region);
-        if (destinations instanceof AccountAwareStorageBackend<?> raw) {
-            @SuppressWarnings("unchecked")
-            AccountAwareStorageBackend<LogDestination> aware = (AccountAwareStorageBackend<LogDestination>) raw;
-            aware.deleteMatchingIncludingLegacyAtomically(destination -> arn.equals(destination.getArn())
-                    && name.equals(destination.getDestinationName()));
-        } else {
-            destinations.delete(destinationKey(region, name));
-        }
     }
 
     private static LogDestination copyDestination(LogDestination original) {

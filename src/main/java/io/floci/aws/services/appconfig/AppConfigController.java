@@ -201,6 +201,29 @@ public class AppConfigController {
         return Response.ok(response).build();
     }
 
+    @GET
+    @Path("/applications/{appId}/configurationprofiles")
+    public Response listConfigurationProfiles(@PathParam("appId") String appId,
+                                              @QueryParam("max_results") String maxResults,
+                                              @QueryParam("next_token") String nextToken,
+                                              @Context UriInfo uriInfo) {
+        requireApplicationIdLength(appId);
+        PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPagePinned(appId,
+                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo), targets);
+        return listResponse(page.items().stream().map(this::profileSummary).toList(), page.nextToken());
+    }
+
+    /** A profile as ListConfigurationProfiles answers it: the types of its validators, and none of its settings. */
+    private ObjectNode profileSummary(ConfigurationProfile profile) {
+        ObjectNode summary = resourceResponse(profile);
+        summary.remove(List.of("Validators", "RetrievalRoleArn", "KmsKeyIdentifier", "KmsKeyArn"));
+        if (profile.getValidators() != null) {
+            ArrayNode types = summary.putArray("ValidatorTypes");
+            profile.getValidators().stream().map(Validator::type).distinct().forEach(types::add);
+        }
+        return summary;
+    }
+
     @PATCH
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
     public Response updateConfigurationProfile(@PathParam("appId") String appId,
@@ -231,29 +254,6 @@ public class AppConfigController {
                 () -> targets.profile(appId, profileId));
         service.validateConfigurationById(profile.applicationId(), profile.profileId(), version);
         return Response.noContent().build();
-    }
-
-    @GET
-    @Path("/applications/{appId}/configurationprofiles")
-    public Response listConfigurationProfiles(@PathParam("appId") String appId,
-                                              @QueryParam("max_results") String maxResults,
-                                              @QueryParam("next_token") String nextToken,
-                                              @Context UriInfo uriInfo) {
-        requireApplicationIdLength(appId);
-        PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPagePinned(appId,
-                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo), targets);
-        return listResponse(page.items().stream().map(this::profileSummary).toList(), page.nextToken());
-    }
-
-    /** A profile as ListConfigurationProfiles answers it: the types of its validators, and none of its settings. */
-    private ObjectNode profileSummary(ConfigurationProfile profile) {
-        ObjectNode summary = resourceResponse(profile);
-        summary.remove(List.of("Validators", "RetrievalRoleArn", "KmsKeyIdentifier", "KmsKeyArn"));
-        if (profile.getValidators() != null) {
-            ArrayNode types = summary.putArray("ValidatorTypes");
-            profile.getValidators().stream().map(Validator::type).distinct().forEach(types::add);
-        }
-        return summary;
     }
 
     @DELETE

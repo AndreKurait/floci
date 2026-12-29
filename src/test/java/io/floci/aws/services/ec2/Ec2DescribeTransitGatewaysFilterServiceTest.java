@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGateway;
 import io.floci.aws.services.ec2.model.TransitGatewayOptions;
@@ -12,17 +11,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
-import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The transit gateway describe filters whose names the service accepts, each answered from what the gateway,
@@ -31,12 +27,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * DescribeTransitGatewayVpcAttachments, DescribeTransitGatewayAttachments, DescribeTransitGatewayPeeringAttachments
  * and DescribeTransitGatewayRouteTables.
  */
-class Ec2DescribeTransitGatewaysFilterServiceTest {
+class Ec2DescribeTransitGatewaysFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = Ec2ServiceFixtures.ACCOUNT;
-    // A value that nothing has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = mockModeService();
 
@@ -79,6 +73,21 @@ class Ec2DescribeTransitGatewaysFilterServiceTest {
                 List.of(subnetId), null, tags);
     }
 
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        return List.of(
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_TRANSIT_GATEWAYS_FILTER_NAMES), this::gateways),
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_TRANSIT_GATEWAY_ATTACHMENTS_FILTER_NAMES),
+                        this::attachments),
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_TRANSIT_GATEWAY_VPC_ATTACHMENTS_FILTER_NAMES),
+                        this::vpcAttachments, "association.state", "association.transit-gateway-route-table-id",
+                        "resource-owner-id", "transit-gateway-owner-id"),
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_TRANSIT_GATEWAY_PEERING_ATTACHMENTS_FILTER_NAMES),
+                        this::peerings),
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_TRANSIT_GATEWAY_ROUTE_TABLES_FILTER_NAMES),
+                        this::routeTables));
+    }
+
     @Test
     void gatewayOptionFiltersAreAnsweredFromTheOptionsTheGatewayStores() {
         assertEquals(ids(hub), gateways("options.default-route-table-association", "enable"));
@@ -91,18 +100,6 @@ class Ec2DescribeTransitGatewaysFilterServiceTest {
                 hub.getOptions().getAssociationDefaultRouteTableId()));
         assertEquals(ids(hub, spoke), gateways("options.dns-support", "enable"));
         assertEquals(ids(hub), gateways("tag:Name", "hub"));
-    }
-
-    @Test
-    void noAcceptedGatewayFilterNameMatchesEveryGatewayForAValueNoGatewayHas() {
-        assertEquals(List.of(), matchingForAbsentValue(Ec2Service.DESCRIBE_TRANSIT_GATEWAYS_FILTER_NAMES,
-                this::gateways));
-    }
-
-    @Test
-    void aGatewayFilterWithoutValuesMatchesNoGatewayWhateverItsName() {
-        assertEquals(List.of(), matchingWithoutValues(Ec2Service.DESCRIBE_TRANSIT_GATEWAYS_FILTER_NAMES,
-                this::gateways));
     }
 
     @Test
@@ -137,32 +134,6 @@ class Ec2DescribeTransitGatewaysFilterServiceTest {
     }
 
     @Test
-    void noAcceptedAttachmentFilterNameMatchesEveryAttachmentForAValueNoAttachmentHas() {
-        assertEquals(List.of(), matchingForAbsentValue(Ec2Service.DESCRIBE_TRANSIT_GATEWAY_ATTACHMENTS_FILTER_NAMES,
-                this::attachments));
-        assertEquals(List.of(), matchingForAbsentValue(
-                Ec2Service.DESCRIBE_TRANSIT_GATEWAY_VPC_ATTACHMENTS_FILTER_NAMES, this::vpcAttachments));
-    }
-
-    @Test
-    void anAttachmentFilterWithoutValuesMatchesNoAttachmentWhateverItsName() {
-        assertEquals(List.of(), matchingWithoutValues(Ec2Service.DESCRIBE_TRANSIT_GATEWAY_ATTACHMENTS_FILTER_NAMES,
-                this::attachments));
-        assertEquals(List.of(), matchingWithoutValues(
-                Ec2Service.DESCRIBE_TRANSIT_GATEWAY_VPC_ATTACHMENTS_FILTER_NAMES, this::vpcAttachments));
-    }
-
-    @Test
-    void theVpcAttachmentCallRefusesTheNamesOnlyTheResourceAgnosticCallTakes() {
-        for (String name : List.of("association.state", "association.transit-gateway-route-table-id",
-                "resource-owner-id", "transit-gateway-owner-id")) {
-            AwsException refused = assertThrows(AwsException.class, () -> vpcAttachments(name, "anything"));
-
-            assertEquals("InvalidParameterValue", refused.getErrorCode(), name);
-        }
-    }
-
-    @Test
     void peeringAttachmentFiltersAreAnsweredFromTheAttachmentsStateAndOwners() {
         String id = peering.getTransitGatewayAttachmentId();
 
@@ -174,18 +145,6 @@ class Ec2DescribeTransitGatewaysFilterServiceTest {
         assertEquals(Set.of(id), peerings("transit-gateway-id", hub.getTransitGatewayId()));
         assertEquals(Set.of(id), peerings("transit-gateway-id", spoke.getTransitGatewayId()));
         assertEquals(Set.of(id), peerings("tag:Name", "link"));
-    }
-
-    @Test
-    void noAcceptedPeeringFilterNameMatchesEveryAttachmentForAValueNoAttachmentHas() {
-        assertEquals(List.of(), matchingForAbsentValue(
-                Ec2Service.DESCRIBE_TRANSIT_GATEWAY_PEERING_ATTACHMENTS_FILTER_NAMES, this::peerings));
-    }
-
-    @Test
-    void aPeeringFilterWithoutValuesMatchesNoAttachmentWhateverItsName() {
-        assertEquals(List.of(), matchingWithoutValues(
-                Ec2Service.DESCRIBE_TRANSIT_GATEWAY_PEERING_ATTACHMENTS_FILTER_NAMES, this::peerings));
     }
 
     @Test
@@ -203,61 +162,8 @@ class Ec2DescribeTransitGatewaysFilterServiceTest {
         assertEquals(customTable, routeTables("tag:Name", "custom"));
     }
 
-    @Test
-    void noAcceptedRouteTableFilterNameMatchesEveryTableForAValueNoTableHas() {
-        assertEquals(List.of(), matchingForAbsentValue(
-                Ec2Service.DESCRIBE_TRANSIT_GATEWAY_ROUTE_TABLES_FILTER_NAMES, this::routeTables));
-    }
-
-    @Test
-    void aRouteTableFilterWithoutValuesMatchesNoTableWhateverItsName() {
-        assertEquals(List.of(), matchingWithoutValues(
-                Ec2Service.DESCRIBE_TRANSIT_GATEWAY_ROUTE_TABLES_FILTER_NAMES, this::routeTables));
-    }
-
-    @Test
-    void aFilterNameNoTransitGatewayDescribeTakesIsRefused() {
-        List<BiFunction<String, String[], Set<String>>> describes = List.of(
-                this::gateways, this::vpcAttachments, this::attachments, this::peerings, this::routeTables);
-
-        for (BiFunction<String, String[], Set<String>> describe : describes) {
-            AwsException refused = assertThrows(AwsException.class, () -> describe.apply("not-a-filter",
-                    new String[] {"anything"}));
-
-            assertEquals("InvalidParameterValue", refused.getErrorCode());
-        }
-    }
-
     // Every name the call accepts, plus a tag name, that a value nothing has still lets some resource through.
-    private List<String> matchingForAbsentValue(Set<String> accepted,
-                                                BiFunction<String, String[], Set<String>> describe) {
-        List<String> matching = new ArrayList<>();
-        for (String name : withTagName(accepted)) {
-            if (!describe.apply(name, new String[] {NO_SUCH_VALUE}).isEmpty()) {
-                matching.add(name);
-            }
-        }
-        return matching;
-    }
-
     // Every name the call accepts, plus a tag name, that a filter with no values still lets some resource through.
-    private List<String> matchingWithoutValues(Set<String> accepted,
-                                               BiFunction<String, String[], Set<String>> describe) {
-        List<String> matching = new ArrayList<>();
-        for (String name : withTagName(accepted)) {
-            if (!describe.apply(name, new String[0]).isEmpty()) {
-                matching.add(name);
-            }
-        }
-        return matching;
-    }
-
-    private static Set<String> withTagName(Set<String> accepted) {
-        Set<String> names = new TreeSet<>(accepted);
-        names.add("tag:Name");
-        return names;
-    }
-
     private static Set<String> ids(TransitGateway... gateways) {
         return List.of(gateways).stream().map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
     }

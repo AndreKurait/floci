@@ -10,8 +10,10 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
+import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
@@ -465,19 +467,56 @@ class ElbV2VpcNetworkManagerTest {
      */
     @Test
     void aNetworkLoadBalancerWithoutSecurityGroupsHasNodesThatFilterNothing() {
-        DockerClient docker = nativeDocker();
-        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        LoadBalancer balancer = balancerWithoutGroups("network", "net");
+
+        SecurityGroupNftCompiler.Endpoint node = protectedNode(balancer);
+
+        verify(ec2).removeNetworkInterfaceGroupsForService("us-east-1", "eni-node");
+        verify(ec2, never()).setNetworkInterfaceGroupsForService(anyString(), anyString(), anyList());
+        assertEquals(List.of(), balancer.getSecurityGroups(), "the load balancer still has no security group");
+        assertEquals(Set.of(), node.groupIds());
+        SecurityGroupPolicy.Peer anyone = new SecurityGroupPolicy.Peer("203.0.113.9", null, null, Set.of());
+        for (boolean egress : new boolean[]{false, true}) {
+            assertTrue(SecurityGroupPolicy.allows(node.groups(), egress, "tcp", 443, -1, anyone, Map.of()));
+        }
+    }
+
+    /** An Application Load Balancer takes the default group its interface got from EC2, before a node starts. */
+    @Test
+    void anApplicationLoadBalancerWithoutSecurityGroupsIsHeldToTheDefaultGroup() {
+        LoadBalancer balancer = balancerWithoutGroups("application", "app");
+        SecurityGroup byDefault = new SecurityGroup();
+        byDefault.setGroupId("sg-default");
+        byDefault.setOwnerId("111111111111");
+        byDefault.setVpcId("vpc-a");
+        when(ec2.describeSecurityGroups(eq("us-east-1"), eq(List.of("sg-default")), anyList(), eq(Map.of())))
+                .thenReturn(List.of(byDefault));
+
+        SecurityGroupNftCompiler.Endpoint node = protectedNode(balancer);
+
+        assertEquals(List.of("sg-default"), balancer.getSecurityGroups());
+        assertEquals(Set.of("sg-default"), node.groupIds());
+        assertFalse(SecurityGroupPolicy.allows(node.groups(), false, "tcp", 443, -1,
+                new SecurityGroupPolicy.Peer("203.0.113.9", null, null, Set.of()), Map.of()));
+    }
+
+    private static LoadBalancer balancerWithoutGroups(String type, String prefix) {
         LoadBalancer balancer = new LoadBalancer();
-        balancer.setType("network");
+        balancer.setType(type);
         balancer.setRegion("us-east-1");
         balancer.setVpcId("vpc-a");
-        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/" + prefix
+                + "/api/123");
         balancer.setAvailabilityZones(List.of(zone("subnet-a")));
-        NetworkInterface eni = new NetworkInterface();
-        eni.setNetworkInterfaceId("eni-node");
-        eni.setSubnetId("subnet-a");
-        eni.setVpcId("vpc-a");
-        eni.setPrivateIpAddress("10.0.1.10");
+        return balancer;
+    }
+
+    /** What the firewall is told of the node {@code balancer} gets, whose interface has its VPC's default group. */
+    private SecurityGroupNftCompiler.Endpoint protectedNode(LoadBalancer balancer) {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        NetworkInterface eni = nodeInterface("eni-node", "10.0.1.10");
+        eni.setGroups(List.of(new GroupIdentifier("sg-default", "default")));
         when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
                 .thenReturn(eni);
         when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
@@ -489,15 +528,7 @@ class ElbV2VpcNetworkManagerTest {
 
         assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
 
-        verify(ec2).removeNetworkInterfaceGroupsForService("us-east-1", "eni-node");
-        verify(ec2, never()).setNetworkInterfaceGroupsForService(anyString(), anyString(), anyList());
-        assertEquals(List.of(), balancer.getSecurityGroups(), "the load balancer still has no security group");
-        SecurityGroupNftCompiler.Endpoint node = batch.getValue().getFirst().endpoint();
-        assertEquals(Set.of(), node.groupIds());
-        SecurityGroupPolicy.Peer anyone = new SecurityGroupPolicy.Peer("203.0.113.9", null, null, Set.of());
-        for (boolean egress : new boolean[]{false, true}) {
-            assertTrue(SecurityGroupPolicy.allows(node.groups(), egress, "tcp", 443, -1, anyone, Map.of()));
-        }
+        return batch.getValue().getFirst().endpoint();
     }
 
     @Test

@@ -137,6 +137,14 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 });
     }
 
+    /** The template's KeyPolicy as JSON, or null when it has none. */
+    /** The template's RotationPeriodInDays, or null: one outside KMS's range is refused, rotation on or off. */
+    private static Integer rotationPeriod(JsonNode props, ProvisionContext ctx) {
+        Integer period = ctx.resolveOptionalInt(props, "RotationPeriodInDays");
+        KmsService.requireRotationPeriodInRange(period);
+        return period;
+    }
+
     /**
      * Requires the requests CreateKey leaves to be made for the new key. Its own policy decides them too, "Required
      * permissions: kms:EnableKeyRotation (key policy)", so they are asked for once the key is there to have it.
@@ -198,14 +206,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().put(PENDING_WINDOW_ATTR, window.toString());
         }
-    }
-
-    /** The template's KeyPolicy as JSON, or null when it has none. */
-    /** The template's RotationPeriodInDays, or null: one outside KMS's range is refused, rotation on or off. */
-    private static Integer rotationPeriod(JsonNode props, ProvisionContext ctx) {
-        Integer period = ctx.resolveOptionalInt(props, "RotationPeriodInDays");
-        KmsService.requireRotationPeriodInRange(period);
-        return period;
     }
 
     /** The template's KeyPolicy as JSON, or null when it has none, which keeps the key's current policy. */
@@ -336,7 +336,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         boolean rotationNow = key.isKeyRotationEnabled();
         int periodNow = rotationPeriodOf(key);
         String descriptionNow = key.getDescription();
-        String policyNow = key.getPolicy();
+        String policyNow = kmsService.shownPolicy(key);
         boolean enabled = wantEnabled == null ? enabledNow : wantEnabled;
         boolean rotation = wantRotation == null ? rotationNow : wantRotation;
         if (description != null && !Objects.equals(description, descriptionNow)) {
@@ -419,8 +419,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                         CfnRollback.snapshotText(before, "region"))) : before) : Map.of();
     }
 
-    private static ObjectNode put(ObjectNode snapshot, KmsKey key) {
-        return snapshot.put("description", key.getDescription()).put("policy", key.getPolicy())
+    private ObjectNode put(ObjectNode snapshot, KmsKey key) {
+        return snapshot.put("description", key.getDescription()).put("policy", kmsService.shownPolicy(key))
                 .put("enabled", key.isEnabled()).put("rotation", key.isKeyRotationEnabled())
                 .put("rotationPeriod", rotationPeriodOf(key));
     }
@@ -561,15 +561,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
-    @Override
-    public void delete(String resourceType, String physicalId, String region) {
-        if (ALIAS.equals(resourceType)) {
-            kmsService.deleteAlias(physicalId, region);
-        } else {
-            scheduleDeletion(physicalId, KmsService.pendingWindowInDays(null), region);
-        }
-    }
-
     /** A key that leaves its stack waits for the template's PendingWindowInDays before KMS deletes it. */
     @Override
     public void delete(StackResource resource, String region) {
@@ -578,6 +569,15 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
             delete(resource.getResourceType(), resource.getPhysicalId(), region);
         } else {
             scheduleDeletion(resource.getPhysicalId(), Integer.parseInt(window), region);
+        }
+    }
+
+    @Override
+    public void delete(String resourceType, String physicalId, String region) {
+        if (ALIAS.equals(resourceType)) {
+            kmsService.deleteAlias(physicalId, region);
+        } else {
+            scheduleDeletion(physicalId, KmsService.pendingWindowInDays(null), region);
         }
     }
 

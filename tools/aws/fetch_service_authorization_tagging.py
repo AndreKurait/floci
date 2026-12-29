@@ -323,7 +323,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
                                   "the Service Authorization Reference and the Service Reference",
                                   "iam-tagging-api-actions-sync",
                                   lambda found: f"{len(found['actions'])} descriptions on {len(found['pages'])} pages, "
-                                                f"request keys of {len(found['requestKeys']['actions'])} actions")
+                                                f"request keys of {len(found['requestKeys']['actions'])} actions",
+                                  rows=True)
     if built:
         print(f"irregular pages: {', '.join(irregular(built)) or 'none'}")
     return status

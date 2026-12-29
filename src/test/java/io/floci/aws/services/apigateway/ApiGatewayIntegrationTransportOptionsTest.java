@@ -56,6 +56,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -458,25 +459,27 @@ class ApiGatewayIntegrationTransportOptionsTest {
     }
 
     @Test
-    void httpsBackendIsNotCalledAfterVpcLinkIsDeleted() {
+    void aVpcLinkInUseStaysAndWithoutOneTheHttpsBackendIsNotCalled() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String linkId = createVpcLink("tls-deleted-link-" + suffix);
-        String apiId = createApi("tls-deleted-link-" + suffix,
-                "https://localhost:" + tlsPort + "/{proxy}",
-                ",\"connectionType\":\"VPC_LINK\",\"connectionId\":\"" + linkId
-                        + "\",\"tlsConfig\":{\"insecureSkipVerification\":true}");
+        String linkId = createVpcLink("tls-used-link-" + suffix);
+        String integration = ",\"connectionType\":\"VPC_LINK\",\"connectionId\":\"%s\","
+                + "\"tlsConfig\":{\"insecureSkipVerification\":true}";
+        String backend = "https://localhost:" + tlsPort + "/{proxy}";
+        String apiId = createApi("tls-used-link-" + suffix, backend, integration.formatted(linkId));
 
+        given().when().delete("/vpclinks/" + linkId).then().statusCode(400)
+                .body("message", startsWith("Cannot delete vpc link. Vpc link '" + linkId + "', is referenced in ["
+                        + apiId + ":ANY:"));
         given().when().get("/execute-api/" + apiId + "/test/thing")
                 .then().statusCode(200).body("tls", equalTo("ok"));
-        int hitsBeforeDeletion = tlsBackendHits.get();
-        given().when().delete("/vpclinks/" + linkId).then().statusCode(202);
-        createdLinks.remove(linkId);
 
-        given().when().get("/execute-api/" + apiId + "/test/thing")
+        String missing = "gone-" + suffix;
+        String unlinked = createApi("tls-no-link-" + suffix, backend, integration.formatted(missing));
+        int hitsBefore = tlsBackendHits.get();
+        given().when().get("/execute-api/" + unlinked + "/test/thing")
                 .then().statusCode(502)
-                .body("message", equalTo("Invalid VPC link identifier specified: " + linkId));
-        assertEquals(hitsBeforeDeletion, tlsBackendHits.get(),
-                "A deleted VPC link must prevent the HTTPS backend call");
+                .body("message", equalTo("Invalid VPC link identifier specified: " + missing));
+        assertEquals(hitsBefore, tlsBackendHits.get(), "Without its VPC link the HTTPS backend must not be called");
     }
 
     private String createVpcLink(String name) {

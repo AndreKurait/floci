@@ -115,15 +115,6 @@ public class ApiGatewayIntegrationAuthorizer {
     }
 
     /**
-     * Why an integration's call to a service was refused.
-     *
-     * @param roleNotAssumable whether API Gateway could not take on the integration's role at all, so the call was
-     *                         never made, rather than the call being one the role or the target may not make
-     * @param reason           what refused it
-     */
-    public record ServiceCallRefusal(boolean roleNotAssumable, String reason) {}
-
-    /**
      * Why an integration may not send {@code request}, the request for {@code action} of {@code service} as an
      * integration URI names it, or nothing when it may. The action is the service's IAM namespace's
      * ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones the same request made
@@ -182,6 +173,15 @@ public class ApiGatewayIntegrationAuthorizer {
         return sentRequestRefusal(credentials, region, sourceArn, accountId,
                 sent(service, action, request, region, accountId)).map(ServiceCallRefusal::reason);
     }
+
+    /**
+     * Why an integration's call to a service was refused.
+     *
+     * @param roleNotAssumable whether API Gateway could not take on the integration's role at all, so the call was
+     *                         never made, rather than the call being one the role or the target may not make
+     * @param reason           what refused it
+     */
+    public record ServiceCallRefusal(boolean roleNotAssumable, String reason) {}
 
     /** Evaluates the original Query parameters through the same role and resource-policy layers. */
     public Optional<String> serviceFormRequestRefusal(String credentials, String service, String action,

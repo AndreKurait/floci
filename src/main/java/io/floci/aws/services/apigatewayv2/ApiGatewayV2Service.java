@@ -715,6 +715,15 @@ public class ApiGatewayV2Service {
     // ──────────────────────────── Route CRUD ────────────────────────────
 
     public Route createRoute(String region, String apiId, Map<String, Object> request) {
+        return createRoute(region, apiId, request, false);
+    }
+
+    /** Creates the route a stack goes back to, also one that an earlier version took and that is refused now. */
+    public Route recreateRoute(String region, String apiId, Map<String, Object> request) {
+        return createRoute(region, apiId, request, true);
+    }
+
+    private Route createRoute(String region, String apiId, Map<String, Object> request, boolean former) {
         Api api = getApi(region, apiId);
         String requestedRouteKey = (String) request.get("routeKey");
         ensureRouteKeyAvailable(region, apiId, requestedRouteKey, null);
@@ -729,7 +738,11 @@ public class ApiGatewayV2Service {
         requireAuthorizerThatDecides(region, apiId, route.getAuthorizationType(), route.getAuthorizerId());
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
-        setRequestSettings(route, request, booleanValue(request, "apiKeyRequired"));
+        Boolean apiKeyRequired = booleanValue(request, "apiKeyRequired");
+        if (!former) {
+            requireApiKeysOfProtocol(api, apiKeyRequired, null);
+        }
+        setRequestSettings(route, request, apiKeyRequired);
         route.setRequestParameters(toRouteParameters(request.get("requestParameters")));
 
         routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
@@ -804,6 +817,14 @@ public class ApiGatewayV2Service {
             throw new AwsException("BadRequestException", "Invalid Route authorization type specified. A route of this "
                     + "API takes " + (webSocket
                     ? "NONE, AWS_IAM or CUSTOM" : "NONE, AWS_IAM, CUSTOM or JWT") + " as its authorization type", 400);
+        }
+    }
+
+    /** Refuses a route of an HTTP API that requires an API key: no call would be asked for one. */
+    private static void requireApiKeysOfProtocol(Api api, Boolean apiKeyRequired, String routeId) {
+        if (Boolean.TRUE.equals(apiKeyRequired) && !"WEBSOCKET".equals(api.getProtocolType())) {
+            throw new AwsException("BadRequestException", "ApiKeyRequired is not currently supported for HTTP APIs. "
+                    + "Please set ApiKeyRequired to false for route " + routeId, 400);
         }
     }
 
@@ -891,6 +912,16 @@ public class ApiGatewayV2Service {
     }
 
     public Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
+        return updateRoute(region, apiId, routeId, request, false);
+    }
+
+    /** As {@link #recreateRoute}, for a route that is there. */
+    public Route rewriteRoute(String region, String apiId, String routeId, Map<String, Object> request) {
+        return updateRoute(region, apiId, routeId, request, true);
+    }
+
+    private Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request,
+                              boolean former) {
         Route route = getRoute(region, apiId, routeId);
         // Checked on the route the update leaves, before any of it is applied.
         String authorizationType = request.containsKey("authorizationType") && request.get("authorizationType") != null
@@ -909,6 +940,10 @@ public class ApiGatewayV2Service {
         requireAuthorizerThatDecides(region, apiId, authorizationType, authorizerId);
         Map<String, Route.ParameterConstraints> parameters = toRouteParameters(request.get("requestParameters"));
         Boolean apiKeyRequired = booleanValue(request, "apiKeyRequired");
+        // A stack names the member in each update, also for a route that has it since an earlier version.
+        if (!former && !route.isApiKeyRequired()) {
+            requireApiKeysOfProtocol(getApi(region, apiId), apiKeyRequired, routeId);
+        }
 
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
             String requestedRouteKey = (String) request.get("routeKey");

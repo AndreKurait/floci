@@ -47,6 +47,9 @@ public class Secret {
     private String type;
     /** Resource-based policy JSON attached via PutResourcePolicy, or null when none is attached. */
     private volatile String resourcePolicy;
+    /** The unique id of each role, user and role session the policy names, by the ARN it names it by. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile Map<String, String> policyPrincipalIds;
     /** Replicas of this secret in other regions. Only a primary carries these. */
     private List<ReplicaStatus> replicationStatus;
     /**
@@ -300,6 +303,14 @@ public class Secret {
 
     public void setResourcePolicy(String resourcePolicy) {
         this.resourcePolicy = resourcePolicy;
+    }
+
+    public Map<String, String> getPolicyPrincipalIds() {
+        return policyPrincipalIds;
+    }
+
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
     }
 
     public List<ReplicaStatus> getReplicationStatus() {

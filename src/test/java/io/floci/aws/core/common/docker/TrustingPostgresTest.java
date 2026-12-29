@@ -1,13 +1,16 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -92,5 +95,16 @@ class TrustingPostgresTest {
         verify(spec).withNetworkMode("floci-aws-backend-shop");
         verify(spec, never()).withDockerNetwork(any());
         verify(spec).withLabels(argThat(labels -> "shop".equals(labels.get(BackendNetworks.MEMBER_LABEL))));
+    }
+
+    @Test
+    void theServicesOtherContainersReachItOnThatNetwork() throws SQLException {
+        assertThrows(SQLException.class, () -> postgres.networkAddress(DATABASE));
+
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn("c-1");
+        when(lifecycle.findByName("floci-aws-shop-d1")).thenReturn(Optional.of(container));
+        when(lifecycle.resolveContainerNetworkIp("c-1", "floci-aws-backend-shop")).thenReturn("172.30.0.2");
+        assertEquals("172.30.0.2", postgres.networkAddress(DATABASE));
     }
 }

@@ -723,6 +723,10 @@ A trust policy has to name one: `Missing required field Principal`, which AWS wr
 stop, on `CreateRole` and `UpdateAssumeRolePolicy` alike. A trust policy naming no principal can be
 assumed by nobody, and leaving one stored makes a role unassumable with no signal to the caller.
 
+Each statement of a trust policy says what it does and which actions it is about. One without `Effect` is refused
+with `Missing required field Effect`, one with neither `Action` nor `NotAction` with `Missing required field Action`.
+A role that already has such a policy keeps it: a statement without `Effect` or without actions lets nobody assume it.
+
 And a trust policy may only grant STS's actions: `AssumeRole policy may only specify STS AssumeRole
 actions.`, on the same two operations.
 
@@ -960,6 +964,13 @@ contract rather than a description, because a cleanup loop reads it to choose wh
 | An inline policy is embedded | `Cannot delete entity, must delete policies first.` |
 | A managed policy has a version beside its default | `This policy has more than one version. Before you delete a policy, you must delete the policy's versions. The default version is deleted with the policy.` |
 
+A managed policy that an entity still has is refused with `Cannot delete a policy attached to entities.`, whether it
+is attached to a user, group or role or is the permissions boundary of a user or role. A boundary is no attachment:
+`GetPolicy` counts it in `PermissionsBoundaryUsageCount`, and `DeleteUserPermissionsBoundary` or
+`DeleteRolePermissionsBoundary` lets the policy go. AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/iam/check_delete_policy_refused_while_it_bounds_a_role_until_the_boundary_is_removed.py)
+records it for a role.
+
 The managed and inline rows are a selection rather than one sentence for both: a managed policy is
 detached and an inline one is deleted, so the remedy named is the one that clears what is actually
 there. That selection is recorded on the role, the group and the user alike.
@@ -999,11 +1010,11 @@ a caller that deleted a versioned policy in one call: the versions go first, thr
 CloudFormation provisioner for `AWS::IAM::ManagedPolicy` does that before it deletes a policy its
 stack owns, since every update of such a policy publishes the new document as a new default version
 and leaves the version before it stored: a delete that cleared nothing would leave a stack able to
-create and update a policy it could never take down again. The clearing asks the attachment
-question first and answers it with the sentence the delete would, so a policy that some principal
-the stack never recorded still holds keeps its history instead of spending it on a delete that was
-going to be refused anyway. That is the published order again: detach, then the versions, then the
-policy.
+create and update a policy it could never take down again. The clearing asks first whether an entity
+has the policy and answers it with the sentence the delete would, so a policy that some principal
+the stack never recorded still holds, attached or as its boundary, keeps its history instead of
+spending it on a delete that was going to be refused anyway. That is the published order again:
+detach, then the versions, then the policy.
 
 ### Access Keys
 
@@ -2050,6 +2061,13 @@ not hold the seed cannot enable a device. The two codes must be consecutive, as 
 subsequent authentication code"), so the same code sent twice is rejected. `EnableMFADevice`
 allows one 30-second step of drift either side; `ResyncMFADevice` allows ten, since a device
 needing resync is by definition one whose clock has wandered.
+
+A code is used once, whichever operation takes it: `EnableMFADevice`, `ResyncMFADevice`, `GetSessionToken` and
+`AssumeRole` refuse a code of the step the device was last used with, and of any step before it. So a session right
+after `EnableMFADevice` needs the code the device shows next, not the second of the two it was enabled with, and of
+several `ResyncMFADevice` calls with the same two codes one succeeds. AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/iam/check_concurrent_resync_mfa_device_race_rejected.py)
+records the latter, and that codes `EnableMFADevice` took are refused afterwards.
 
 `SerialNumber` is the device ARN, `arn:aws:iam::<account>:mfa/<name>`, so `Path` and
 `VirtualMFADeviceName` together identify a device. A device survives `DeactivateMFADevice` with its

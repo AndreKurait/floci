@@ -4,16 +4,20 @@ import io.floci.aws.core.common.Totp;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -64,22 +68,30 @@ class VirtualMfaIntegrationTest {
     private record Device(String serialNumber, String seed) {
         /** The consecutive pair a real authenticator would show now, as the API asks for. */
         String[] currentCodes() {
-            long step = Totp.stepAt(Instant.now());
+            return codes(-1);
+        }
+
+        /** The pair whose first code is {@code offset} steps from the current one. */
+        String[] codes(int offset) {
+            long step = Totp.stepAt(Instant.now()) + offset;
             return new String[] {
-                    Totp.codeAt(seed, step - 1),
-                    Totp.codeAt(seed, step)
+                    Totp.codeAt(seed, step),
+                    Totp.codeAt(seed, step + 1)
             };
         }
     }
 
     private static void enable(String userName, Device device) {
-        String[] codes = device.currentCodes();
-        iam("EnableMFADevice")
+        enableWith(userName, device, device.currentCodes()).statusCode(200);
+    }
+
+    private static ValidatableResponse enableWith(String userName, Device device, String[] codes) {
+        return iam("EnableMFADevice")
             .formParam("UserName", userName)
             .formParam("SerialNumber", device.serialNumber())
             .formParam("AuthenticationCode1", codes[0])
             .formParam("AuthenticationCode2", codes[1])
-        .when().post("/").then().statusCode(200);
+        .when().post("/").then();
     }
 
     @Test
@@ -333,13 +345,24 @@ class VirtualMfaIntegrationTest {
         Device device = createDevice("mfa-resync-" + suffix());
         enable(userName, device);
 
-        String[] codes = device.currentCodes();
+        String[] codes = device.codes(1);
         iam("ResyncMFADevice")
             .formParam("UserName", userName)
             .formParam("SerialNumber", device.serialNumber())
             .formParam("AuthenticationCode1", codes[0])
             .formParam("AuthenticationCode2", codes[1])
         .when().post("/").then().statusCode(200);
+
+        // Codes the device was used with are not taken again, by either operation.
+        iam("ResyncMFADevice")
+            .formParam("UserName", userName)
+            .formParam("SerialNumber", device.serialNumber())
+            .formParam("AuthenticationCode1", codes[0])
+            .formParam("AuthenticationCode2", codes[1])
+        .when().post("/").then()
+            .statusCode(403)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidAuthenticationCode"))
+            .body("ErrorResponse.Error.Message", equalTo("Authentication code for device is not valid."));
 
         iam("ResyncMFADevice")
             .formParam("UserName", userName)
@@ -353,15 +376,16 @@ class VirtualMfaIntegrationTest {
 
     /**
      * Resync exists for a device whose clock has drifted, so it has to accept a pair the enable
-     * path would refuse, otherwise it could never fix the condition it is named for.
+     * path would refuse, otherwise it could never fix the condition it is named for. The device is
+     * ahead, as the codes of one that is behind are of steps before the ones it was enabled with.
      */
     @Test
     void resyncAcceptsADriftedPairThatEnableWouldReject() {
         String userName = createUser("mfa-drift-user-" + suffix());
         Device device = createDevice("mfa-drift-" + suffix());
         long step = Totp.stepAt(Instant.now());
-        String drifted1 = Totp.codeAt(device.seed(), step - 6);
-        String drifted2 = Totp.codeAt(device.seed(), step - 5);
+        String drifted1 = Totp.codeAt(device.seed(), step + 5);
+        String drifted2 = Totp.codeAt(device.seed(), step + 6);
 
         iam("EnableMFADevice")
             .formParam("UserName", userName)
@@ -401,18 +425,29 @@ class VirtualMfaIntegrationTest {
         assertTrue(listSerials("Unassigned").contains(device.serialNumber()));
     }
 
-    /** The same seed still works afterwards, so re-enabling does not require re-provisioning. */
+    /**
+     * The same seed still works afterwards, so re-enabling does not require re-provisioning, but for the codes the
+     * device was enabled with before.
+     */
     @Test
     void aDeactivatedDeviceCanBeEnabledAgainWithTheSameSeed() {
         String userName = createUser("mfa-reenable-user-" + suffix());
         Device device = createDevice("mfa-reenable-" + suffix());
-        enable(userName, device);
+        // The pair before the current one, so that there is a later one to enable it with again. It is taken anew
+        // where the step changes meanwhile.
+        AtomicReference<String[]> used = new AtomicReference<>();
+        await().atMost(Duration.ofSeconds(10)).until(() -> {
+            used.set(device.codes(-2));
+            return enableWith(userName, device, used.get()).extract().statusCode() == 200;
+        });
 
         iam("DeactivateMFADevice").formParam("UserName", userName)
             .formParam("SerialNumber", device.serialNumber())
         .when().post("/").then().statusCode(200);
 
-        enable(userName, device);
+        enableWith(userName, device, used.get()).statusCode(403)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidAuthenticationCode"));
+        enableWith(userName, device, device.codes(0)).statusCode(200);
 
         iam("ListMFADevices").formParam("UserName", userName)
         .when().post("/").then().statusCode(200)

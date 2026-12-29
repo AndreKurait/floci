@@ -395,6 +395,14 @@ public class StsQueryHandler {
         return withIdentity;
     }
 
+    /** Records a federated session's source identity under the generated carried-key name. */
+    private void recordSourceIdentity(String accessKeyId, IamAuthorizedActions.Companion key,
+                                      String sourceIdentity) {
+        if (sourceIdentity != null && key != null) {
+            iamService.recordCarriedKey(accessKeyId, key.carried(), sourceIdentity);
+        }
+    }
+
     /**
      * The one limit AWS enforces on a session token, which its refusal names as well. AWS "has
      * replaced the packed policy size and the overall session token size limits with a single
@@ -1159,14 +1167,6 @@ public class StsQueryHandler {
 
     private static Response invalidIdentityToken(String message) {
         return AwsQueryResponse.error("InvalidIdentityToken", message, AwsNamespaces.STS, 400);
-    }
-
-    /** Records a federated session's source identity under the generated carried-key name. */
-    private void recordSourceIdentity(String accessKeyId, IamAuthorizedActions.Companion key,
-                                      String sourceIdentity) {
-        if (sourceIdentity != null && key != null) {
-            iamService.recordCarriedKey(accessKeyId, key.carried(), sourceIdentity);
-        }
     }
 
     /**

@@ -147,7 +147,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
             wanted.put("enabled", enabled == null && ctx.previouslyDeclared("Enabled")
                     && !"PendingImport".equals(held.getKeyState()) ? Boolean.TRUE : enabled);
         }
-        if (wanted.has("policy") && !policy.equals(held.getPolicy())) {
+        if (wanted.has("policy") && !policy.equals(kms.shownPolicy(held))) {
             access.require("kms:PutKeyPolicy", MAPPER.createObjectNode().put("KeyId", id).put("Policy", policy), region);
         }
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
@@ -198,7 +198,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         boolean describes = description != null
                 && !description.equals(Objects.requireNonNullElse(held.getDescription(), ""));
         String policy = CfnRollback.snapshotText(wanted, "policy");
-        boolean changesPolicy = policy != null && !policy.equals(held.getPolicy());
+        boolean changesPolicy = policy != null && !policy.equals(kms.shownPolicy(held));
         if (enabledNow && !enabled) {
             kms.disableKey(id, region);
         }
@@ -237,8 +237,8 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
                 kms.describeKey(resource.getPhysicalId(), CfnRollback.snapshotText(before, "region")))));
     }
 
-    private static ObjectNode settings(KmsKey held) {
-        return MAPPER.createObjectNode().put("policy", held.getPolicy()).put("enabled", held.isEnabled())
+    private ObjectNode settings(KmsKey held) {
+        return MAPPER.createObjectNode().put("policy", kms.shownPolicy(held)).put("enabled", held.isEnabled())
                 .put("description", Objects.requireNonNullElse(held.getDescription(), ""));
     }
 

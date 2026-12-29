@@ -2038,29 +2038,12 @@ class ApiGatewayRestApiCfnProvisionerTest {
     @Test
     void aReplacedDeploymentAStageStillServesStaysOwed() throws Exception {
         StackResource r = replacedDeployment();
-        Stage serving = new Stage();
-        serving.setStageName("prod");
-        serving.setDeploymentId("dep-1");
-        when(api.getStages("us-east-1", "api-1")).thenReturn(List.of(serving));
+        doThrow(new AwsException("BadRequestException",
+                "Active stages pointing to this deployment must be moved or deleted", 400))
+                .when(api).deleteDeployment("us-east-1", "api-1", "dep-1");
 
         assertFalse(provisioner.completeUpdate(r).complete());
-
-        verify(api, never()).deleteDeployment(anyString(), anyString(), anyString());
-    }
-
-    // Catches: a deployment the stage's canary release serves being deleted with its stage still on it.
-    @Test
-    void aReplacedDeploymentAStageCanaryStillServesStaysOwed() throws Exception {
-        StackResource r = replacedDeployment();
-        Stage serving = new Stage();
-        serving.setStageName("prod");
-        serving.setDeploymentId("dep-0");
-        serving.setCanarySettings(new Stage.CanarySettings(10.0, "dep-1", null, null));
-        when(api.getStages("us-east-1", "api-1")).thenReturn(List.of(serving));
-
-        assertFalse(provisioner.completeUpdate(r).complete());
-
-        verify(api, never()).deleteDeployment(anyString(), anyString(), anyString());
+        assertTrue(provisioner.hasReplacementUpdate(r));
     }
 
     // Catches: a rolled-back update keeping the replacement deployment, or leaving the resource on its id.

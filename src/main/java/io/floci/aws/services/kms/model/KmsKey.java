@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -37,6 +38,8 @@ public class KmsKey {
     // The waiting period of a multi-Region primary key in PendingReplicaDeletion, which has no deletion date yet.
     private Integer pendingDeletionWindowInDays;
     private String policy;
+    /** The unique id of each role, user and role session the key's policy names, by the ARN it names it by. */
+    private Map<String, String> policyPrincipalIds;
     private boolean keyRotationEnabled = false;
     // The automatic rotation period EnableKeyRotation set, and when rotation was enabled in epoch milliseconds. Both
     // are unset while rotation is off, and on an AWS managed key or a key stored before they were recorded.
@@ -85,6 +88,7 @@ public class KmsKey {
         this.deletionDate = source.deletionDate;
         this.pendingDeletionWindowInDays = source.pendingDeletionWindowInDays;
         this.policy = source.policy;
+        this.policyPrincipalIds = source.policyPrincipalIds;
         this.keyRotationEnabled = source.keyRotationEnabled;
         this.rotationPeriodInDays = source.rotationPeriodInDays;
         this.rotationEnabledDate = source.rotationEnabledDate;
@@ -165,6 +169,12 @@ public class KmsKey {
 
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public boolean isKeyRotationEnabled() { return keyRotationEnabled; }
     public void setKeyRotationEnabled(boolean keyRotationEnabled) { this.keyRotationEnabled = keyRotationEnabled; }

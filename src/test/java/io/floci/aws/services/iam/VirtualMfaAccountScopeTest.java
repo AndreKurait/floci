@@ -107,8 +107,8 @@ class VirtualMfaAccountScopeTest {
                 "a device in another account must not share the secret");
         // Codes minted from account A's seed must not open account B's device.
         long step = Totp.stepAt(Instant.now());
-        assertTrue(!VirtualMfaCodes.matchesConsecutiveCodes(inB.getBase32Seed(),
+        assertTrue(VirtualMfaCodes.stepOfConsecutiveCodes(inB.getBase32Seed(),
                 Totp.codeAt(inA.getBase32Seed(), step - 1),
-                Totp.codeAt(inA.getBase32Seed(), step), 1, Instant.now()));
+                Totp.codeAt(inA.getBase32Seed(), step), 1, Instant.now(), null).isEmpty());
     }
 }

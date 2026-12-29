@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
@@ -9,16 +8,14 @@ import io.floci.aws.services.ec2.model.VpcEndpoint;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The DescribeVpcEndpoints filters whose names the service accepts, each answered from what the endpoint stores: a
@@ -27,11 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeVpcEndpoints.html">DescribeVpcEndpoints</a>
  * API reference page.
  */
-class Ec2DescribeVpcEndpointsFilterServiceTest {
+class Ec2DescribeVpcEndpointsFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that no endpoint has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
     private static final String S3 = "com.amazonaws.us-east-1.s3";
     private static final String SQS = "com.amazonaws.us-east-1.sqs";
 
@@ -53,6 +48,12 @@ class Ec2DescribeVpcEndpointsFilterServiceTest {
                 List.of(new Tag("Name", "gw")));
         iface = service.createVpcEndpoint(REGION, vpc.getVpcId(), SQS, "Interface", List.of(),
                 List.of(subnet.getSubnetId()), List.of(), null, null, List.of(), List.of(), "dualstack");
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() throws Exception {
+        createEndpoints();
+        return List.of(new FilteredCall(withTag(Ec2Service.DESCRIBE_VPC_ENDPOINTS_FILTER_NAMES), this::described));
     }
 
     @Test
@@ -121,58 +122,13 @@ class Ec2DescribeVpcEndpointsFilterServiceTest {
         assertEquals(Set.of(gateway.getVpcEndpointId()), described("tag-value", "gw"));
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesEveryEndpointForAValueNoEndpointHas() throws Exception {
-        createEndpoints();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_VPC_ENDPOINTS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == both().size()) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoEndpointWhateverItsName() throws Exception {
-        createEndpoints();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_VPC_ENDPOINTS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameNoVpcEndpointFilterTakesIsRefused() throws Exception {
-        createEndpoints();
-
-        AwsException refused = assertThrows(AwsException.class, () -> described("not-a-filter", "anything"));
-
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-    }
-
     private Set<String> both() {
         return Set.of(gateway.getVpcEndpointId(), iface.getVpcEndpointId());
     }
 
-    private Set<String> described(String filterName, String value) {
-        return describedWithValues(filterName, List.of(value));
-    }
-
-    private Set<String> describedWithValues(String filterName, List<String> values) {
+    private Set<String> described(String filterName, String... values) {
         List<Map.Entry<String, List<String>>> filters = List.of(
-                new SimpleEntry<>("vpc-id", List.of(vpc.getVpcId())), new SimpleEntry<>(filterName, values));
+                new SimpleEntry<>("vpc-id", List.of(vpc.getVpcId())), new SimpleEntry<>(filterName, List.of(values)));
         return service.describeVpcEndpoints(REGION, List.of(), filters).stream()
                 .map(VpcEndpoint::getVpcEndpointId).collect(Collectors.toSet());
     }

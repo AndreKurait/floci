@@ -8,6 +8,7 @@ import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -230,6 +231,26 @@ class VirtualMfaConcurrencyTest {
 
             assertEquals(1, won, "both callers were told they claimed the same device");
             assertEquals(1, iam.listMfaDevices("first").size() + iam.listMfaDevices("second").size());
+        }
+    }
+
+    /** Of several resynchronizations with the same two codes one spends them, and the others are refused. */
+    @Test
+    void onlyOneOfSeveralIdenticalResyncsSucceeds() throws InterruptedException {
+        for (int trial = 0; trial < TRIALS; trial++) {
+            IamService iam = newIamService();
+            iam.createUser("resync-racer", "/");
+            VirtualMfaDevice device = iam.createVirtualMfaDevice("drifted", "/", Map.of());
+            String[] codes = codesFor(device.getBase32Seed());
+            iam.enableMfaDevice("resync-racer", device.getSerialNumber(), codes[0], codes[1]);
+            long step = Totp.stepAt(Instant.now());
+            String code1 = Totp.codeAt(device.getBase32Seed(), step + 3);
+            String code2 = Totp.codeAt(device.getBase32Seed(), step + 4);
+            Runnable[] resyncs = new Runnable[6];
+            Arrays.fill(resyncs, (Runnable) () ->
+                    iam.resyncMfaDevice("resync-racer", device.getSerialNumber(), code1, code2));
+
+            assertEquals(1, raceTogether(resyncs), "one pair of codes resynchronized the device more than once");
         }
     }
 
