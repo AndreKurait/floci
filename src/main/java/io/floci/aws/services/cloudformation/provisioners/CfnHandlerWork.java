@@ -186,7 +186,7 @@ public final class CfnHandlerWork {
             return false;
         }
         CfnUpdatedValues updated = new CfnUpdatedValues(given(changes, false, prior), given(changes, recovers, current),
-                recovers);
+                given(changes, true, current), recovers);
         handlers.requireGrants(type, done.grants(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), updated, ctx.region());
         handlers.requireWritten(type, done.writes(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
@@ -198,7 +198,7 @@ public final class CfnHandlerWork {
         Side former = new Side(PropertyChange::prior, ctx.deployedEngine(), given);
         Done undone = done(type, changes, required, current, former, recovers);
         CfnUpdatedValues replaced = new CfnUpdatedValues(given(changes, false, former),
-                given(changes, recovers, current), recovers);
+                given(changes, recovers, current), given(changes, true, former), recovers);
         remember(resource, GRANTS_ATTR, recorded(undone.grants()));
         remember(resource, WRITTEN_ATTR, recorded(undone.writes()));
         remember(resource, VALUES_ATTR, Optional.ofNullable(replaced.undo(type)).stream().toList());

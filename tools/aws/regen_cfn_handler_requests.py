@@ -33,6 +33,7 @@ The table answers two questions, each from what its sources can say:
                                                             "members": {"<request member>": "<property>"},
                                                             "conditions": {"<request member>": "<property>"},
                                                             "changed": {"<request member>": "<property>"},
+                                                            "kept": ["<request member>", ...],
                                                             "oneOf": "<what their condition keys start with>",
                                                             "added": {"<request member>": "<property>"},
                                                             "taken": {"<request member>": "<property>"},
@@ -189,6 +190,8 @@ connection that `TableInput.ViewDefinition` names, by glue:PassConnection of an 
 its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
 leaves as it is, so its request is known to have the member only where the property changes. A structure that a key reads
 several members of together is given whole there: `LaunchTemplate`, by `autoscaling:LaunchTemplateVersionSpecified`.
+Those of them in `kept` the SDK's model requires of a request that changes more than their property: it has them with the
+value the resource has too, as the `ResourceTypes` of an UpdateLink that changes the configuration of a Link.
 `secrets` are the properties giving those members that the SDK's model marks as sensitive (`Token`, of a
 SourceCredential), or of which a key reads only whether the request has one (`AuthToken`, of a ReplicationGroup): their
 values are not to be kept anywhere.
@@ -1757,6 +1760,20 @@ class Api:
         return sorted(call for call, method in self.actions.items() if method == action)
 
 
+def required_members(shapes: dict[str, dict], held: dict, above: tuple[str, ...] = ()) -> set[str]:
+    """The path of each member that a value of the shape `held` has to have, those in others it has to have too."""
+    found = set()
+    for member in held.get("required", ()):
+        name = held["members"][member]["shape"]
+        if name in above:
+            continue
+        found.add(member)
+        shape = shapes[name]
+        inside = shapes[shape["member"]["shape"]] if shape["type"] == "list" else shape
+        found |= {f"{member}.{each}" for each in required_members(shapes, inside, (*above, name))}
+    return found
+
+
 class Models:
     """The requests of the SDK's calls, by the namespace that authorizes them: the client's, or its signature's."""
 
@@ -1775,7 +1792,7 @@ class Models:
                 for namespace in {client.name, model["metadata"]["endpointPrefix"],
                                   model["metadata"].get("signingName", client.name)}:
                     self.requests.setdefault(namespace, {}).setdefault(name, {}).update(members)
-                    self.required.setdefault(f"{namespace}:{name}", set()).update(taken.get("required", ()))
+                    self.required.setdefault(f"{namespace}:{name}", set()).update(required_members(shapes, taken))
                     self.secrets |= {(f"{namespace}:{name}", member) for member, held in given.items()
                                      if shapes[held["shape"]].get("sensitive")}
 
@@ -1785,8 +1802,8 @@ class Models:
         return self.requests.get(namespace, {}).get(name, {})
 
     def requires(self, call: str, member: str) -> bool:
-        """Whether the call's request has to have the member."""
-        return member in self.required.get(call, ())
+        """Whether the call's request has to have the member, and what it is in."""
+        return member.replace(LISTED, "") in self.required.get(call, ())
 
     def secret(self, call: str, member: str) -> bool:
         """Whether the SDK keeps the member of the call's request, or the structure it is in, out of its logs."""
@@ -2538,6 +2555,18 @@ def joins(action: str, type_name: str, operation: str) -> bool:
     return False
 
 
+def kept(need: dict, writes: dict[str, list[str]], requires: Callable[[str, str], bool]) -> list[str]:
+    """The members of `changed` that the request has whatever else it changes. Of a type with several requests, one is
+    known to be made for something else where that is written by no other: a DetachLoadBalancers has nothing else."""
+    changed = need.get("changed", {})
+    if "oneOf" in need or writes and need["action"] not in writes:
+        return []
+    others = {each for action, given in writes.items() if action != need["action"] for each in given}
+    own = {*writes.get(need["action"], ())} - others
+    return [member for member, given in changed.items() if requires(need["call"], member)
+            and (not writes or "." in member or own - {re.split(r"[/\[{]", given)[0]})]
+
+
 def removed(resource_type: str, written: dict, granting: dict, requires: Callable[[str, str], bool]) -> list[str]:
     """The properties that no action takes away that writes them."""
     valued = VALUED.get(resource_type, {})
@@ -2608,6 +2637,9 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             if creating:
                 entry["creating"] = creating
             needs.enter(resource_type, found.get(UPDATE, []), written, granting, creating)
+            for need in found.get(UPDATE, ()):
+                if always := kept(need, written.get("writes", {}), requires):
+                    need["kept"] = always
             updates = [*found.get(UPDATE, ()), *(need for each in granting.values() for kind in ("give", "take")
                                                  for need in each.get(kind, ()))]
             secrets = sorted({given for need in updates for member, given in need.get("changed", {}).items()

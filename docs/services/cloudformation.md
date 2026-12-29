@@ -1204,8 +1204,14 @@ are all it may need, more than one request takes, so Floci asks for less:
   `OptionalFields`. Where one action
   adds entries of a list and another takes them away, as of the `Principals` of a resource share, each is checked with
   the entries it adds or takes away. What an update leaves as it is refuses nothing, but for the `VpcConfig` and `Layers`
-  of a function that gets another of either. The rollback of an update is checked with the values it puts back, but for
-  a secret such as the `Token` of a source credential, which the stack doesn't keep.
+  of a function that gets another of either, and for a member that the AWS SDKs require of the request, which has it
+  whatever else changes: the `LogDestinationConfigs` of a web ACL's logging, the `AuthorizationType` of an API Gateway
+  method, the `ServerType` and `AuthType` of a source credential, the `ResourceTypes` of an `AWS::Oam::Link`, the
+  `SyncType` of a resource data sync, the `DefaultCapacityProviderStrategy` of an ECS cluster whose capacity providers
+  change, the `SecurityGroups` of a load balancer whose `SetSecurityGroups` is needed and the `SSEAlgorithm` of a table
+  bucket whose encryption changes. The rollback of an update is checked with the values it
+  puts back and those its request has all the same, but for a secret such as the `Token` of a source credential, which
+  the stack doesn't keep.
 - The tags of the template and [those of the stack](#tags-of-the-stack) are `aws:RequestTag` keys of a create, and a tag
   that neither has is missing, so a `Deny` of creates without it holds in a stack too. Both take the tagging action, so
   who may create a resource and not tag it creates it only in a stack without tags. The keys of both are among its
