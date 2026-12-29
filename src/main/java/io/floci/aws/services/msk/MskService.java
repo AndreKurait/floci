@@ -939,7 +939,8 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     public String getBootstrapBrokers(String clusterArn) {
         MskCluster cluster = describeCluster(clusterArn);
         String brokers = cluster.getBootstrapBrokers();
-        if (brokers == null && cluster.getBootstrapBrokersSaslIam() == null) {
+        if (cluster.getState() == ClusterState.FAILED
+                || brokers == null && cluster.getBootstrapBrokersSaslIam() == null) {
             throw new AwsException("BadRequestException",
                     "You can't get bootstrap broker nodes for a cluster in " + cluster.getState() + " state.", 400);
         }

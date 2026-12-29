@@ -63,6 +63,8 @@ public class Gen3BackendController {
     /** The routes that an email links to, which {@code auth-server.mjs} has too. */
     static final String EMAIL_LINKS = "verify-email|magic-link/verify|reset-password/[^/]+|delete-user/callback";
     private static final Pattern LINKS = Pattern.compile("/auth/(" + EMAIL_LINKS + "|opened|error)");
+    /** Where a provider sends the browser back to, some with a form. */
+    private static final Pattern CALLBACK = Pattern.compile("/auth/callback/[^/]+");
     private static final String BEARER = "Bearer ";
     /** Where a request for the sign-in names pages to go on to, which have to be of a trusted origin. */
     private static final List<String> PAGES =
@@ -174,8 +176,10 @@ public class Gen3BackendController {
         }
         String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
         boolean signed = isSigned(authorization);
-        // A browser opens the links of the emails, and has no key.
-        boolean link = request.method().name().equals("GET") && LINKS.matcher(path).matches();
+        // An email or a provider sends a browser there, which has no key.
+        String method = request.method().name();
+        boolean link = method.equals("GET") && LINKS.matcher(path).matches()
+                || (method.equals("GET") || method.equals("POST")) && CALLBACK.matcher(path).matches();
         Response.ResponseBuilder refusal = signed ? refusalOfSigner(branch, authorization, caller)
                 : link ? null : refusal(branch, request);
         if (refusal != null) {
