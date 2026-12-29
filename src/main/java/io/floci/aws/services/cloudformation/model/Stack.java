@@ -113,6 +113,14 @@ public class Stack {
     private Map<String, String> tags = orderedMap();
     private boolean enableTerminationProtection = false;
     private boolean disableRollback = false;
+    /** The mode of the last operation where it was not STANDARD. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String deploymentMode;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile StackSettings settings;
+    /** What the update in progress asks for; the stack has it from the update's end on. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile StackSettings upcomingSettings;
     /** CreateStack asked with {@code OnFailure} for the stack to be deleted should its creation fail. */
     private boolean deleteOnCreateFailure = false;
     private volatile String stackPolicyBody;
@@ -155,6 +163,19 @@ public class Stack {
     public void setStatus(String status) { this.status = status; }
     public boolean isDisableRollback() { return disableRollback; }
     public void setDisableRollback(boolean disableRollback) { this.disableRollback = disableRollback; }
+    public String getDeploymentMode() { return deploymentMode; }
+    public void setDeploymentMode(String deploymentMode) { this.deploymentMode = deploymentMode; }
+    public StackSettings getSettings() { return settings == null ? StackSettings.NONE : settings; }
+    public void setSettings(StackSettings settings) { this.settings = settings; }
+    public StackSettings getUpcomingSettings() { return upcomingSettings; }
+    public void setUpcomingSettings(StackSettings upcomingSettings) { this.upcomingSettings = upcomingSettings; }
+    /** Gives the stack what the update that ends here asked for. */
+    public void adoptUpcomingSettings() {
+        if (upcomingSettings != null) {
+            settings = upcomingSettings.over(getSettings());
+            upcomingSettings = null;
+        }
+    }
     public boolean isDeleteOnCreateFailure() { return deleteOnCreateFailure; }
     public void setDeleteOnCreateFailure(boolean deleteOnCreateFailure) { this.deleteOnCreateFailure = deleteOnCreateFailure; }
     public String getStatusReason() { return statusReason; }

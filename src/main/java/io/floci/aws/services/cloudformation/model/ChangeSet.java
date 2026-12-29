@@ -44,6 +44,12 @@ public class ChangeSet {
     /** Whether the request left the validation before the operation out. */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean disableValidation;
+    /** What the request asks of the stack beside the template; null on a change set stored before it was kept. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private StackSettings settings;
+    /** How the change set is executed, unless its execution says otherwise; null as above. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private DeploymentConfig deploymentConfig;
     /** The operation executing the change set began, for the answer of the CreateStack or UpdateStack it runs. */
     private volatile String executionOperationId;
 
@@ -51,6 +57,10 @@ public class ChangeSet {
     public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
     public StackOperation getCreation() { return creation; }
     public void setCreation(StackOperation creation) { this.creation = creation; }
+    public StackSettings getSettings() { return settings; }
+    public void setSettings(StackSettings settings) { this.settings = settings; }
+    public DeploymentConfig getDeploymentConfig() { return deploymentConfig; }
+    public void setDeploymentConfig(DeploymentConfig deploymentConfig) { this.deploymentConfig = deploymentConfig; }
     public boolean isDisableValidation() { return disableValidation; }
     public void setDisableValidation(boolean disableValidation) { this.disableValidation = disableValidation; }
     @JsonIgnore

@@ -13,8 +13,10 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
+import io.floci.aws.services.cloudformation.model.DeploymentConfig;
 import io.floci.aws.services.cloudformation.model.OperationEvent;
 import io.floci.aws.services.cloudformation.model.ResourceToImport;
+import io.floci.aws.services.cloudformation.model.RollbackConfiguration;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackDescriptions;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -26,6 +28,7 @@ import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.cloudformation.model.StackSetOperationResult;
+import io.floci.aws.services.cloudformation.model.StackSettings;
 import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
 import io.floci.aws.services.cloudformation.model.ValidationFinding;
@@ -221,7 +224,8 @@ public class CloudFormationQueryHandler {
             throw new AwsException("ValidationError",
                     "You can specify either DisableRollback or OnFailure, but not both.", 400);
         }
-        if (Boolean.parseBoolean(params.getFirst("DisableRollback"))) {
+        DeploymentConfig deployment = StackSettingsRequest.deployment(params);
+        if (deployment.disableRollback() && !params.containsKey("OnFailure")) {
             onFailure = OnFailure.DO_NOTHING;
         }
         String stackName = params.getFirst("StackName");
@@ -239,6 +243,8 @@ public class CloudFormationQueryHandler {
                 templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
                 params.getFirst("RoleARN"), terminationProtection, stackPolicy);
         initial.setDisableValidation(disablesValidation(params));
+        initial.setSettings(StackSettingsRequest.settings(params));
+        initial.setDeploymentConfig(deployment);
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         try {
             cfnService.executeCreateChangeSet(initial.getStackId(), initial.getChangeSetId(), region, onFailure,
@@ -287,8 +293,8 @@ public class CloudFormationQueryHandler {
         String templateUrl = params.getFirst("TemplateURL");
         boolean usePreviousTemplate = Boolean.parseBoolean(params.getFirst("UsePreviousTemplate"));
         cfnService.validateTemplateSource(templateBody, templateUrl, usePreviousTemplate);
-        boolean disableRollback = booleanParam(params, "DisableRollback");
-        cfnService.requireDisableRollbackWhenPaused(stackName, region, disableRollback);
+        DeploymentConfig deployment = StackSettingsRequest.deployment(params);
+        cfnService.requireDisableRollbackWhenPaused(stackName, region, deployment.disableRollback());
         Map<String, String> parameters =
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
@@ -311,11 +317,13 @@ public class CloudFormationQueryHandler {
             return xmlError("ValidationError", "No updates are to be performed.", 400);
         }
         cs.setDisableValidation(disablesValidation(params));
+        cs.setSettings(StackSettingsRequest.settings(params));
+        cs.setDeploymentConfig(deployment);
         // An update is managing the stack's roles, which the guide caps the same way as creating
         // them, so the cap this caller's delegation registers travels with the stack from here too.
         cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
-        cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region, disableRollback,
-                params.getFirst("ClientRequestToken"));
+        cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region,
+                deployment.disableRollback(), params.getFirst("ClientRequestToken"));
 
         String xml = new XmlBuilder()
                 .start("UpdateStackResponse", CF_NS)
@@ -472,6 +480,8 @@ public class CloudFormationQueryHandler {
                 : cfnService.createChangeSetForRequest(stackName, changeSetName, changeSetType,
                         templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
                         params.getFirst("RoleARN"), extractResourcesToImport(params), disablesValidation(params));
+        cfnService.recordSettings(cs, region, StackSettingsRequest.settings(params),
+                StackSettingsRequest.deployment(params));
 
         String xml = new XmlBuilder()
                 .start("CreateChangeSetResponse", CF_NS)
@@ -518,8 +528,11 @@ public class CloudFormationQueryHandler {
                    .end("member");
             }
             xml.end("Changes")
-               .elem("CreationTime", ISO.format(cs.getCreationTime()))
-               .end("DescribeChangeSetResult")
+               .elem("CreationTime", ISO.format(cs.getCreationTime()));
+            settings(xml, cs.getSettings() == null ? StackSettings.NONE : cs.getSettings());
+            deployment(xml, cs.getDeploymentConfig() == null
+                    ? new DeploymentConfig(DeploymentConfig.STANDARD, false) : cs.getDeploymentConfig());
+            xml.end("DescribeChangeSetResult")
                .raw(AwsQueryResponse.responseMetadata())
                .end("DescribeChangeSetResponse");
             return Response.ok(xml.build()).type("text/xml").build();
@@ -563,7 +576,8 @@ public class CloudFormationQueryHandler {
         String changeSetName = params.getFirst("ChangeSetName");
         try {
             cfnService.executeChangeSetForRequest(stackName, changeSetName, region,
-                    booleanParam(params, "DisableRollback"), params.getFirst("ClientRequestToken"));
+                    params.containsKey("DisableRollback") ? booleanParam(params, "DisableRollback") : null,
+                    params.getFirst("ClientRequestToken"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -1157,6 +1171,34 @@ public class CloudFormationQueryHandler {
         xml.start("DriftInformation").elem("StackResourceDriftStatus", status).end("DriftInformation");
     }
 
+    private static void settings(XmlBuilder xml, StackSettings settings) {
+        xml.start("NotificationARNs");
+        if (settings.notificationArns() != null) {
+            settings.notificationArns().forEach(topic -> xml.elem("member", topic));
+        }
+        xml.end("NotificationARNs").start("RollbackConfiguration");
+        RollbackConfiguration rollback = settings.rollbackConfiguration();
+        if (rollback != null) {
+            if (rollback.triggers() != null) {
+                xml.start("RollbackTriggers");
+                rollback.triggers().forEach(trigger -> xml.start("member").elem("Arn", trigger.arn())
+                        .elem("Type", trigger.type()).end("member"));
+                xml.end("RollbackTriggers");
+            }
+            xml.elem("MonitoringTimeInMinutes", text(rollback.monitoringTimeInMinutes()));
+        }
+        xml.end("RollbackConfiguration");
+    }
+
+    private static void deployment(XmlBuilder xml, DeploymentConfig deployment) {
+        xml.start("DeploymentConfig").elem("Mode", deployment.mode())
+                .elem("DisableRollback", deployment.disableRollback()).end("DeploymentConfig");
+    }
+
+    private static String text(Integer number) {
+        return number == null ? null : number.toString();
+    }
+
     private static String statusReason(Stack s, String status) {
         return "DELETE_IN_PROGRESS".equals(status) ? null : s.getStatusReason();
     }
@@ -1187,6 +1229,10 @@ public class CloudFormationQueryHandler {
         stackTimes(xml, s);
         nesting(xml, s);
         stackDrift(xml, knownDrift(s.getStackId(), region));
+        xml.elem("TimeoutInMinutes", text(s.getSettings().timeoutInMinutes()));
+        settings(xml, s.getSettings());
+        deployment(xml, new DeploymentConfig(
+                Objects.requireNonNullElse(s.getDeploymentMode(), DeploymentConfig.STANDARD), s.isDisableRollback()));
         // A stack without any has no element, unlike its tags.
         if (!s.getCapabilities().isEmpty()) {
             xml.start("Capabilities");
