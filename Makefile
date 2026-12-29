@@ -74,6 +74,8 @@
 # src/main/resources/aws/sagemaker-request-shapes.json, the SageMaker request constraints of the notebook instance,
 # lifecycle configuration, code repository and model package group operations, is generated from botocore's SageMaker model by
 # tools/aws/regen_sagemaker_shapes.py.
+# src/main/resources/aws/eventbridge-request-shapes.json, the EventBridge request constraints for every operation, is
+# generated from botocore's EventBridge model by tools/aws/regen_eventbridge_shapes.py.
 # src/main/resources/aws/scheduler-request-shapes.json, the EventBridge Scheduler request constraints for every
 # operation, is generated from botocore's Scheduler model by tools/aws/regen_scheduler_shapes.py.
 # src/main/resources/aws/firehose-request-shapes.json, the Firehose request constraints of the HTTP endpoint
@@ -860,6 +862,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_rekognition_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_shapes.py
 	$(PYTHON) tools/aws/regen_kinesis_shapes.py
+	$(PYTHON) tools/aws/regen_eventbridge_shapes.py
 	$(PYTHON) tools/aws/regen_eventbridgev2_shapes.py
 	$(PYTHON) tools/aws/regen_config_shapes.py
 	$(PYTHON) tools/aws/regen_iam_shapes.py
@@ -1272,6 +1275,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_kinesis_shapes.py --check || { \
 		echo "error: Kinesis request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_eventbridge_shapes.py --check || { \
+		echo "error: EventBridge request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_eventbridgev2_shapes.py --check || { \

@@ -7,7 +7,6 @@ import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Archive;
@@ -158,6 +157,9 @@ public class EventBridgeHandler {
      *                      that runs in its caller's own account
      */
     private Response respond(String action, JsonNode request, String region, String callerAccount, Caller caller) {
+        EventBridgeRequestShapes.check(action, request, (member, name) -> eventBridgeService.isStored(member, name,
+                JsonNodes.asText(request.path("Rule"), null), JsonNodes.asText(request.path("EventBusName"), null),
+                region));
         return switch (action) {
             case "CreateEventBus" -> handleCreateEventBus(request, region, givenKeys.ofEventBus(caller, action));
             case "DeleteEventBus" -> handleDeleteEventBus(request, region);
@@ -317,23 +319,8 @@ public class EventBridgeHandler {
         return Response.ok(response).build();
     }
 
-    /**
-     * Reads an integer {@code Limit} without coercion: a string, boolean or fractional value is
-     * a SerializationException, and an integral value wider than an int fails the range check
-     * instead of being truncated into it.
-     */
     private static Integer readLimit(JsonNode limit) {
-        if (limit.isMissingNode() || limit.isNull()) {
-            return null;
-        }
-        if (!limit.isIntegralNumber()) {
-            throw new AwsException("SerializationException",
-                    "'" + JsonNodes.asText(limit) + "' can not be converted to Integer", 400);
-        }
-        if (!JsonNodes.canConvertToInt(limit)) {
-            throw EventBridgeService.limitOutOfRange(JsonNodes.asText(limit), limit.bigIntegerValue().signum() < 0);
-        }
-        return JsonNodes.intValue(limit);
+        return limit.isMissingNode() || limit.isNull() ? null : Integer.valueOf(JsonNodes.intValue(limit));
     }
 
     private Response handleEnableRule(JsonNode request, String region) {
@@ -443,9 +430,9 @@ public class EventBridgeHandler {
     }
 
     private Response handleListRuleNamesByTarget(JsonNode request, String region) {
-        String targetArn = targetLookupString(request, "TargetArn");
-        String busName = targetLookupString(request, "EventBusName");
-        String nextToken = targetLookupString(request, "NextToken");
+        String targetArn = JsonNodes.asText(request.path("TargetArn"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
+        String nextToken = JsonNodes.asText(request.path("NextToken"), null);
         PaginatedResult<String> page = eventBridgeService.listRuleNamesByTarget(
                 targetArn, busName, readLimit(request.path("Limit")), nextToken, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -455,17 +442,6 @@ public class EventBridgeHandler {
             response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
-    }
-
-    private static String targetLookupString(JsonNode request, String field) {
-        JsonNode value = request.path(field);
-        if (value.isMissingNode() || value.isNull()) {
-            return null;
-        }
-        if (!value.isString()) {
-            throw new AwsException("SerializationException", field + " must be a string.", 400);
-        }
-        return value.stringValue(null);
     }
 
     private Response handleListTargetsByRule(JsonNode request, String region) {
@@ -839,10 +815,7 @@ public class EventBridgeHandler {
         String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         String connectionArn = JsonNodes.asText(request.path("ConnectionArn"), null);
         String nextToken = JsonNodes.asText(request.path("NextToken"), null);
-        int limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : 100;
-        if (limit < 1 || limit > 100) {
-            throw new AwsException("ValidationException", "Limit must be between 1 and 100.", 400);
-        }
+        int limit = JsonNodes.asInt(request.path("Limit"), 100);
         // The list is sorted by name, so NextToken is simply the name of the last item on the previous page
         List<ApiDestination> destinations = eventBridgeService.listApiDestinations(namePrefix, connectionArn, region)
                 .stream()
@@ -1012,26 +985,10 @@ public class EventBridgeHandler {
         };
     }
 
-    /** The tags of a request. EventBridge's model requires the key and the value of each. */
     private static Map<String, String> parseTagsArray(JsonNode tagsNode) {
         Map<String, String> tags = new HashMap<>();
-        List<String> violations = new ArrayList<>();
-        for (int i = 0; tagsNode.isArray() && i < tagsNode.size(); i++) {
-            JsonNode tag = tagsNode.get(i);
-            if (!tag.isObject()) {
-                continue;
-            }
-            String member = "tags." + (i + 1) + ".member.";
-            if (!tag.hasNonNull("Key")) {
-                violations.add(SmithyValidationErrors.notNull(member + "key"));
-            }
-            if (!tag.hasNonNull("Value")) {
-                violations.add(SmithyValidationErrors.notNull(member + "value"));
-            }
+        for (JsonNode tag : tagsNode) {
             tags.put(JsonNodes.asText(tag.path("Key"), null), JsonNodes.asText(tag.path("Value"), null));
-        }
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(violations);
         }
         return tags;
     }

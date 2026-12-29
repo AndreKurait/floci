@@ -26,7 +26,7 @@
 | `PutEvents` | Publish custom events to an event bus |
 | `TestEventPattern` | Test whether a sample event matches a given pattern (no targets fired) |
 | `ListTagsForResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
-| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does. A tag without its `Key` or `Value`, which AWS's model requires, answers 400 `ValidationException`, here and in `CreateEventBus` and `PutRule` |
+| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
@@ -51,9 +51,19 @@
 | `ListReplays` | List replays in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 <!-- floci:actions:end -->
 
-`ListRules`, `ListConnections`, `ListArchives` and `ListReplays` accept `NextToken` values of 1 to 2048
-characters. Empty or overlong tokens return `ValidationException`; unrecognized
-cursors within those bounds return `InvalidToken`.
+Every request is held to the constraints of EventBridge's API model: required members, lengths, ranges, patterns and
+enums. A request that breaks them changes nothing and is answered with a `ValidationException` that names each of them,
+such as "1 validation error detected: Value 'WARN' at 'logConfig.level' failed to satisfy constraint: Member must
+satisfy enum value set: [TRACE, ERROR, INFO, OFF]". A value of another JSON type than its member has is a
+`SerializationException` in the words other services answer with, as EventBridge's own were not measured. A rule, a
+target, an archive or a replay that an earlier version of Floci stored under a name outside the model is still
+described, changed and deleted by that name. Only a target stored under such an `Id` cannot be put again: remove it
+and put it under a new one.
+
+`UpdateEventBus` with an empty `DeadLetterConfig.Arn` takes the event bus's dead-letter queue away.
+
+`ListRules`, `ListConnections`, `ListArchives` and `ListReplays` return `InvalidToken` for a `NextToken` they did not
+give out.
 
 `ListRules` for an `EventBusName`, given by name or ARN, that names no event bus answers
 `ResourceNotFoundException` (`Event bus <name> does not exist.`), as `ListRuleNamesByTarget` does.

@@ -78,8 +78,8 @@ class EventBridgeRuleLengthsIntegrationTest {
         EventBridgeException refused = assertThrows(EventBridgeException.class, () -> client.putRule(request -> request
                 .name(RULE).eventPattern(PATTERN).description(description).roleArn(roleArn)));
 
-        assertEquals("2 validation errors detected: " + tooLong("description", description, 512) + "; "
-                + tooLong("roleArn", roleArn, 1600), refused.awsErrorDetails().errorMessage());
+        assertEquals("2 validation errors detected: " + tooLong("roleArn", roleArn, 1600) + "; "
+                + tooLong("description", description, 512), refused.awsErrorDetails().errorMessage());
     }
 
     private static PutRuleRequest with(String member, String value, String rule) {

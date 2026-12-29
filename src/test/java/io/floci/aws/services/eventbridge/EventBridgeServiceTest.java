@@ -557,17 +557,17 @@ class EventBridgeServiceTest {
 
     @Test
     void restoreEventBusConfigurationPutsTheGivenValuesBackAndClearsTheRest() {
-        service.createEventBus("my-bus", null, null, "alias/old", KeyUse.UNASKED,
-                "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+        String oldQueue = "{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:old\"}";
+        service.createEventBus("my-bus", null, null, "alias/old", KeyUse.UNASKED, oldQueue, "{\"Level\":\"ERROR\"}",
                 null, REGION);
-        service.updateEventBus("my-bus", null, "alias/new", KeyUse.UNASKED,
-                "{\"Arn\":\"new\"}", "{\"Level\":\"INFO\"}", REGION);
+        service.updateEventBus("my-bus", null, "alias/new", KeyUse.UNASKED, oldQueue.replace("old", "new"),
+                "{\"Level\":\"INFO\"}", REGION);
 
-        service.restoreEventBusConfiguration("my-bus", "alias/old", "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+        service.restoreEventBusConfiguration("my-bus", "alias/old", oldQueue, "{\"Level\":\"ERROR\"}",
                 REGION);
         EventBus restored = service.describeEventBus("my-bus", REGION);
         assertEquals("alias/old", restored.getKmsKeyIdentifier());
-        assertEquals("{\"Arn\":\"old\"}", restored.getDeadLetterConfig());
+        assertEquals(oldQueue, restored.getDeadLetterConfig());
         assertEquals("{\"Level\":\"ERROR\"}", restored.getLogConfig());
 
         service.restoreEventBusConfiguration("my-bus", null, null, null, REGION);
@@ -1117,6 +1117,106 @@ class EventBridgeServiceTest {
         service.deleteRule(name, null, REGION);
 
         assertTrue(ruleStore.get("rule:" + REGION + ":default/" + name).isEmpty());
+    }
+
+    /** As above by request, which is held to the API's model first. The target's Id is outside it too. */
+    @ParameterizedTest
+    @MethodSource("legacyRuleNamesOutsideThePattern")
+    void aRequestReachesALegacyRuleByItsName(String name) {
+        Rule legacy = new Rule();
+        legacy.setName(name);
+        legacy.setArn("arn:aws:events:us-east-1:000000000000:rule/" + name);
+        legacy.setEventBusName("default");
+        legacy.setState(RuleState.ENABLED);
+        ruleStore.put("rule:" + REGION + ":default/" + name, legacy);
+        String queue = "arn:aws:sqs:us-east-1:000000000000:queue-1";
+        service.putTargets(name, null, List.of(new Target("team target", queue, null, null)), REGION);
+        String rule = "{'Rule':'" + name + "'";
+
+        assertAnswered("DescribeRule", "{'Name':'" + name + "'}");
+        assertAnswered("DisableRule", "{'Name':'" + name + "'}");
+        assertAnswered("EnableRule", "{'Name':'" + name + "'}");
+        assertAnswered("PutTargets", rule + ",'Targets':[{'Id':'t1','Arn':'" + queue + "'}]}");
+        assertAnswered("ListTargetsByRule", rule + "}");
+        assertAnswered("RemoveTargets", rule + ",'Ids':['team target','t1','t2']}");
+        assertTrue(service.listTargetsByRule(name, null, REGION).isEmpty());
+        assertAnswered("DeleteRule", "{'Name':'" + name + "'}");
+        assertTrue(ruleStore.get("rule:" + REGION + ":default/" + name).isEmpty());
+        assertRefused("DescribeRule", "{'Name':'" + name + "'}", "'name' failed to satisfy constraint");
+    }
+
+    @Test
+    void aRequestThatMakesOneIsHeldToTheModel() {
+        service.createEventBus("orders", null, null, REGION);
+        service.putRule("r1", "orders", "{\"source\":[\"a\"]}", null, RuleState.ENABLED, null, null, null, REGION);
+        String queue = "arn:aws:sqs:us-east-1:000000000000:queue-1";
+        service.putTargets("r1", "orders", List.of(new Target("team target", queue, null, null)), REGION);
+        String rule = "{'Rule':'r1','EventBusName':'orders'";
+
+        assertRefused("PutTargets", rule + ",'Targets':[{'Id':'team target','Arn':'" + queue + "'}]}",
+                "Value 'team target' at 'targets.1.member.id' failed to satisfy constraint");
+        assertRefused("RemoveTargets", rule + ",'Ids':['team target','no target']}",
+                "Value '[team target, no target]' at 'ids' failed to satisfy constraint");
+        assertRefused("RemoveTargets", "{'Rule':'r1','Ids':['team target']}",
+                "Value '[team target]' at 'ids' failed to satisfy constraint");
+        assertAnswered("RemoveTargets", rule + ",'Ids':['team target']}");
+        assertTrue(service.listTargetsByRule("r1", "orders", REGION).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"team archive", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+    void aRequestReachesALegacyArchiveAndItsReplayByTheirNames(String name) {
+        String bus = "arn:aws:events:us-east-1:000000000000:event-bus/default";
+        service.describeEventBus(null, REGION);
+        String archive = service.createArchive(name, bus, null, null, 0, REGION).getArchiveArn();
+        service.startReplay(name, null, archive, Instant.EPOCH, Instant.EPOCH.plusSeconds(60), bus, REGION);
+
+        assertAnswered("DescribeReplay", "{'ReplayName':'" + name + "'}");
+        assertAnswered("CancelReplay", "{'ReplayName':'" + name + "'}");
+        assertAnswered("DescribeArchive", "{'ArchiveName':'" + name + "'}");
+        assertAnswered("UpdateArchive", "{'ArchiveName':'" + name + "','RetentionDays':3}");
+        assertRefused("UpdateArchive", "{'ArchiveName':'" + name + "','RetentionDays':-1}",
+                "1 validation error detected: Value '-1' at 'retentionDays'");
+        assertAnswered("DeleteArchive", "{'ArchiveName':'" + name + "'}");
+        assertRefused("DescribeArchive", "{'ArchiveName':'" + name + "'}",
+                "'archiveName' failed to satisfy constraint");
+        assertRefused("CreateArchive", "{'ArchiveName':'" + name + "','EventSourceArn':'" + bus + "'}",
+                "'archiveName' failed to satisfy constraint");
+    }
+
+    @Test
+    void anEmptyArnTakesTheDeadLetterQueueOfABusAway() {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:queue-1";
+        assertRefused("CreateEventBus", "{'Name':'orders','DeadLetterConfig':{'Arn':''}}",
+                "Parameter  is not valid. Reason: Provided Arn is not in correct format.");
+        assertAnswered("CreateEventBus", "{'Name':'orders','DeadLetterConfig':{'Arn':'" + queue + "'}}");
+
+        JsonNode unchanged = assertAnswered("UpdateEventBus", "{'Name':'orders','DeadLetterConfig':{}}");
+        assertEquals(queue, unchanged.at("/DeadLetterConfig/Arn").stringValue());
+        assertFalse(assertAnswered("UpdateEventBus", "{'Name':'orders','DeadLetterConfig':{'Arn':''}}")
+                .has("DeadLetterConfig"));
+        assertFalse(assertAnswered("DescribeEventBus", "{'Name':'orders'}").has("DeadLetterConfig"));
+    }
+
+    private JsonNode assertAnswered(String action, String request) {
+        try (Response response = handle(action, request)) {
+            assertEquals(200, response.getStatus(), () -> action + ": " + response.getEntity());
+            return (JsonNode) response.getEntity();
+        }
+    }
+
+    private void assertRefused(String action, String request, String message) {
+        try (Response response = handle(action, request)) {
+            AwsErrorResponse error = assertInstanceOf(AwsErrorResponse.class, response.getEntity());
+            assertEquals("ValidationException", error.type());
+            assertTrue(error.message().contains(message), error.message());
+        }
+    }
+
+    private Response handle(String action, String request) {
+        return new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), JacksonConfig.jsonMapper())
+                .handle(action, JacksonConfig.jsonMapper().readTree(request.replace('\'', '"')), REGION);
     }
 
     static Stream<String> legacyRuleNamesOutsideThePattern() {
