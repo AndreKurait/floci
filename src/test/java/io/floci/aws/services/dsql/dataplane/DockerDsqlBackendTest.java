@@ -6,6 +6,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.TrustingPostgres;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,7 +57,8 @@ class DockerDsqlBackendTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(new ContainerSpec("postgres:16-alpine"));
         when(networks.network("dsql", Optional.empty())).thenReturn(NETWORK);
-        backend = new DockerDsqlBackend(containerBuilder, lifecycle, mock(ContainerDetector.class), config, networks);
+        backend = new DockerDsqlBackend(new TrustingPostgres(containerBuilder, lifecycle, mock(ContainerDetector.class),
+                config, networks), config);
     }
 
     @Test

@@ -218,6 +218,44 @@ class AmplifyGen3CfnProvisionerTest {
     }
 
     @Test
+    void dataOfADroppedBackendGoesOnlyWithTheWholeUpdate() {
+        StackResource app = create(APP, app(PLAIN + ",\"Backend\":{}"));
+        String wrong = PREVIEW.replace("}", ",\"EnvironmentVariables\":[{\"Key\":\"A\",\"Type\":\"PLAINTEXT\"}]}");
+
+        assertThrows(AwsException.class, () -> update(app, app(PLAIN.replace(PREVIEW, wrong))));
+        verify(service, never()).deleteBranches(any(), any());
+
+        update(app, app(PLAIN));
+        verify(service, never()).deleteBranches(any(), any());
+        provisioner.completeUpdate(app);
+        verify(service).deleteBranches("shop", REGION);
+        provisioner.completeUpdate(app);
+        verify(service).deleteBranches("shop", REGION);
+    }
+
+    @Test
+    void dataOfADroppedBackendStaysWhenAnotherResourceFailsTheUpdate() {
+        StackResource app = create(APP, app(PLAIN + ",\"Backend\":{}"));
+        update(app, app(PLAIN));
+
+        provisioner.rollbackUpdate(app);
+        provisioner.completeUpdate(app);
+
+        assertTrue(service.getApp("shop", REGION).settings().has("Backend"));
+        verify(service, never()).deleteBranches(any(), any());
+    }
+
+    @Test
+    void anUpdateThatKeepsTheBackendKeepsItsData() {
+        StackResource app = create(APP, app(PLAIN + ",\"Backend\":{}"));
+        update(app, app(PLAIN + ",\"Backend\":{\"MigrationsDirectory\":\"db\"}"));
+
+        provisioner.completeUpdate(app);
+
+        verify(service, never()).deleteBranches(any(), any());
+    }
+
+    @Test
     void reservedTagsAreLeftOutOfCreatesAndUpdates() {
         String tags = ",\"Tags\":[{\"Key\":\"floci:x\",\"Value\":\"1\"},{\"Key\":\"team\",\"Value\":\"%s\"}]";
         StackResource app = create(APP, app(PLAIN + tags.formatted("web")));

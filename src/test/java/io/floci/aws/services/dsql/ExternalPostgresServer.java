@@ -13,7 +13,6 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.PortBinding;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
-import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.TestDockerClients;
@@ -209,8 +208,8 @@ public final class ExternalPostgresServer implements AutoCloseable {
                 }
                 port = 5432;
             }
-            DsqlDatabases.awaitConnection(() -> JdbcConnections.open(jdbcUrl(host, port, "postgres"), "postgres",
-                    password), READY_TIMEOUT, DsqlDatabases.READY_INTERVAL, false, "The test's PostgreSQL").close();
+            JdbcConnections.awaitConnection(() -> JdbcConnections.open(jdbcUrl(host, port, "postgres"), "postgres",
+                    password), READY_TIMEOUT, JdbcConnections.READY_INTERVAL, false, "The test's PostgreSQL").close();
             return new ExternalPostgresServer(dockerClient, containerId, host, port, password);
         } catch (DockerUnavailableException | SQLException | InterruptedException | RuntimeException e) {
             close(dockerClient, containerId, e);

@@ -449,6 +449,22 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
                 : gen3.getEnvironment(named.app(), named.environment(), named.region());
     }
 
+    /** The data of a backend that the update took goes now: nothing puts it back when another resource fails. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        JsonNode before = APP.equals(resource.getResourceType()) ? CfnRollback.updateSnapshot(resource, SNAPSHOT) : null;
+        if (before != null && before.path("settings").has("Backend")) {
+            Named named = Named.of(resource.getPhysicalId());
+            CfnDeletes.safeDelete(APP, resource.getPhysicalId(), () -> {
+                if (!gen3.getApp(named.app(), named.region()).settings().has("Backend")) {
+                    gen3.deleteBranches(named.app(), named.region());
+                }
+            }, NOT_FOUND);
+            resource.getAttributes().remove(SNAPSHOT);
+        }
+        return CfnResourceProvisioner.super.completeUpdate(resource);
+    }
+
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT);
