@@ -2010,11 +2010,8 @@ public class KmsService implements ResourceProvider {
      */
     static boolean satisfiesConstraints(Map<String, Object> constraints, Map<String, String> encryptionContext) {
         Map<String, String> context = encryptionContext == null ? Map.of() : encryptionContext;
-        Map<String, String> subset = constraint(constraints, "EncryptionContextSubset");
-        Map<String, String> equals = constraint(constraints, "EncryptionContextEquals");
-        return (subset == null || context.entrySet().containsAll(subset.entrySet())
-                        && KmsGrantConditions.everySpellingHolds(subset, context))
-                && (equals == null || context.equals(equals) && KmsGrantConditions.everySpellingHolds(equals, context));
+        return KmsGrantConditions.met(constraint(constraints, "EncryptionContextEquals"),
+                constraint(constraints, "EncryptionContextSubset"), context);
     }
 
     /**
