@@ -1,506 +1,217 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.SdkWireCapture;
+import io.floci.aws.testing.IamTestPolicies;
+import io.floci.aws.testing.LambdaFunctionFixtures;
+import io.floci.aws.testing.LogsDestinationFixture;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
-import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
-import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
-import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.core.retry.RetryPolicy;
-import software.amazon.awssdk.regions.Region;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
-import software.amazon.awssdk.services.cloudwatchlogs.model.CloudWatchLogsException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.DescribeDestinationsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.Destination;
-import software.amazon.awssdk.services.cloudwatchlogs.model.InputLogEvent;
 import software.amazon.awssdk.services.cloudwatchlogs.model.SubscriptionFilter;
 import software.amazon.awssdk.services.iam.IamClient;
-import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
-import software.amazon.awssdk.services.kinesis.model.KinesisException;
-import software.amazon.awssdk.services.kinesis.model.Record;
-import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
 import software.amazon.awssdk.services.lambda.LambdaClient;
-import software.amazon.awssdk.services.lambda.model.FunctionCode;
-import software.amazon.awssdk.services.lambda.model.LambdaException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
-import java.util.stream.Collectors;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.LogsDestinationFixture.GROUP;
+import static io.floci.aws.testing.LogsDestinationFixture.STREAM;
+import static io.floci.aws.testing.LogsDestinationFixture.TARGET_REGION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Real SDK controls for account-isolated logical destination admission and delivery. */
+/** Who may subscribe to another account's logical destination, what reaches its stream, and what stops it. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 @Timeout(120)
 class CloudWatchLogsLogicalDestinationSdkTest {
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final String SOURCE = "815670000011";
-    private static final String RECIPIENT = "815670000012";
-    private static final Region REGION = Region.US_EAST_1;
-    private static final Region TARGET_REGION = Region.US_WEST_2;
+    @RegisterExtension
+    final TestAccount source = new TestAccount();
+    @RegisterExtension
+    final TestAccount recipient = new TestAccount();
 
-    @Test
-    void recipientControlAndCrossAccountDataReachTheExactNativeStream(TestInfo info) throws Exception {
-        try (Owned owned = new Owned(info)) {
-            String arn = owned.destination("first");
-            List<JsonNode> controls = owned.records();
-            assertEquals(1, controls.size());
-            assertEquals("CONTROL_MESSAGE", controls.getFirst().path("messageType").asString());
-            assertEquals(RECIPIENT, controls.getFirst().path("owner").asString());
-            owned.grant(arn, SOURCE);
-            owned.subscribe(arn, "ERROR");
-            owned.emit("INFO ignored", "ERROR delivered");
-            List<JsonNode> records = owned.records();
-            assertEquals(2, records.size());
-            JsonNode data = records.get(1);
-            assertEquals("DATA_MESSAGE", data.path("messageType").asString());
-            assertEquals(SOURCE, data.path("owner").asString());
-            assertEquals(owned.group, data.path("logGroup").asString());
-            assertEquals("source", data.path("logStream").asString());
-            assertEquals(List.of("filter"), MAPPER.convertValue(data.path("subscriptionFilters"), List.class));
-            assertEquals(1, data.path("logEvents").size());
-            assertEquals("ERROR delivered", data.path("logEvents").get(0).path("message").asString());
-            assertFalse(data.path("logEvents").get(0).path("id").asString().isBlank());
-            assertTrue(data.path("logEvents").get(0).path("timestamp").asLong() > 0);
-            missingStream(assertThrows(KinesisException.class, () -> owned.sourceKinesis.describeStream(
-                    request -> request.streamName(owned.stream))));
-        }
+    private LogsDestinationFixture logs;
+
+    @BeforeEach
+    void makeLogGroupAndStream() {
+        logs = new LogsDestinationFixture(source, recipient);
     }
 
     @Test
-    void policyRevocationUnsupportedDenyAndDestinationDeletionStopLaterData(TestInfo info) throws Exception {
-        try (Owned owned = new Owned(info)) {
-            String arn = owned.destination("first");
-            denied(() -> owned.subscribe(arn, ""));
-            assertTrue(owned.filters().isEmpty());
-            owned.grant(arn, SOURCE);
-            owned.subscribe(arn, "");
-            SubscriptionFilter filter = owned.filters().getFirst();
-            owned.emit("first");
-            List<JsonNode> delivered = owned.records();
-            assertEquals(2, delivered.size());
-            owned.grant(arn, "815670000099");
-            owned.emit("revoked");
-            assertEquals(delivered, owned.records());
-            assertEquals(List.of(filter), owned.filters());
-            String policy = """
-                    {"Statement":[{"Effect":"Allow","Principal":"*","Action":"logs:*","Resource":"*"},
-                    {"Effect":"Deny","Principal":"*","Action":"logs:*","Resource":"*",
-                    "Condition":{"UnknownOperator":{"aws:PrincipalAccount":"%s"}}}]}
-                    """.formatted(SOURCE);
-            owned.receiver.putDestinationPolicy(request -> request.destinationName(owned.name("first"))
-                    .accessPolicy(policy));
-            Destination unchanged = owned.describe("first");
-            denied(() -> owned.subscribe(arn, "changed"));
-            owned.emit("unsupported-deny");
-            assertEquals(delivered, owned.records());
-            assertEquals(unchanged, owned.describe("first"));
-            assertEquals(List.of(filter), owned.filters());
-            owned.grant(arn, SOURCE);
-            owned.emit("restored");
-            assertEquals(3, owned.records().size());
-            owned.receiver.deleteDestination(request -> request.destinationName(owned.name("first")));
-            owned.emit("destination-deleted");
-            assertEquals(3, owned.records().size());
-            assertTrue(owned.receiver.describeDestinations(request -> request.destinationNamePrefix(owned.name("first")))
-                    .destinations().isEmpty());
-            assertEquals("ACTIVE", owned.kinesis.describeStream(request -> request.streamName(owned.stream))
-                    .streamDescription().streamStatusAsString());
-        }
+    void recipientControlAndCrossAccountDataReachTheExactNativeStream() {
+        String arn = logs.putDestination("first");
+        logs.assertOnlyTheControlMessage();
+        logs.grant(arn, source.id());
+        subscribe(arn, "ERROR");
+        logs.emit("INFO ignored", "ERROR delivered");
+        List<JsonNode> records = logs.records();
+        assertEquals(2, records.size());
+        logs.assertDelivered("ERROR delivered", records.get(1));
+        KinesisClient sourceKinesis = source.client(KinesisClient.builder(), TARGET_REGION);
+        assertAwsError("ResourceNotFoundException", 400, () -> sourceKinesis.describeStream(
+                request -> request.streamName(STREAM)));
     }
 
     @Test
-    void invalidTargetsAndFailedControlDeliveryPreserveTheFullPriorDestination(TestInfo info) throws Exception {
-        try (Owned owned = new Owned(info)) {
-            String arn = owned.destination("first");
-            owned.grant(arn, SOURCE);
-            Destination before = owned.describe("first");
-            List<JsonNode> records = owned.records();
-            for (String target : List.of(owned.targetArn + "-missing",
-                    owned.targetArn.replace(RECIPIENT, SOURCE),
-                    "arn:aws:firehose:us-west-2:" + RECIPIENT + ":deliverystream/unsupported")) {
-                invalid(() -> owned.receiver.putDestination(request -> request.destinationName(owned.name("first"))
-                        .targetArn(target).roleArn(owned.roleArn)));
-                assertEquals(before, owned.describe("first"));
-                assertEquals(records, owned.records());
-            }
-            invalid(() -> owned.receiver.putDestination(request -> request.destinationName(owned.name("first"))
-                    .targetArn(owned.targetArn).roleArn(owned.roleArn + "-missing")));
-            assertEquals(before, owned.describe("first"));
-            owned.rolePermission(owned.targetArn + "-other");
-            invalid(() -> owned.receiver.putDestination(request -> request.destinationName(owned.name("first"))
-                    .targetArn(owned.targetArn).roleArn(owned.roleArn)));
-            assertEquals(before, owned.describe("first"));
-            assertEquals(records, owned.records());
-            owned.destinationNames.add(owned.name("new"));
-            invalid(() -> owned.receiver.putDestination(request -> request.destinationName(owned.name("new"))
-                    .targetArn(owned.targetArn).roleArn(owned.roleArn)));
-            assertTrue(owned.receiver.describeDestinations(request -> request.destinationNamePrefix(owned.name("new")))
-                    .destinations().isEmpty());
-            assertEquals(records, owned.records());
-        }
+    void policyRevocationUnsupportedDenyAndDestinationDeletionStopLaterData() {
+        String arn = logs.putDestination("first");
+        assertSubscriptionDenied(arn, "");
+        assertEquals(List.of(), logs.filters());
+        logs.grant(arn, source.id());
+        subscribe(arn, "");
+        List<SubscriptionFilter> filters = logs.filters();
+        logs.emit("first");
+        List<JsonNode> delivered = logs.records();
+        assertEquals(2, delivered.size());
+        logs.grant(arn, "815670000099");
+        logs.emit("revoked");
+        assertEquals(delivered, logs.records());
+        assertEquals(filters, logs.filters());
+        logs.receiver.putDestinationPolicy(request -> request.destinationName("first").accessPolicy("""
+                {"Statement":[{"Effect":"Allow","Principal":"*","Action":"logs:*","Resource":"*"},
+                {"Effect":"Deny","Principal":"*","Action":"logs:*","Resource":"*",
+                "Condition":{"UnknownOperator":{"aws:PrincipalAccount":"%s"}}}]}
+                """.formatted(source.id())));
+        List<Destination> unchanged = destinations();
+        assertSubscriptionDenied(arn, "changed");
+        logs.emit("unsupported-deny");
+        assertEquals(delivered, logs.records());
+        assertEquals(unchanged, destinations());
+        assertEquals(filters, logs.filters());
+        logs.grant(arn, source.id());
+        logs.emit("restored");
+        assertEquals(3, logs.records().size());
+        logs.receiver.deleteDestination(request -> request.destinationName("first"));
+        logs.emit("destination-deleted");
+        assertEquals(3, logs.records().size());
+        assertEquals(List.of(), destinations());
+        assertEquals("ACTIVE", logs.kinesis.describeStream(request -> request.streamName(STREAM))
+                .streamDescription().streamStatusAsString());
     }
 
     @Test
-    void recipientRoleTrustAndTargetPermissionAreRecheckedForSenderData(TestInfo info) throws Exception {
-        try (Owned owned = new Owned(info)) {
-            String arn = owned.destination("first");
-            owned.grant(arn, SOURCE);
-            owned.subscribe(arn, "");
-            owned.emit("allowed");
-            List<JsonNode> delivered = owned.records();
-            owned.iam.updateAssumeRolePolicy(request -> request.roleName(owned.role).policyDocument(trust(RECIPIENT)));
-            invalid(() -> owned.subscribe(arn, "updated"));
-            owned.emit("sender-no-longer-trusted");
-            assertEquals(delivered, owned.records());
-            owned.iam.updateAssumeRolePolicy(request -> request.roleName(owned.role).policyDocument(trust(SOURCE, RECIPIENT)));
-            owned.rolePermission(owned.targetArn + "-other");
-            owned.emit("target-permission-removed");
-            assertEquals(delivered, owned.records());
-            owned.rolePermission(owned.targetArn);
-            owned.emit("allowed-again");
-            assertEquals(delivered.size() + 1, owned.records().size());
-            assertEquals("", owned.filters().getFirst().filterPattern());
+    void invalidTargetsAndFailedControlDeliveryPreserveTheFullPriorDestination() {
+        logs.grant(logs.putDestination("first"), source.id());
+        List<Destination> before = destinations();
+        List<JsonNode> records = logs.records();
+        for (String target : List.of(logs.targetArn + "-missing", logs.targetArn.replace(recipient.id(), source.id()),
+                "arn:aws:firehose:us-west-2:" + recipient.id() + ":deliverystream/unsupported")) {
+            assertInvalid(() -> putDestination("first", target, logs.roleArn));
+            assertEquals(before, destinations());
+            assertEquals(records, logs.records());
         }
+        assertInvalid(() -> putDestination("first", logs.targetArn, logs.roleArn + "-missing"));
+        assertEquals(before, destinations());
+        logs.roleMayWriteTo(logs.targetArn + "-other");
+        assertInvalid(() -> logs.putDestination("first"));
+        assertEquals(before, destinations());
+        assertEquals(records, logs.records());
+        assertInvalid(() -> logs.putDestination("new"));
+        assertEquals(before, destinations());
+        assertEquals(records, logs.records());
     }
 
     @Test
-    void destinationPagesAndDeletionRemainBoundToAccountRegionAndPrefix(TestInfo info) throws Exception {
-        try (Owned owned = new Owned(info)) {
-            owned.destination("z");
-            owned.destination("a");
-            DescribeDestinationsResponse page = owned.receiver.describeDestinations(request ->
-                    request.destinationNamePrefix(owned.marker).limit(1));
-            assertEquals(List.of(owned.name("a")), page.destinations().stream().map(Destination::destinationName).toList());
-            assertNotNull(page.nextToken());
-            DescribeDestinationsResponse terminal = owned.receiver.describeDestinations(request ->
-                    request.destinationNamePrefix(owned.marker).limit(1).nextToken(page.nextToken()));
-            assertEquals(List.of(owned.name("z")), terminal.destinations().stream().map(Destination::destinationName).toList());
-            assertNull(terminal.nextToken());
-            invalid(() -> owned.sender.describeDestinations(request -> request.destinationNamePrefix(owned.marker)
-                    .limit(1).nextToken(page.nextToken())));
-            invalid(() -> owned.receiverOtherRegion.describeDestinations(request -> request.destinationNamePrefix(owned.marker)
-                    .limit(1).nextToken(page.nextToken())));
-            invalid(() -> owned.receiver.describeDestinations(request -> request.destinationNamePrefix(owned.name("a"))
-                    .limit(1).nextToken(page.nextToken())));
-            assertTrue(owned.sender.describeDestinations(request -> request.destinationNamePrefix(owned.marker))
-                    .destinations().isEmpty());
-            missingDestination(assertThrows(CloudWatchLogsException.class, () -> owned.sender.deleteDestination(
-                    request -> request.destinationName(owned.name("a")))));
-            assertEquals(2, owned.receiver.describeDestinations(request -> request.destinationNamePrefix(owned.marker))
-                    .destinations().size());
-            assertEquals(2, owned.records().size());
-        }
+    void recipientRoleTrustAndTargetPermissionAreRecheckedForSenderData() {
+        String arn = logs.putDestination("first");
+        logs.grant(arn, source.id());
+        subscribe(arn, "");
+        logs.emit("allowed");
+        List<JsonNode> delivered = logs.records();
+        logs.roleTrusts(recipient.id());
+        assertInvalid(() -> subscribe(arn, "updated"));
+        logs.emit("sender-no-longer-trusted");
+        assertEquals(delivered, logs.records());
+        logs.roleTrusts(source.id(), recipient.id());
+        logs.roleMayWriteTo(logs.targetArn + "-other");
+        logs.emit("target-permission-removed");
+        assertEquals(delivered, logs.records());
+        logs.roleMayWriteTo(logs.targetArn);
+        logs.emit("allowed-again");
+        assertEquals(delivered.size() + 1, logs.records().size());
+        assertEquals("", logs.filters().getFirst().filterPattern());
     }
 
     @Test
-    void lambdaAdmissionRequiresAnExistingPermittedFunctionAndKeepsMutableCreationTime(TestInfo info) {
-        try (Owned owned = new Owned(info)) {
-            String functionArn = "arn:aws:lambda:us-east-1:" + SOURCE + ":function:" + owned.marker;
-            invalid(() -> owned.subscribe(functionArn, ""));
-            assertTrue(owned.filters().isEmpty());
-            owned.createFunction();
-            invalid(() -> owned.subscribe(functionArn, ""));
-            assertTrue(owned.filters().isEmpty());
-            owned.lambda.addPermission(request -> request.functionName(owned.marker).statementId("logs")
-                    .principal("logs.amazonaws.com").action("lambda:InvokeFunction").sourceAccount(SOURCE)
-                    .sourceArn("arn:aws:logs:us-east-1:" + SOURCE + ":log-group:" + owned.group + ":*"));
-            owned.subscribe(functionArn, "");
-            SubscriptionFilter before = owned.filters().getFirst();
-            assertNotNull(before.creationTime());
-            owned.subscribe(functionArn, "ERROR");
-            SubscriptionFilter updated = owned.filters().getFirst();
-            assertEquals(before.creationTime(), updated.creationTime());
-            assertEquals("ERROR", updated.filterPattern());
-            owned.lambda.removePermission(request -> request.functionName(owned.marker).statementId("logs"));
-            invalid(() -> owned.subscribe(functionArn, "WARN"));
-            assertEquals(List.of(updated), owned.filters());
-        }
+    void destinationPagesAndDeletionRemainBoundToAccountRegionAndPrefix() {
+        logs.putDestination("page-z");
+        logs.putDestination("page-a");
+        DescribeDestinationsResponse page = firstPage(logs.receiver, "page", null);
+        assertEquals(List.of("page-a"), page.destinations().stream().map(Destination::destinationName).toList());
+        assertNotNull(page.nextToken());
+        DescribeDestinationsResponse terminal = firstPage(logs.receiver, "page", page.nextToken());
+        assertEquals(List.of("page-z"), terminal.destinations().stream().map(Destination::destinationName).toList());
+        assertNull(terminal.nextToken());
+        CloudWatchLogsClient otherRegion = recipient.client(CloudWatchLogsClient.builder(), TARGET_REGION);
+        assertInvalid(() -> firstPage(logs.sender, "page", page.nextToken()));
+        assertInvalid(() -> firstPage(otherRegion, "page", page.nextToken()));
+        assertInvalid(() -> firstPage(logs.receiver, "page-a", page.nextToken()));
+        assertEquals(List.of(), logs.sender.describeDestinations().destinations());
+        assertAwsError("ResourceNotFoundException", 400, () -> logs.sender.deleteDestination(
+                request -> request.destinationName("page-a")));
+        assertEquals(2, destinations().size());
+        assertEquals(2, logs.records().size());
     }
 
-    private static String trust(String... accounts) {
-        String accountList = Arrays.stream(accounts).map(account -> "\"" + account + "\"")
-                .collect(Collectors.joining(","));
-        String arns = Arrays.stream(accounts).map(account -> "\"arn:aws:logs:us-east-1:" + account + ":*\"")
-                .collect(Collectors.joining(","));
-        return """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"logs.amazonaws.com"},
-                "Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":[%s]},
-                "ArnLike":{"aws:SourceArn":[%s]}}}]}
-                """.formatted(accountList, arns);
+    private static DescribeDestinationsResponse firstPage(CloudWatchLogsClient client, String prefix, String token) {
+        return client.describeDestinations(request -> request.destinationNamePrefix(prefix).limit(1).nextToken(token));
     }
 
-    private static final class Owned implements AutoCloseable {
-        private final String marker = "logs-native-" + UUID.randomUUID().toString();
-        private final String group = "/" + marker;
-        private final String stream = marker;
-        private final String role = marker;
-        private final String roleArn = "arn:aws:iam::" + RECIPIENT + ":role/" + role;
-        private final String targetArn = "arn:aws:kinesis:us-west-2:" + RECIPIENT + ":stream/" + stream;
-        private final SdkWireCapture wire = new SdkWireCapture(1_048_576).limit(3000);
-        private final CloudWatchLogsClient sender = client(CloudWatchLogsClient.builder(), SOURCE, REGION);
-        private final CloudWatchLogsClient receiver = client(CloudWatchLogsClient.builder(), RECIPIENT, REGION);
-        private final CloudWatchLogsClient receiverOtherRegion = client(CloudWatchLogsClient.builder(), RECIPIENT, TARGET_REGION);
-        private final KinesisClient kinesis = client(KinesisClient.builder(), RECIPIENT, TARGET_REGION);
-        private final KinesisClient sourceKinesis = client(KinesisClient.builder(), SOURCE, TARGET_REGION);
-        private final IamClient iam = client(IamClient.builder(), RECIPIENT, REGION);
-        private final IamClient sourceIam = client(IamClient.builder(), SOURCE, REGION);
-        private final LambdaClient lambda = client(LambdaClient.builder(), SOURCE, REGION);
-        private final Set<String> destinationNames = new LinkedHashSet<>();
-        private final String caseName;
-        private boolean roleAttempted;
-        private boolean streamAttempted;
-        private boolean groupAttempted;
-        private boolean functionAttempted;
-        private boolean lambdaRoleAttempted;
-
-        private Owned(TestInfo info) {
-            caseName = info.getTestMethod().orElseThrow().getName();
-            try {
-                roleAttempted = true;
-                iam.createRole(request -> request.roleName(role).assumeRolePolicyDocument(trust(SOURCE, RECIPIENT)));
-                rolePermission(targetArn);
-                streamAttempted = true;
-                kinesis.createStream(request -> request.streamName(stream).shardCount(1));
-                groupAttempted = true;
-                sender.createLogGroup(request -> request.logGroupName(group).tags(Map.of("audit-owner", marker)));
-                sender.createLogStream(request -> request.logGroupName(group).logStreamName("source"));
-            } catch (RuntimeException | Error failure) {
-                try { close(); } catch (RuntimeException | Error cleanupFailure) {
-                    if (failure != cleanupFailure) { failure.addSuppressed(cleanupFailure); }
-                }
-                throw failure;
-            }
-        }
-
-        private <B extends AwsClientBuilder<B, T> & AwsSyncClientBuilder<B, T>, T> T client(
-                B builder, String account, Region region) {
-            builder.overrideConfiguration(config -> config.addExecutionInterceptor(wire)
-                    .retryPolicy(RetryPolicy.none()).apiCallTimeout(Duration.ofSeconds(15))
-                    .apiCallAttemptTimeout(Duration.ofSeconds(10)));
-            return AwsTestClients.create(builder, account, region);
-        }
-
-        private String name(String suffix) { return marker + "-" + suffix; }
-
-        private String destination(String suffix) {
-            String name = name(suffix);
-            destinationNames.add(name);
-            return receiver.putDestination(request -> request.destinationName(name).targetArn(targetArn)
-                    .roleArn(roleArn)).destination().arn();
-        }
-
-        private Destination describe(String suffix) {
-            List<Destination> values = receiver.describeDestinations(request -> request.destinationNamePrefix(name(suffix)))
-                    .destinations();
-            assertEquals(1, values.size());
-            assertEquals(name(suffix), values.getFirst().destinationName());
-            return values.getFirst();
-        }
-
-        private void grant(String arn, String account) {
-            receiver.putDestinationPolicy(request -> request.destinationName(arn.substring(arn.lastIndexOf(':') + 1))
-                    .accessPolicy("""
-                            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
-                            "Action":"logs:PutSubscriptionFilter","Resource":"%s"}]}
-                            """.formatted(account, arn)));
-        }
-
-        private void rolePermission(String resource) {
-            iam.putRolePolicy(request -> request.roleName(role).policyName("delivery").policyDocument("""
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kinesis:PutRecord","Resource":"%s"}]}
-                    """.formatted(resource)));
-        }
-
-        private void subscribe(String arn, String pattern) {
-            sender.putSubscriptionFilter(request -> request.logGroupName(group).filterName("filter")
-                    .filterPattern(pattern).destinationArn(arn).distribution("ByLogStream"));
-        }
-
-        private List<SubscriptionFilter> filters() {
-            return sender.describeSubscriptionFilters(request -> request.logGroupName(group)).subscriptionFilters();
-        }
-
-        private void emit(String... messages) {
-            long now = System.currentTimeMillis();
-            List<InputLogEvent> events = Arrays.stream(messages).map(message -> InputLogEvent.builder()
-                    .timestamp(now).message(message).build()).toList();
-            sender.putLogEvents(request -> request.logGroupName(group).logStreamName("source").logEvents(events));
-        }
-
-        private List<JsonNode> records() throws IOException {
-            String shard = kinesis.describeStream(request -> request.streamName(stream))
-                    .streamDescription().shards().getFirst().shardId();
-            String iterator = kinesis.getShardIterator(request -> request.streamName(stream).shardId(shard)
-                    .shardIteratorType(ShardIteratorType.TRIM_HORIZON)).shardIterator();
-            List<Record> records = kinesis.getRecords(request ->
-                    request.shardIterator(iterator).limit(1000)).records();
-            assertTrue(records.size() < 1000, "the complete bounded test stream must fit one page");
-            List<JsonNode> decoded = new ArrayList<>();
-            for (Record record : records) {
-                try (GZIPInputStream gzip = new GZIPInputStream(record.data().asInputStream())) {
-                    decoded.add(MAPPER.readTree(gzip.readAllBytes()));
-                }
-            }
-            return decoded;
-        }
-
-        private void createFunction() {
-            lambdaRoleAttempted = true;
-            String arn = sourceIam.createRole(request -> request.roleName(marker).assumeRolePolicyDocument("""
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},
-                    "Action":"sts:AssumeRole"}]}
-                    """)).role().arn();
-            functionAttempted = true;
-            lambda.createFunction(request -> request.functionName(marker).runtime("python3.12").handler("index.handler")
-                    .role(arn).code(FunctionCode.builder().zipFile(SdkBytes.fromByteArray(code())).build()));
-        }
-
-        @Override
-        public void close() {
-            IllegalStateException failures = new IllegalStateException("Owned logical Logs fixture cleanup failed");
-            if (groupAttempted) {
-                cleanup(() -> {
-                    try {
-                        for (SubscriptionFilter filter : filters()) {
-                            assertEquals("filter", filter.filterName());
-                            sender.deleteSubscriptionFilter(request -> request.logGroupName(group).filterName(filter.filterName()));
-                        }
-                        sender.deleteLogGroup(request -> request.logGroupName(group));
-                    } catch (CloudWatchLogsException missing) { missingGroup(missing); }
-                    missingGroup(assertThrows(CloudWatchLogsException.class, this::filters));
-                }, failures);
-            }
-            for (String name : destinationNames) {
-                cleanup(() -> {
-                    try { receiver.deleteDestination(request -> request.destinationName(name)); }
-                    catch (CloudWatchLogsException missing) { missingDestination(missing); }
-                    assertTrue(receiver.describeDestinations(request -> request.destinationNamePrefix(name))
-                            .destinations().stream().noneMatch(value -> name.equals(value.destinationName())));
-                }, failures);
-            }
-            if (functionAttempted) {
-                cleanup(() -> {
-                    try { lambda.deleteFunction(request -> request.functionName(marker)); }
-                    catch (LambdaException missing) { missingFunction(missing); }
-                    missingFunction(assertThrows(LambdaException.class, () -> lambda.getFunctionConfiguration(
-                            request -> request.functionName(marker))));
-                }, failures);
-            }
-            if (lambdaRoleAttempted) { cleanup(() -> deleteRole(sourceIam, marker), failures); }
-            if (roleAttempted) {
-                cleanup(() -> {
-                    try { iam.deleteRolePolicy(request -> request.roleName(role).policyName("delivery")); }
-                    catch (IamException missing) { missingRole(missing); }
-                }, failures);
-                cleanup(() -> deleteRole(iam, role), failures);
-            }
-            if (streamAttempted) {
-                cleanup(() -> {
-                    try { kinesis.deleteStream(request -> request.streamName(stream)); }
-                    catch (KinesisException missing) { missingStream(missing); }
-                    missingStream(assertThrows(KinesisException.class, () -> kinesis.describeStream(
-                            request -> request.streamName(stream))));
-                }, failures);
-            }
-            cleanup(sender::close, failures);
-            cleanup(receiver::close, failures);
-            cleanup(receiverOtherRegion::close, failures);
-            cleanup(kinesis::close, failures);
-            cleanup(sourceKinesis::close, failures);
-            cleanup(iam::close, failures);
-            cleanup(sourceIam::close, failures);
-            cleanup(lambda::close, failures);
-            cleanup(() -> wire.save(Path.of(System.getProperty("audit.logs.logical.directory",
-                    "target/logs-logical-wire"), marker + ".json"),
-                    Map.of("case", caseName, "marker", marker,
-                            "cleanupComplete", failures.getSuppressed().length == 0)), failures);
-            if (failures.getSuppressed().length > 0) { throw failures; }
-        }
+    @Test
+    void lambdaAdmissionRequiresAnExistingPermittedFunctionAndKeepsMutableCreationTime() {
+        LambdaClient lambda = source.client(LambdaClient.builder());
+        String functionArn = "arn:aws:lambda:us-east-1:" + source.id() + ":function:receiver";
+        assertInvalid(() -> subscribe(functionArn, ""));
+        assertEquals(List.of(), logs.filters());
+        assertEquals(functionArn, LambdaFunctionFixtures.createNodeJsFunction(lambda, "receiver",
+                source.client(IamClient.builder()).createRole(request -> request.roleName("receiver")
+                        .assumeRolePolicyDocument(IamTestPolicies.LAMBDA_TRUST_POLICY)).role().arn()));
+        assertInvalid(() -> subscribe(functionArn, ""));
+        assertEquals(List.of(), logs.filters());
+        lambda.addPermission(request -> request.functionName("receiver").statementId("logs")
+                .principal("logs.amazonaws.com").action("lambda:InvokeFunction").sourceAccount(source.id())
+                .sourceArn("arn:aws:logs:us-east-1:" + source.id() + ":log-group:" + GROUP + ":*"));
+        subscribe(functionArn, "");
+        SubscriptionFilter before = logs.filters().getFirst();
+        assertNotNull(before.creationTime());
+        subscribe(functionArn, "ERROR");
+        SubscriptionFilter updated = logs.filters().getFirst();
+        assertEquals(before.creationTime(), updated.creationTime());
+        assertEquals("ERROR", updated.filterPattern());
+        lambda.removePermission(request -> request.functionName("receiver").statementId("logs"));
+        assertInvalid(() -> subscribe(functionArn, "WARN"));
+        assertEquals(List.of(updated), logs.filters());
     }
 
-    private static void deleteRole(IamClient iam, String role) {
-        try { iam.deleteRole(request -> request.roleName(role)); }
-        catch (IamException missing) { missingRole(missing); }
-        missingRole(assertThrows(IamException.class, () -> iam.getRole(request -> request.roleName(role))));
+    private void putDestination(String name, String targetArn, String roleArn) {
+        logs.receiver.putDestination(request -> request.destinationName(name).targetArn(targetArn).roleArn(roleArn));
     }
 
-    private static void missingRole(IamException failure) {
-        assertEquals(404, failure.statusCode());
-        assertEquals("NoSuchEntity", failure.awsErrorDetails().errorCode());
-    }
-    private static void missingStream(KinesisException failure) {
-        assertEquals(400, failure.statusCode());
-        assertEquals("ResourceNotFoundException", failure.awsErrorDetails().errorCode());
-    }
-    private static void missingGroup(CloudWatchLogsException failure) { missingDestination(failure); }
-    private static void missingDestination(CloudWatchLogsException failure) {
-        assertEquals(400, failure.statusCode());
-        assertEquals("ResourceNotFoundException", failure.awsErrorDetails().errorCode());
-    }
-    private static void missingFunction(LambdaException failure) {
-        assertEquals(404, failure.statusCode());
-        assertEquals("ResourceNotFoundException", failure.awsErrorDetails().errorCode());
-    }
-    private static void denied(Runnable action) {
-        CloudWatchLogsException failure = assertThrows(CloudWatchLogsException.class, action::run);
-        assertEquals("AccessDeniedException", failure.awsErrorDetails().errorCode());
-    }
-    private static void invalid(Runnable action) {
-        CloudWatchLogsException failure = assertThrows(CloudWatchLogsException.class, action::run);
-        assertEquals(400, failure.statusCode());
-        assertEquals("InvalidParameterException", failure.awsErrorDetails().errorCode());
+    private List<Destination> destinations() {
+        return logs.receiver.describeDestinations().destinations();
     }
 
-    private static void cleanup(Runnable action, IllegalStateException failures) {
-        try {
-            action.run();
-        } catch (RuntimeException | Error failure) {
-            if (failure != failures) {
-                failures.addSuppressed(failure);
-            }
-        }
+    private void subscribe(String arn, String pattern) {
+        logs.sender.putSubscriptionFilter(request -> request.logGroupName(GROUP).filterName("filter")
+                .filterPattern(pattern).destinationArn(arn).distribution("ByLogStream"));
     }
 
-    private static byte[] code() {
-        try {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
-                zip.putNextEntry(new ZipEntry("index.py"));
-                zip.write("def handler(event, context):\n    return None\n".getBytes(StandardCharsets.UTF_8));
-                zip.closeEntry();
-            }
-            return bytes.toByteArray();
-        } catch (IOException failure) {
-            throw new IllegalStateException(failure);
-        }
+    private void assertSubscriptionDenied(String arn, String pattern) {
+        assertAwsError("AccessDeniedException", 400, () -> subscribe(arn, pattern));
+    }
+
+    private static void assertInvalid(Executable call) {
+        assertAwsError("InvalidParameterException", 400, call);
     }
 }
