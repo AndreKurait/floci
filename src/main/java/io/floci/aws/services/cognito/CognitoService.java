@@ -3326,6 +3326,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /** As {@link #adminGetUserForClient}, but null for a username no user has when the client hides that. */
+    private CognitoUser userUnlessHidden(UserPoolClient client, String username) {
+        try {
+            return adminGetUserForClient(client.getUserPoolId(), username);
+        } catch (AwsException e) {
+            if (blankToNull(username) != null && CognitoErrors.hidesUnknownUser(client, e)) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
     public CognitoUser adminGetUser(String userPoolId, String username) {
         UserPool pool = poolStore.get(userPoolId).orElseThrow(
                 () -> userPoolNotFound(userPoolId));
@@ -5097,7 +5109,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                 boolean forceAliasCreation, Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
         String userPoolId = client.getUserPoolId();
-        CognitoUser resolvedUser = adminGetUserForClient(userPoolId, username);
+        CognitoUser resolvedUser = userUnlessHidden(client, username);
+        if (resolvedUser == null) {
+            throw CognitoErrors.hiddenUserNotConfirmed();
+        }
         UserPool pool;
         SignUpConfirmation confirmation;
         synchronized (aliasLocks.lockFor(userPoolId)) {
@@ -5208,8 +5223,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (deliveryTarget == null) {
             return Map.of();
         }
-        return Map.of("AttributeName", deliveryTarget.attributeName(), "DeliveryMedium",
-                deliveryTarget.deliveryMedium(), "Destination", deliveryTarget.destination());
+        return deliveryTarget.details();
     }
 
     public Map<String, String> resendConfirmationCode(String clientId, String username) {
@@ -5220,10 +5234,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                       Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
         UserPool pool = describeUserPool(client.getUserPoolId());
-        CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
+        CognitoUser user = userUnlessHidden(client, username);
         if (!isSignUpConfirmationEnabled(pool)) {
             throw new AwsException("NotAuthorizedException",
                     "Cannot resend codes. Auto verification not turned on.", 400);
+        }
+        if (user == null || CognitoErrors.hidesUnknownUsers(client) && !user.isEnabled()) {
+            return simulatedSignUpCodeDelivery(pool, username).details();
         }
         requireUnconfirmed(user);
 
@@ -5262,11 +5279,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     "Failed to deliver the message.", 400);
         }
 
-        return Map.of(
-                "AttributeName", deliveryTarget.attributeName(),
-                "DeliveryMedium", deliveryTarget.deliveryMedium(),
-                "Destination", deliveryTarget.destination()
-        );
+        return deliveryTarget.details();
+    }
+
+    /**
+     * What ResendConfirmationCode reports for a user who is unknown or disabled when the client hides that: AWS
+     * returns "a response indicating a code was sent to a simulated destination". It is one the pool verifies.
+     */
+    private DeliveryTarget simulatedSignUpCodeDelivery(UserPool pool, String username) {
+        List<String> verified = pool.getAutoVerifiedAttributes();
+        return simulatedDeliveryTarget(pool, username, verified.contains("phone_number")
+                && !(verified.contains("email") && isEmailShaped(username)));
     }
 
     public void adminConfirmSignUp(String userPoolId, String username) {
@@ -6215,9 +6238,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return new DeliveryTarget("email", "EMAIL", maskEmail(username));
         }
         String signInKey = signInKey(pool, username);
-        String local = signInKey.substring(0, signInKey.offsetByCodePoints(0, 1));
-        char domain = (char) ('a' + Math.floorMod(bytes[0], 26));
-        return new DeliveryTarget("email", "EMAIL", local + "***@" + domain + "***");
+        String local = isPhoneShaped(username) ? letter(bytes[1])
+                : signInKey.substring(0, signInKey.offsetByCodePoints(0, 1));
+        return new DeliveryTarget("email", "EMAIL", local + "***@" + letter(bytes[0]) + "***");
+    }
+
+    private static String letter(byte source) {
+        return String.valueOf((char) ('a' + Math.floorMod(source, 26)));
     }
 
     /**
@@ -6321,17 +6348,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         UserPoolClient client = describeUserPoolClient(clientId);
         UserPool pool = describeUserPool(client.getUserPoolId());
         ensureVerificationWiring();
-        CognitoUser user;
-        try {
-            user = adminGetUserForClient(client.getUserPoolId(), username);
-        } catch (AwsException e) {
-            if (blankToNull(username) != null && CognitoErrors.hidesUnknownUser(client, e)) {
-                wrongCodes.redeemOfUnknownUser(CognitoWrongCodes.Operation.CONFIRM_FORGOT_PASSWORD, pool.getId(),
-                        signInKey(pool, username), () -> {
-                            throw simulatedResetCodeRefusal(pool, username, confirmationCode);
-                        });
-            }
-            throw e;
+        CognitoUser user = userUnlessHidden(client, username);
+        if (user == null) {
+            throw wrongCodes.<AwsException>redeemOfUnknownUser(CognitoWrongCodes.Operation.CONFIRM_FORGOT_PASSWORD,
+                    pool.getId(), signInKey(pool, username), () -> {
+                        throw simulatedResetCodeRefusal(pool, username, confirmationCode);
+                    });
         }
         wrongCodes.redeem(CognitoWrongCodes.Operation.CONFIRM_FORGOT_PASSWORD, pool.getId(), subjectOf(user),
                 () -> redeemResetCode(client, pool, user, username, confirmationCode, newPassword));
@@ -9714,5 +9736,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private record DeliveryTarget(String attributeName, String deliveryMedium, String destination) {
+        Map<String, String> details() {
+            return Map.of("AttributeName", attributeName, "DeliveryMedium", deliveryMedium,
+                    "Destination", destination);
+        }
     }
 }
