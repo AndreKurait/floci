@@ -55,6 +55,8 @@ class Ec2DescribeVolumeStatusTest {
         assertEquals(sorted(first, second), ids("volume-status.details-name", "io-performance"));
         assertEquals(sorted(first, second), ids("volume-status.details-name", "io-enabled"));
         assertEquals(List.of(), ids("event.event-type", "potential-data-inconsistency"));
+        assertEquals(sorted(first, second), ids("operator.managed", "false"));
+        assertEquals(List.of(), ids("operator.principal", "eks.amazonaws.com"));
     }
 
     @Test
@@ -122,7 +124,8 @@ class Ec2DescribeVolumeStatusTest {
 
     @Test
     void explicitSizeBelowFiveAndSizeCombinedWithIdsAreRefused() {
-        assertQueryError("InvalidMaxResults", "MaxResults", "4");
+        // DescribeVolumes' code, recorded there for the same value.
+        assertQueryError("InvalidParameterValue", "MaxResults", "4");
         String id = createVolume(handler, "us-east-1a", "gp3", 4);
         assertQueryError("InvalidParameterCombination", "VolumeId.1", id, "MaxResults", "5");
     }

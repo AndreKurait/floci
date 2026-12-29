@@ -122,7 +122,7 @@ public class Gen3Deployments implements Resettable {
         Gen3Environment environment = gen3.requireEnvironment(appName, environmentName, region);
         String id = newId(region, appName, environmentName);
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
-                environment.arn() + "/deployment/" + id, uploadId,
+                environment.arn() + AmplifyGen3ResourceType.DEPLOYMENT.resource(id), uploadId,
                 source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
                 request.path("Description").stringValue(null), tags, gen3.deployedVariables(environment, region),
                 Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository);

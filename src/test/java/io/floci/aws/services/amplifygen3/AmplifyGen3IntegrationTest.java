@@ -109,6 +109,30 @@ class AmplifyGen3IntegrationTest {
     }
 
     @Test
+    void aDomainWithFlocisOwnNameLeavesTheApiReachable() {
+        String own = "localhost.floci.io";
+        String name = "own-" + UUID.randomUUID().toString().substring(0, 8);
+        create(name).statusCode(200);
+        String domains = "/apps/" + name + "/domains";
+        try {
+            for (String domain : List.of(own, name + "." + own)) {
+                gen3().body("{\"DomainName\":\"" + domain + "\",\"DnsManagementType\":\"MANUAL\",\"Routing\":"
+                                + "{\"redirect\":{\"TargetUrl\":\"https://shop.test\",\"StatusCode\":\"HTTP_301\"}}}")
+                        .when().post(domains).then().statusCode(201);
+                gen3().when().get(domains + "/" + domain).then().body("DomainStatus", equalTo("ACTIVE"));
+            }
+            gen3().header("Host", own).redirects().follow(false).when().get("/apps/" + name).then().statusCode(200)
+                    .body("AppName", equalTo(name));
+            given().header("Host", name + "." + own).redirects().follow(false).when().get("/").then().statusCode(301);
+        } finally {
+            for (String domain : List.of(own, name + "." + own)) {
+                gen3().when().delete(domains + "/" + domain);
+            }
+            gen3().when().delete("/apps/" + name);
+        }
+    }
+
+    @Test
     void anUploadTakesTheZipOfItsDigestAndRecordsItsSize() throws Exception {
         byte[] zip = "a zip".getBytes(StandardCharsets.UTF_8);
         String digest = PresignedUploads.sha256(zip);

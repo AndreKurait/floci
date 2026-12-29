@@ -51,6 +51,16 @@ public class Gen3ConnectStore {
         return connector(region, nameIn(arn)).filter(found -> found.arn().equals(arn));
     }
 
+    /** The tags of the connector or the integration that {@code arn} names, in the account it names. */
+    Optional<Map<String, String>> storedTags(String arn) {
+        AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
+        String key = key(named.region(), named.resourceId());
+        return connectors.getForAccount(named.accountId(), key).filter(found -> found.arn().equals(arn))
+                .map(Gen3NetworkConnector::tags)
+                .or(() -> integrations.getForAccount(named.accountId(), key).filter(found -> found.arn().equals(arn))
+                        .map(Gen3Integration::tags));
+    }
+
     List<Gen3NetworkConnector> connectors(String region) {
         return connectors.scan(key -> key.startsWith(key(region, "")));
     }

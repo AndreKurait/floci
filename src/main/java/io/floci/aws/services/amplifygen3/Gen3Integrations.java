@@ -132,8 +132,8 @@ public class Gen3Integrations {
                         Map.of("serviceCode", AmplifyGen3Service.SERVICE));
             }
             Gen3Integration integration = new Gen3Integration(region, name, regionResolver.buildArn(
-                    AmplifyGen3Service.SERVICE, region, "integration-configuration/" + name), type.id, resource,
-                    variables, now(), null, tags);
+                    AmplifyGen3Service.SERVICE, region, AmplifyGen3ResourceType.INTEGRATION.resource(name)), type.id,
+                    resource, variables, now(), null, tags);
             store.put(integration);
             return integration;
         }
@@ -185,10 +185,11 @@ public class Gen3Integrations {
         }
     }
 
-    /** Puts an integration back as {@code before} has it. */
+    /** Puts an integration back as {@code before} has it, unless another was made under its name since. */
     public void restore(Gen3Integration before) {
         synchronized (gen3.lock()) {
-            require(before.name(), before.region());
+            Gen3Integration now = require(before.name(), before.region());
+            AmplifyGen3Service.requireSame(before.arn(), before.createdAt(), now.createdAt());
             store.put(before);
         }
     }
