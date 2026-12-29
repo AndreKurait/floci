@@ -15,6 +15,7 @@ import io.floci.aws.services.ecs.model.EcsTaskAddress;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkBinding;
 import io.floci.aws.services.ecs.model.NetworkMode;
+import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
@@ -298,6 +299,7 @@ class EcsServiceRestartLeftoversTest {
         ContainerDefinition definition = new ContainerDefinition();
         definition.setName("web");
         definition.setImage("nginx:alpine");
+        definition.setPortMappings(List.of(new PortMapping(80)));
         ecs.registerTaskDefinition("web", List.of(definition), NetworkMode.bridge, null, null,
                 null, null, List.of(), REGION);
         EcsLoadBalancer lb = new EcsLoadBalancer();
@@ -333,6 +335,7 @@ class EcsServiceRestartLeftoversTest {
         ContainerDefinition container = new ContainerDefinition();
         container.setName("web");
         container.setImage("nginx:alpine");
+        container.setPortMappings(List.of(new PortMapping(80)));
         first.registerTaskDefinition("web", List.of(container), NetworkMode.bridge, null, null,
                 null, null, List.of(), REGION);
         EcsLoadBalancer lb = new EcsLoadBalancer();

@@ -106,14 +106,15 @@ class CloudFormationElbV2TargetGroupTargetsIntegrationTest {
      * {@code laterFails}.
      */
     private static String template(String type, boolean laterFails, String... targets) {
-        String port = "lambda".equals(type) ? "" : ", \"Protocol\": \"HTTP\", \"Port\": 80";
+        String network = "lambda".equals(type) ? ""
+                : ", \"Protocol\": \"HTTP\", \"Port\": 80, \"VpcId\": \"vpc-0a1b2c3d4e5f60718\"";
         String declared = targets.length == 0 ? "" : ", \"Targets\": [" + String.join(", ", targets) + "]";
         return """
                 {"Resources": {
                   "Tg": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
                     "Properties": {"TargetType": "%s"%s%s}}%s
                 }, "Outputs": {"TgArn": {"Value": {"Ref": "Tg"}}}}
-                """.formatted(type, port, declared, laterFails ? CfnStackWaits.failingResourceAfter("Tg") : "");
+                """.formatted(type, network, declared, laterFails ? CfnStackWaits.failingResourceAfter("Tg") : "");
     }
 
     /** A declared target that names only its Id, so it takes the group's port. */

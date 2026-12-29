@@ -75,16 +75,31 @@ public class IamStoredResourceArns implements StoredResourceArns {
         IamService iam = iamService.get();
         String account = regionResolver.getAccountId();
         String name = names.getFirst();
-        Optional<String> arn = switch (ArnResourcePrefix.forStem(
-                IamResourceType.values(), Objects.requireNonNull(type))) {
-            case USER -> iam.findUser(account, name).map(IamUser::getArn);
-            case GROUP -> iam.findGroup(account, name).map(IamGroup::getArn);
-            case ROLE -> iam.findRole(account, name).map(IamRole::getArn);
-            case INSTANCE_PROFILE -> iam.findInstanceProfile(account, name).map(InstanceProfile::getArn);
+        IamResourceType kind = ArnResourcePrefix.forStem(IamResourceType.values(), Objects.requireNonNull(type));
+        Optional<String> arn = switch (kind) {
+            case USER -> IamService.named(iam, kind, account, name, iam::findUser).map(IamUser::getArn);
+            case GROUP -> IamService.named(iam, kind, account, name, iam::findGroup).map(IamGroup::getArn);
+            case ROLE -> IamService.named(iam, kind, account, name, iam::findRole).map(IamRole::getArn);
+            case INSTANCE_PROFILE ->
+                    IamService.named(iam, kind, account, name, iam::findInstanceProfile).map(InstanceProfile::getArn);
             case SERVER_CERTIFICATE -> iam.findServerCertificate(name).map(ServerCertificate::getArn);
             case null, default -> Optional.empty();
         };
         return arn.filter(stored -> !stored.isBlank());
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The caller's managed policy, or AWS's own, whose name the ARN gives in any case
+     * ({@link IamService#storedPolicyArn(String, String)}).
+     */
+    @Override
+    public Optional<String> spelled(String arn) {
+        boolean policy = AwsArnUtils.isArn(arn)
+                && AwsArnUtils.parse(arn).resource().startsWith(IamResourceType.POLICY.prefix());
+        return !policy || iamService.isUnsatisfied() ? Optional.empty()
+                : iamService.get().storedPolicyArn(regionResolver.getAccountId(), arn);
     }
 
     /**

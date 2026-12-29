@@ -21,6 +21,31 @@ before. AWS's evaluation suite records the sentence for a role and, on the bound
 group's is Floci's by the same form. A service-linked role itself refuses every attach with
 `UnmodifiableEntity` first, and a customer managed policy attaches whatever its path.
 
+## Names in other letters
+
+No two users, groups, roles, instance profiles or customer managed policies of an account differ in the
+case of their names alone, and a request finds one of them in whatever case it writes the name.
+`GetUser` with `UserName=ALICE` returns the user `Alice`, with the name, ID and ARN it was created with,
+and every other action on that user takes the name the same way. AWS's evaluation suite records it for
+`GetUser`, `GetRole`, `GetGroup`, `GetInstanceProfile`, `ListAttachedUserPolicies` and, by an ARN with
+the policy's name in other letters, `GetPolicy`; that the other actions do the same is Floci's reading.
+A name that no entity has in any case is still `NoSuchEntity`, in the spelling of the request. Data
+stored by an earlier version may hold two names that differ in case alone: each is then found by its
+own spelling only.
+
+`GetUserPolicy`, `GetGroupPolicy` and `GetRolePolicy` find an embedded policy the same way and return
+`PolicyName` as the request wrote it, as the suite records. `PutUserPolicy`, `DeleteUserPolicy` and
+their group and role counterparts take the embedded policy's name as written.
+
+With IAM enforcement on, such a request is decided on the entity it is served from: on its stored ARN,
+its tags and its permissions boundary, and for `iam:PassRole` on the ARN of the role. The values of
+`iam:PolicyARN` and `iam:PermissionsBoundary` are the ARN of the policy as it is stored or, for an AWS
+managed policy, as AWS writes it.
+
+The attach and detach actions and a permissions boundary take a customer managed policy by its exact
+ARN. A principal in a trust policy and a role ARN given to `sts:AssumeRole` or to another service are
+compared as written.
+
 ## REST management authentication
 
 With `floci.services.iam.enforcement-enabled=true`, registered REST management routes require
@@ -270,11 +295,28 @@ stands.
 | CreatePolicyVersion | Creates a new version of a managed policy. |
 | GetPolicyVersion | Returns a managed policy version document. |
 | DeletePolicyVersion | Deletes a non-default managed policy version. |
-| ListPolicyVersions | Lists versions for a managed policy. |
+| ListPolicyVersions | Lists versions for a managed policy, the newest first, without their documents. |
 | SetDefaultPolicyVersion | Sets the default version for a managed policy. |
 | TagPolicy | Adds tags to a managed policy. |
 | UntagPolicy | Removes tags from a managed policy. |
 | ListPolicyTags | Lists tags stored for a managed policy. |
+
+Every policy document in an answer is "URL-encoded compliant with
+[RFC 3986](https://tools.ietf.org/html/rfc3986)", as AWS documents it: `{"Version":"2012-10-17"` arrives as
+`%7B%22Version%22%3A%222012-10-17%22`. The AWS CLI, boto3 and Terraform decode it themselves. With the AWS SDK for
+Java the caller does, for example with `java.net.URLDecoder`. The document of a managed policy's version is in the
+answers of `GetPolicyVersion` and `GetAccountAuthorizationDetails` alone, not in those of `CreatePolicyVersion` and
+`ListPolicyVersions`.
+
+`GetPolicy`, `GetInstanceProfile`, `GetOpenIDConnectProvider`, `GetSAMLProvider` and `GetServerCertificate` give an
+empty `Tags` for an entity without tags, as AWS does. A role or a user without tags has no such element. `GetRole`
+gives an empty `RoleLastUsed`, AWS's answer for a role that was not used: Floci does not record the use of a role.
+
+An embedded policy and a managed policy's version read back as they were sent. A role's trust policy does so in the
+answer of `CreateRole` alone. `GetRole`, `ListRoles`, `UpdateRoleDescription`, `GetAccountAuthorizationDetails` and
+the instance profile operations give it without blanks, with `Version` before `Statement`, each statement in the order
+`Sid`, `Effect`, `Principal`, `Action`, `Condition`, and a list of one principal or one action as that value, which is
+the form AWS answers with. So compare trust policies as JSON, not as text.
 
 `ListEntitiesForPolicy` returns the entities the policy is attached to and the users and roles
 that use it as their permissions boundary. A `PolicyUsageFilter` of `PermissionsPolicy` or
@@ -475,7 +517,9 @@ them and the older captures are stale, and this service answers the newer form, 
 check written by hand to a constraint read off the model, on every operation but four. The policy
 simulators, `SimulateCustomPolicy`, `SimulatePrincipalPolicy`, `GetContextKeysForCustomPolicy` and
 `GetContextKeysForPrincipalPolicy`, quote it, `Value 'short' at 'policySourceArn'`, as AWS's evaluation
-suite records them. STS keeps the value, which its own 2024
+suite records them. A required member left out is `Value null at 'actionNames'` there, an entry of a list is written
+with the members the request gives it, `PolicyIdentifier(policyArn=...)`, and a policy document is not quoted:
+`Value at 'resourcePolicy'`. STS keeps the value, which its own 2024
 capture carries and which is the same split recorded here for pattern and enum messages.
 
 A list is named the same way, with its members left out: a tag list over its limit, or one holding a
@@ -505,10 +549,7 @@ shape declared for it, answered ahead of the operation: `RoleName=` breaks its p
 its value set, `VersionId=` its pattern, and `PolicyDocument=` both its minimum length and its
 pattern, reported together. Only a member the request never carried reads as absent.
 
-The two members read by hand rather than through the model follow the same split. A blank
-`PolicySourceArn` is held to the 20 characters `arnType` declares, which is the answer
-`GetContextKeysForPrincipalPolicy` gives for the same member through the model, while one left out
-keeps the sentence the simulators answer it with, `PolicySourceArn is required.`. `ServiceName` on
+`ServiceName` on
 `CreateServiceSpecificCredential` declares no length, no pattern and no value set, so nothing ahead
 of the operation holds a blank: it reaches the operation, where a service name nothing supports is
 `NoSuchEntity` with the name echoed as the caller sent it.
@@ -732,7 +773,7 @@ document AWS would refuse is stored.
 | Action | Description |
 |--------|-------------|
 | PutUserPermissionsBoundary | Sets a managed policy as a user's permissions boundary. |
-| DeleteUserPermissionsBoundary | Removes a user's permissions boundary. |
+| DeleteUserPermissionsBoundary | Removes a user's permissions boundary. Without one it answers 404 `NoSuchEntity`, "Principal <UserId> does not have scope", and `DeleteRolePermissionsBoundary` the same with the role's ID. |
 | PutRolePermissionsBoundary | Sets a managed policy as a role's permissions boundary. |
 | DeleteRolePermissionsBoundary | Removes a role's permissions boundary. |
 
@@ -1203,7 +1244,7 @@ reused password and nothing records one. A recording moves that one sentence and
 |--------|-------------|
 | CreateOpenIDConnectProvider | Creates an OIDC identity provider from an https URL, with optional trusted identity propagation configuration. |
 | GetOpenIDConnectProvider | Returns a provider's URL, client IDs, thumbprints, tags, context provider, Identity Center instance ARN and resolved identity store ARN. |
-| ListOpenIDConnectProviders | Lists the ARNs of stored OIDC providers. |
+| ListOpenIDConnectProviders | Lists the ARNs of stored OIDC providers and whether trusted identity propagation is on, for a provider with a context provider or an Identity Center instance. |
 | DeleteOpenIDConnectProvider | Deletes an OIDC identity provider. |
 | AddClientIDToOpenIDConnectProvider | Adds a client ID (audience) to a provider. |
 | RemoveClientIDFromOpenIDConnectProvider | Removes a client ID from a provider. |
@@ -1224,7 +1265,8 @@ provider: `InvalidInput` (HTTP 400) with `Creating an OIDC provider with an STS 
 partition is not supported. Within a partition, use AssumeRole instead of web identity federation.`, as
 AWS's evaluation suite records it.
 
-The URL must begin with `https://` and is at most 255 characters. It is not normalized, matching
+The URL must begin with `https://` (`InvalidInput` otherwise) and is at most 255 characters. It is not
+normalized, matching
 AWS: a trailing slash or a difference in case produces a separate provider rather than a
 duplicate.
 
@@ -1251,7 +1293,7 @@ Admin for the calling account, `GetOpenIDConnectProvider` also returns its resol
 |--------|-------------|
 | CreateSAMLProvider | Creates a SAML identity provider from a metadata document, with optional trusted identity propagation configuration and tags, which are echoed back in the response. |
 | GetSAMLProvider | Returns a provider's metadata document, the hashes of its signing keys, unique ID, creation date and tags. |
-| ListSAMLProviders | Lists the stored SAML providers of the calling account. |
+| ListSAMLProviders | Lists the stored SAML providers of the calling account, with when each was created and expires and whether trusted identity propagation is on. |
 | UpdateSAMLProvider | Replaces a provider's metadata document, or sets or removes its context provider or IAM Identity Center instance. |
 | DeleteSAMLProvider | Deletes a SAML identity provider. |
 | TagSAMLProvider | Adds tags to a SAML identity provider. |
@@ -1532,15 +1574,16 @@ name longer than any can be. One that isn't there is a 404 `NoSuchEntity`, "Unab
 Both are recorded in AWS's evaluation suite. Either simulation action
 accepts only one `PermissionsBoundaryPolicyInputList` document, matching AWS's own documented
 limit. Extra documents beyond the first are ignored. `SimulatePrincipalPolicy` evaluates
-`ResourcePolicy` for an IAM user source and ignores it for a role source. It reads `CallerArn`
-as the principal for the resource policy, defaulting to the source user. The reference says an
+`ResourcePolicy` for an IAM user source and for a role source. The reference says simulation of resource-based
+policies isn't supported for roles, while AWS's evaluation suite records a role that is allowed by one. It reads
+`CallerArn` as the principal for the resource policy, defaulting to the source. A group is no principal, so without a
+`CallerArn` its simulation leaves the resource policy out. The reference says an
 assumed role, federated user or service principal cannot be the `CallerArn` and names no error
-for one, so Floci evaluates it as written. The source user supplies the
+for one, so Floci evaluates it as written. The source supplies the
 identity policies and the populated principal condition keys. Each resource ARN supplies its
 owner account when present. Otherwise the simulator reads `ResourceOwner` as an account ID or
 account ARN, defaulting to the caller's account. Across accounts, both the identity policies and
 the resource policy must allow access. Identity-only simulations use same-account rules.
-Resource policy condition keys count toward `MissingContextValues`.
 `SimulateCustomPolicy` evaluates `ResourcePolicy` in the same way for the IAM user its `CallerArn` names. Without a
 `CallerArn`, which the reference requires beside one, or with a role's, it leaves the policy out.
 A `ResourcePolicy` that is no policy document is an `InvalidInput`, "Invalid Resource Policy.", and so is one beside
@@ -1563,10 +1606,10 @@ who holds it before its own, `user_alice_read-logs` or `role_deployer_read-logs`
 `IAM Policy`. AWS's evaluation suite records these, where the published list of types has `user`, `role`,
 `user-managed` and others; a group's embedded policy is named in the same form. A grant the account applies
 without attaching anything, such as the password self-service grant, is named by neither: no policy names it and AWS
-publishes no spelling for one, so only its position is reported. The positions are the published
-convention, which AWS's own example fixes to the character: its document opens the statement with a
-brace in column 15 of line 3 and the response reports column 16, so each position is the character
-just past the statement's braces. An explicit deny from either policy
+publishes no spelling for one, so only its position is reported. A position is a line and a column of the document as
+it was sent, as AWS's evaluation suite records them. A statement ends just past its closing brace. A `Statement` that
+is a single object starts just past its opening brace. In a list, the first statement starts just past the opening
+bracket and each other one just past the closing brace of the one before it. An explicit deny from either policy
 reports the one that denied, "the deny statement is the only entry included in the result".
 If an SCP and an identity policy both explicitly deny the action, the result lists the matching identity deny.
 The top-level list is "the union of matched statements across all
@@ -1585,12 +1628,11 @@ The [Statement data type](https://docs.aws.amazon.com/IAM/latest/APIReference/AP
 lists `resource`, and Floci follows the example's response spelling, `Resource Policy`.
 
 `MissingContextValues` names the "context keys that are required by the included input policies but
-that were not provided by one of the input parameters". A key is wanted when a statement the
-evaluation reaches for the action names it: the variables its resources are written with, whichever
-element it writes them in, `Resource` or `NotResource`, since both are resolved before a resource can
-be compared at all and a value supplied for either can change the answer, and, for a statement whose
-resources match, the keys its conditions compare. A statement the action does not match is reached by nothing
-and wants nothing, which is what gives each resource's list its own content, and the top-level list
+that were not provided by one of the input parameters". AWS's evaluation suite records when: an implicit deny
+names the keys of every statement of the principal's policies, whatever action and resource the statement is about, and
+an allowed action names none. Floci names none for an explicit deny either, which is not recorded. The keys are those
+a statement's conditions compare and the variables its `Resource` or `NotResource` is written with. A resource policy's
+keys are not named. The top-level list
 is "the deduplicated set of missing context values across all requested resources", one key however
 two statements spell it, a context key not being case sensitive. A key the call supplied with no
 values at all counts as supplied, an empty set being a value rather than an absence, and a `${...}`
@@ -1614,7 +1656,10 @@ are provided", its top-level fields carrying "the aggregate decision across all 
 resources" and its `EvalDecision` "the most restrictive decision across all resources (for example,
 if any resource produces `explicitDeny`, the top-level decision is `explicitDeny`)". So an action
 allowed on one resource and denied on another answers the deny at the top, and only an action
-allowed on every resource the call named answers `allowed` there. Each named resource answers for
+allowed on every resource it can be on answers `allowed` there. A resource of another service than the resource types
+AWS's Service Reference publishes for the action, such as a KMS key for `secretsmanager:GetSecretValue`, is not
+evaluated: it answers `implicitDeny` with no matched statement, and counts at the top only when the call names no
+other. Each named resource answers for
 itself under `ResourceSpecificResults`, carrying its own ARN and `EvalResourceDecision`, which is
 where the reference sends a client that read them off the top-level result before: "if your
 application parses evaluation results per resource ARN, update your code to read per-resource
@@ -1704,14 +1749,12 @@ in, and a boundary handed in still holds the simulation down where the stored on
 
 Either document is held to the shape the model declares for a policy document, 1 to 131072
 characters of the printable set the member lists, so one past that length is a 400
-`ValidationError` naming `policyInputList.1.member` or
-`permissionsBoundaryPolicyInputList.1.member`, under the index the request numbered it with and
-answered ahead of the simulation. On `SimulateCustomPolicy` a `PolicyInputList` document is held to
-neither the length nor the pattern: the member is carried by hand in the generated constraints there because that
-operation requires it and answers an empty list in its own wording, "At least one PolicyInputList
-member is required.", which the walk would reword into a null violation. It is optional here, so
-there is nothing of this operation's own in front of the walk and the member is read from the model
-with the rest.
+`ValidationError` naming `policyInputList` or `permissionsBoundaryPolicyInputList`, answered ahead of the simulation.
+`SimulateCustomPolicy` requires `PolicyInputList`, and both simulators require `ActionNames`.
+
+An action without a colon, such as `ecs.RunTask`, is an `InvalidInput`, "The action is invalid since it is missing
+names", and so is a resource that is neither `*` nor an ARN, "ResourceNames are not in a valid ARN format:
+data-agreements/dua-analytics-001." Both are recorded in AWS's evaluation suite.
 
 A document a request supplies is held to being a policy document on every operation that takes one,
 the two simulators and the two context-key readers alike. The member takes "the complete, valid
@@ -1795,8 +1838,8 @@ rather than written by hand, so a recording either way moves it in the generated
 Floci does not record service access. Nothing populates a principal's usage history (an access key's
 last use, which `GetAccessKeyLastUsed` answers, is not one), so these actions reproduce what AWS
 answers for an entity with no recorded access: AWS lists every service an entity could reach through
-its permissions policies, and for a service with no access attempt it leaves `LastAuthenticated` and
-`TotalAuthenticatedEntities` null rather than dropping the service. So
+its permissions policies, and for a service with no access attempt it leaves `LastAuthenticated` out and answers a
+`TotalAuthenticatedEntities` of 0, as its evaluation suite records it. So
 `GetServiceLastAccessedDetails` returns a real, policy-derived `ServicesLastAccessed` list in which
 every entry is that "no attempt" shape. The missing piece is the usage timestamps, not the list.
 
@@ -2132,9 +2175,7 @@ filter leaves in as one sequence, so a filtered call pages what it asked for. `A
 rather than read off a stored counter, so they
 are correctly scoped to the calling account even for an AWS-managed policy (see the note on
 `IamService.getAccountAuthorizationDetails` for why that distinction matters). Policy documents are
-returned as plain JSON, not URL-encoded as AWS documents them; this matches every other IAM action
-that returns a policy document (`GetPolicyVersion`, `GetRolePolicy`, and so on), none of which
-URL-encode either.
+percent-encoded, as in every other answer of IAM (see [Policies](#policies)).
 
 The credential report holds the 23 columns AWS documents, always led by a `<root_account>` row.
 A user's access keys fill the `access_key_1_*` and `access_key_2_*` columns in the order they were
@@ -2171,7 +2212,7 @@ message the model leaves unstated can be worded the same way by mistake.
 
 | Action | Description |
 |--------|-------------|
-| GetAccountProperties | Returns the account's properties as a `Namespace/PropertyName` to value map. |
+| GetAccountProperties | Returns the account's properties as a `Namespace/PropertyName` to value map, `RoleManager/Enabled` as `false` until it is set. |
 | PutAccountProperties | Sets account properties, all of which must share one namespace. |
 | SetSecurityTokenServicePreferences | Sets the account's global endpoint token version, `v1Token` or `v2Token`. |
 | EnableOutboundWebIdentityFederation | Turns on outbound web identity federation and returns the account's issuer URL. |
@@ -2449,10 +2490,11 @@ request the reference asks for.
 | UpdateSSHPublicKey | Sets a key's status to `Active`, `Inactive` or `Expired`. |
 | DeleteSSHPublicKey | Deletes one of a user's SSH public keys. |
 
-AWS accepts the body "encoded in ssh-rsa format or PEM format", so both are read, and the body is
-kept exactly as it arrived: a caller that uploaded PEM gets that PEM back rather than a re-encoding
-of it. `GetSSHPublicKey` converts, because `Encoding` is required and decides the form of the
-response, so a key uploaded as `ssh-rsa` comes back as PEM when PEM is asked for.
+AWS accepts the body "encoded in ssh-rsa format or PEM format", so both are read, and the upload answers
+the body exactly as it arrived. `GetSSHPublicKey` converts, because `Encoding` is required and decides the
+form of the response, so a key uploaded as `ssh-rsa` comes back as PEM when PEM is asked for. An `ssh-rsa` line
+comes back without the comment it was uploaded with, as AWS's evaluation suite records it, and a PEM body as it was
+uploaded.
 
 `Fingerprint` is the MD5 of the OpenSSH blob, which is what AWS reports here. It is deliberately not
 the digest EC2 reports for the same key, which is taken over the DER: both are sixteen bytes of
@@ -2499,14 +2541,15 @@ stand-in and a session credential having no user record to name.
 
 | Action | Description |
 |--------|-------------|
-| UploadSigningCertificate | Stores an X.509 signing certificate against an IAM user and returns its generated `CertificateId`. |
+| UploadSigningCertificate | Stores an X.509 signing certificate against an IAM user and returns its `CertificateId`. |
 | ListSigningCertificates | Lists a user's signing certificates, with `Marker` and `MaxItems` paging. |
 | UpdateSigningCertificate | Sets a certificate's status to `Active`, `Inactive` or `Expired`. |
 | DeleteSigningCertificate | Deletes one of a user's signing certificates. |
 
 A signing certificate is not a server certificate: it belongs to a user rather than the account, it
-carries no private key, no name and no path, and the generated `CertificateId` is the only handle
-to it. The body is parsed on upload, because `MalformedCertificate`, `Certificate <body> is
+carries no private key, no name and no path, and the `CertificateId` is the only handle
+to it: the SHA-1 of the certificate in base32, as AWS's evaluation suite records it, so the same certificate has the
+same ID in every account. The body is parsed on upload, because `MalformedCertificate`, `Certificate <body> is
 malformed.`, cannot be answered without reading the material, and the status starts as `Active`.
 
 `UserName` is optional on all four operations. Left out, it resolves to the user owning the access
@@ -5397,11 +5440,13 @@ EC2 tagging targets come from `regen_iam_request_resources.py`, with EC2 among i
 The Service Reference supplies the resource types and ARN formats, botocore supplies the
 `Resources` list and its EC2 Query spelling (`ResourceId.N`), and the id prefix botocore gives
 each type, in its documentation or its request and response examples (`"GroupId": "sg-903004f8"`),
-identifies instance, security-group, network-acl, route-table and network-interface IDs.
+identifies the IDs of every EC2 type it gives one for: instances, security groups, network ACLs, route tables,
+network interfaces, VPCs, subnets, internet, NAT, customer and VPN gateways, DHCP option sets, images, snapshots,
+volumes and launch templates (and the VPC endpoints the cited API examples give).
 The generated entries select `CreateTags` and `DeleteTags` from their input shapes and resource
 types, without an operation-name branch in Java. Each ARN is evaluated with that target's own
-stored tags; every target must be authorized before the handler changes any tags. An ID of
-another type is told by EC2, which mints it (`subnet-`, `igw-`, `lt-`; a key pair's ARN ends in
+stored tags; every target must be authorized before the handler changes any tags. An ID of a type
+botocore gives no prefix for is told by EC2, which mints it (`tgw-`; a key pair's ARN ends in
 its name), and checked on that type's ARN where the Service Reference lists the type for the
 action. An ID of a type EC2 does not know retains wildcard authorization against every target
 context, including mixed batches. Resource resolution reuses the decoded form parameters rather than reparsing the body
@@ -6000,9 +6045,15 @@ floci populates:
   parameter fills which part of the ARN comes from AWS's sample request and response on the EC2 API
   reference's `CreateVpcPeeringConnection` page, which `tools/aws/fetch_ec2_request_samples.py` copies.
   `AcceptVpcPeeringConnection` is also checked on the `vpc` the Service Reference lists for it, which the request
-  names through the connection (`through` `VpcPeeringConnectionId`): the connection's accepter VPC, in its own Region
-  and account, so the VPC Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the
-  accepting account, reads that VPC's tags, and a policy granting the connection alone refuses the accept.
+  names through the connection (`through` `VpcPeeringConnectionId`). Botocore's record of the connection gives a VPC
+  in two members, `AccepterVpcInfo` ("Information about the accepter VPC") and `RequesterVpcInfo`, and the
+  operation's documentation names the accepter VPC alone ("you must accept the VPC peering connection in the Region
+  of the accepter VPC"), so the table reads the VPC from that member (`described` `AccepterVpcInfo`). EC2 answers the
+  VPC that structure gives, in its own Region and account, filled as the `ec2:AccepterVpc` key fills it. The VPC
+  Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the accepting account,
+  reads that VPC's tags, and a policy granting the connection alone refuses the accept. A type the record gives in
+  several members that the operation's documentation does not tell apart stays named through the member, and EC2
+  answers nothing for it.
 
   `logs:CreateLogStream`, `logs:DeleteLogStream`, `logs:TagResource`, `logs:UntagResource`,
   `logs:ListTagsForResource`, `logs:DeleteLogGroup`, `logs:PutRetentionPolicy` and

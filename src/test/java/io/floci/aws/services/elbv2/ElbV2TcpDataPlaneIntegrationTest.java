@@ -37,7 +37,6 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalanci
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.FixedResponseActionConfig;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.InvalidConfigurationRequestException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Listener;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ListenerAttribute;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
@@ -70,6 +69,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -652,20 +652,12 @@ class ElbV2TcpDataPlaneIntegrationTest {
 
     @Test
     void rejectsOutOfRangeTcpIdleTimeout() {
-        InvalidConfigurationRequestException tooLow = assertThrows(InvalidConfigurationRequestException.class,
-                () -> client.modifyListenerAttributes(request -> request.listenerArn(listenerArn)
-                        .attributes(ListenerAttribute.builder().key("tcp.idle_timeout.seconds").value("1").build())));
-        assertEquals("InvalidConfigurationRequest", tooLow.awsErrorDetails().errorCode());
-
-        InvalidConfigurationRequestException tooHigh = assertThrows(InvalidConfigurationRequestException.class,
-                () -> client.modifyListenerAttributes(request -> request.listenerArn(listenerArn)
-                        .attributes(ListenerAttribute.builder().key("tcp.idle_timeout.seconds").value("6001").build())));
-        assertEquals("InvalidConfigurationRequest", tooHigh.awsErrorDetails().errorCode());
-
-        InvalidConfigurationRequestException nonNumeric = assertThrows(InvalidConfigurationRequestException.class,
-                () -> client.modifyListenerAttributes(request -> request.listenerArn(listenerArn)
-                        .attributes(ListenerAttribute.builder().key("tcp.idle_timeout.seconds").value("not-a-number").build())));
-        assertEquals("InvalidConfigurationRequest", nonNumeric.awsErrorDetails().errorCode());
+        for (String seconds : List.of("1", "6001", "not-a-number")) {
+            assertAwsError("ValidationError", 400,
+                    "'tcp.idle_timeout.seconds' value '" + seconds + "' must be between '60-6000' inclusive",
+                    () -> client.modifyListenerAttributes(request -> request.listenerArn(listenerArn).attributes(
+                            ListenerAttribute.builder().key("tcp.idle_timeout.seconds").value(seconds).build())));
+        }
     }
 
     @Test

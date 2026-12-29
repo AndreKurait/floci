@@ -10,8 +10,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
@@ -34,12 +33,14 @@ import software.amazon.awssdk.services.sts.model.StsException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,6 +51,7 @@ class CognitoIdentityCredentialsIamIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String PRINCIPAL = "cognito-identity.amazonaws.com";
     private static final String PROVIDER = "login.example.test";
+    private static final String NOT_AUTHORIZED = "Not authorized to perform sts:AssumeRoleWithWebIdentity";
     private static final AwsCredentialsProvider ROOT = StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"));
     @TestHTTPResource URI endpoint;
     @Inject IamService iamService;
@@ -250,13 +252,13 @@ class CognitoIdentityCredentialsIamIntegrationTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void classicExchangeRechecksPoolSettingAndIdentityState(boolean disableClassic) {
+    @Test
+    void classicExchangeRechecksThePoolsSetting() {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String roleName = "cognito-classic-" + suffix;
         List<String> sessions = new ArrayList<>();
         try (CognitoIdentityClient admin = identities(ROOT); IamClient iam = iam(ROOT);
+             CognitoIdentityClient publicClient = identities(AnonymousCredentialsProvider.create());
              StsClient anonymousSts = sts(AnonymousCredentialsProvider.create())) {
             String pool = pool(admin, suffix);
             String createdRoleArn = null;
@@ -264,34 +266,206 @@ class CognitoIdentityCredentialsIamIntegrationTest {
                 createdRoleArn = iam.createRole(r -> r.roleName(roleName)
                         .assumeRolePolicyDocument(trust(pool, "Allow"))).role().arn();
                 String roleArn = createdRoleArn;
-                GetOpenIdTokenForDeveloperIdentityResponse developer = admin.getOpenIdTokenForDeveloperIdentity(r ->
-                        r.identityPoolId(pool).logins(Map.of(PROVIDER, "alice")));
-                exchange(anonymousSts, roleArn, developer.token(), sessions);
-                if (disableClassic) {
-                    admin.updateIdentityPool(r -> r.identityPoolId(pool).identityPoolName("iam-" + suffix)
-                            .allowUnauthenticatedIdentities(true).allowClassicFlow(false).developerProviderName(PROVIDER));
-                } else {
-                    admin.unlinkDeveloperIdentity(r -> r.identityPoolId(pool).identityId(developer.identityId())
-                            .developerProviderName(PROVIDER).developerUserIdentifier("alice"));
-                }
-                List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, roleArn, () -> {
-                    StsException denied = assertThrows(StsException.class,
-                            () -> exchange(anonymousSts, roleArn, developer.token(), sessions));
-                    assertEquals("AccessDenied", denied.awsErrorDetails().errorCode());
-                    assertEquals(403, denied.statusCode());
-                    return denied;
-                });
-                assertEquals(List.of("STS DENY: caller=https://" + PRINCIPAL + " subject=" + developer.identityId()
-                        + " action=sts:AssumeRoleWithWebIdentity role=" + roleArn
-                        + ", The identity is not eligible for classic authentication."), logged);
-                if (disableClassic) {
-                    admin.updateIdentityPool(r -> r.identityPoolId(pool).identityPoolName("iam-" + suffix)
-                            .allowUnauthenticatedIdentities(true).allowClassicFlow(true).developerProviderName(PROVIDER));
-                    exchange(anonymousSts, roleArn, developer.token(), sessions);
-                }
+                String guest = publicClient.getId(r -> r.identityPoolId(pool)).identityId();
+                String token = publicClient.getOpenIdToken(r -> r.identityId(guest)).token();
+                exchange(anonymousSts, roleArn, token, sessions);
+
+                admin.updateIdentityPool(r -> r.identityPoolId(pool).identityPoolName("iam-" + suffix)
+                        .allowUnauthenticatedIdentities(true).allowClassicFlow(false).developerProviderName(PROVIDER));
+                assertNotEligible(anonymousSts, roleArn, token, guest,
+                        "The identity is not eligible for classic authentication.", sessions);
+
+                admin.updateIdentityPool(r -> r.identityPoolId(pool).identityPoolName("iam-" + suffix)
+                        .allowUnauthenticatedIdentities(true).allowClassicFlow(true).developerProviderName(PROVIDER));
+                exchange(anonymousSts, roleArn, token, sessions);
+
+                admin.deleteIdentities(r -> r.identityIdsToDelete(guest));
+                assertNotEligible(anonymousSts, roleArn, token, guest, "The token's identity is not there any more.",
+                        sessions);
             } finally {
                 sessions.forEach(key -> iamService.unregisterSession(ACCOUNT, key));
                 admin.deleteIdentityPool(r -> r.identityPoolId(pool));
+                if (createdRoleArn != null) {
+                    iam.deleteRole(r -> r.roleName(roleName));
+                }
+            }
+        }
+    }
+
+    // Catches: a token of before refused at STS once its identity lost the login. AWS's evaluation suite records that
+    // STS takes it: cognito-identity, disabled-identity-unlink-orphan-login-calls-rejected ("it removes the mapping,
+    // not already-issued tokens"). GetCredentialsForIdentity still asks what the identity is now.
+    @Test
+    void aTokenOfBeforeTheUnlinkAssumesTheRoleAtStsAndGetsNoCredentialsOfThePool() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String roleName = "cognito-unlinked-" + suffix;
+        List<String> sessions = new ArrayList<>();
+        try (CognitoIdentityClient admin = identities(ROOT); IamClient iam = iam(ROOT);
+             CognitoIdentityClient publicClient = identities(AnonymousCredentialsProvider.create());
+             StsClient anonymousSts = sts(AnonymousCredentialsProvider.create())) {
+            String pool = pool(admin, suffix);
+            String createdRoleArn = null;
+            try {
+                createdRoleArn = iam.createRole(r -> r.roleName(roleName)
+                        .assumeRolePolicyDocument(trust(pool, "Allow"))).role().arn();
+                String roleArn = createdRoleArn;
+                admin.setIdentityPoolRoles(r -> r.identityPoolId(pool).roles(Map.of("authenticated", roleArn)));
+                GetOpenIdTokenForDeveloperIdentityResponse developer = admin.getOpenIdTokenForDeveloperIdentity(r ->
+                        r.identityPoolId(pool).logins(Map.of(PROVIDER, "alice")));
+                String token = developer.token();
+                exchange(anonymousSts, roleArn, token, sessions);
+                sessions.add(authenticated(publicClient, developer).accessKeyId());
+
+                admin.unlinkDeveloperIdentity(r -> r.identityPoolId(pool).identityId(developer.identityId())
+                        .developerProviderName(PROVIDER).developerUserIdentifier("alice"));
+                AssumeRoleWithWebIdentityResponse after = anonymousSts.assumeRoleWithWebIdentity(r -> r.roleArn(roleArn)
+                        .roleSessionName("unlinked").webIdentityToken(token));
+                sessions.add(after.credentials().accessKeyId());
+                assertEquals(developer.identityId(), after.subjectFromWebIdentityToken());
+                assertEquals("NotAuthorizedException", assertThrows(CognitoIdentityException.class,
+                        () -> authenticated(publicClient, developer)).awsErrorDetails().errorCode());
+
+                iam.updateAssumeRolePolicy(r -> r.roleName(roleName).policyDocument(trust(pool, "Deny")));
+                assertAwsError("AccessDenied", 403, NOT_AUTHORIZED,
+                        () -> exchange(anonymousSts, roleArn, token, sessions));
+            } finally {
+                sessions.forEach(key -> iamService.unregisterSession(ACCOUNT, key));
+                admin.deleteIdentityPool(r -> r.identityPoolId(pool));
+                if (createdRoleArn != null) {
+                    iam.deleteRole(r -> r.roleName(roleName));
+                }
+            }
+        }
+    }
+
+    // Catches: a guest's token of before refused at STS once its pool is deleted. AWS's evaluation suite records that
+    // STS takes it: cognito-identity, iam and sts, deleted-pool-mints-nothing-new-yet-an-earlier-token-still-assumes-
+    // its-role. And: a deleted pool that still gives out tokens or credentials, or whose developer's token is taken.
+    @Test
+    void aGuestsTokenOfADeletedPoolAssumesTheRoleAtStsWhileItsTrustPolicyAllows() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String roleName = "cognito-deleted-" + suffix;
+        List<String> sessions = new ArrayList<>();
+        try (CognitoIdentityClient admin = identities(ROOT); IamClient iam = iam(ROOT);
+             CognitoIdentityClient publicClient = identities(AnonymousCredentialsProvider.create());
+             StsClient anonymousSts = sts(AnonymousCredentialsProvider.create())) {
+            String pool = pool(admin, suffix);
+            String createdRoleArn = null;
+            boolean deleted = false;
+            try {
+                createdRoleArn = iam.createRole(r -> r.roleName(roleName)
+                        .assumeRolePolicyDocument(trust(pool, "Allow"))).role().arn();
+                String roleArn = createdRoleArn;
+                admin.setIdentityPoolRoles(r -> r.identityPoolId(pool).roles(Map.of("unauthenticated", roleArn)));
+                String guest = publicClient.getId(r -> r.identityPoolId(pool)).identityId();
+                String token = publicClient.getOpenIdToken(r -> r.identityId(guest)).token();
+                String developers = admin.getOpenIdTokenForDeveloperIdentity(r -> r.identityPoolId(pool)
+                        .logins(Map.of(PROVIDER, "alice"))).token();
+                sessions.add(publicClient.getCredentialsForIdentity(r -> r.identityId(guest)).credentials()
+                        .accessKeyId());
+
+                admin.deleteIdentityPool(r -> r.identityPoolId(pool));
+                deleted = true;
+                AssumeRoleWithWebIdentityResponse after = anonymousSts.assumeRoleWithWebIdentity(r -> r.roleArn(roleArn)
+                        .roleSessionName("after-delete").webIdentityToken(token));
+                sessions.add(after.credentials().accessKeyId());
+                assertEquals(guest, after.subjectFromWebIdentityToken());
+                assertEquals(pool, after.audience());
+                for (Executable gone : List.<Executable>of(
+                        () -> publicClient.getOpenIdToken(r -> r.identityId(guest)),
+                        () -> publicClient.getCredentialsForIdentity(r -> r.identityId(guest)))) {
+                    assertEquals("ResourceNotFoundException", assertThrows(CognitoIdentityException.class, gone)
+                            .awsErrorDetails().errorCode());
+                }
+                assertAwsError("InvalidIdentityToken", 400, "Couldn't retrieve verification key from your identity"
+                                + " provider, please reference AssumeRoleWithWebIdentity documentation for"
+                                + " requirements",
+                        () -> exchange(anonymousSts, roleArn, developers, sessions));
+
+                iam.updateAssumeRolePolicy(r -> r.roleName(roleName).policyDocument(trust(pool, "Deny")));
+                assertAwsError("AccessDenied", 403, NOT_AUTHORIZED,
+                        () -> exchange(anonymousSts, roleArn, token, sessions));
+            } finally {
+                sessions.forEach(key -> iamService.unregisterSession(ACCOUNT, key));
+                if (!deleted) {
+                    admin.deleteIdentityPool(r -> r.identityPoolId(pool));
+                }
+                if (createdRoleArn != null) {
+                    iam.deleteRole(r -> r.roleName(roleName));
+                }
+            }
+        }
+    }
+
+    /** STS answers such a token in its own words; the log says what the identity lacks. */
+    private void assertNotEligible(StsClient sts, String roleArn, String token, String identity, String reason,
+                                   List<String> sessions) {
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, roleArn, () -> {
+            return assertAwsError("AccessDenied", 403, NOT_AUTHORIZED,
+                    () -> exchange(sts, roleArn, token, sessions));
+        });
+        assertEquals(List.of("STS DENY: caller=" + issuerOf(token) + " subject=" + identity
+                + " action=sts:AssumeRoleWithWebIdentity role=" + roleArn + ", " + reason), logged);
+    }
+
+    // Catches: a developer's token taken only from a pool that has turned the basic flow on, which AWS doesn't ask;
+    // and the refusals of a pool's token in other words than STS has for them.
+    @Test
+    void aDevelopersTokenIsTakenByTheTrustPolicyAloneAndRefusedInTheWordsOfSts() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String roleName = "cognito-developer-" + suffix;
+        List<String> sessions = new ArrayList<>();
+        try (CognitoIdentityClient admin = identities(ROOT); IamClient iam = iam(ROOT);
+             StsClient anonymousSts = sts(AnonymousCredentialsProvider.create())) {
+            String pool = poolWithoutTheBasicFlow(admin, suffix);
+            String otherPool = poolWithoutTheBasicFlow(admin, suffix + "other");
+            String createdRoleArn = null;
+            try {
+                String roleArn = iam.createRole(r -> r.roleName(roleName)
+                        .assumeRolePolicyDocument(trust(pool, "Allow"))).role().arn();
+                createdRoleArn = roleArn;
+                GetOpenIdTokenForDeveloperIdentityResponse developer = admin.getOpenIdTokenForDeveloperIdentity(r ->
+                        r.identityPoolId(pool).logins(Map.of(PROVIDER, "alice")));
+                String token = developer.token();
+
+                AssumeRoleWithWebIdentityResponse response = anonymousSts.assumeRoleWithWebIdentity(r ->
+                        r.roleArn(roleArn).roleSessionName("developer").durationSeconds(3600).webIdentityToken(token));
+                sessions.add(response.credentials().accessKeyId());
+                assertEquals(developer.identityId(), response.subjectFromWebIdentityToken());
+                assertEquals(pool, response.audience());
+                assertEquals(PRINCIPAL, response.provider());
+
+                assertAwsError("ValidationError", 400,
+                        "The requested DurationSeconds exceeds the MaxSessionDuration set for this role.",
+                        () -> anonymousSts.assumeRoleWithWebIdentity(r -> r.roleArn(roleArn)
+                                .roleSessionName("developer").durationSeconds(3601).webIdentityToken(token)));
+                String other = admin.getOpenIdTokenForDeveloperIdentity(r -> r.identityPoolId(otherPool)
+                        .logins(Map.of(PROVIDER, "bob"))).token();
+                assertAwsError("AccessDenied", 403, NOT_AUTHORIZED,
+                        () -> exchange(anonymousSts, roleArn, other, sessions));
+                String tagged = admin.getOpenIdTokenForDeveloperIdentity(r -> r.identityPoolId(pool)
+                        .logins(Map.of(PROVIDER, "carol")).principalTags(Map.of("team", "blue"))).token();
+                assertAwsError("AccessDenied", 403, NOT_AUTHORIZED,
+                        () -> exchange(anonymousSts, roleArn, tagged, sessions));
+
+                String[] parts = token.split("\\.");
+                String[] otherParts = other.split("\\.");
+                assertAwsError("InvalidIdentityToken", 400, "The web identity token provided could not be validated."
+                                + " See the AssumeRoleWithWebIdentity documentation for requirements.",
+                        () -> exchange(anonymousSts, roleArn, parts[0] + "." + otherParts[1] + "." + parts[2],
+                                sessions));
+                assertAwsError("InvalidIdentityToken", 400, "Couldn't retrieve verification key from your identity"
+                                + " provider, please reference AssumeRoleWithWebIdentity documentation for"
+                                + " requirements",
+                        () -> exchange(anonymousSts, roleArn, encoded("{\"alg\":\"RS512\",\"kid\":\"unknown\"}") + "."
+                                + parts[1] + "." + parts[2], sessions));
+                assertAwsError("InvalidIdentityToken", 400, "We don't accept unsigned JWTs",
+                        () -> exchange(anonymousSts, roleArn, encoded("{\"alg\":\"none\",\"typ\":\"JWT\"}") + "."
+                                + parts[1] + ".", sessions));
+            } finally {
+                sessions.forEach(key -> iamService.unregisterSession(ACCOUNT, key));
+                admin.deleteIdentityPool(r -> r.identityPoolId(pool));
+                admin.deleteIdentityPool(r -> r.identityPoolId(otherPool));
                 if (createdRoleArn != null) {
                     iam.deleteRole(r -> r.roleName(roleName));
                 }
@@ -378,6 +552,15 @@ class CognitoIdentityCredentialsIamIntegrationTest {
         }
     }
 
+    private static String encoded(String header) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(header.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The {@code iss} claim of a token, as Floci's log names who presented it. */
+    private static String issuerOf(String token) {
+        return new ObjectMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1])).path("iss").asString();
+    }
+
     private static String issuerCondition(String operator, String issuer) {
         return "\"" + operator + "\":{\"aws:OriginIdentity/Issuer\":\"" + issuer + "\"}";
     }
@@ -414,6 +597,11 @@ class CognitoIdentityCredentialsIamIntegrationTest {
     private String pool(CognitoIdentityClient client, String suffix) {
         return client.createIdentityPool(r -> r.identityPoolName("iam-" + suffix).allowUnauthenticatedIdentities(true)
                 .allowClassicFlow(true).developerProviderName(PROVIDER)).identityPoolId();
+    }
+
+    private String poolWithoutTheBasicFlow(CognitoIdentityClient client, String suffix) {
+        return client.createIdentityPool(r -> r.identityPoolName("iam-" + suffix).allowUnauthenticatedIdentities(false)
+                .developerProviderName(PROVIDER)).identityPoolId();
     }
 
     private AwsCredentialsProvider session(String key, String secret, String token) {

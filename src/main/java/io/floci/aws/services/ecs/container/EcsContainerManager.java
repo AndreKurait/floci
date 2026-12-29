@@ -1309,7 +1309,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 && properties.get("dockerVolumeConfiguration") == null
                 && properties.get("fsxWindowsFileServerVolumeConfiguration") == null
                 && properties.get("s3filesVolumeConfiguration") == null
-                && !Boolean.TRUE.equals(properties.get("configuredAtLaunch"))));
+                && !volume.configuredAtLaunch()));
     }
 
     /** A task-level {@code memory} is MiB as a plain number, or a {@code "1GB"}-style string. */

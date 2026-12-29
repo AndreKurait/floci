@@ -216,7 +216,10 @@ public final class SmithyValidationErrors {
          */
         public static final Violations WITHOUT_VALUES_WHOLE = new Violations(false, "Value", true, true);
 
-        /** As {@link #WITHOUT_VALUES_WHOLE} with the values quoted: what IAM's policy simulators answer. */
+        /**
+         * As {@link #WITHOUT_VALUES_WHOLE} with the values quoted, a structure in a list with the members the request
+         * gives it alone: what IAM's policy simulators answer.
+         */
         public static final Violations QUOTED_WHOLE_NOT_NULL = new Violations(true, "Value", true, true);
 
         /**
@@ -258,6 +261,11 @@ public final class SmithyValidationErrors {
         /** Whether a list is answered for whole, as {@link #QUOTED_WHOLE} has it. */
         boolean whole() {
             return whole;
+        }
+
+        /** Whether a structure in a quoted list leaves out a member the request does, which others write as null. */
+        boolean leavesOutAbsent() {
+            return quoted && nullRule;
         }
 
         /** This form for a value the model marks sensitive, which no message quotes. */

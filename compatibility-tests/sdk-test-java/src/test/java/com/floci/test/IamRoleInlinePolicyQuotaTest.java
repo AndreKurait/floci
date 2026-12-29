@@ -10,6 +10,7 @@ import software.amazon.awssdk.services.iam.model.LimitExceededException;
 import software.amazon.awssdk.services.iam.model.ListRolePoliciesRequest;
 import software.amazon.awssdk.services.iam.model.PutRolePolicyRequest;
 
+import static com.floci.test.IamInlinePolicyTestHelper.decoded;
 import static com.floci.test.IamInlinePolicyTestHelper.policyWithNonWhitespaceLength;
 import static com.floci.test.IamInlinePolicyTestHelper.removeCountedWhitespace;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,7 +46,8 @@ class IamRoleInlinePolicyQuotaTest {
                                 .policyName("exact-limit")
                                 .build())
                         .policyDocument())
-                        .satisfies(readBack -> assertThat(removeCountedWhitespace(readBack)).isEqualTo(exactLimitPolicy));
+                        .satisfies(readBack -> assertThat(removeCountedWhitespace(decoded(readBack)))
+                                .isEqualTo(exactLimitPolicy));
             } finally {
                 deleteRolePolicies(iam, roleName);
                 deleteRole(iam, roleName);

@@ -10,6 +10,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.APIErrorType;
@@ -64,9 +65,33 @@ class SecretsManagerBatchReadEnforcementIntegrationTest {
             APIErrorType error = read.errors().getFirst();
             assertEquals(denied, error.secretId());
             assertEquals("AccessDeniedException", error.errorCode());
-            assertTrue(error.message().contains("is not authorized to perform: secretsmanager:GetSecretValue"),
-                    error.message());
+            assertTrue(error.message().endsWith(" is not authorized to perform: secretsmanager:GetSecretValue on "
+                    + "resource: " + denied + " with an explicit deny in an identity-based policy"), error.message());
         }
+    }
+
+    /** A refusal names the secret as the request does: one that is there, one that isn't and one to create. */
+    @Test
+    void aRefusalNamesTheSecretAsTheRequestDoes() {
+        String arn = createSecret("named");
+        String name = arn.substring(arn.indexOf(":secret:") + ":secret:".length(), arn.lastIndexOf('-'));
+        String missing = "batch-missing-" + UUID.randomUUID().toString().substring(0, 8);
+        try (SecretsManagerClient reader = userAllowed(createSecret("other"))) {
+            for (String asked : List.of(arn, name, missing)) {
+                assertRefused("secretsmanager:GetSecretValue", asked,
+                        () -> reader.getSecretValue(r -> r.secretId(asked)));
+            }
+            assertRefused("secretsmanager:CreateSecret", missing,
+                    () -> reader.createSecret(r -> r.name(missing).secretString("value")));
+        }
+    }
+
+    private static void assertRefused(String action, String named, Executable call) {
+        SecretsManagerException refused = assertThrows(SecretsManagerException.class, call);
+        assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+        String message = refused.awsErrorDetails().errorMessage();
+        assertTrue(message.endsWith(" is not authorized to perform: " + action + " on resource: " + named
+                + " because no identity-based policy allows the " + action + " action"), message);
     }
 
     @Test

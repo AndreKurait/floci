@@ -169,6 +169,23 @@ class SnsMessageArchiveTest {
         assertInvalid("ReplayPolicy", () -> SnsMessageArchive.replay(policy));
     }
 
+    /** The texts are those AWS answers. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+            "{\"PointType\":\"Sequence\",\"StartingPoint\":\"2026-03-01T10:00:00Z\"} | Invalid PointType",
+            "{\"PointType\":\"Timestamp\",\"StartingPoint\":\"yesterday\"} | Invalid StartingPoint value",
+            "{\"PointType\":\"Timestamp\"} | JSON is missing required fields",
+            "{\"StartingPoint\":\"2026-03-01T10:00:00Z\"} | JSON is missing required fields"})
+    void aRefusedReplayPolicyIsToldWhatIsWrong(String policy, String reason) {
+        AwsException refused = assertThrows(AwsException.class, () -> SnsMessageArchive.replay(policy));
+        assertEquals("Invalid parameter: ReplayPolicy: " + reason, refused.getMessage());
+
+        AwsException inSubscribe = assertThrows(AwsException.class,
+                () -> SnsSubscriptionChecks.inSubscribe(() -> SnsMessageArchive.replay(policy)));
+        assertEquals("Invalid parameter: Attributes Reason: ReplayPolicy: " + reason, inSubscribe.getMessage());
+        assertEquals("InvalidParameter", inSubscribe.getErrorCode());
+    }
+
     private static void assertInvalid(String attribute, Runnable call) {
         AwsException refused = assertThrows(AwsException.class, call::run);
         assertEquals("InvalidParameter", refused.getErrorCode());
@@ -185,7 +202,8 @@ class SnsMessageArchiveTest {
     }
 
     private static ArchivedMessage message(String topicArn, String text, Instant publishedAt, String key) {
-        return new ArchivedMessage(topicArn, "id-" + text, publishedAt, text, null, null, Map.of(), "group", text, key);
+        return new ArchivedMessage(topicArn, "id-" + text, publishedAt, text, null, null, Map.of(), "group", text, key,
+                null);
     }
 
     private static Topic topic(String arn, String archivePolicy) {

@@ -353,11 +353,7 @@ public final class TestFixtures {
      */
     public static List<String> defaultVpcSubnets() {
         try (Ec2Client ec2 = ec2Client()) {
-            List<Vpc> defaults = ec2.describeVpcs(r -> r.filters(f -> f.name("is-default").values("true"))).vpcs();
-            if (defaults.isEmpty()) {
-                throw new IllegalStateException("no default VPC in " + REGION.id() + " to put a load balancer in");
-            }
-            String vpcId = defaults.get(0).vpcId();
+            String vpcId = defaultVpcId(ec2);
             Map<String, String> byZone = new TreeMap<>();
             for (Subnet subnet : ec2.describeSubnets(r -> r.filters(f -> f.name("vpc-id").values(vpcId)))
                     .subnets()) {
@@ -371,6 +367,21 @@ public final class TestFixtures {
             }
             return byZone.values().stream().limit(2).toList();
         }
+    }
+
+    /** The default VPC of the test Region: a target group of anything but a Lambda function needs a VPC. */
+    public static String defaultVpcId() {
+        try (Ec2Client ec2 = ec2Client()) {
+            return defaultVpcId(ec2);
+        }
+    }
+
+    private static String defaultVpcId(Ec2Client ec2) {
+        List<Vpc> defaults = ec2.describeVpcs(r -> r.filters(f -> f.name("is-default").values("true"))).vpcs();
+        if (defaults.isEmpty()) {
+            throw new IllegalStateException("no default VPC in " + REGION.id() + " to put a load balancer in");
+        }
+        return defaults.get(0).vpcId();
     }
 
     /**

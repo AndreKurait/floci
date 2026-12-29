@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.IamDocuments;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -637,12 +638,13 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
     }
 
     private static String getRolePolicy(String roleName, String policyName) {
-        return given()
+        return IamDocuments.decoded(given()
                 .contentType("application/x-www-form-urlencoded")
                 .header("Authorization", IAM_AUTH)
                 .formParam("Action", "GetRolePolicy")
                 .formParam("RoleName", roleName)
                 .formParam("PolicyName", policyName)
-                .when().post("/").then().statusCode(200).extract().asString();
+                .when().post("/").then().statusCode(200).extract()
+                .xmlPath().getString("GetRolePolicyResponse.GetRolePolicyResult.PolicyDocument"));
     }
 }

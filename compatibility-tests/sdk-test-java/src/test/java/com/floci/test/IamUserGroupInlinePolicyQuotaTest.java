@@ -7,6 +7,7 @@ import software.amazon.awssdk.services.iam.model.LimitExceededException;
 
 import java.util.List;
 
+import static com.floci.test.IamInlinePolicyTestHelper.decoded;
 import static com.floci.test.IamInlinePolicyTestHelper.policyWithNonWhitespaceLength;
 import static com.floci.test.IamInlinePolicyTestHelper.removeCountedWhitespace;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -68,8 +69,9 @@ class IamUserGroupInlinePolicyQuotaTest {
     }
 
     private static String get(IamClient iam, boolean user, String name, String policy) {
-        return user ? iam.getUserPolicy(request -> request.userName(name).policyName(policy)).policyDocument()
-                : iam.getGroupPolicy(request -> request.groupName(name).policyName(policy)).policyDocument();
+        return decoded(user
+                ? iam.getUserPolicy(request -> request.userName(name).policyName(policy)).policyDocument()
+                : iam.getGroupPolicy(request -> request.groupName(name).policyName(policy)).policyDocument());
     }
 
     private static List<String> list(IamClient iam, boolean user, String name) {

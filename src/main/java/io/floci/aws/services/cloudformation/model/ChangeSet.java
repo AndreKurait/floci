@@ -50,6 +50,16 @@ public class ChangeSet {
     /** How the change set is executed, unless its execution says otherwise; null as above. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private DeploymentConfig deploymentConfig;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String description;
+    /** What becomes of the stack when the execution fails, ROLLBACK, DELETE or DO_NOTHING; null where not asked. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String onStackFailure;
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean includeNestedStacks;
+    /** The request's ClientToken, by which a repeated request is known. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String clientToken;
     /** The operation executing the change set began, for the answer of the CreateStack or UpdateStack it runs. */
     private volatile String executionOperationId;
 
@@ -57,6 +67,14 @@ public class ChangeSet {
     public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
     public StackOperation getCreation() { return creation; }
     public void setCreation(StackOperation creation) { this.creation = creation; }
+    public String getDescription() { return description; }
+    public void setDescription(String description) { this.description = description; }
+    public String getOnStackFailure() { return onStackFailure; }
+    public void setOnStackFailure(String onStackFailure) { this.onStackFailure = onStackFailure; }
+    public boolean isIncludeNestedStacks() { return includeNestedStacks; }
+    public void setIncludeNestedStacks(boolean includeNestedStacks) { this.includeNestedStacks = includeNestedStacks; }
+    public String getClientToken() { return clientToken; }
+    public void setClientToken(String clientToken) { this.clientToken = clientToken; }
     public StackSettings getSettings() { return settings; }
     public void setSettings(StackSettings settings) { this.settings = settings; }
     public DeploymentConfig getDeploymentConfig() { return deploymentConfig; }

@@ -5892,6 +5892,7 @@ class CloudFormationIntegrationTest {
     void crossStackReference_updateRemovesOldExportName() {
         String oldTemplate = """
             {
+              "Resources": { "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" } },
               "Outputs": {
                 "SharedValue": {
                   "Value": "old-value",
@@ -5914,6 +5915,7 @@ class CloudFormationIntegrationTest {
 
         String newTemplate = """
             {
+              "Resources": { "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" } },
               "Outputs": {
                 "SharedValue": {
                   "Value": "new-value",
@@ -5952,6 +5954,7 @@ class CloudFormationIntegrationTest {
     void crossStackReference_duplicateExportNameFailsSecondStack() {
         String firstTemplate = """
             {
+              "Resources": { "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" } },
               "Outputs": {
                 "SharedValue": {
                   "Value": "first-value",
@@ -5974,6 +5977,7 @@ class CloudFormationIntegrationTest {
 
         String secondTemplate = """
             {
+              "Resources": { "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" } },
               "Outputs": {
                 "SharedValue": {
                   "Value": "second-value",
@@ -6697,15 +6701,7 @@ class CloudFormationIntegrationTest {
         String emailArn = new XmlPath(subscriptions)
                 .getString("**.find { it.Protocol == 'email' }.SubscriptionArn");
         assertTrue(sqsArn.startsWith(topicArn + ":"), sqsArn);
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetSubscriptionAttributes")
-            .formParam("SubscriptionArn", emailArn)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("**.find { it.key == 'PendingConfirmation' }.value", equalTo("true"));
+        assertEquals("PendingConfirmation", emailArn);
     }
 
     @Test
@@ -7772,6 +7768,7 @@ class CloudFormationIntegrationTest {
                   "Type": "AWS::ECS::TaskDefinition",
                   "Properties": {
                     "Family": "cfn-ecs-secrets-taskdef",
+                    "ExecutionRoleArn": "arn:aws:iam::000000000000:role/ecs-secrets",
                     "ContainerDefinitions": [
                       {
                         "Name": "web",

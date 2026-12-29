@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.ClosedAccountLookup;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
@@ -118,6 +119,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -197,8 +199,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** The issuer URL's first host label: the lowercase UUID {@code UUID.randomUUID()} prints. */
     private static final Pattern ISSUER_ID =
             Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
-    /** globalEndpointTokenVersion's only two values. */
-    private static final Set<String> GLOBAL_ENDPOINT_TOKEN_VERSIONS = Set.of("v1Token", "v2Token");
     /**
      * The account property namespaces AWS recognises, as its own pages name them.
      *
@@ -354,8 +354,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int MIN_SSH_PUBLIC_KEY_BITS = 2048;
     private static final int MAX_SSH_PUBLIC_KEY_BODY_LENGTH = 16384;
     /** GetSSHPublicKey's Encoding: "To retrieve the public key in ssh-rsa format, use SSH." */
-    /** certificateIdType is 24 to 128 of [\w]+, so a 32-character id sits inside that. */
-    private static final int SIGNING_CERTIFICATE_ID_LENGTH = 32;
     /** Two of {@code statusType}'s values, which this service writes itself where the model reads the set. */
     private static final String CREDENTIAL_STATUS_ACTIVE = "Active";
     private static final String CREDENTIAL_STATUS_EXPIRED = "Expired";
@@ -3676,7 +3674,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public String getUserPolicy(String userName, String policyName) {
         IamUser user = getUser(userName);
-        String doc = user.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(user.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The user policy with name " + policyName + " cannot be found.", 404);
@@ -3737,7 +3735,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public String getGroupPolicy(String groupName, String policyName) {
         IamGroup group = getGroup(groupName);
-        String doc = group.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(group.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The group policy with name " + policyName + " cannot be found.", 404);
@@ -4079,7 +4077,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public String getRolePolicy(String roleName, String policyName) {
         validateRoleName(roleName);
         IamRole role = getRole(roleName);
-        String doc = role.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(role.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The role policy with name " + policyName + " cannot be found.", 404);
@@ -5025,12 +5023,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** The account's global endpoint token version, {@code v1Token} or {@code v2Token}. */
     public void setSecurityTokenServicePreferences(String globalEndpointTokenVersion) {
-        if (globalEndpointTokenVersion == null
-                || !GLOBAL_ENDPOINT_TOKEN_VERSIONS.contains(globalEndpointTokenVersion)) {
-            throw IamValidationErrors.validationError("globalEndpointTokenVersion",
-                    globalEndpointTokenVersion, "Member must satisfy enum value set: ["
-                            + String.join(", ", GLOBAL_ENDPOINT_TOKEN_VERSIONS) + "]");
-        }
         stsPreferences.put(STS_PREFERENCES_KEY, globalEndpointTokenVersion);
         LOG.infov("Set the global endpoint token version to {0}", globalEndpointTokenVersion);
     }
@@ -5516,8 +5508,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * caller cannot store something unusable: the model defines MalformedCertificate on this
      * operation and it cannot be answered without reading the material.
      *
-     * <p>Unlike a server certificate there is no private key and no name. The generated
-     * {@code CertificateId} is the handle, and its status starts as {@code Active}.
+     * <p>Unlike a server certificate there is no private key and no name. The {@code CertificateId} is the handle,
+     * the certificate's SHA-1 in base32 as AWS's evaluation suite records it, and its status starts as {@code Active}.
      */
     public SigningCertificate uploadSigningCertificate(String userName, String certificateBody) {
         if (certificateBody == null || certificateBody.isBlank()) {
@@ -5525,15 +5517,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     "The request must contain the parameter CertificateBody.", 400);
         }
         checkMaterialLength(certificateBody, "CertificateBody", MAX_CERTIFICATE_BODY_LENGTH);
-        X509Certificate parsed = parseUploadedCertificate(certificateBody,
-                "Certificate " + certificateBody + " is malformed.");
+        String malformed = "Certificate " + certificateBody + " is malformed.";
+        byte[] encoded;
+        try {
+            encoded = parseUploadedCertificate(certificateBody, malformed).getEncoded();
+        } catch (CertificateEncodingException e) {
+            LOG.debugv("Could not re-encode an uploaded signing certificate: {0}", e.getMessage());
+            throw new AwsException("MalformedCertificate", malformed, 400);
+        }
         synchronized (signingCertificateLock) {
             // Confirmed under the lock, not before it: DeleteUser checks for certificates holding
             // the same lock, so the two cannot interleave into a certificate owned by a user that
             // no longer exists.
             getUser(userName);
             // A certificate the user already has is answered as it is stored, and one of another user is refused.
-            Optional<SigningCertificate> same = storedSigningCertificateMatching(parsed);
+            Optional<SigningCertificate> same = storedSigningCertificateMatching(encoded);
             if (same.isPresent()) {
                 if (userName.equals(same.get().getUserName())) {
                     return same.get();
@@ -5549,7 +5547,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             SigningCertificate stored = new SigningCertificate();
             stored.setUserName(userName);
-            stored.setCertificateId(randomId(SIGNING_CERTIFICATE_ID_LENGTH));
+            stored.setCertificateId(Totp.base32Encode(Digests.sha1Digest().digest(encoded)));
             stored.setCertificateBody(certificateBody);
             stored.setStatus(CREDENTIAL_STATUS_ACTIVE);
             stored.setUploadDate(Instant.now());
@@ -5604,16 +5602,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * form rather than the PEM text so that the same certificate re-wrapped or re-indented still
      * counts as the same one.
      */
-    private Optional<SigningCertificate> storedSigningCertificateMatching(X509Certificate candidate) {
-        byte[] encoded;
-        try {
-            encoded = candidate.getEncoded();
-        } catch (CertificateEncodingException e) {
-            // A certificate that just parsed should always re-encode. Treating it as unique is the
-            // safe direction: it refuses nothing the model accepts.
-            LOG.debugv("Could not re-encode an uploaded signing certificate: {0}", e.getMessage());
-            return Optional.empty();
-        }
+    private Optional<SigningCertificate> storedSigningCertificateMatching(byte[] encoded) {
         return signingCertificates.scan(key -> true).stream().filter(stored -> {
             try {
                 return Arrays.equals(encoded,
@@ -5631,8 +5620,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * Stores an SSH public key against a user. AWS accepts the body in {@code ssh-rsa} form or as
-     * PEM, so both are read, and the body is kept exactly as it arrived: a caller that uploaded
-     * PEM gets that PEM back rather than a re-encoding of it.
+     * PEM, so both are read, and the body is kept exactly as it arrived, which is also what the upload answers.
      *
      * <p>A body no key can be read from is {@code UnrecognizedPublicKeyEncoding}, an {@code ssh-rsa} line whose
      * second field is no key among them, and a key that is read but can't be used is {@code InvalidPublicKey}. AWS
@@ -5683,7 +5671,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * The key in the requested encoding. {@code Encoding} is required and is one of SSH or PEM, which
+     * The key in the requested encoding, an {@code ssh-rsa} line without the comment it was uploaded with, as AWS's
+     * evaluation suite records it. {@code Encoding} is required and is one of SSH or PEM, which
      * {@link IamRequestShapes} holds it to, so a stored PEM key asked for as SSH is converted, and the other way
      * round.
      */
@@ -5693,12 +5682,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             String body = stored.getSshPublicKeyBody();
             boolean storedAsPem = SshPublicKeys.looksLikePem(body);
             boolean wantPem = "PEM".equals(encoding);
-            // Returned unchanged when the encoding already matches, so a body is only ever
-            // rewritten to answer a request for the other form. Re-encoding it anyway would drop
-            // an OpenSSH line's trailing comment and re-wrap a caller's PEM.
-            String wanted = storedAsPem == wantPem
-                    ? body
-                    : convertSshPublicKey(body, wantPem);
+            // A PEM asked for as PEM is answered with the line wrapping its caller gave it.
+            String wanted = storedAsPem && wantPem ? body : convertSshPublicKey(body, wantPem);
             // A copy, so re-encoding for one reader never rewrites what is stored.
             SshPublicKey view = new SshPublicKey();
             view.setUserName(stored.getUserName());
@@ -5731,7 +5716,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
-    /** The key re-encoded into the other accepted form. */
+    /** The key encoded in the form asked for. */
     private String convertSshPublicKey(String body, boolean toPem) {
         RSAPublicKey key = readSshPublicKey(body);
         return toPem ? SshPublicKeys.toPem(key) : SshPublicKeys.toOpenSsh(key);
@@ -6671,7 +6656,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw new AwsException("ValidationError", "The request must contain the parameter Url.", 400);
         }
         if (!url.startsWith("https://")) {
-            throw new AwsException("ValidationError",
+            throw new AwsException("InvalidInput",
                     "The OpenID Connect provider URL must begin with https://.", 400);
         }
         if (url.length() > MAX_OIDC_URL_LENGTH) {
@@ -10072,9 +10057,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     private CallerContext policySource(String policySourceArn, boolean withAccountGrants,
                                        PolicyExclusions exclusions) {
-        if (policySourceArn == null || policySourceArn.isBlank()) {
-            throw new AwsException("ValidationError", "PolicySourceArn is required.", 400);
-        }
         return principalContext(IamArnShapes.policySourceType(policySourceArn), policySourceArn, withAccountGrants,
                 exclusions).orElseThrow(() -> new AwsException("NoSuchEntity",
                         "Unable to retrieve specified IAM entity.", 404));
@@ -10153,11 +10135,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     private void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId,
                                             boolean heldToBeingAttachable) {
-        String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.USER,
-                heldToBeingAttachable);
         synchronized (resourceNameLock) {
             IamUser user = boundaryUser(userName);
             requireSameUser(user, userName, expectedUserId);
+            String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.USER,
+                    heldToBeingAttachable);
             commitField(users, userName, user, IamUser::getPermissionsBoundaryArn,
                     IamUser::setPermissionsBoundaryArn, canonicalArn);
         }
@@ -10180,8 +10162,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             IamUser user = boundaryUser(userName);
             requireSameUser(user, userName, expectedUserId);
             if (user.getPermissionsBoundaryArn() == null) {
-                throw new AwsException("NoSuchEntity",
-                        "User " + userName + " does not have a permissions boundary.", 404);
+                throw noBoundary(user.getUserId());
             }
             commitField(users, userName, user, IamUser::getPermissionsBoundaryArn,
                     IamUser::setPermissionsBoundaryArn, null);
@@ -10234,13 +10215,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             requireSameRole(role, roleName, expectedRoleId);
             requireNotServiceLinked(role, roleName, "DeleteRolePermissionsBoundary");
             if (role.getPermissionsBoundaryArn() == null) {
-                throw new AwsException("NoSuchEntity",
-                        "Role " + roleName + " does not have a permissions boundary.", 404);
+                throw noBoundary(role.getRoleId());
             }
             commitField(roles, roleName, role, IamRole::getPermissionsBoundaryArn,
                     IamRole::setPermissionsBoundaryArn, null);
         }
         LOG.infov("Deleted permissions boundary for role: {0}", roleName);
+    }
+
+    /** What AWS answers a boundary's removal with where there is none, the user or role named by its unique ID. */
+    private static AwsException noBoundary(String principalId) {
+        return new AwsException("NoSuchEntity", "Principal " + principalId + " does not have scope", 404);
     }
 
     private static void requireSameUser(IamUser user, String userName, String expectedUserId) {
@@ -10274,6 +10259,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         String userName = AwsArnUtils.afterLastSlash(userArnOrName);
         return findUser(AwsArnUtils.accountOrDefault(userArnOrName, regionResolver.getAccountId()), userName);
+    }
+
+    /** The ARN of the role {@code roleArnOrName} names, as it is stored. */
+    Optional<String> roleArn(String roleArnOrName) {
+        return roleFromArnOrName(roleArnOrName).map(IamRole::getArn);
     }
 
     /** Role-side counterpart of {@link #userFromArnOrName(String)}. */
@@ -10607,6 +10597,84 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         String partition = AwsArnUtils.partitionOrDefault(currentArn, regionResolver.getPartition());
         return AwsArnUtils.Arn.global(partition, "iam", regionResolver.getAccountId(),
                 resourceType.resource(path, name)).toString();
+    }
+
+    /**
+     * The name under which the account holds the user, group, role or instance profile that a request calls
+     * {@code name}, where that is the same name in other letters. AWS lets no two of a kind differ in case alone and
+     * finds one in whatever case a request writes it, so the request is authorized and served as one that writes the
+     * name as it is stored. Empty for a name that is stored as written, for one the account doesn't hold, and where
+     * it holds several.
+     */
+    public Optional<String> storedName(IamResourceType type, String accountId, String name) {
+        return switch (type) {
+            case USER -> storedName(users, IamUser::getUserName, accountId, name);
+            case GROUP -> storedName(groups, IamGroup::getGroupName, accountId, name);
+            case ROLE -> storedName(roles, IamRole::getRoleName, accountId, name);
+            case INSTANCE_PROFILE ->
+                    storedName(instanceProfiles, InstanceProfile::getInstanceProfileName, accountId, name);
+            default -> Optional.empty();
+        };
+    }
+
+    /** {@link #storedName(IamResourceType, String, String)} in the account of the request that is served. */
+    Optional<String> storedName(IamResourceType type, String name) {
+        return storedName(type, regionResolver.getAccountId(), name);
+    }
+
+    /**
+     * The ARN of the managed policy that a request calls {@code policyArn}: AWS finds the policy in whatever case the
+     * name is written, and a policy that lists the ARNs it allows or denies names it as it is stored. Empty for an
+     * ARN that names no policy.
+     */
+    public Optional<String> storedPolicyArn(String accountId, String policyArn) {
+        if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
+            return resolvePolicy(policyArn).map(IamPolicy::getArn);
+        }
+        int upToName = policyArn.length() - AwsArnUtils.afterLastSlash(policyArn).length();
+        return entity(policies, accountId, policyArn).map(IamPolicy::getArn).or(() -> onlyOne(
+                resourcesInAccount(policies, accountId)
+                        .map(IamPolicy::getArn)
+                        .filter(arn -> arn.regionMatches(0, policyArn, 0, upToName)
+                                && arn.equalsIgnoreCase(policyArn))));
+    }
+
+    /** {@link #storedPolicyArn(String, String)} in the account of the request that is served. */
+    Optional<String> storedPolicyArn(String policyArn) {
+        return storedPolicyArn(regionResolver.getAccountId(), policyArn);
+    }
+
+    /**
+     * What {@code find} gives for a request that names {@code name}: the entity of that name, or else the one the
+     * account holds under it in other letters ({@link #storedName(IamResourceType, String, String)}).
+     */
+    public static <T> Optional<T> named(IamService iam, IamResourceType type, String accountId, String name,
+                                        BiFunction<String, String, Optional<T>> find) {
+        return find.apply(accountId, name).or(() ->
+                iam.storedName(type, accountId, name).flatMap(stored -> find.apply(accountId, stored)));
+    }
+
+    private static <T> Optional<String> storedName(StorageBackend<String, T> storage, Function<T, String> nameExtractor,
+                                                   String accountId, String name) {
+        return entity(storage, accountId, name).isPresent() ? Optional.empty()
+                : onlyOne(resourcesInAccount(storage, accountId).map(nameExtractor).filter(name::equalsIgnoreCase))
+                        .filter(stored -> !stored.equals(name));
+    }
+
+    private static <T> Optional<T> entity(StorageBackend<String, T> storage, String accountId, String key) {
+        return storage instanceof AccountAwareStorageBackend<T> aware
+                ? aware.getForAccount(accountId, key) : storage.get(key);
+    }
+
+    private static Optional<String> onlyOne(Stream<String> values) {
+        List<String> all = values.limit(2).toList();
+        return all.size() == 1 ? Optional.of(all.getFirst()) : Optional.empty();
+    }
+
+    /** The document of the embedded policy AWS finds for {@code name}, which it does in whatever case it is written. */
+    private static String inlinePolicy(Map<String, String> policies, String name) {
+        return policies.containsKey(name) ? policies.get(name)
+                : onlyOne(policies.keySet().stream().filter(name::equalsIgnoreCase)).map(policies::get).orElse(null);
     }
 
     private static <T> boolean containsNameIgnoreCase(StorageBackend<String, T> storage,

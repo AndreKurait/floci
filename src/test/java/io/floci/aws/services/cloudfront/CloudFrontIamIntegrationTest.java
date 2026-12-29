@@ -4,6 +4,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamDocuments;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedRestRequests;
@@ -603,7 +604,8 @@ class CloudFrontIamIntegrationTest {
             String storedPolicy = SignedIamUsers.iam(endpoint, "GetUserPolicy",
                     Map.of("UserName", user.name(), "PolicyName", "access")).then().statusCode(200)
                     .extract().xmlPath().getString("GetUserPolicyResponse.GetUserPolicyResult.PolicyDocument");
-            assertEquals(policy, storedPolicy, "The policy fixture must preserve the condition value");
+            assertEquals(policy, IamDocuments.decoded(storedPolicy),
+                    "The policy fixture must preserve the condition value");
             String xml = "<CreateKeyValueStoreRequest><Name>" + name + "</Name>"
                     + "<Tags><Items><Tag><Key>team</Key><Value>caf\u00e9</Value></Tag></Items></Tags>"
                     + "</CreateKeyValueStoreRequest>";

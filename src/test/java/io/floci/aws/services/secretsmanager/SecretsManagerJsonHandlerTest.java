@@ -1339,6 +1339,39 @@ class SecretsManagerJsonHandlerTest {
                 is("InvalidRequestException"));
     }
 
+    // The answers are what AWS gave for the secret of an RDS, a Redshift Serverless and an EventBridge resource.
+    @ParameterizedTest
+    @ValueSource(strings = {"rds", "redshift", "redshift-serverless", "events"})
+    void aSecretAnotherServiceOwnsIsDeletedWithARecoveryWindowAlone(String owner) {
+        String name = owner + "!owned";
+        service.createSecret(name, "the-only-copy", null, null, null, null, owner, REGION);
+
+        assertRefusal("InvalidRequestException", "Operation is not allowed on secret owned by " + owner,
+                "DeleteSecret", request("{'SecretId':'" + name + "','ForceDeleteWithoutRecovery':true}"));
+        assertThat(service.getSecretValue(name, null, null, REGION).getSecretString(), is("the-only-copy"));
+
+        assertThat(handler.handle("DeleteSecret", request("{'SecretId':'" + name + "','RecoveryWindowInDays':7}"),
+                REGION).getStatus(), is(200));
+        assertThat(service.describeSecret(name, REGION).getDeletedDate(), is(notNullValue()));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "rds | This secret is managed by Amazon RDS (service ID: rds), and you must use that service to update it. "
+                    + "For more information, see "
+                    + "https://docs.aws.amazon.com/secretsmanager/latest/userguide/service-linked-secrets.html.",
+            "redshift | The secret is managed by another service, and you must use that service to update it."})
+    void aSecretAnotherServiceOwnsTakesItsValueFromThatServiceAlone(String owner, String refusal) {
+        String name = owner + "!owned";
+        service.createSecret(name, "the-backends-password", null, null, null, null, owner, REGION);
+
+        assertRefusal("InvalidRequestException", refusal, "PutSecretValue",
+                request("{'SecretId':'" + name + "','SecretString':'another'}"));
+
+        assertThat(service.getSecretValue(name, null, null, REGION).getSecretString(), is("the-backends-password"));
+        assertThat(service.describeSecret(name, REGION).getVersions().size(), is(1));
+    }
+
     @Test
     void cancelRotateSecretOnUnknownSecretThrowsResourceNotFound() {
         ObjectNode req = MAPPER.createObjectNode();
@@ -1420,11 +1453,15 @@ class SecretsManagerJsonHandlerTest {
         assertThat(list.get("SecretList").size(), is(0));
     }
 
-    /** The window is named before the two members that exclude each other, whether or not there is such a secret. */
+    /**
+     * The window is named before the two members that exclude each other, whether or not there is such a secret, and
+     * whoever owns it.
+     */
     @Test
     void deleteSecretNamesTheWindowFirst() {
         createSecret("window-first");
-        for (String name : List.of("window-first", "no-such-secret")) {
+        service.createSecret("rds!window-first", "value", null, null, null, null, "rds", REGION);
+        for (String name : List.of("window-first", "no-such-secret", "rds!window-first")) {
             ObjectNode request = MAPPER.createObjectNode().put("SecretId", name).put("RecoveryWindowInDays", 3)
                     .put("ForceDeleteWithoutRecovery", true);
             assertThat(expectAwsException("DeleteSecret", request).getMessage(),

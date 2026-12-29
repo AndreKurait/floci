@@ -43,6 +43,7 @@ import io.floci.aws.services.ecs.model.Attribute;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
+import io.floci.aws.services.ecs.model.ClientToken;
 import io.floci.aws.services.ecs.model.ClusterSetting;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
@@ -280,8 +281,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public static final int MAX_TASKS_PER_RUN = 10;
     /** A listing returns at most a hundred ARNs per page. */
     private static final int MAX_LIST_RESULTS = 100;
+    /** "Supported values are between 128 CPU units (0.125 vCPUs)" and more, for a task on instances. */
+    private static final int MIN_TASK_CPU = 128;
     /** How long a CloudFormation-provisioned service may take to reach a steady state. */
     private static final Duration SERVICE_STABLE_TIMEOUT = Duration.ofMinutes(5);
+    private static final String RUN_TASK = "RunTask";
+    private static final String CREATE_SERVICE = "CreateService";
+    private static final String CREATE_TASK_SET = "CreateTaskSet";
+    private static final Duration RUN_TOKEN_KEPT = Duration.ofHours(24);
+    private static final Duration RUN_TOKEN_KEPT_AFTER_STOP = Duration.ofHours(1);
     private static final long SERVICE_STABLE_POLL_MILLIS = 50;
     /**
      * Reconcile passes a steady-state wait runs at once instead of waiting for ticks. A pass
@@ -326,6 +334,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // ponytail: distinct services sharing a stripe serialize too; widen if contention shows.
     private static final int SERVICE_LOCK_STRIPES = 64;
     private final StripedLocks serviceLocks = new StripedLocks(SERVICE_LOCK_STRIPES);
+    // Of their own: a launch, which can take a service's lock, runs under one of them.
+    private final StripedLocks runTokenLocks = new StripedLocks(SERVICE_LOCK_STRIPES);
+    private final ClientTokens clientTokens = new ClientTokens();
     // serviceDeploymentArn → ServiceDeployment
     private final Map<String, ServiceDeployment> serviceDeployments = new ConcurrentHashMap<>();
     // serviceRevisionArn → ServiceRevision
@@ -715,6 +726,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         serviceDeployments.clear();
         serviceRevisions.clear();
+        clientTokens.clear();
         inProgressEmitted.clear();
         purgedAccounts.clear();
     }
@@ -754,6 +766,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         serviceRevisions.keySet().removeIf(arn -> isIn(accountId, arn));
         launchFailures.keySet().removeIf(arn -> isIn(accountId, arn));
         unplaced.keySet().removeIf(arn -> isIn(accountId, arn));
+        clientTokens.forgetAccount(accountId);
         publishedInsights.keySet().removeIf(key -> key.startsWith(accountId + "::"));
         if (capacityProviders != null) {
             capacityProviders.forgetAccount(accountId);
@@ -931,6 +944,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private boolean isSteady(EcsServiceModel svc) {
+        // It has no deployment of its own to wait for.
+        if (svc.getTaskDefinition() == null) {
+            return true;
+        }
         if (svc.getRunningCount() != svc.getDesiredCount()) {
             return false;
         }
@@ -1361,11 +1378,25 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public TaskDefinition registerTaskDefinition(RegisterTaskDefinitionRequest request, String region) {
+        return registerTaskDefinition(request, region, true);
+    }
+
+    /** Registers a definition an earlier version took once more, for a stack that goes back to it. */
+    public TaskDefinition restoreTaskDefinition(RegisterTaskDefinitionRequest request, String region) {
+        return registerTaskDefinition(request, region, false);
+    }
+
+    private TaskDefinition registerTaskDefinition(RegisterTaskDefinitionRequest request, String region,
+                                                  boolean checked) {
         if (request.getFamily() == null || request.getFamily().isEmpty()) {
             throw new AwsException("ClientException", "Family should not be null or empty.", 400);
         }
         List<ContainerDefinition> containerDefs = request.getContainerDefinitions();
         boolean fargate = request.isFargate();
+        if (checked) {
+            TaskDefinitionRules.check(request, regionResolver.getAccountId());
+            validateContainersFitTask(request);
+        }
         validateHealthChecks(containerDefs);
         validateRestartPolicies(containerDefs);
         validateTaskSize(request, fargate);
@@ -1376,6 +1407,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsLinuxParameters.validate(containerDefs);
         if (fargate) {
             validateFargateUnsupportedParameters(request);
+            if (checked) {
+                TaskDefinitionRules.checkFargate(request, this::isEcrImage);
+            }
         }
         if (containerDefs != null) {
             containerDefs.forEach(containerManager::checkDeviceHostPaths);
@@ -1453,12 +1487,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             validateEphemeralStorage(request.getEphemeralStorage());
             validateFirelensS3Config(request.getContainerDefinitions(), true);
             validateFargateUnsupportedParameters(request);
+            TaskDefinitionRules.checkFargate(request, this::isEcrImage);
             return true;
         } catch (AwsException notFargateCompatible) {
             LOG.debugv("Task definition {0} is not Fargate compatible: {1}",
                     request.getFamily(), notFargateCompatible.getMessage());
             return false;
         }
+    }
+
+    /** Whether an image is one of an ECR repository, AWS's or the emulator's, which a pull needs credentials for. */
+    private boolean isEcrImage(String image) {
+        return EcrRegistryManager.ecrImage(image, config).isPresent();
     }
 
     /** The Docker remote API version every task definition needs, per the RegisterTaskDefinition sample. */
@@ -1512,7 +1552,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         if (request.getNetworkMode() != NetworkMode.awsvpc) {
-            throw new AwsException("ClientException", "Fargate only supports network mode 'awsvpc'.", 400);
+            throw new AwsException("ClientException", "Fargate only supports network mode \u2018awsvpc\u2019.", 400);
         }
         if (request.getCpu() == null) {
             throw new AwsException("ClientException",
@@ -1523,13 +1563,47 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "Fargate requires that 'memory' be defined at the task level.", 400);
         }
         if (!isValidFargateCpuMemory(request.getCpu(), request.getMemory())) {
-            throw new AwsException("ClientException", "No Fargate configuration exists for given values.", 400);
+            throw noFargateConfiguration(request);
         }
         RuntimePlatform platform = request.getRuntimePlatform();
         boolean windows = platform != null && platform.operatingSystemFamily() != null
                 && platform.operatingSystemFamily().startsWith("WINDOWS");
         if (windows && parseCpu(request.getCpu()) < 1024) {
-            throw new AwsException("ClientException", "No Fargate configuration exists for given values.", 400);
+            throw noFargateConfiguration(request);
+        }
+    }
+
+    private AwsException noFargateConfiguration(RegisterTaskDefinitionRequest request) {
+        return new AwsException("ClientException", "No Fargate configuration exists for given values: "
+                + parseCpu(request.getCpu()) + " CPU, " + parseMemory(request.getMemory())
+                + " memory. See the Amazon ECS documentation for the valid values.", 400);
+    }
+
+    /**
+     * The task's own size, whatever launch type it is for: a CPU value ECS takes at all, and one its containers fit in,
+     * as each container's memory fits in the task's.
+     */
+    private void validateContainersFitTask(RegisterTaskDefinitionRequest request) {
+        List<ContainerDefinition> containers = request.getContainerDefinitions();
+        if (request.getCpu() != null) {
+            int cpu = parseCpu(request.getCpu());
+            if (cpu < MIN_TASK_CPU) {
+                throw new AwsException("ClientException", "Invalid 'cpu' setting for task. For more information, see"
+                        + " the Troubleshooting section of the Amazon ECS Developer Guide.", 400);
+            }
+            long reserved = containers.stream().map(ContainerDefinition::getCpu).filter(Objects::nonNull)
+                    .mapToLong(Integer::longValue).sum();
+            if (reserved > cpu) {
+                throw new AwsException("ClientException", "The sum of all container 'cpu' values cannot be greater than"
+                        + " the value of the task 'cpu'.", 400);
+            }
+        }
+        int memory = request.getMemory() == null ? 0 : parseMemory(request.getMemory());
+        for (ContainerDefinition container : containers) {
+            if (memory > 0 && container.getMemory() != null && container.getMemory() > memory) {
+                throw new AwsException("ClientException", "The 'memory' setting for container '" + container.getName()
+                        + "' is greater than for the task.", 400);
+            }
         }
     }
 
@@ -1541,12 +1615,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (storage == null) {
             return;
         }
-        if (storage.sizeInGiB() <= EphemeralStorage.DEFAULT_SIZE_IN_GIB
-                || storage.sizeInGiB() > EphemeralStorage.MAX_SIZE_IN_GIB) {
-            throw new AwsException("ClientException",
-                    "Invalid setting for ephemeral storage. Size must be between "
-                            + (EphemeralStorage.DEFAULT_SIZE_IN_GIB + 1) + " GiB and "
-                            + EphemeralStorage.MAX_SIZE_IN_GIB + " GiB.", 400);
+        if (storage.sizeInGiB() <= EphemeralStorage.DEFAULT_SIZE_IN_GIB) {
+            throw new AwsException("ClientException", "EphemeralStorage size should be at least "
+                    + (EphemeralStorage.DEFAULT_SIZE_IN_GIB + 1), 400);
+        }
+        if (storage.sizeInGiB() > EphemeralStorage.MAX_SIZE_IN_GIB) {
+            throw new AwsException("ClientException", "EphemeralStorage size should be at most "
+                    + EphemeralStorage.MAX_SIZE_IN_GIB, 400);
         }
     }
 
@@ -1562,7 +1637,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** The bounds the ContainerRestartPolicy reference gives. The refusals are in Floci's words, not measured. */
+    /** The bounds the ContainerRestartPolicy reference gives. */
     private static void validateRestartPolicies(List<ContainerDefinition> containerDefs) {
         if (containerDefs == null) {
             return;
@@ -1575,15 +1650,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             Integer period = policy.restartAttemptPeriod();
             if (period != null && (period < ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS
                     || period > ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS)) {
-                throw new AwsException("ClientException", "The restartAttemptPeriod of container '" + def.getName()
-                        + "' must be between " + ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS + " and "
-                        + ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS + " seconds.", 400);
+                throw new AwsException("ClientException", "The 'restartAttemptPeriod' setting for container '"
+                        + def.getName() + "' must be between " + ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS
+                        + " and " + ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS + ".", 400);
             }
             if (policy.ignoredExitCodes() != null
                     && policy.ignoredExitCodes().size() > ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES) {
-                throw new AwsException("ClientException", "The restartPolicy of container '" + def.getName()
-                        + "' can name at most " + ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES
-                        + " ignoredExitCodes.", 400);
+                throw new AwsException("ClientException", "'ignoredExitCodes' for container '" + def.getName()
+                        + "' exceeds the maximum limit of " + ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES
+                        + " values", 400);
             }
         }
     }
@@ -1684,11 +1759,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The task definition parameters that are not valid in a Fargate task, as the Fargate task
      * definition differences document lists them: {@code disableNetworking},
-     * {@code dnsSearchDomains}, {@code dnsServers}, {@code dockerSecurityOptions},
-     * {@code extraHosts}, {@code gpu}, {@code ipcMode}, {@code links},
+     * {@code dnsSearchDomains}, {@code dockerSecurityOptions}, {@code gpu}, {@code ipcMode},
      * {@code placementConstraints}, {@code privileged}, {@code maxSwap} and {@code swappiness},
      * plus the {@code pidMode} values other than {@code task} and the host bind mounts Fargate
      * cannot provide. ECS rejects each of them at registration rather than failing the task later.
+     * {@code dnsServers}, {@code extraHosts} and {@code links} are refused for {@code awsvpc} already.
      */
     private static void validateFargateUnsupportedParameters(RegisterTaskDefinitionRequest request) {
         if (request.getIpcMode() != null) {
@@ -1697,7 +1772,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (request.getPidMode() != null && !"task".equals(request.getPidMode())) {
             throw new AwsException("ClientException",
-                    "Fargate compatible task definitions only support the 'task' pidMode.", 400);
+                    "Tasks using the Fargate launch type do not support pidMode '" + request.getPidMode()
+                            + "'. The supported value for pidMode is 'task'.", 400);
         }
         if (notEmpty(request.getUnparsed(), "placementConstraints")) {
             throw new AwsException("ClientException",
@@ -1707,7 +1783,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             for (Volume volume : request.getVolumes()) {
                 if (volume.hostSourcePath() != null && !volume.hostSourcePath().isBlank()) {
                     throw new AwsException("ClientException",
-                            "Fargate compatible task definitions do not support host volume sourcePath.", 400);
+                            "Fargate compatible task definitions do not support sourcePath", 400);
                 }
             }
         }
@@ -1717,13 +1793,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (ContainerDefinition def : request.getContainerDefinitions()) {
             rejectOnFargate(Boolean.TRUE.equals(def.getPrivileged()), "privileged");
             rejectOnFargate(Boolean.TRUE.equals(def.getDisableNetworking()), "disableNetworking");
-            rejectOnFargate(def.getLinks() != null && !def.getLinks().isEmpty(), "links");
-            rejectOnFargate(def.getDnsServers() != null && !def.getDnsServers().isEmpty(), "dnsServers");
             rejectOnFargate(def.getDnsSearchDomains() != null && !def.getDnsSearchDomains().isEmpty(),
                     "dnsSearchDomains");
             rejectOnFargate(def.getDockerSecurityOptions() != null && !def.getDockerSecurityOptions().isEmpty(),
                     "dockerSecurityOptions");
-            rejectOnFargate(notEmpty(def.getUnparsed(), "extraHosts"), "extraHosts");
             EcsLinuxParameters.validateFargate(def);
             validateFargateResourceRequirements(def);
         }
@@ -1745,7 +1818,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (Object entry : entries) {
             if (entry instanceof Map<?, ?> requirement && "GPU".equals(requirement.get("type"))) {
                 throw new AwsException("ClientException",
-                        "Fargate compatible task definitions do not support gpu.", 400);
+                        "Tasks using the Fargate launch type do not support GPU resource requirements.", 400);
             }
         }
     }
@@ -1943,29 +2016,40 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code DELETE_IN_PROGRESS} revision, and tasks and services already on it keep running,
      * which is also why it can no longer be used to start anything new.
      */
-    public List<TaskDefinition> deleteTaskDefinitions(List<String> taskDefinitionRefs, String region) {
+    public DeleteTaskDefinitionsResult deleteTaskDefinitions(List<String> taskDefinitionRefs, String region) {
         if (taskDefinitionRefs.size() > MAX_TASKS_PER_RUN) {
-            throw new AwsException("InvalidParameterException",
-                    "You can specify up to " + MAX_TASKS_PER_RUN + " task definitions.", 400);
+            throw invalidParameter("Size of TaskDefinition references list cannot exceed " + MAX_TASKS_PER_RUN);
         }
         List<TaskDefinition> deleted = new ArrayList<>();
+        List<Failure> failures = new ArrayList<>();
         for (String ref : taskDefinitionRefs) {
             if (!namesARevision(ref)) {
                 throw new AwsException("InvalidParameterException",
                         "You must specify a revision to delete a task definition: " + ref, 400);
             }
-            TaskDefinition td = resolveTaskDefinitionOrThrow(ref, region);
-            if (!STATUS_INACTIVE.equals(td.getStatus())) {
-                throw new AwsException("InvalidParameterException",
-                        "Task definition " + ref + " must be INACTIVE before deletion.", 400);
+            TaskDefinition td = findTaskDefinition(ref, region);
+            if (td == null) {
+                failures.add(new Failure(ref, "The specified task definition does not exist. Specify a valid account,"
+                        + " family, revision and try again.", null));
+                continue;
             }
-            td.setStatus(STATUS_DELETE_IN_PROGRESS);
-            td.setDeleteRequestedAt(clock.instant());
-            storeTaskDefinition(td);
+            if (STATUS_ACTIVE.equals(td.getStatus())) {
+                failures.add(new Failure(ref, "The specified task definition is still in ACTIVE status. Please"
+                        + " deregister the target and try again.", null));
+                continue;
+            }
+            if (!STATUS_DELETE_IN_PROGRESS.equals(td.getStatus())) {
+                td.setStatus(STATUS_DELETE_IN_PROGRESS);
+                td.setDeleteRequestedAt(clock.instant());
+                storeTaskDefinition(td);
+            }
             deleted.add(td);
         }
-        return deleted;
+        return new DeleteTaskDefinitionsResult(deleted, failures);
     }
+
+    /** The revisions being deleted, and a failure for each reference to one that is active or not there. */
+    public record DeleteTaskDefinitionsResult(List<TaskDefinition> deleted, List<Failure> failures) {}
 
     /** A reference names a revision when it carries one, as {@code family:1} or an ARN does. */
     private static boolean namesARevision(String ref) {
@@ -2063,17 +2147,57 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public List<EcsTask> runTask(RunTaskRequest request, String region) {
         // RunTask places at most 10 tasks per call, and propagating a service's tags is a service
         // concept: both are rejected rather than quietly ignored.
-        if (request.getCount() < 1 || request.getCount() > MAX_TASKS_PER_RUN) {
-            throw new AwsException("InvalidParameterException",
-                    "count must be between 1 and " + MAX_TASKS_PER_RUN + ".", 400);
+        if (request.getCount() > MAX_TASKS_PER_RUN) {
+            throw invalidParameter("Task count can not be greater than " + MAX_TASKS_PER_RUN);
+        }
+        if (request.getCount() < 1) {
+            throw invalidParameter("count must be between 1 and " + MAX_TASKS_PER_RUN + ".");
         }
         if (PROPAGATE_TAGS_SERVICE.equals(request.getPropagateTags())) {
-            throw new AwsException("InvalidParameterException",
-                    "The SERVICE option is not supported when running a task.", 400);
+            throw invalidParameter("Invalid value for propagateTags");
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
+        ClientToken token = request.getClientToken();
+        if (token == null) {
+            return runTasks(cluster, request, region);
+        }
+        String scope = cluster.getClusterArn();
+        synchronized (runTokenLocks.lockFor(scope + token.value())) {
+            Instant now = clock.instant();
+            clientTokens.removeIf(RUN_TASK, run -> hasExpired(run, now));
+            ClientTokens.Made before = clientTokens.find(RUN_TASK, scope, token);
+            if (before == null) {
+                List<EcsTask> launched = runTasks(cluster, request, region);
+                clientTokens.put(RUN_TASK, scope, token, launched.stream().map(EcsTask::getTaskArn).toList(), now);
+                return launched;
+            }
+            if (!before.isRepeatedBy(token)) {
+                throw new AwsException("ConflictException", "The RunTask request could not be processed due to"
+                        + " conflicts. The provided clientToken is already in use with a different request.", 400,
+                        Map.of("resourceIds", before.arns()));
+            }
+            return tasksOf(before);
+        }
+    }
+
+    private List<EcsTask> tasksOf(ClientTokens.Made run) {
+        return run.arns().stream().map(tasks::get).filter(Objects::nonNull).toList();
+    }
+
+    /** A token of RunTask counts for 24 hours, or until an hour after its last task stopped if that is earlier. */
+    private boolean hasExpired(ClientTokens.Made run, Instant now) {
+        return run.at().plus(RUN_TOKEN_KEPT).isBefore(now) || tasksOf(run).stream()
+                .allMatch(task -> TaskStatus.STOPPED.name().equals(task.getLastStatus()) && task.getStoppedAt() != null
+                        && task.getStoppedAt().plus(RUN_TOKEN_KEPT_AFTER_STOP).isBefore(now));
+    }
+
+    private List<EcsTask> runTasks(EcsCluster cluster, RunTaskRequest request, String region) {
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskRules.check(request, taskDef);
         checkTaskTagCount(taskDef, request);
+        TaskRules.checkRun(request, resolvePlacements(cluster, request, request.getCount()).stream()
+                .map(Placement::launchType).filter(LaunchType.FARGATE::equals).findFirst().orElse(LaunchType.EC2),
+                taskDef);
         return launchTasks(cluster, taskDef, request, null, null, false, region);
     }
 
@@ -2106,6 +2230,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskRules.check(request, taskDef);
         checkTaskTagCount(taskDef, request);
         instanceRefs.forEach(ref -> checkStartTaskInstance(cluster, ref));
         List<EcsTask> started = new ArrayList<>();
@@ -2713,9 +2838,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private List<Placement> resolvePlacements(EcsCluster cluster, RunTaskRequest request, int count) {
         List<CapacityProviderStrategyItem> strategy = request.getCapacityProviderStrategy();
         if (strategy != null && !strategy.isEmpty() && request.getLaunchType() != null) {
-            throw new AwsException("InvalidParameterException",
-                    "You cannot specify both a launch type and a capacity provider strategy in the "
-                            + "same request. Specify only one.", 400);
+            throw invalidParameter("You may choose a capacity provider or a launch type but not both.");
         }
         if ((strategy == null || strategy.isEmpty()) && request.getLaunchType() == null) {
             strategy = clusterDefaultStrategy(cluster);
@@ -3924,32 +4047,52 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public EcsServiceModel createService(CreateServiceRequest request, String region) {
+        return createService(request, region, true);
+    }
+
+    /** Creates a service an earlier version took once more, for a stack that goes back to it. */
+    public EcsServiceModel recreateService(CreateServiceRequest request, String region) {
+        return createService(request, region, false);
+    }
+
+    private EcsServiceModel createService(CreateServiceRequest request, String region, boolean checked) {
         requireServiceName(request.getServiceName());
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
+        String serviceName = request.getServiceName();
+        String key = serviceKey(region, cluster.getClusterName(), serviceName);
+        // Before the task definition, which may be gone since the first request.
+        EcsServiceModel repeated = createdWithToken(services.get(key), request.getClientToken());
+        if (repeated != null) {
+            return repeated;
+        }
         // AWS resolves family / family:revision at create time and stores the ARN; the
         // reconciler compares it with each task's taskDefinitionArn, so pin it here.
-        TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
-        String taskDefinition = taskDef.getTaskDefinitionArn();
-        String serviceName = request.getServiceName();
+        // A service whose tasks an external controller deploys has none: each of its task sets names one.
+        boolean external = DEPLOYMENT_CONTROLLER_EXTERNAL.equals(request.getDeploymentControllerType())
+                && (request.getTaskDefinition() == null || request.getTaskDefinition().isBlank());
+        TaskDefinition taskDef = external ? null
+                : resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        if (checked) {
+            if (taskDef != null) {
+                requireActive(taskDef);
+            }
+            ServiceRules.checkCreate(request, taskDef);
+        }
+        String taskDefinition = taskDef == null ? null : taskDef.getTaskDefinitionArn();
 
-        String key = serviceKey(region, cluster.getClusterName(), serviceName);
         synchronized (serviceLock(key)) {
             if (services.containsKey(key)) {
                 EcsServiceModel existingSvc = services.get(key);
 
                 if ("ACTIVE".equals(existingSvc.getStatus())) {
+                    repeated = createdWithToken(existingSvc, request.getClientToken());
+                    if (repeated != null) {
+                        return repeated;
+                    }
                     throw new AwsException("InvalidParameterException",
                             "Creation of service was not idempotent.", 400);
                 }
             }
-            if (request.getLaunchType() != null && request.getCapacityProviderStrategy() != null
-                    && !request.getCapacityProviderStrategy().isEmpty()) {
-                throw new AwsException("InvalidParameterException",
-                        "You cannot specify both a launch type and a capacity provider strategy in the "
-                                + "same request. Specify only one.", 400);
-            }
-            validateLaunchNetworking(taskDef, request.getNetworkConfiguration());
-
             EcsServiceModel svc = new EcsServiceModel();
             svc.setServiceArn(regionResolver.buildArn("ecs", region,
                     EcsResourceType.SERVICE.prefix() + cluster.getClusterName() + "/" + serviceName));
@@ -3959,9 +4102,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             svc.setCapacityProviderStrategy(request.getCapacityProviderStrategy());
             svc.setLaunchType(serviceLaunchType(cluster, request));
             int desiredCount = request.getDesiredCount();
-            if (desiredCount < 0) {
-                throw new AwsException("InvalidParameterException", "desiredCount cannot be a negative number.", 400);
-            }
             // A daemon service runs one task on each ACTIVE container instance, whatever count the request gives.
             svc.setDesiredCount(SCHEDULING_DAEMON.equals(request.getSchedulingStrategy())
                     ? activeContainerInstances(cluster).size() : desiredCount);
@@ -4030,16 +4170,29 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             } finally {
                 releaseClientAliases(svc.getServiceArn());
             }
+            clientTokens.put(CREATE_SERVICE, svc.getServiceArn(), request.getClientToken(), List.of(),
+                    svc.getCreatedAt());
             cluster.setActiveServicesCount(cluster.getActiveServicesCount() + 1);
             persistCluster(region, cluster);
-            recordServiceDeployment(svc, taskDefinition, region);
-            if (eventPublisher != null) {
-                eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_STARTED",
-                        "ECS deployment " + svc.getDeploymentId() + " started.", region);
+            if (taskDefinition != null) {
+                recordServiceDeployment(svc, taskDefinition, region);
+                if (eventPublisher != null) {
+                    eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_STARTED",
+                            "ECS deployment " + svc.getDeploymentId() + " started.", region);
+                }
             }
             LOG.infov("Created ECS service: {0} in cluster {1}", serviceName, cluster.getClusterName());
             return svc;
         }
+    }
+
+    /** {@code service} when the request with {@code token} made it and it is still active, else null. */
+    private EcsServiceModel createdWithToken(EcsServiceModel service, ClientToken token) {
+        if (service == null || !STATUS_ACTIVE.equals(service.getStatus())) {
+            return null;
+        }
+        ClientTokens.Made made = clientTokens.find(CREATE_SERVICE, service.getServiceArn(), token);
+        return made != null && made.isRepeatedBy(token) ? service : null;
     }
 
     public EcsServiceModel updateService(String clusterRef, String serviceName, String taskDefinition,
@@ -4110,6 +4263,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public EcsServiceModel updateService(UpdateServiceRequest request, String region) {
+        return updateService(request, region, true);
+    }
+
+    /** Puts back what a service had: values Floci took once are not held to {@link ServiceRules}. */
+    public EcsServiceModel restoreService(UpdateServiceRequest request, String region) {
+        return updateService(request, region, false);
+    }
+
+    private EcsServiceModel updateService(UpdateServiceRequest request, String region, boolean checked) {
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
 
         String serviceName = resolveServiceOrThrow(cluster.getClusterName(), request.getService(), region)
@@ -4124,16 +4286,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
             synchronized (svc) {
                 if ("INACTIVE".equals(svc.getStatus())) {
-                    throw new AwsException("ServiceNotActiveException",
-                            "Service " + serviceName + " is not active.", 400);
+                    throw new AwsException("ServiceNotActiveException", "Service was not ACTIVE.", 400);
                 }
                 // Resolved before anything is applied: a request naming a task definition that cannot
                 // launch fails without changing the service.
                 TaskDefinition resolved = request.getTaskDefinition() == null ? null
                         : resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
-                if (request.getDesiredCount() != null && request.getDesiredCount() < 0) {
-                    throw new AwsException("InvalidParameterException",
-                            "desiredCount cannot be a negative number.", 400);
+                if (checked) {
+                    if (resolved != null && !resolved.getTaskDefinitionArn().equals(svc.getTaskDefinition())) {
+                        requireActive(resolved);
+                    }
+                    TaskDefinition held = findRequestedTaskDefinition(svc.getTaskDefinition(), region);
+                    ServiceRules.checkUpdate(request, svc, resolved != null ? resolved : held, held);
                 }
                 // A Service Connect configuration's endpoints are taken last of the checks and before
                 // anything is applied, as nothing after them can refuse the request: one whose discovery
@@ -4151,13 +4315,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     // changes its desired count or task definition: one whose tasks are up has finished,
                     // whether or not anything read it. recordServiceDeployment stops it if it has not.
                     currentServiceDeployment(svc);
-                    if (request.getDesiredCount() != null && request.getDesiredCount() < 0) {
-                        throw new AwsException("InvalidParameterException", "desiredCount cannot be a negative number.", 400);
-                    }
-                    // Resolved before the first change: svc is the stored service, so a request refused for
-                    // its task definition after that would have left its other members applied.
-                    TaskDefinition requestedTaskDefinition = request.getTaskDefinition() != null
-                            ? resolveLaunchableTaskDefinition(request.getTaskDefinition(), region) : null;
                     if (request.getDesiredCount() != null) {
                         svc.setDesiredCount(request.getDesiredCount());
                     }
@@ -4252,7 +4409,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     // service already running the version LATEST resolves to is not a change.
                     rollingChange |= !Objects.equals(platformVersionBefore,
                             resolvePlatformVersion(svc.getPlatformVersion()));
-                    if (taskDefChanged || forceNewDeployment || serviceConnectChanged || rollingChange) {
+                    if (svc.getTaskDefinition() != null
+                            && (taskDefChanged || forceNewDeployment || serviceConnectChanged || rollingChange)) {
                         svc.setDeploymentId(newDeploymentId());
                         svc.setLastDeploymentAt(clock.instant());
                         recordServiceDeployment(svc, svc.getTaskDefinition(), region);
@@ -4320,7 +4478,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /** Whether an update's awsvpc configuration differs from the one the service already had. */
-    private static boolean networkConfigurationChanged(NetworkConfiguration current,
+    static boolean networkConfigurationChanged(NetworkConfiguration current,
                                                        NetworkConfiguration updated) {
         AwsVpcConfiguration before = current == null ? null : current.getAwsvpcConfiguration();
         AwsVpcConfiguration after = updated == null ? null : updated.getAwsvpcConfiguration();
@@ -4338,14 +4496,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return !loadBalancerKeys(current).equals(loadBalancerKeys(updated));
     }
 
-    private static List<String> loadBalancerKeys(List<EcsLoadBalancer> loadBalancers) {
+    static List<String> loadBalancerKeys(List<EcsLoadBalancer> loadBalancers) {
         if (loadBalancers == null) {
             return List.of();
         }
         return loadBalancers.stream()
-                .map(lb -> lb.getTargetGroupArn() + "|" + lb.getLoadBalancerName() + "|"
-                        + lb.getContainerName() + "|" + lb.getContainerPort())
+                .map(EcsService::loadBalancerKey)
                 .toList();
+    }
+
+    static String loadBalancerKey(EcsLoadBalancer lb) {
+        return lb.getTargetGroupArn() + "|" + lb.getLoadBalancerName() + "|"
+                + lb.getContainerName() + "|" + lb.getContainerPort();
     }
 
     /**
@@ -4361,7 +4523,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException",
                     "The role parameter is only permitted when the service uses a load balancer.", 400);
         }
-        if (taskDef.getNetworkMode() == NetworkMode.awsvpc) {
+        if (taskDef != null && taskDef.getNetworkMode() == NetworkMode.awsvpc) {
             throw new AwsException("InvalidParameterException",
                     "The role parameter is not permitted for a task definition that uses the "
                             + "awsvpc network mode.", 400);
@@ -4412,7 +4574,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code runtimePlatform.operatingSystemFamily}, because that is the value a Windows task has
      * to match against its container image.
      */
-    private static String platformFamilyOf(TaskDefinition taskDef) {
+    static String platformFamilyOf(TaskDefinition taskDef) {
         String operatingSystemFamily = taskDef != null && taskDef.getRuntimePlatform() != null
                 ? taskDef.getRuntimePlatform().operatingSystemFamily() : null;
         if (operatingSystemFamily == null || operatingSystemFamily.isBlank()
@@ -4498,6 +4660,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         .map(TaskSet::getTaskSetArn).toList().forEach(taskSets::remove);
                 launchFailures.remove(serviceArn);
                 unplaced.remove(serviceArn);
+                clientTokens.forgetScope(serviceArn);
             }
         }
         // Outside the lock, which other services share: a pull can take minutes.
@@ -5978,7 +6141,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // ── Task Sets ─────────────────────────────────────────────────────────────
 
     /** The deployment controllers a task set can live under; a ROLLING service manages its own. */
-    private static final Set<String> TASK_SET_CONTROLLERS = Set.of("EXTERNAL", "CODE_DEPLOY");
+    private static final String DEPLOYMENT_CONTROLLER_EXTERNAL = "EXTERNAL";
+    private static final Set<String> TASK_SET_CONTROLLERS = Set.of(DEPLOYMENT_CONTROLLER_EXTERNAL, "CODE_DEPLOY");
     /** The only unit {@code Scale} accepts, so the computed count is always a percentage. */
     private static final String SCALE_UNIT_PERCENT = "PERCENT";
     /** The stability a task set reports while Floci places no tasks of its own for one. */
@@ -6063,8 +6227,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("ServiceNotActiveException",
                         "Service " + current.getServiceName() + " is not active.", 400);
             }
+            ClientTokens.Made before = clientTokens.find(CREATE_TASK_SET, current.getServiceArn(),
+                    request.getClientToken());
+            TaskSet made = before == null || !before.isRepeatedBy(request.getClientToken()) ? null
+                    : taskSets.get(before.arns().getFirst());
+            if (made != null) {
+                return made;
+            }
             applyTaskSetScale(ts, current);
             taskSets.put(ts.getTaskSetArn(), ts);
+            clientTokens.put(CREATE_TASK_SET, current.getServiceArn(), request.getClientToken(),
+                    List.of(ts.getTaskSetArn()), ts.getCreatedAt());
         }
         return ts;
     }
@@ -6474,7 +6647,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     public List<Deployment> deploymentsFor(EcsServiceModel svc) {
         if (svc == null || !"ACTIVE".equals(svc.getStatus())
-                || "CODE_DEPLOY".equals(svc.getDeploymentController())) {
+                || "CODE_DEPLOY".equals(svc.getDeploymentController()) || svc.getTaskDefinition() == null) {
             return List.of();
         }
 
@@ -6610,7 +6783,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * so a client that persists it does not see a new event on every describe.
      */
     public List<ServiceEvent> eventsFor(EcsServiceModel svc) {
-        if (svc == null || !"ACTIVE".equals(svc.getStatus())) {
+        if (svc == null || !"ACTIVE".equals(svc.getStatus()) || svc.getTaskDefinition() == null) {
             return List.of();
         }
         String deploymentId = deploymentId(svc);
@@ -8041,7 +8214,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void reconcileService(String key, EcsServiceModel svc) {
-        if (!"ACTIVE".equals(svc.getStatus())) {
+        if (!"ACTIVE".equals(svc.getStatus()) || svc.getTaskDefinition() == null) {
             return;
         }
 
@@ -8671,6 +8844,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             + "cannot be used to start new tasks.", 400);
         }
         return td;
+    }
+
+    /** A service that has an inactive definition keeps it, but none is given one. */
+    private static TaskDefinition requireActive(TaskDefinition definition) {
+        if (STATUS_INACTIVE.equals(definition.getStatus())) {
+            throw new AwsException("ClientException", "TaskDefinition is inactive", 400);
+        }
+        return definition;
     }
 
     /**

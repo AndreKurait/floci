@@ -64,7 +64,9 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import java.util.regex.Pattern;
 
 /**
@@ -1783,13 +1785,30 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * unrelated {@code sa} credential. PostgreSQL's official image trusts local socket
      * connections, so psql needs no password at all. The passwords travel in the exec's
      * environment, not its command line: see {@link ExecCommand}.
+     *
+     * <p>A try that was cut off may have changed the password, and the old one then no longer signs in, so every
+     * other try signs in with the new one.
+     *
+     * @throws UnconfirmedPasswordException where such a try was followed by none that succeeded
      */
     public void rotateMasterPassword(String containerName, String containerId, DatabaseEngine engine,
                                      String masterUsername, String oldPassword, String newPassword) {
+        ExecCommand change = passwordRotationCommand(engine, masterUsername, oldPassword, newPassword);
+        ExecCommand repeated = passwordRotationCommand(engine, masterUsername, newPassword, newPassword);
+        AtomicBoolean cutOff = new AtomicBoolean();
         try (Lease _ = holdContainer(containerId)) {
-            execUntilSuccess(containerName, containerId,
-                    passwordRotationCommand(engine, masterUsername, oldPassword, newPassword),
-                    "master-password rotation");
+            execUntilSuccess(containerName, containerId, attempt -> attempt % 2 == 1 ? change : repeated,
+                    "master-password rotation", new Semaphore(0), () -> cutOff.set(true));
+        } catch (IllegalStateException failure) {
+            throw cutOff.get() ? new UnconfirmedPasswordException(failure) : failure;
+        }
+    }
+
+    /** It isn't known whether a database has its old or its new master password. */
+    public static final class UnconfirmedPasswordException extends IllegalStateException {
+
+        public UnconfirmedPasswordException(Throwable cause) {
+            super("A change of the master password was cut off and couldn't be repeated: " + cause.getMessage(), cause);
         }
     }
 
@@ -1887,19 +1906,32 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         return execUntilSuccess(containerName, containerId, command, description, new Semaphore(0));
     }
 
-    /** Runs {@code command} until it exits 0, for up to a minute, and returns what it wrote to stdout. */
     private String execUntilSuccess(String containerName, String containerId, ExecCommand command,
                                     String description, Semaphore startupSignal) {
+        return execUntilSuccess(containerName, containerId, attempt -> command, description, startupSignal, () -> { });
+    }
+
+    /**
+     * Runs the command for each attempt, from 1 on, until one exits 0, for up to a minute, and returns what that wrote
+     * to stdout. {@code cutOff} is told of each that ended without an exit code, which may have done its work.
+     */
+    private String execUntilSuccess(String containerName, String containerId, IntFunction<ExecCommand> commands,
+                                    String description, Semaphore startupSignal, Runnable cutOff) {
         String lastOutput = "";
         for (int attempt = 1; attempt <= 60; attempt++) {
             try {
+                ExecCommand command = commands.apply(attempt);
                 ContainerExec.Result result = execInContainer(containerId, command.cmd(), command.env(), 5);
                 lastOutput = result.stdout() + (result.stderr().isEmpty() ? "" : "\n" + result.stderr());
                 if (result.exitCode() == 0) {
                     LOG.infov("Initialized {0} in RDS container {1}", description, containerName);
                     return result.stdout();
                 }
+                if (result.exitCode() < 0) {
+                    cutOff.run();
+                }
             } catch (Exception e) {
+                cutOff.run();
                 lastOutput = e.getMessage();
             }
             try {

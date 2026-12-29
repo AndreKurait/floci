@@ -63,7 +63,8 @@ public final class LocalAwsSigningSession implements AutoCloseable {
     /**
      * As {@link #postAsRole}, with any method, for a call a service makes itself to the API of another, which AWS sends over TLS: it is
      * checked as sent so, and runs in {@code sourceAccount}, the account of the resource it is made for
-     * ({@link IamService#registerServiceCallSession}). Only for a request Floci answers itself:
+     * ({@link IamService#registerServiceCallSession}). Only for a request Floci answers itself, which
+     * {@code ServiceCallRouteFilter} sees to for a path that begins with the name of a bucket:
      * whatever is passed its headers, as an API's integration is, holds the token that tells the call.
      */
     public static HttpResponse<byte[]> sendServiceCallAsRole(HttpClient http, IamService iam, String roleArn,

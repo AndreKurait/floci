@@ -147,11 +147,11 @@ class ServiceLastAccessedIntegrationTest {
         // Required members must be present even though nothing was ever accessed.
         assertTrue(body.contains("<JobCreationDate>") && body.contains("<JobCompletionDate>"),
                 "expected both job timestamps in: " + body);
-        // Nothing accessed the service, so AWS leaves these two out entirely.
+        // Nothing accessed the service: AWS leaves the time out and counts nobody.
         assertTrue(!body.contains("<LastAuthenticated>"),
                 "no access is recorded, so LastAuthenticated must be absent, in: " + body);
-        assertTrue(!body.contains("<TotalAuthenticatedEntities>"),
-                "no access is recorded, so TotalAuthenticatedEntities must be absent, in: " + body);
+        assertTrue(body.contains("<TotalAuthenticatedEntities>0</TotalAuthenticatedEntities>"),
+                "no access is recorded, so TotalAuthenticatedEntities must be 0, in: " + body);
     }
 
     /** A service the entity's policies never mention is not part of its report. */

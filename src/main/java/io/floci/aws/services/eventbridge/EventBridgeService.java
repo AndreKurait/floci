@@ -168,6 +168,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final Clock clock;
     private final Instance<EventBridgeV2Service> v2Service;
     private final Instance<KmsService> kmsService;
+    private final Instance<ConnectionSecrets> connectionSecrets;
+    /** One lock per connection, taken by every writer of a stored connection and of its secret. */
+    private final StripedLocks connectionLocks = new StripedLocks(256);
     private final ServiceRoleAuthorizer serviceRoles;
 
     public EventBridgeService(StorageFactory storageFactory,
@@ -182,7 +185,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                               Instance<EventBridgeV2Service> v2Service,
                               ServiceRoleAuthorizer serviceRoles) {
         this(storageFactory, config, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null, serviceRoles);
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null, null, serviceRoles);
     }
 
     @Inject
@@ -197,6 +200,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                               AppSyncTargetValidator appSyncTargetValidator,
                               Instance<EventBridgeV2Service> v2Service,
                               Instance<KmsService> kmsService,
+                              Instance<ConnectionSecrets> connectionSecrets,
                               ServiceRoleAuthorizer serviceRoles) {
         this(
                 storageFactory.create("eventbridge", "eventbridge-buses.json",
@@ -216,8 +220,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 storageFactory.create("eventbridge", "eventbridge-api-destinations.json",
                         new TypeReference<Map<String, ApiDestination>>() {}),
                 regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, kmsService, Clock.systemUTC(),
-                serviceRoles
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, kmsService, connectionSecrets,
+                Clock.systemUTC(), serviceRoles
         );
     }
 
@@ -306,7 +310,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                        ServiceRoleAuthorizer serviceRoles) {
         this(busStore, ruleStore, targetStore, archiveStore, archivedEventStore, replayStore, connectionStore,
                 apiDestinationStore, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null, clock, serviceRoles);
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null, null, clock, serviceRoles);
     }
 
     EventBridgeService(StorageBackend<String, EventBus> busStore,
@@ -326,6 +330,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                        AppSyncTargetValidator appSyncTargetValidator,
                        Instance<EventBridgeV2Service> v2Service,
                        Instance<KmsService> kmsService,
+                       Instance<ConnectionSecrets> connectionSecrets,
                        Clock clock,
                        ServiceRoleAuthorizer serviceRoles) {
         this.clock = clock;
@@ -348,6 +353,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         this.targetLookup = new EventBridgeTargetLookup(busStore, ruleStore, targetStore, regionResolver);
         this.v2Service = v2Service;
         this.kmsService = kmsService;
+        this.connectionSecrets = connectionSecrets;
     }
 
     /**
@@ -3056,7 +3062,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final Pattern CONNECTION_NAME_PATTERN =
             Pattern.compile("[\\.\\-_A-Za-z0-9]+");
 
-    /** @param keyUse asked for the key, for the secret the connection's authorization is in, before that is made */
+    /** @param keyUse asked for the secret the connection's authorization is in, and its key, before that is made */
     public Connection createConnection(String name, String description, String authorizationType,
                                        String authParameters, String invocationConnectivityParameters,
                                        String kmsKeyIdentifier, KeyUse keyUse, String region) {
@@ -3067,15 +3073,23 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             throw new AwsException("ValidationException", "AuthParameters is required.", 400);
         }
         String key = connectionKey(region, name);
+        synchronized (connectionLocks.lockFor(key)) {
+            return doCreateConnection(key, name, description, authorizationType, authParameters,
+                    invocationConnectivityParameters, kmsKeyIdentifier, keyUse, region);
+        }
+    }
+
+    private Connection doCreateConnection(String key, String name, String description, String authorizationType,
+                                          String authParameters, String invocationConnectivityParameters,
+                                          String kmsKeyIdentifier, KeyUse keyUse, String region) {
         if (ownConnection(key).isPresent()) {
             // AWS's wording for this duplicate is not recorded, so it keeps Floci's own.
             throw new AwsException("ResourceAlreadyExistsException",
                     "Connection " + name + " already exists.", 400);
         }
         String connectionId = UUID.randomUUID().toString();
-        String secretArn = regionResolver.buildArn("secretsmanager", region,
-                SecretsManagerResourceType.SECRET.resource("events!connection/" + name + "/" + connectionId));
-        keyUse.requireNamed(secretArn, kmsKeyIdentifier);
+        String secretName = ConnectionSecrets.nameOf(name, connectionId);
+        requireSecret(keyUse, secretName, null, kmsKeyIdentifier, region);
         Instant now = clock.instant();
         Connection connection = new Connection();
         connection.setName(name);
@@ -3086,14 +3100,50 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         connection.setAuthParameters(authParameters);
         connection.setInvocationConnectivityParameters(invocationConnectivityParameters);
         connection.setKmsKeyIdentifier(kmsKeyIdentifier);
-        connection.setSecretArn(secretArn);
         connection.setConnectionState(ConnectionState.AUTHORIZED);
         connection.setCreationTime(now);
         connection.setLastModifiedTime(now);
         connection.setLastAuthorizedTime(now);
-        connectionStore.put(key, connection);
+        saveWithSecret(key, connection, secretName, null, region);
         LOG.infov("Created connection: {0} with authorization type {1}", name, authorizationType);
         return connection;
+    }
+
+    /** Empty where the service was made without Secrets Manager: its connections name a secret that isn't there. */
+    private Optional<ConnectionSecrets> secrets() {
+        return connectionSecrets != null && connectionSecrets.isResolvable() ? Optional.of(connectionSecrets.get())
+                : Optional.empty();
+    }
+
+    /** The ARN of a secret about to be made, without the characters Secrets Manager adds. */
+    private String secretArn(String secretName, String region) {
+        return regionResolver.buildArn("secretsmanager", region,
+                SecretsManagerResourceType.SECRET.resource(secretName));
+    }
+
+    /** Asks for the secret {@code secretArn} of a connection, or for null the one {@code secretName} it gets. */
+    private void requireSecret(KeyUse keyUse, String secretName, String secretArn, String kmsKeyIdentifier,
+                               String region) {
+        keyUse.requireSecret(secretName, secretArn, kmsKeyIdentifier, region);
+        keyUse.requireNamed(secretArn != null ? secretArn : secretArn(secretName, region), kmsKeyIdentifier);
+    }
+
+    /** Gives the secret of {@code connection} what the connection has now, or makes it one, stored with it. */
+    private void saveWithSecret(String key, Connection connection, String secretName, String secretArn,
+                                String region) {
+        if (secretArn != null) {
+            secrets().ifPresent(secrets -> secrets.update(secretArn, connection, region));
+            connectionStore.put(key, connection);
+            return;
+        }
+        connection.setSecretArn(secrets().map(secrets -> secrets.create(secretName, connection, region))
+                .orElseGet(() -> secretArn(secretName, region)));
+        try {
+            connectionStore.put(key, connection);
+        } catch (RuntimeException e) {
+            secrets().ifPresent(secrets -> secrets.delete(connection, region));
+            throw e;
+        }
     }
 
     @Override
@@ -3212,7 +3262,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 .orElseThrow(() -> EventBridgeErrors.connectionNotFound("describe", name));
     }
 
-    /** @param keyUse asked for the key, when the request gives one, before anything of the connection changes */
+    /** @param keyUse asked for the secret, and the key when the request gives one, before anything changes */
     public Connection updateConnection(String name, String description, String authorizationType,
                                        String authParameters, String invocationConnectivityParameters,
                                        String kmsKeyIdentifier, KeyUse keyUse, String region) {
@@ -3231,9 +3281,23 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                                        String region) {
         validateKeyIdentifier(kmsKeyIdentifier);
         String key = connectionKey(region, name);
-        Connection connection = ownConnection(key)
-                .orElseThrow(() -> EventBridgeErrors.connectionNotFound("update", name));
-        keyUse.requireNamed(connection.getSecretArn(), kmsKeyIdentifier);
+        synchronized (connectionLocks.lockFor(key)) {
+            return doUpdateConnection(key, name, description, authorizationType, authParameters,
+                    invocationConnectivityParameters, kmsKeyIdentifier, keyUse, cleared, region);
+        }
+    }
+
+    private Connection doUpdateConnection(String key, String name, String description, String authorizationType,
+                                          String authParameters, String invocationConnectivityParameters,
+                                          String kmsKeyIdentifier, KeyUse keyUse, Set<String> cleared,
+                                          String region) {
+        // A copy: the stored one stays as it is where its secret can't be written.
+        Connection connection = objectMapper.convertValue(ownConnection(key)
+                .orElseThrow(() -> EventBridgeErrors.connectionNotFound("update", name)), Connection.class);
+        String secretName = ConnectionSecrets.nameOf(name, UUID.randomUUID().toString());
+        // One an earlier version of Floci made has no secret yet.
+        String secretArn = usableSecret(connection, region);
+        requireSecret(keyUse, secretName, secretArn, kmsKeyIdentifier, region);
         if (authorizationType != null) {
             validateAuthorizationType(authorizationType);
             if (!authorizationType.equals(connection.getAuthorizationType()) && authParameters == null) {
@@ -3265,21 +3329,34 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         connection.setConnectionState(ConnectionState.AUTHORIZED);
         connection.setLastModifiedTime(now);
         connection.setLastAuthorizedTime(now);
-        connectionStore.put(key, connection);
+        saveWithSecret(key, connection, secretName, secretArn, region);
         return connection;
+    }
+
+    /** The ARN of the secret of {@code connection}, null where it needs a new one. */
+    private String usableSecret(Connection connection, String region) {
+        return secrets().map(secrets -> Optional.ofNullable(secrets.usable(connection, region)))
+                .orElseGet(() -> Optional.ofNullable(connection.getSecretArn())).orElse(null);
     }
 
     /**
      * Puts a connection's mutable settings back to the values {@code previous} carries, exactly:
      * unlike {@link #updateConnection} a null clears the field, and the authorization state and
-     * timestamps come back with it. The ARN, secret ARN and creation time are the stored
-     * connection's own and stay. Used by a failed CloudFormation update to undo an in-place update.
+     * timestamps come back with it, and so do the secret's value and key. The ARN, secret ARN and
+     * creation time are the stored connection's own and stay. Used by a failed CloudFormation update
+     * to undo an in-place update.
      */
-    public synchronized Connection restoreConnection(Connection previous, String region) {
+    public Connection restoreConnection(Connection previous, String region) {
         String key = connectionKey(region, previous.getName());
-        Connection connection = ownConnection(key)
+        synchronized (connectionLocks.lockFor(key)) {
+            return doRestoreConnection(key, previous, region);
+        }
+    }
+
+    private Connection doRestoreConnection(String key, Connection previous, String region) {
+        Connection connection = objectMapper.convertValue(ownConnection(key)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Connection " + previous.getName() + " does not exist.", 400));
+                        "Connection " + previous.getName() + " does not exist.", 400)), Connection.class);
         connection.setDescription(previous.getDescription());
         connection.setAuthorizationType(previous.getAuthorizationType());
         connection.setAuthParameters(previous.getAuthParameters());
@@ -3289,20 +3366,25 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         connection.setStateReason(previous.getStateReason());
         connection.setLastModifiedTime(previous.getLastModifiedTime());
         connection.setLastAuthorizedTime(previous.getLastAuthorizedTime());
-        connectionStore.put(key, connection);
+        saveWithSecret(key, connection, ConnectionSecrets.nameOf(previous.getName(), UUID.randomUUID().toString()),
+                usableSecret(connection, region), region);
         LOG.infov("Restored connection: {0}", previous.getName());
         return connection;
     }
 
     public Connection deleteConnection(String name, String region) {
         String key = connectionKey(region, name);
-        Connection connection = ownConnection(key)
-                // AWS's delete wording is not recorded (the suite covers describe, update and create), so it keeps Floci's own.
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Connection " + name + " does not exist.", 400));
-        connectionStore.delete(key);
-        LOG.infov("Deleted connection: {0}", name);
-        return connection;
+        synchronized (connectionLocks.lockFor(key)) {
+            Connection connection = ownConnection(key)
+                    // AWS's delete wording is not recorded (the suite covers describe, update and create), so it keeps
+                    // Floci's own.
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                            "Connection " + name + " does not exist.", 400));
+            connectionStore.delete(key);
+            secrets().ifPresent(secrets -> secrets.delete(connection, region));
+            LOG.infov("Deleted connection: {0}", name);
+            return connection;
+        }
     }
 
     public List<Connection> listConnections(String namePrefix, ConnectionState state, String region) {

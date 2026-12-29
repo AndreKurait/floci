@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -325,7 +326,10 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
         String producer = stackName + "-producer";
         String ruleName = stackName + "-rule";
         String newName = ruleName + "-new";
-        String producerTemplate = "{\"Outputs\": {\"RuleName\": {\"Value\": \"%s\", \"Export\": {\"Name\": \"" + producer + "\"}}}}";
+        String producerTemplate = """
+                {"Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs": {"RuleName": {"Value": "%s", "Export": {"Name": "PRODUCER"}}}}
+                """.replace("PRODUCER", producer);
         String consumerTemplate = """
                 {%s"Resources": {"Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {
                     "ConfigRuleName": %s,
@@ -337,7 +341,7 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
                 ? "{\"Fn::ImportValue\": \"" + producer + "\"}" : stackOutput;
         String mappings = source == RulePropertySource.DIRECT_STACK_OUTPUT ? "" : """
                 "Mappings": {"Config": {"Rule": {"Name": %s, "Frequency": "One_Hour"}}},
-                """.formatted(mappedLookup);
+                """;
         String mappedName = "{\"Fn::FindInMap\": [\"Config\", \"Rule\", \"Name\"]}";
         String conditions = source == RulePropertySource.CONDITION_ON_MAPPED_IMPORT ? """
                 "Conditions": {"OriginalOutput": {"Fn::Equals": [%s, "%s"]}},
@@ -359,10 +363,18 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
             CfnStackWaits.createStack(cfn, producer, producerTemplate.formatted(ruleName), "CREATE_COMPLETE");
             boolean consumerCreated = false;
             try {
-                String consumer = consumerTemplate.formatted(mappings + conditions, nameExpression, frequencyExpression, "");
+                String literalName = mappings.replace("%s", "\"" + createdName + "\"");
+                String consumer = consumerTemplate.formatted(literalName + conditions, nameExpression,
+                        frequencyExpression, "");
                 cfn.createStack(request -> request.stackName(stackName).templateBody(consumer));
                 consumerCreated = true;
                 CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+                // A mapping takes no function. A stack from before that was checked can have one all the same.
+                String mapped = consumerTemplate.formatted(mappings.replace("%s", mappedLookup) + conditions,
+                        nameExpression, frequencyExpression, "");
+                Stack deployed = CloudFormationServiceFixture.stack(cloudFormationService, stackName);
+                deployed.setTemplateBody(mapped);
+                deployed.setOriginalTemplateBody(mapped);
                 CfnStackWaits.updateStack(cfn, producer, producerTemplate.formatted(newName), "UPDATE_COMPLETE");
                 assertAll(
                         () -> CfnStackWaits.updateStack(cfn, stackName, consumerTemplate.formatted("", "\"" + createdName + "\"",

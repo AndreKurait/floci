@@ -1,6 +1,7 @@
 package io.floci.aws.services.organizations;
 
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamDocuments;
 import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -129,9 +130,10 @@ class OrganizationsAccountAccessRoleIntegrationTest {
             .body("GetRoleResponse.GetRoleResult.Role.Arn",
                     equalTo("arn:aws:iam::" + memberAccountId + ":role/OrganizationAccountAccessRole"))
             .body("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument",
-                    containsString("\"Principal\":{\"AWS\":\"arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":root\"}"))
+                    IamDocuments.decoded(containsString(
+                            "\"Principal\":{\"AWS\":\"arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":root\"}")))
             .body("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument",
-                    containsString("sts:AssumeRole"));
+                    IamDocuments.decoded(containsString("sts:AssumeRole")));
 
         given()
                 .contentType("application/x-www-form-urlencoded")

@@ -1,11 +1,13 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -22,7 +24,7 @@ import static org.hamcrest.Matchers.not;
 class IamResourceTagsInResponseTest {
 
     private static final String IAM_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260807/us-east-1/iam/aws4_request";
+            "AWS4-HMAC-SHA256 Credential=" + TestAccounts.randomId() + "/20260807/us-east-1/iam/aws4_request";
 
     private static final String TRUST_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
@@ -280,7 +282,8 @@ class IamResourceTagsInResponseTest {
         .when().post("/").then()
             .statusCode(200)
             .body(containsString("<RoleName>ProfileEmbeddedRole</RoleName>"))
-            .body(not(containsString("<Tags>")))
+            .body("GetInstanceProfileResponse.GetInstanceProfileResult.InstanceProfile.Roles.member.Tags.size()",
+                    equalTo(0))
             .body(not(containsString("profile-must-not-be-listed")));
     }
 
@@ -313,18 +316,19 @@ class IamResourceTagsInResponseTest {
     }
 
     @Test
-    void getInstanceProfileOmitsTheTagsElementEntirelyWhenUntagged() {
+    void getInstanceProfileGivesAnEmptyTagsElementWhenUntagged() {
         String profile = "UntaggedEchoProfile";
 
         iam("CreateInstanceProfile")
             .formParam("InstanceProfileName", profile)
         .when().post("/").then().statusCode(200);
 
+        // As AWS answers it, where GetRole leaves the element out.
         iam("GetInstanceProfile")
             .formParam("InstanceProfileName", profile)
         .when().post("/").then()
             .statusCode(200)
-            .body(not(containsString("<Tags>")));
+            .body(containsString("<Tags></Tags>"));
     }
 
     @Test

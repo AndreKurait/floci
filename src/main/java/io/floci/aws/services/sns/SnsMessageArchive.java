@@ -175,13 +175,13 @@ public class SnsMessageArchive {
         if (document.isEmpty()) {
             return Optional.empty();
         }
+        if (!document.hasNonNull("PointType") || !document.hasNonNull("StartingPoint")) {
+            throw invalid(REPLAY_POLICY, "JSON is missing required fields");
+        }
         if (!"Timestamp".equals(JsonNodes.asText(document.path("PointType"), null))) {
-            throw invalid(REPLAY_POLICY, "PointType must be Timestamp");
+            throw invalid(REPLAY_POLICY, "Invalid PointType");
         }
         Instant start = point(document, "StartingPoint");
-        if (start == null) {
-            throw invalid(REPLAY_POLICY, "StartingPoint is required");
-        }
         Instant end = point(document, "EndingPoint");
         if (end != null && end.isBefore(start)) {
             throw invalid(REPLAY_POLICY, "EndingPoint is before StartingPoint");
@@ -197,7 +197,7 @@ public class SnsMessageArchive {
         try {
             return Instant.parse(value);
         } catch (DateTimeParseException malformed) {
-            throw invalid(REPLAY_POLICY, name + " must be a time such as 2023-10-01T10:00:00.000Z");
+            throw invalid(REPLAY_POLICY, "Invalid " + name + " value");
         }
     }
 

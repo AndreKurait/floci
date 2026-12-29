@@ -8,23 +8,29 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A request counts as a service's own call, sent over TLS, only with the token of a session Floci marked as opened
- * for one. The role here may act over TLS alone, and every request arrives over plain HTTP, its signature unchecked.
+ * for one. The role here may list tables over TLS alone, and every request arrives over plain HTTP, its signature
+ * unchecked.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -50,7 +56,8 @@ class ServiceCallSessionIntegrationTest {
                 "service-call-" + UUID.randomUUID().toString().substring(0, 8), """
                         {"Version":"2012-10-17","Statement":[
                           {"Effect":"Allow","Action":"dynamodb:ListTables","Resource":"*",
-                           "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}""");
+                           "Condition":{"Bool":{"aws:SecureTransport":"true"}}},
+                          {"Effect":"Allow","Action":"s3:DeleteObject","Resource":"*"}]}""");
     }
 
     @Test
@@ -91,6 +98,37 @@ class ServiceCallSessionIntegrationTest {
 
         assertTrue(iam.takeServiceRequest(marked.accessKeyId(), marked.sessionToken()));
         assertFalse(iam.takeServiceRequest(marked.accessKeyId(), marked.sessionToken()));
+    }
+
+    // Catches: a service's call to S3 for a bucket named like the path of another API answered by that API, which is
+    // given the headers with the token of the call.
+    @ParameterizedTest
+    @ValueSource(strings = {"/execute-api/api/stage/item", "/restapis/api/stage/_user_request_/item", "/restapis/api"})
+    void aServicesOwnCallToS3StaysWithS3(String path) {
+        EnforcementFixtures.Session marked = session();
+        EnforcementFixtures.Session other = session();
+        iam.registerServiceCallSession(marked.accessKeyId(), ACCOUNT);
+
+        delete(marked, "s3", path).then().statusCode(400)
+                .body("Error.Code", equalTo("InvalidBucketName"));
+        assertNotEquals(400, delete(other, "s3", path).statusCode());
+        assertNotEquals(400, delete(marked, "apigateway", path).statusCode());
+    }
+
+    // Catches: a bucket refused for its name alone, though S3 answers for it.
+    @ParameterizedTest
+    @ValueSource(strings = {"/service-call-bucket/item", "/webhooks/item", "/artifacts/item"})
+    void aServicesOwnCallToS3ReachesABucketOfAnyOtherName(String path) {
+        EnforcementFixtures.Session marked = session();
+        iam.registerServiceCallSession(marked.accessKeyId(), ACCOUNT);
+
+        delete(marked, "s3", path).then().statusCode(404).body("Error.Code", equalTo("NoSuchBucket"));
+    }
+
+    private Response delete(EnforcementFixtures.Session session, String service, String path) {
+        return given().port(baseUri.getPort())
+                .header("Authorization", EnforcementFixtures.auth(session.accessKeyId(), service))
+                .header("X-Amz-Security-Token", session.sessionToken()).delete(path);
     }
 
     private EnforcementFixtures.Session session() {

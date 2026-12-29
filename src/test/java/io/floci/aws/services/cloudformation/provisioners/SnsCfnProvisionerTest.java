@@ -252,8 +252,8 @@ class SnsCfnProvisionerTest {
                 {"TopicName":"events","Subscription":[{"Protocol":"sqs","Endpoint":"arn:new-queue"}]}
                 """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
 
-        verify(sns).unsubscribe("arn:old", REGION);
-        verify(sns, never()).unsubscribe("arn:manual", REGION);
+        verify(sns).discardSubscription("arn:old", REGION);
+        verify(sns, never()).discardSubscription("arn:manual", REGION);
         verify(sns).subscribe(TOPIC_ARN, "sqs", "arn:new-queue", REGION, Map.of());
     }
 
@@ -277,7 +277,7 @@ class SnsCfnProvisionerTest {
                 """),
                 new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
 
-        verify(sns).unsubscribe("arn:old", REGION);
+        verify(sns).discardSubscription("arn:old", REGION);
     }
 
     @Test
@@ -367,7 +367,7 @@ class SnsCfnProvisionerTest {
                   {"Protocol":"https","Endpoint":"http://wrong"}]}
                 """));
 
-        verify(sns, never()).unsubscribe("arn:other", REGION);
+        verify(sns, never()).discardSubscription("arn:other", REGION);
         verify(sns, never()).deleteTopic(TOPIC_ARN, REGION);
     }
 
@@ -1141,7 +1141,7 @@ class SnsCfnProvisionerTest {
                  "Subscription":[{"Protocol":"sqs","Endpoint":"arn:orders"}]}
                 """);
         assertTrue(provisioner.rollbackUpdate(resource));
-        verify(sns).unsubscribe("arn:prior", REGION);
+        verify(sns).discardSubscription("arn:prior", REGION);
 
         provisioner.provision(resource, props("""
                 {"TopicName":"events","KmsMasterKeyId":"alias/alerts"}
@@ -1180,7 +1180,7 @@ class SnsCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        verify(sns).unsubscribe("arn:prior", REGION);
+        verify(sns).discardSubscription("arn:prior", REGION);
     }
 
     // The subscription an update removed cannot be recreated from a snapshot of attributes, so the rollback
@@ -1205,7 +1205,7 @@ class SnsCfnProvisionerTest {
         provisioner.provision(resource, props("""
                 {"TopicName":"events","MaximumMessageSize":"2048"}
                 """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
-        verify(sns).unsubscribe("arn:old", REGION);
+        verify(sns).discardSubscription("arn:old", REGION);
 
         assertFalse(provisioner.rollbackUpdate(resource));
 
@@ -1246,7 +1246,7 @@ class SnsCfnProvisionerTest {
         assertEquals(CfnWrittenPolicy.digest(null) + "\tarn:prior",
                 topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
         provisioner.delete(moved, REGION, CfnWrittenPolicy.claimingPeers(moved, List.of(moved, topic)));
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     @Test
@@ -1284,7 +1284,7 @@ class SnsCfnProvisionerTest {
 
         assertFalse(topic.getAttributes().containsKey("__FlociInlineSubscription:arn:prior"));
         assertFalse(topic.getAttributes().containsKey(CfnWrittenPolicy.CLAIMS_ATTR));
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     @Test
@@ -1308,7 +1308,7 @@ class SnsCfnProvisionerTest {
 
         assertEquals("true", topic.getAttributes().get("__FlociInlineSubscription:arn:prior"));
         assertEquals(claims, topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     // Catches: an entry that left the topic's list unsubscribed a subscription a resource of the stack still names.
@@ -1328,7 +1328,7 @@ class SnsCfnProvisionerTest {
                 {"TopicName":"events","MaximumMessageSize":"2048"}
                 """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
 
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
         assertFalse(topic.getAttributes().containsKey("__FlociInlineSubscription:arn:prior"));
         assertFalse(topic.getAttributes().containsKey(CfnWrittenPolicy.CLAIMS_ATTR));
 
@@ -1336,7 +1336,7 @@ class SnsCfnProvisionerTest {
 
         assertEquals("true", topic.getAttributes().get("__FlociInlineSubscription:arn:prior"));
         assertEquals(claims, topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     /** A topic as a stack last updated before topics claimed what their lists name stored it: the mark, no claims. */
@@ -1362,7 +1362,7 @@ class SnsCfnProvisionerTest {
 
         provisioner.delete(twin, REGION, CfnWrittenPolicy.claimingPeers(twin, List.of(twin, topic)));
 
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     @Test
@@ -1374,7 +1374,7 @@ class SnsCfnProvisionerTest {
 
         provisioner.delete(other, REGION, CfnWrittenPolicy.claimingPeers(other, List.of(other, topic)));
 
-        verify(sns).unsubscribe("arn:prior", REGION);
+        verify(sns).discardSubscription("arn:prior", REGION);
     }
 
     // Catches: a subscription resource stored without claims was not taken over by the list that now names its
@@ -1390,7 +1390,7 @@ class SnsCfnProvisionerTest {
         assertEquals(CfnWrittenPolicy.digest(null) + "\tarn:prior",
                 topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
         provisioner.delete(moved, REGION, CfnWrittenPolicy.claimingPeers(moved, List.of(moved, topic)));
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     @Test
@@ -1405,7 +1405,7 @@ class SnsCfnProvisionerTest {
                 {"TopicName":"events","MaximumMessageSize":"2048"}
                 """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
 
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
         assertFalse(topic.getAttributes().containsKey("__FlociInlineSubscription:arn:prior"));
     }
 
@@ -1427,7 +1427,7 @@ class SnsCfnProvisionerTest {
         assertEquals("true", topic.getAttributes().get("__FlociInlineSubscription:arn:prior"));
         assertEquals(CfnWrittenPolicy.digest(null) + "\tarn:prior",
                 topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     @Test
@@ -1511,7 +1511,7 @@ class SnsCfnProvisionerTest {
         provisioner.delete("AWS::SNS::Subscription", arn, REGION);
 
         verify(sns).setSubscriptionAttribute(arn, "RawMessageDelivery", "true", "us-west-2");
-        verify(sns).unsubscribe(arn, "us-west-2");
+        verify(sns).discardSubscription(arn, "us-west-2");
         verify(sns, never()).subscribeWithStatus(anyString(), anyString(), anyString(), anyString(), anyMap());
     }
 
@@ -1701,7 +1701,33 @@ class SnsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(adopting));
 
         assertEquals("arn:prior", adopting.getPhysicalId());
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
+    }
+
+    /** What the subscription had before is put back as it was, a value that SNS refuses now too. */
+    @Test
+    void aStackThatGoesBackPutsBackWhatTheSubscriptionHad() {
+        when(engine.goesBack()).thenReturn(true);
+        when(sns.getSubscriptionAttributes("arn:prior", REGION))
+                .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
+        when(sns.restoreSubscription("t", "sqs", "other", REGION, Map.of()))
+                .thenReturn(new SnsService.SubscriptionCreation(subscription("arn:again"), true));
+        JsonNode before = props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
+                """);
+
+        provisioner.provision(existingSubscription(), props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":"sideways"}
+                """), subscriptionUpdate(before));
+        StackResource moved = existingSubscription();
+        provisioner.provision(moved, props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"other"}
+                """), subscriptionUpdate(before));
+
+        verify(sns).restoreSubscriptionAttribute("arn:prior", "RawMessageDelivery", "sideways", REGION);
+        verify(sns, never()).setSubscriptionAttribute(anyString(), anyString(), anyString(), anyString());
+        verify(sns, never()).subscribeWithStatus(anyString(), anyString(), anyString(), anyString(), anyMap());
+        assertEquals("arn:again", moved.getPhysicalId());
     }
 
     @Test
@@ -1860,7 +1886,7 @@ class SnsCfnProvisionerTest {
         ArgumentCaptor<JsonNode> asked = ArgumentCaptor.forClass(JsonNode.class);
         InOrder order = inOrder(access, sns);
         order.verify(access).require(eq(UNSUBSCRIBE), asked.capture(), eq("us-west-2"));
-        order.verify(sns).unsubscribe(arn, "us-west-2");
+        order.verify(sns).discardSubscription(arn, "us-west-2");
         assertEquals(arn, asked.getValue().path("SubscriptionArn").asString());
     }
 
@@ -1874,7 +1900,7 @@ class SnsCfnProvisionerTest {
                 () -> provisioner.delete("AWS::SNS::Subscription", arn, REGION));
 
         assertEquals("AccessDenied", e.getErrorCode());
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     // Catches: a record the caller's own account holds under another account's topic ARN, which Unsubscribe removes,
@@ -1890,7 +1916,7 @@ class SnsCfnProvisionerTest {
                 () -> provisioner.delete("AWS::SNS::Subscription", arn, REGION));
 
         assertEquals("AccessDenied", e.getErrorCode());
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
     }
 
     // Catches: a caller who may not unsubscribe was refused the delete of a resource whose subscription another
@@ -1907,11 +1933,11 @@ class SnsCfnProvisionerTest {
         provisioner.delete(first, REGION, List.of(second));
 
         verifyNoInteractions(access);
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
 
         provisioner.delete(second, REGION, List.of());
 
-        verify(sns).unsubscribe("arn:prior", REGION);
+        verify(sns).discardSubscription("arn:prior", REGION);
     }
 
     // Catches: a resource put back at its old subscription still told the others of the stack that it names the
@@ -1931,8 +1957,8 @@ class SnsCfnProvisionerTest {
 
         provisioner.delete(other, REGION, List.of(resource));
 
-        verify(sns).unsubscribe("arn:replacement", REGION);
-        verify(sns, never()).unsubscribe("arn:prior", REGION);
+        verify(sns).discardSubscription("arn:replacement", REGION);
+        verify(sns, never()).discardSubscription("arn:prior", REGION);
     }
 
     /** The owner of the topic deleted it and its subscriptions with it: nothing is left to ask about or to remove. */
@@ -1941,7 +1967,7 @@ class SnsCfnProvisionerTest {
         String arn = "arn:aws:sns:us-west-2:111111111111:events:1";
         doThrow(denied()).when(access).require(eq(UNSUBSCRIBE), any(), anyString());
         doThrow(new AwsException("NotFound", "Subscription does not exist.", 404))
-                .when(sns).unsubscribe(arn, "us-west-2");
+                .when(sns).discardSubscription(arn, "us-west-2");
 
         provisioner.delete("AWS::SNS::Subscription", arn, REGION);
 
@@ -1952,7 +1978,7 @@ class SnsCfnProvisionerTest {
     void deletingASubscriptionThatIsGoneForAnotherReasonStillFails() {
         String arn = "arn:aws:sns:us-west-2:111111111111:events:1";
         doThrow(new AwsException("InternalError", "The store is down.", 500))
-                .when(sns).unsubscribe(arn, "us-west-2");
+                .when(sns).discardSubscription(arn, "us-west-2");
 
         AwsException e = assertThrows(AwsException.class,
                 () -> provisioner.delete("AWS::SNS::Subscription", arn, REGION));
@@ -1977,12 +2003,12 @@ class SnsCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
 
         assertEquals("AccessDenied", e.getErrorCode());
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
         reset(access);
         assertTrue(provisioner.rollbackUpdate(resource));
         verify(access).require(eq(UNSUBSCRIBE), argThat(body -> REPLACEMENT_ARN
                 .equals(body.path("SubscriptionArn").asString())), eq(REGION));
-        verify(sns).unsubscribe(REPLACEMENT_ARN, REGION);
+        verify(sns).discardSubscription(REPLACEMENT_ARN, REGION);
     }
 
     /** A replacement the caller was refused made nothing, so undoing it asks for nothing and removes nothing. */
@@ -2000,7 +2026,7 @@ class SnsCfnProvisionerTest {
         provisioner.rollbackUpdate(resource);
 
         verifyNoInteractions(access);
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
         assertEquals("arn:prior", resource.getPhysicalId());
     }
 
@@ -2019,7 +2045,7 @@ class SnsCfnProvisionerTest {
         provisioner.rollbackUpdate(resource);
 
         verifyNoInteractions(access);
-        verify(sns, never()).unsubscribe(anyString(), anyString());
+        verify(sns, never()).discardSubscription(anyString(), anyString());
         assertNull(resource.getPhysicalId());
     }
 
@@ -2591,7 +2617,7 @@ class SnsCfnProvisionerTest {
         verify(sns).deleteTopic(TOPIC_ARN, REGION);
 
         provisioner.delete("AWS::SNS::Subscription", "arn:sub", REGION);
-        verify(sns).unsubscribe("arn:sub", REGION);
+        verify(sns).discardSubscription("arn:sub", REGION);
 
         // A topic policy has no entity of its own, so its delete touches nothing.
         provisioner.delete("AWS::SNS::TopicPolicy", "topic-policy-abc12345", REGION);

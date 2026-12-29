@@ -216,6 +216,8 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         ("src/test/java/io/floci/aws/services/appsync/GraphqlSidecarManagerTest.java", "appsync", "graphql-image"),
         ("AppSyncJsResolverDockerNightlyIntegrationTest", "appsync", "image"),
         ("src/test/java/io/floci/aws/services/eks/EksClusterManagerTest.java", "eks", "default-image"),
+        ("CloudFormationUnchangedTaggedSettingsIamIntegrationTest", "aps", "cortex-image"),
+        ("CloudFormationHalfMadeUpdateRollbackFirstTest", "aps", "cortex-image"),
     )
     ecr_shard = "src/test/java/io/floci/aws/services/ecr/EcrServiceTest.java"
     helper_checks = (

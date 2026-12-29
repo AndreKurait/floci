@@ -300,7 +300,8 @@ class EcsFargateTaskIntegrationTest {
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"launchType\":\"FARGATE\"," + NETWORK + ",\"capacityProviderStrategy\":"
                 + "[{\"capacityProvider\":\"FARGATE_SPOT\",\"weight\":1}]}", 400)
-                .then().body("message", containsString("cannot specify both"));
+                .then().body("message", equalTo(
+                        "You may choose a capacity provider or a launch type but not both."));
     }
 
     @Test

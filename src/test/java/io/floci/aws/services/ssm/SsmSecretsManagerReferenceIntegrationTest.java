@@ -98,7 +98,8 @@ class SsmSecretsManagerReferenceIntegrationTest {
         getParameter(PREFIX + name, true).statusCode(400)
             .body("__type", equalTo("ParameterNotFound"))
             .body("message", equalTo("An error occurred (ParameterNotFound) when referencing Secrets Manager: "
-                    + "Secret aws/reference/secretsmanager/" + name + "null not found."));
+                    + "Secret aws/reference/secretsmanager/" + name + " not found. "
+                    + "Secrets Manager can't find the specified secret."));
     }
 
     @Test

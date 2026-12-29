@@ -649,7 +649,7 @@ class SnsServiceTest {
 
         assertEquals("NotFound", error.getErrorCode());
         assertEquals(404, error.getHttpStatus());
-        assertEquals("Topic does not exist.", error.getMessage());
+        assertEquals("Topic does not exist", error.getMessage());
     }
 
     @Test

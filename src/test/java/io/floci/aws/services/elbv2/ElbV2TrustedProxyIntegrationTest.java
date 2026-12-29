@@ -199,10 +199,30 @@ class ElbV2TrustedProxyIntegrationTest {
 
         assertEquals(302, request(tls, TRUSTED_PROXY, dns,
                 "Forwarded: for=" + GUEST + ";proto=https;host=other.example.test\r\n"));
-        assertEquals("https://" + dns + ":443/redirect/packages/prepare?version=3%2E0",
-                lastResponse.lines().filter(line -> line.regionMatches(true, 0, "Location:", 0, 9))
-                        .map(line -> line.substring(9).trim()).findFirst().orElse(null));
+        assertEquals("https://" + dns + ":443/redirect/packages/prepare?version=3%2E0", location());
         assertNull(received.get());
+    }
+
+    /** Catches: an HTTPS listener that sends its client to http, and a port lost because the Host header names none. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRedirectKeepsTheProtocolAndThePortItDoesNotName(boolean tls) throws Exception {
+        startListener(tls);
+        elb.modifyListener(r -> r.listenerArn(primaryListenerArn).defaultActions(Action.builder()
+                .type("redirect").redirectConfig(c -> c.path("/moved").statusCode("HTTP_302")).build()));
+        String protocol = tls ? "https://" : "http://";
+
+        assertEquals(302, request(tls, UNTRUSTED_PEER, dns, ""));
+        assertEquals(protocol + dns + ":" + listenerPort + "/moved?version=3%2E0", location());
+        assertEquals(302, request(tls, UNTRUSTED_PEER, dns + ":18443", ""));
+        assertEquals(protocol + dns + ":18443/moved?version=3%2E0", location());
+        assertEquals(302, request(tls, UNTRUSTED_PEER, "[::1]", ""));
+        assertEquals(protocol + "[::1]:" + listenerPort + "/moved?version=3%2E0", location());
+    }
+
+    private String location() {
+        return lastResponse.lines().filter(line -> line.regionMatches(true, 0, "Location:", 0, 9))
+                .map(line -> line.substring(9).trim()).findFirst().orElse(null);
     }
 
     @ParameterizedTest

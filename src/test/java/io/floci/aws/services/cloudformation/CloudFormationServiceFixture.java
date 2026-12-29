@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,14 +14,19 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
+import org.w3c.dom.Element;
+import org.xml.sax.InputSource;
 import tools.jackson.databind.ObjectMapper;
 
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.StringReader;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -157,5 +163,21 @@ public final class CloudFormationServiceFixture {
     static Response query(CloudFormationService service, String action, Map<String, String> params, String region) {
         return new CloudFormationQueryHandler(service, null, null, null, null)
                 .handle(action, new MultivaluedHashMap<>(params), region);
+    }
+
+    /** What the Query handler refuses {@code action} with, whether it throws the refusal or answers it. */
+    static AwsException refusal(CloudFormationService service, String action, Map<String, String> params,
+            String region) throws Exception {
+        try {
+            Response answer = query(service, action, params, region);
+            String body = answer.getEntity().toString();
+            assertNotEquals(200, answer.getStatus(), action + " was not refused: " + body);
+            Element root = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                    .parse(new InputSource(new StringReader(body))).getDocumentElement();
+            return new AwsException(root.getElementsByTagName("Code").item(0).getTextContent(),
+                    root.getElementsByTagName("Message").item(0).getTextContent(), answer.getStatus());
+        } catch (AwsException e) {
+            return e;
+        }
     }
 }

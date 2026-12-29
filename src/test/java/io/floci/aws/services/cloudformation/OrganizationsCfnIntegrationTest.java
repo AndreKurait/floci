@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamDocuments;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -332,7 +333,7 @@ class OrganizationsCfnIntegrationTest {
         // RoleName named the role that lets the management account into the new one.
         accessRole("StackAdmin").then().statusCode(200)
                 .body("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument",
-                        Matchers.containsString("arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":root"));
+                        IamDocuments.decoded(Matchers.containsString("arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":root")));
         accessRole("OrganizationAccountAccessRole").then().statusCode(404);
 
         // TargetIds attached the SCP to the OU.

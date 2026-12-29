@@ -57,7 +57,8 @@ class NullSettingIntegrationTest {
                         + "'portMappings':[{'containerPort':80}]}]}"),
                 new Call("AmazonEC2ContainerServiceV20141113.CreateService", "{'cluster':'%1$s','serviceName':'%1$s',"
                         + "'taskDefinition':'%1$s','desiredCount':0,'placementConstraints':[{'type':'distinctInstance'}],"
-                        + "'serviceRegistries':[{'registryArn':'arn:aws:servicediscovery:us-east-1:ACCOUNT:service/s'}],"
+                        + "'serviceRegistries':[{'registryArn':'arn:aws:servicediscovery:us-east-1:ACCOUNT:service/s',"
+                        + "'containerName':'web','containerPort':80}],"
                         + "'loadBalancers':[{'loadBalancerName':'%1$s','containerName':'web','containerPort':80}]}")),
                 new Call("AmazonEC2ContainerServiceV20141113.UpdateService", "{'cluster':'%1$s','service':'%1$s',"
                         + "'loadBalancers':null,'serviceRegistries':null,'placementConstraints':null}"),

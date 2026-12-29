@@ -156,8 +156,9 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aTargetGroupIsCheckedOnItsArnAndANewOneOnItsName() {
         String name = "res-tg-" + suffix();
         String arn = admin("elasticloadbalancing").formParam("Action", "CreateTargetGroup").formParam("Version", "2015-12-01")
-                .formParam("Name", name).formParam("Protocol", "HTTP").formParam("Port", "80").formParam("TargetType", "ip")
-                .post("/").then().statusCode(200).extract()
+                .formParam("Name", name).formParam("Protocol", "HTTP").formParam("Port", "80")
+                .formParam("TargetType", "ip").formParam("VpcId", "vpc-0a1b2c3d4e5f60718").post("/").then()
+                .statusCode(200).extract()
                 .path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
         cleanup.register(() -> admin("elasticloadbalancing").formParam("Action", "DeleteTargetGroup")
                 .formParam("Version", "2015-12-01").formParam("TargetGroupArn", arn).post("/"));
@@ -229,7 +230,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     private String elbTargetGroup() {
         String arn = admin("elasticloadbalancing").formParam("Action", "CreateTargetGroup")
                 .formParam("Version", "2015-12-01").formParam("Name", "res-tg-team-" + suffix())
-                .formParam("Protocol", "HTTP").formParam("Port", "80").formParam("TargetType", "ip").post("/").then()
+                .formParam("Protocol", "HTTP").formParam("Port", "80")
+                .formParam("TargetType", "ip").formParam("VpcId", "vpc-0a1b2c3d4e5f60718").post("/").then()
                 .statusCode(200).extract()
                 .path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
         cleanup.register(() -> admin("elasticloadbalancing").formParam("Action", "DeleteTargetGroup")
@@ -270,8 +272,9 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(CONTROLLER_CREATE + "," + CONTROLLER_TAG_ON_CREATE);
         String group = "res-ctl-" + suffix();
         String arn = tagged(user.query("elasticloadbalancing", "CreateTargetGroup").formParam("Version", "2015-12-01")
-                .formParam("Name", group).formParam("Protocol", "HTTP").formParam("Port", "80").formParam("TargetType", "ip"))
-                .post("/").then().statusCode(200).extract()
+                .formParam("Name", group).formParam("Protocol", "HTTP").formParam("Port", "80")
+                .formParam("TargetType", "ip").formParam("VpcId", "vpc-0a1b2c3d4e5f60718")).post("/").then()
+                .statusCode(200).extract()
                 .path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
         cleanup.register(() -> admin("elasticloadbalancing").formParam("Action", "DeleteTargetGroup")
                 .formParam("Version", "2015-12-01").formParam("TargetGroupArn", arn).post("/"));
@@ -7402,7 +7405,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     private static ValidatableResponse createTargetGroup(User user, String name) {
         return user.query("elasticloadbalancing", "CreateTargetGroup").formParam("Version", "2015-12-01")
                 .formParam("Name", name).formParam("Protocol", "HTTP").formParam("Port", "80")
-                .formParam("TargetType", "ip").post("/").then();
+                .formParam("TargetType", "ip").formParam("VpcId", "vpc-0a1b2c3d4e5f60718").post("/").then();
     }
 
     private static ValidatableResponse createListener(User user) {

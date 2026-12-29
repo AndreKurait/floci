@@ -645,6 +645,7 @@ class ElbV2ForwardedHeadersIntegrationTest {
                 .formParam("ProtocolVersion", "GRPC")
                 .formParam("Port", port)
                 .formParam("TargetType", "ip")
+                .formParam("VpcId", "vpc-0a1b2c3d4e5f60718")
                 .header("Authorization", AUTH)
             .when()
                 .post("/")

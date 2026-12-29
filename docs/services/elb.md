@@ -92,7 +92,7 @@ fallback takes no time.
 | Action | Description |
 |--------|-------------|
 | CreateLoadBalancer | Creates an ALB or NLB with persisted attributes and tags. It answers `provisioning`, as AWS does. The load balancer is `active` right after, or once its nodes run in its VPC. |
-| DescribeLoadBalancers | Lists or returns stored load balancers. |
+| DescribeLoadBalancers | Lists stored load balancers, or returns up to 20 of them, named by their ARNs or by their names and not in pages. |
 | DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. Refused while [deletion protection](#deletion-protection) is on. |
 | ModifyLoadBalancerAttributes | Updates persisted load balancer attributes, those [its type can have](#attributes-by-type). |
 | DescribeLoadBalancerAttributes | Returns attributes stored for a load balancer. |
@@ -109,7 +109,7 @@ fallback takes no time.
 | Action | Description |
 |--------|-------------|
 | CreateTargetGroup | Creates a target group with protocol, port, health check, and target-type settings. |
-| DescribeTargetGroups | Lists or returns stored target groups. |
+| DescribeTargetGroups | Lists stored target groups, those of one load balancer, or up to 20 named by their ARNs or by their names. |
 | ModifyTargetGroup | Updates mutable target group settings. |
 | DeleteTargetGroup | Deletes an unused target group. |
 | ModifyTargetGroupAttributes | Updates persisted target group attributes, those [its protocol can have](#attributes-by-type). |
@@ -197,12 +197,12 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 
 | Action | Description |
 |--------|-------------|
-| CreateListener | Creates a listener and its non-deletable default rule. |
-| DescribeListeners | Lists or returns stored listeners. |
+| CreateListener | Creates a listener and its non-deletable default rule. A repeated request gives the listener that is there. A load balancer has at most 50. |
+| DescribeListeners | Returns the listeners of a load balancer, or the ones the request names. One of the two is required. |
 | ModifyListener | Updates a listener's configuration and default actions. |
 | ModifyListenerAttributes | Updates persisted listener attributes, those [its load balancer's type can have](#attributes-by-type). |
 | DescribeListenerAttributes | Returns attributes stored for a listener. |
-| DeleteListener | Deletes a listener and stops its socket. |
+| DeleteListener | Deletes a listener and stops its socket. A repeated deletion succeeds until Floci restarts. A listener that never was, or that was deleted with its load balancer, is refused with `ListenerNotFound`. |
 | AddListenerCertificates | Adds certificates to a listener. |
 | RemoveListenerCertificates | Removes certificates from a listener. |
 | DescribeListenerCertificates | Lists certificates associated with a listener. |
@@ -263,7 +263,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 | Action | Description |
 |--------|-------------|
 | CreateRule | Creates a non-default listener rule with conditions, actions, transforms, and priority. |
-| DescribeRules | Lists or returns listener rules. |
+| DescribeRules | Returns the rules of a listener, or the ones the request names. One of the two is required. |
 | ModifyRule | Updates a listener rule's conditions, actions, and transforms. |
 | DeleteRule | Deletes a non-default listener rule. |
 | SetRulePriorities | Atomically updates rule priorities after validating uniqueness. |
@@ -272,15 +272,15 @@ no blank lines, and its comments start with `#` and hold no `-`.
 
 | Action | Description |
 |--------|-------------|
-| AddTags | Adds tags to supported ELBv2 resources. |
+| AddTags | Adds tags to supported ELBv2 resources. Refused, like the other two, when one of the resources is not there. |
 | RemoveTags | Removes tags from supported ELBv2 resources. |
-| DescribeTags | Returns tags for supported ELBv2 resources. |
+| DescribeTags | Returns tags for up to 20 supported ELBv2 resources. |
 
 ### Metadata
 
 | Action | Description |
 |--------|-------------|
-| DescribeSSLPolicies | Returns Floci's pre-seeded standard SSL policy list. |
+| DescribeSSLPolicies | Returns AWS's predefined security policies with their protocols and ciphers. |
 | DescribeAccountLimits | Returns standard default ELBv2 account limits. |
 
 ## Behavior Notes
@@ -293,6 +293,13 @@ no blank lines, and its comments start with `#` and hold no `-`.
   Network Load Balancer can have the same name.
 - `CreateTargetGroup` with the name and settings of a target group returns that one, with or
   without its tags. Other settings return `DuplicateTargetGroupName`.
+- `CreateTargetGroup` needs a `Port` and a `VpcId`, as on
+  [AWS](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_CreateTargetGroup.html), and
+  for the target type `lambda` it takes none of `Port`, `Protocol` and `VpcId`. A group of the target type
+  `alb` has the protocol TCP, and only HTTP and HTTPS groups have a `ProtocolVersion`. A health check path
+  begins with `/` and has no spaces, and `ModifyTargetGroup` refuses a health check timeout that is longer
+  than the interval. A target group that has such settings from an earlier version keeps them, also when a
+  request or a stack's update repeats them with another change.
 - A stack resource whose `Name` a load balancer or target group outside of it has fails with
   `DuplicateLoadBalancerName` or `DuplicateTargetGroupName`, whatever the settings, and leaves that one as it is.
 - A stack update that changes the `Scheme`, `Type` or `Name` of a load balancer, or the `Port`,
@@ -467,13 +474,26 @@ no blank lines, and its comments start with `#` and hold no `-`.
   [five values and six wildcards](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html)
   together. A listener's default rule can't be modified, moved or deleted: `ModifyListener` changes its actions.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
+- Every request is held to the lengths, patterns, ranges, enum values and required members of the Elastic Load Balancing
+  API before the operation looks for what it names. One that breaks a constraint is a `ValidationError` with AWS's text
+  and every broken one in it: `1 validation error detected: Value '401' at 'pageSize' failed to satisfy constraint:
+  Member must have value less than or equal to 400`. `tools/aws/regen_elbv2_shapes.py` generates the constraints from
+  botocore's service model.
 - `CreateListener`, `ModifyListener`, `CreateRule` and `ModifyRule` refuse
   [actions that AWS doesn't take](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-action-types.html)
   with its codes and messages: two of `forward`, `redirect` and `fixed-response`, one of these that isn't the last by
   `Order`, `authenticate-oidc`, `authenticate-cognito` or `jwt-validation` on a listener that isn't HTTPS, a redirect
   from HTTPS to HTTP or one that keeps protocol, host, port and path, a redirect or fixed response with an invalid
   port, path, status code or content type, more than five target groups, a weight outside 0 to 999, and target group
-  stickiness without a duration. A listener or rule that has such actions from an earlier version keeps them.
+  stickiness without a duration. A listener or rule that has such actions from an earlier version keeps them,
+  also when a request or a stack's update repeats them with another change.
+- A listener forwards to target groups of the protocols that go with its own: HTTP and HTTPS to either, and the others as
+  the [Network Load Balancers guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-target-groups.html)
+  lists them. Another target group is refused with `IncompatibleProtocols`.
+- An action answers with [AWS's default](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_RedirectActionConfig.html)
+  for what the request left out: `#{protocol}`, `#{host}`, `#{port}`, `/#{path}` and `#{query}` of a redirect,
+  `text/plain` of a fixed response, and weight `1` and stickiness off of a forward. `#{protocol}` is the listener's
+  protocol. `#{port}` is the port of the request's `Host` header, or the listener's when it names none.
 - A rule with an action Floci doesn't carry out, such as `jwt-validation`, or with two sign-in actions answers `401`, and its other actions don't run. A TCP or TLS listener closes the connection.
 - A rule with an `authenticate-oidc` or `authenticate-cognito` action signs the caller in before its other actions run. It needs an HTTPS listener: a request that gives one to another listener is refused, and an HTTP listener that has one from an earlier version answers `401`. A rule whose settings can't be used for a sign-in, such as a user pool of an account other than the load balancer's or an ARN that isn't the pool's own, answers `500`. `OnUnauthenticatedRequest` `deny` answers `401`, or redirects like `authenticate` when the request's cookie shows a session of this rule that has ended, `allow` forwards the request with no identity, and `authenticate` (the default) answers `302` to the authorization endpoint, which for `authenticate-cognito` is the pool's own, served by Floci's Cognito. The redirect carries `response_type=code`, the client id, `redirect_uri` `https://<Host>/oauth2/idpresponse`, the action's `Scope` (default `openid`), a one-use `state`, and a nonce in the `AWSALBAuthNonce` cookie. The `state` carries the open sign-in, sealed with a key Floci makes at startup, for 15 minutes, so any number of sign-ins can be open at once. A request whose address is too long for it is answered `507`. A listener with an authenticating rule answers `GET /oauth2/idpresponse` itself: it takes the `state` once, requires the nonce cookie and the same `Host`, redeems the code at the provider's token endpoint (Floci's own Cognito token code for `authenticate-cognito`), reads the user's claims and starts a session, then redirects to the original path and query with an `AWSELBAuthSessionCookie-0` cookie (`Secure`, `HttpOnly`). The cookie lasts 7 days, the session `SessionTimeout` (default 7 days). A cookie is honored only by the rule that made it, and only while that action's settings are unchanged. A rule with `allow` starts no sign-in, and one with `deny` only for a user whose session of that rule has ended, so any other request to them counts as unauthenticated, also after a sign-in at another rule. An authenticating rule drops the `x-amzn-oidc-*` headers a client sends, and forwards `x-amzn-oidc-identity`, `x-amzn-oidc-accesstoken` and `x-amzn-oidc-data` (an ES256 token signed with a key Floci makes at startup, with the load balancer's ARN as `signer`) for a signed-in caller. A code the provider rejects or a provider Floci can't reach gives no session: the callback answers `401` or `500`, and nothing is forwarded. Once the user's access token has ended, the next request renews it and the claims with the refresh token, within `SessionTimeout`. When the provider refuses, can't be reached or gave no refresh token, the session ends and `OnUnauthenticatedRequest` decides the request. AWS keeps a session without a refresh token until `SessionTimeout`. A provider whose token answer has no `expires_in` gives no session. For `authenticate-cognito`, a disabled user isn't renewed. Sessions are held in memory and end when Floci restarts. Floci doesn't serve a public key for `x-amzn-oidc-data`, or split a cookie over `-1`, `-2` shards.
 - With IAM enforcement on, `CreateListener`, `ModifyListener`, `CreateRule` and `ModifyRule` also need `cognito-idp:DescribeUserPoolClient` on each user pool their `authenticate-cognito` actions name. The Application Load Balancers guide says: "To enable a user to configure a load balancer to use Amazon Cognito to authenticate users, you must grant the user permission to call the `cognito-idp:DescribeUserPoolClient` action."
@@ -481,12 +501,14 @@ no blank lines, and its comments start with `#` and hold no `-`.
 - `DeleteTargetGroup` is rejected with `ResourceInUse` while the target group is referenced by any listener or rule.
 - HTTPS and TLS certificate ARNs must refer to existing IAM server certificates or ACM certificates. `CreateListener`, `ModifyListener` and `AddListenerCertificates` reject a blank or unknown ARN with `CertificateNotFound`. When `ModifyListener` changes the protocol to HTTPS or TLS, it checks any inherited certificate ARNs too. HTTPS and TLS listeners also need a default certificate: `CreateListener` and `ModifyListener` reject an absent or empty effective certificate list with `InvalidConfigurationRequest`. A referenced IAM server certificate cannot be deleted: `DeleteServerCertificate` returns `DeleteConflict` until the certificate is removed from the listener. Writes recording a new IAM certificate reference hold IAM's certificate lock, so the certificate cannot be deleted between the check and the write. A refused change preserves the listener's previous port, protocol, policy and certificates.
 - `RemoveListenerCertificates` refuses removal of an HTTPS or TLS listener's default certificate with `OperationNotPermitted` (400) and preserves the certificate list. Use `ModifyListener` to replace the default certificate. Additional certificates can still be removed. A default certificate the certificate list holds as well is refused too: the published sentence, that you cannot remove the default certificate for a listener, names no exception for that case, so the refusal is Floci's reading.
-- A listener's default certificate is one certificate. `CreateListener` and `ModifyListener` refuse a `Certificates` list naming more than one with `ValidationError` (400), the reference saying of that member on both operations that you must provide exactly one certificate. No published sentence gives the code a longer list is answered with, so the code is Floci's reading.
-- The certificate list is kept apart from the default certificate. A listener created through the API starts with an empty certificate list, and `AddListenerCertificates` adds to it, taking more than one certificate in a call: the API member reads as one certificate per call, while the Application Load Balancers guide adds three in one call of its own, and the guide's example is what Floci takes. `ModifyListener` replaces the default certificate and leaves the certificate list standing, so a default that was added to the list keeps serving SNI after it is replaced. `AddListenerCertificates` answers with the certificate list the add leaves behind rather than with the certificates the call named.
+- A listener's default certificate is one certificate. `CreateListener` and `ModifyListener` refuse a `Certificates` list naming more than one with `TooManyCertificates` (400), as AWS does.
+- The certificate list is kept apart from the default certificate. A listener created through the API starts with an empty certificate list, and `AddListenerCertificates` adds one certificate to it in each call, as `RemoveListenerCertificates` removes one. A call that names more is refused with `ValidationError` (400). `ModifyListener` replaces the default certificate and leaves the certificate list standing, so a default that was added to the list keeps serving SNI after it is replaced. `AddListenerCertificates` answers with the certificate list the add leaves behind rather than with the certificates the call named.
 - `DescribeListenerCertificates` names the default certificate with `IsDefault` true and each certificate in the certificate list with `IsDefault` false, so a certificate that is both appears twice. A listener's own `Certificates` member is its default certificate alone and carries no `IsDefault`, which is where the reference puts that member.
 - A load balancer's listeners share a certificate quota of 25, counting the certificates in their certificate lists and not their default certificates, which is the published Application Load Balancer quota and the number `DescribeAccountLimits` reports. `AddListenerCertificates` refuses the certificate that would pass it with `TooManyCertificates` (400). A TLS listener on a Network Load Balancer is held to the same ceiling, which is Floci's reading rather than a published number of its own.
 - `DeleteRule` is rejected with `OperationNotPermitted` for the default rule.
-- `DescribeSSLPolicies` returns a pre-seeded list of standard AWS SSL policies (`ELBSecurityPolicy-*`).
+- An HTTPS or TLS listener needs a policy that `DescribeSSLPolicies` lists: `CreateListener` and `ModifyListener`
+  refuse another with `SSLPolicyNotFound`. Floci reports a listener's policy but doesn't hold its TLS connections to
+  the policy's protocols and ciphers.
 - `DescribeAccountLimits` returns standard default limits (e.g., 50 load balancers per region, 100 target groups, etc.).
 - Responses from HTTP targets preserve repeated header values, including multiple `Set-Cookie` headers. This also applies when a target rejects a WebSocket upgrade.
 - Duration-based ALB target stickiness is applied for instance and IP targets when
@@ -839,6 +861,7 @@ aws elbv2 create-target-group \
   --name my-targets \
   --protocol HTTP \
   --port 80 \
+  --vpc-id "$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)" \
   --target-type instance
 
 # Register targets

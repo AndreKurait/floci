@@ -6,6 +6,7 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.IamDocuments.decoded;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -278,7 +279,7 @@ class SAMLProviderLifecycleIntegrationTest {
         iam("GetRole").formParam("RoleName", roleName)
         .when().post("/").then()
             .statusCode(200)
-            .body(containsString(arn));
+            .body("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument", decoded(containsString(arn)));
     }
 
     @Test
@@ -339,7 +340,7 @@ class SAMLProviderLifecycleIntegrationTest {
         iam("GetSAMLProvider").formParam("SAMLProviderArn", arn)
         .when().post("/").then()
             .statusCode(200)
-            .body(not(containsString("<Tags>")));
+            .body(containsString("<Tags></Tags>"));
     }
 
     @Test

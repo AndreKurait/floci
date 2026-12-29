@@ -252,7 +252,7 @@ public class IamPolicyEvaluator {
      *
      * @param decision                     the simulated decision
      * @param matchedStatements            in document order, with identity statements first, then resource statements
-     * @param missingContextValues         the context keys it wanted and had no value for
+     * @param missingContextValues         the context keys an implicit deny had no value for
      * @param allowedByOrganizations       whether the organization levels allowed it, or null when
      *                                     the simulation was handed none
      * @param allowedByPermissionsBoundary whether the permissions boundary allowed it, or null when
@@ -264,6 +264,10 @@ public class IamPolicyEvaluator {
                                    List<String> missingContextValues, Boolean allowedByOrganizations,
                                    Boolean allowedByPermissionsBoundary,
                                    Map<String, SimulationDecision> decisionDetails) {
+
+        /** What a simulation answers for a resource the action can't be on: an implicit deny that no policy decides. */
+        static final SimulationReport NOT_EVALUATED =
+                new SimulationReport(SimulationDecision.IMPLICIT_DENY, List.of(), List.of(), null, null, null);
     }
 
     private static final Logger LOG = Logger.getLogger(IamPolicyEvaluator.class);
@@ -846,8 +850,7 @@ public class IamPolicyEvaluator {
                     boundaryDecision, loweredAction, resource, ctx));
         }
         return new SimulationReport(decision, List.copyOf(matched),
-                missingContextValues(policies, resourceDoc == null
-                        ? List.of() : List.of(resourceDoc), loweredAction, resource, ctx),
+                decision == SimulationDecision.IMPLICIT_DENY ? missingContextValues(policies, ctx) : List.of(),
                 caller.scpLevels() == null
                         ? null : policies.scp().firstDeny() == null && policies.scp().allows(),
                 boundaryDecision == null ? null : boundaryDecision == SimulationDecision.ALLOWED,
@@ -987,21 +990,14 @@ public class IamPolicyEvaluator {
     }
 
     /**
-     * The context keys this scenario wanted and the request had no value for: "a list of context
+     * The context keys a simulation that no policy allows had no value for: "a list of context
      * keys that are required by the included input policies but that were not provided by one of
-     * the input parameters".
+     * the input parameters". AWS's evaluation suite records which those are: the keys of every statement of the
+     * principal's policies, the statements of other actions and other resources among them, and none of the
+     * resource policy's. A decision a statement has made lists none, whatever keys its policies name.
      *
-     * <p>A key is wanted when a statement the evaluation reaches for this action names it: the
-     * variables its resources are written with, which a value has to resolve before the resource
-     * can be compared at all, and, for a statement whose resources do match, the keys its
-     * conditions compare. A statement the action does not match is reached by nothing and wants
-     * nothing, which is what gives the per-resource lists a meaning of their own.
-     *
-     * <p>Whichever element the statement writes its resources with is read, {@code Resource} or
-     * {@code NotResource}: {@link #matchesResource} takes its patterns from either and resolves
-     * their variables either way, so a value supplied for one of them can change the answer, which
-     * is what the member is for. An excluding pattern whose variable has no value excludes nothing
-     * and one carrying a value excludes what it names, which the enforcement cases pin.
+     * <p>A statement names a key in its conditions and in the variables its resources are written with, whichever
+     * element it writes them in, {@code Resource} or {@code NotResource}.
      *
      * <p>The organization levels are left out: AWS says the member "doesn't include context keys
      * referenced by service control policies (SCPs)" and that a key "referenced only by an SCP" is
@@ -1019,39 +1015,30 @@ public class IamPolicyEvaluator {
      * negated operator holds against a key that matches nothing. {@code Null} asking for presence,
      * {@code "key": "false"}, does require the key, and reports it.
      */
-    private List<String> missingContextValues(SimulatedPolicies policies, List<CachedDocument> resourcePolicy,
-                                              String action, String resource, Map<String, List<String>> ctx) {
+    private List<String> missingContextValues(SimulatedPolicies policies, Map<String, List<String>> ctx) {
         Map<String, String> missing = new LinkedHashMap<>();
-        for (List<CachedDocument> layer : List.of(policies.identity(), resourcePolicy,
+        for (List<CachedDocument> layer : List.of(policies.identity(),
                 policies.session() == null ? List.<CachedDocument>of() : policies.session(),
                 policies.boundary() == null ? List.<CachedDocument>of() : policies.boundary())) {
             for (CachedDocument document : layer) {
                 for (PolicyStatement statement : document.statements()) {
-                    collectMissingContextValues(statement, action, resource, ctx, missing);
+                    collectMissingContextValues(statement, ctx, missing);
                 }
             }
         }
         return List.copyOf(missing.values());
     }
 
-    private void collectMissingContextValues(PolicyStatement statement, String action, String resource,
-                                             Map<String, List<String>> ctx, Map<String, String> missing) {
-        if (!matchesAction(statement, action)) {
-            return;
-        }
+    private void collectMissingContextValues(PolicyStatement statement, Map<String, List<String>> ctx,
+                                             Map<String, String> missing) {
         boolean variables = policyVariables(statement);
-        List<String> resourceKeys = new ArrayList<>();
+        List<String> keys = new ArrayList<>();
         if (variables) {
             collectPolicyVariableKeys(statement.getResources() != null
-                    ? statement.getResources() : statement.getNotResources(), resourceKeys);
+                    ? statement.getResources() : statement.getNotResources(), keys);
         }
-        boolean resourceUnresolved = addMissing(resourceKeys, ctx, missing);
-        if (!resourceUnresolved && !matchesResource(statement, action, resource, ctx)) {
-            return;
-        }
-        List<String> conditionKeys = new ArrayList<>();
-        collectRequiredConditionKeys(statement, variables, conditionKeys);
-        addMissing(conditionKeys, ctx, missing);
+        collectRequiredConditionKeys(statement, variables, keys);
+        addMissing(keys, ctx, missing);
     }
 
     /**
@@ -1095,17 +1082,14 @@ public class IamPolicyEvaluator {
     }
 
     /** Records every key the context has no entry for, keeping the spelling the policy used. */
-    private static boolean addMissing(List<String> referenced, Map<String, List<String>> ctx,
-                                      Map<String, String> missing) {
-        boolean any = false;
+    private static void addMissing(List<String> referenced, Map<String, List<String>> ctx,
+                                   Map<String, String> missing) {
         for (String key : referenced) {
             String lowered = lowercase(key);
             if (!ctx.containsKey(lowered)) {
                 missing.putIfAbsent(lowered, key);
-                any = true;
             }
         }
-        return any;
     }
 
     /**

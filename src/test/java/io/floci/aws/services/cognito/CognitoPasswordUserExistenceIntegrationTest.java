@@ -210,13 +210,6 @@ class CognitoPasswordUserExistenceIntegrationTest {
                         .body("CodeDeliveryDetails.Destination",
                                 matchesPattern("SMS".equals(medium) ? "\\+\\*+0123" : "n\\*{3}@[a-z]\\*{3}"))
                         .extract().path("CodeDeliveryDetails.Destination");
-                assertRefusal(forgotPassword(clientId, username), "LimitExceededException",
-                        "Attempt limit exceeded, please try again later");
-                // Six wrong codes use the first one up, so the next is sent at once, to the same place.
-                for (int wrong = 0; wrong < 6; wrong++) {
-                    assertRefusal(confirmForgotPassword(clientId, username), "CodeMismatchException",
-                            "Invalid verification code provided, please try again.");
-                }
                 forgotPassword(clientId, username).then()
                         .statusCode(200)
                         .body("CodeDeliveryDetails.Destination", equalTo(destination));
@@ -290,10 +283,8 @@ class CognitoPasswordUserExistenceIntegrationTest {
                     assertRefusal(confirmForgotPassword(clientId, username), named ? "CodeMismatchException" : null,
                             "Invalid verification code provided, please try again.");
                 }
-                // Six wrong codes used the first one up, so the next is sent at once, and the one after it is not.
                 forgotPassword(clientId, username).then().statusCode(named ? 200 : 400);
-                assertRefusal(forgotPassword(clientId, username), named ? "LimitExceededException" : null,
-                        "Attempt limit exceeded, please try again later");
+                forgotPassword(clientId, username).then().statusCode(named ? 200 : 400);
             }
             confirmForgotPassword(clientId, "").then()
                     .statusCode(400)

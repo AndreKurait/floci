@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestResources;
 
 import java.util.ArrayList;
@@ -55,6 +56,23 @@ final class SimulatedResourceTemplates {
     static String of(String actionName) {
         List<String> formats = publishedFormats(actionName);
         return formats.size() == 1 ? formats.getFirst() : NO_FORMAT;
+    }
+
+    /**
+     * Whether {@code resource} is one the action can be on. AWS's evaluation suite records that an action is not
+     * evaluated on the ARN of another service than its published resource types are of, as
+     * {@code secretsmanager:GetSecretValue} on a key, whatever resources the policies name. An action no table has a
+     * format for is taken on every resource, and so are an ARN that leaves its service open and a format that does.
+     */
+    static boolean takes(String actionName, String resource) {
+        List<String> formats = publishedFormats(actionName);
+        if (formats.isEmpty() || !AwsArnUtils.isArn(resource)) {
+            return true;
+        }
+        String service = AwsArnUtils.parse(resource).service();
+        return service.contains("*") || service.contains("?")
+                || formats.stream().map(format -> AwsArnUtils.parse(format).service())
+                        .anyMatch(published -> published.startsWith("${") || published.equals(service));
     }
 
     /**

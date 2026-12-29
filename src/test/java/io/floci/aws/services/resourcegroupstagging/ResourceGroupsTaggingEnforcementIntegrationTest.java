@@ -22,6 +22,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -174,6 +175,38 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
         assertAccessDenied(untag(caller, List.of(queue), List.of("team")), queue, "sqs:UntagQueue");
         assertEquals(Map.of("env", "prod", "team", "a"), queueTags(ACCOUNT, queue));
+    }
+
+    /** A tag written through the tagging API is the secret's own, so it decides over the secret's other actions. */
+    @Test
+    void aTagWrittenToASecretDecidesOverTheSecret() {
+        String secret = secret();
+        String caller = user(ACCOUNT, statement("secretsmanager:TagResource", secret),
+                statement("secretsmanager:UntagResource", secret), """
+                {"Effect":"Deny","Action":"secretsmanager:UntagResource","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}""");
+
+        assertTrue(tag(caller, List.of(secret), Map.of("team", "a")).isEmpty());
+        assertTrue(untag(caller, List.of(secret), List.of("team")).isEmpty());
+        assertTrue(tag(caller, List.of(secret), Map.of("env", "prod")).isEmpty());
+
+        assertAccessDenied(untag(caller, List.of(secret), List.of("env")), secret, "secretsmanager:UntagResource");
+        assertEquals(Map.of("env", "prod"), secretTags(secret));
+    }
+
+    /** An ARN without the secret's random characters is checked as sent, so what is allowed on it reaches no secret. */
+    @Test
+    void aPermissionOnAPartialSecretArnTagsNoSecret() {
+        String secret = secret();
+        String partial = secret.substring(0, secret.lastIndexOf('-'));
+        String caller = user(ACCOUNT, statement("secretsmanager:TagResource", partial));
+
+        assertAccessDenied(tag(caller, List.of(secret), Map.of("team", "a")), secret, "secretsmanager:TagResource");
+        JsonNode failed = tag(caller, List.of(partial), Map.of("team", "a"));
+
+        assertEquals(List.of(partial), fieldNames(failed));
+        assertEquals("ResourceNotFoundException", failed.path(partial).path("ErrorCode").asString());
+        assertEquals(Map.of(), secretTags(secret));
     }
 
     /**
@@ -681,6 +714,27 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                     .queueUrl();
             return sqs.listQueueTags(r -> r.queueUrl(url)).tags();
         }
+    }
+
+    private String secret() {
+        try (SecretsManagerClient secrets = secrets()) {
+            String arn = secrets.createSecret(r -> r.name(uniqueName()).secretString("value")).arn();
+            registerDelete(this::secrets,
+                    owner -> owner.deleteSecret(r -> r.secretId(arn).forceDeleteWithoutRecovery(true)));
+            return arn;
+        }
+    }
+
+    private Map<String, String> secretTags(String arn) {
+        try (SecretsManagerClient secrets = secrets()) {
+            Map<String, String> tags = new LinkedHashMap<>();
+            secrets.describeSecret(r -> r.secretId(arn)).tags().forEach(tag -> tags.put(tag.key(), tag.value()));
+            return tags;
+        }
+    }
+
+    private SecretsManagerClient secrets() {
+        return AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri);
     }
 
     /** A REST API of the account carrying {@code tags}, by its ARN, deleted after the test. */

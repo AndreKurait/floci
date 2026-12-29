@@ -1,14 +1,17 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamSimulationRequests;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.IamSimulationRequests.answer;
@@ -103,7 +106,8 @@ class IamSimulateResultDetailIntegrationTest {
 
         assertEquals(List.of("explicitDeny"), strings(answer, CUSTOM + ".EvalDecision"));
         // One entry, and it is the deny: the allow that also matched is not reported beside it.
-        assertEquals(List.of("3"), strings(answer, CUSTOM + ".MatchedStatements.member.StartPosition.Line"));
+        assertEquals(List.of("2"), strings(answer, CUSTOM + ".MatchedStatements.member.StartPosition.Line"));
+        assertEquals(List.of("3"), strings(answer, CUSTOM + ".MatchedStatements.member.EndPosition.Line"));
     }
 
     @Test
@@ -152,7 +156,7 @@ class IamSimulateResultDetailIntegrationTest {
             assertEquals(List.of(inlinePolicyId(userName)), strings(bothDenied, statement + ".SourcePolicyId"),
                     statement);
             assertEquals(List.of("1"), strings(bothDenied, statement + ".StartPosition.Line"), statement);
-            assertEquals(List.of("39"), strings(bothDenied, statement + ".StartPosition.Column"), statement);
+            assertEquals(List.of("38"), strings(bothDenied, statement + ".StartPosition.Column"), statement);
             assertEquals(List.of("1"), strings(bothDenied, statement + ".EndPosition.Line"), statement);
             assertEquals(List.of("87"), strings(bothDenied, statement + ".EndPosition.Column"), statement);
         }));
@@ -205,8 +209,8 @@ class IamSimulateResultDetailIntegrationTest {
             String statement = result + ".MatchedStatements.member";
             assertEquals(List.of("ResourcePolicy"), strings(answer, statement + ".SourcePolicyId"), statement);
             assertEquals(List.of("Resource Policy"), strings(answer, statement + ".SourcePolicyType"), statement);
-            // The deny's braces sit in column 5 of lines 10 and 15. Each position is one column past its brace.
-            assertEquals(List.of("10"), strings(answer, statement + ".StartPosition.Line"), statement);
+            // The deny begins where the allow before it ended, and each of them closes in column 5.
+            assertEquals(List.of("9"), strings(answer, statement + ".StartPosition.Line"), statement);
             assertEquals(List.of("6"), strings(answer, statement + ".StartPosition.Column"), statement);
             assertEquals(List.of("15"), strings(answer, statement + ".EndPosition.Line"), statement);
             assertEquals(List.of("6"), strings(answer, statement + ".EndPosition.Column"), statement);
@@ -328,20 +332,120 @@ class IamSimulateResultDetailIntegrationTest {
     }
 
     /**
-     * An excluding resource pattern is resolved like an including one, so a value supplied for the
-     * variable it carries can change the answer, and the key is named.
+     * What AWS's evaluation suite records for a role that may pass a role to one service and run tasks in one cluster:
+     * an implicit deny names the keys of every statement, that of another action among them.
      */
+    @Test
+    void anImplicitDenyNamesTheKeysOfEveryStatement() {
+        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/jobs";
+        String taskRole = "arn:aws:iam::" + ACCOUNT + ":role/task";
+        String userName = userWithInlinePolicy("detail-keys", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ecs:RunTask","Resource":"arn:aws:ecs:us-east-1:%s:task-definition/job:*",
+                   "Condition":{"ArnEquals":{"ecs:cluster":"%s"}}},
+                  {"Effect":"Allow","Action":"iam:PassRole","Resource":"%s",
+                   "Condition":{"StringEquals":{"iam:PassedToService":"ecs-tasks.amazonaws.com"}}}]}"""
+                .formatted(ACCOUNT, cluster, taskRole));
+
+        XmlPath without = answer(simulateUser(userName, "iam:PassRole", taskRole));
+        XmlPath otherService = answer(
+                passedTo(simulateUser(userName, "iam:PassRole", taskRole), "events.amazonaws.com"));
+        XmlPath service = answer(passedTo(simulateUser(userName, "iam:PassRole", taskRole), "ecs-tasks.amazonaws.com"));
+
+        assertAll(Stream.of(PRINCIPAL, PRINCIPAL_RESOURCES).map(result -> () -> {
+            assertEquals(List.of("ecs:cluster", "iam:PassedToService"),
+                    strings(without, result + ".MissingContextValues.member"), result);
+            assertEquals(List.of("ecs:cluster"),
+                    strings(otherService, result + ".MissingContextValues.member"), result);
+            assertEquals(List.of(), strings(service, result + ".MissingContextValues.member"), result);
+        }));
+        assertEquals(List.of("implicitDeny", "implicitDeny", "allowed"), Stream.of(without, otherService, service)
+                .flatMap(answer -> strings(answer, PRINCIPAL + ".EvalDecision").stream()).toList());
+    }
+
+    /** What AWS's evaluation suite records for a bucket policy that denies requests without TLS. */
+    @Test
+    void theKeysOfAResourcePolicyAreNotNamed() {
+        String object = BUCKET + "/test-data.json";
+        String userName = createUser("detail-resource-keys");
+        String bucketPolicy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Principal":{"AWS":"*"},"Action":"s3:*","Resource":"%s",
+                   "Condition":{"Bool":{"aws:SecureTransport":"false"}}},
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},"Action":"s3:GetObject",
+                   "Resource":"%s"}]}""".formatted(object, ACCOUNT, userName, object);
+
+        XmlPath read = answer(
+                simulateUser(userName, "s3:GetObject", object).formParam("ResourcePolicy", bucketPolicy));
+        XmlPath write = answer(
+                simulateUser(userName, "s3:PutObject", object).formParam("ResourcePolicy", bucketPolicy));
+
+        assertEquals(List.of("allowed"), strings(read, PRINCIPAL + ".EvalDecision"));
+        assertEquals(List.of("implicitDeny"), strings(write, PRINCIPAL + ".EvalDecision"));
+        assertAll(Stream.of(PRINCIPAL, PRINCIPAL_RESOURCES).map(result -> () -> {
+            assertEquals(List.of(), strings(read, result + ".MissingContextValues.member"), result);
+            assertEquals(List.of(), strings(write, result + ".MissingContextValues.member"), result);
+        }));
+    }
+
+    /** AWS's evaluation suite records that a resource policy counts for a role as it does for a user. */
+    @Test
+    void aResourcePolicyAllowsTheRoleASimulationNames() {
+        String roleArn = EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/",
+                EnforcementFixtures.uniqueName("detail-role-"), allow("sqs:SendMessage"));
+        String object = BUCKET + "/probe.txt";
+        String bucketPolicy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:GetObject",
+                 "Resource":"%s"}]}""".formatted(roleArn, object);
+
+        XmlPath answer = answer(simulate(roleArn, "s3:GetObject", object).formParam("ResourcePolicy", bucketPolicy));
+        XmlPath other = answer(simulate(roleArn, "s3:PutObject", object).formParam("ResourcePolicy", bucketPolicy));
+
+        assertEquals(List.of("allowed"), strings(answer, PRINCIPAL + ".EvalDecision"));
+        assertEquals(List.of("implicitDeny"), strings(other, PRINCIPAL + ".EvalDecision"));
+        assertAll(Stream.of(PRINCIPAL, PRINCIPAL_RESOURCES).map(result -> () -> assertEquals(List.of("ResourcePolicy"),
+                strings(answer, result + ".MatchedStatements.member.SourcePolicyId"), result)));
+    }
+
+    /**
+     * What AWS's evaluation suite records for a simulation that names a task definition and a role: each action is
+     * evaluated on the resource of its own service and denied on the other, which leaves its decision as it is.
+     */
+    @Test
+    void anActionIsNotEvaluatedOnAResourceOfAnotherService() {
+        String taskDefinition = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":task-definition/job:1";
+        String taskRole = "arn:aws:iam::" + ACCOUNT + ":role/task";
+        String document = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["ecs:RunTask","iam:PassRole"],"Resource":"*"}]}""";
+
+        Map<String, String> ownResources = Map.of("ecs:RunTask", taskDefinition, "iam:PassRole", taskRole);
+        for (Map.Entry<String, String> own : ownResources.entrySet()) {
+            XmlPath both = answer(custom(own.getKey(), taskDefinition, taskRole).formParam(INPUT_1, document));
+            assertEquals(List.of("allowed"), strings(both, CUSTOM + ".EvalDecision"), own.getKey());
+            assertEquals(List.of("PolicyInputList.1"),
+                    strings(both, CUSTOM + ".MatchedStatements.member.SourcePolicyId"), own.getKey());
+            assertEquals(Stream.of(taskDefinition, taskRole)
+                            .map(resource -> resource.equals(own.getValue()) ? "allowed" : "implicitDeny").toList(),
+                    strings(both, CUSTOM_RESOURCES + ".EvalResourceDecision"), own.getKey());
+        }
+        XmlPath alone = answer(custom("ecs:RunTask", taskRole).formParam(INPUT_1, document));
+        assertEquals(List.of("implicitDeny"), strings(alone, CUSTOM + ".EvalDecision"));
+        assertEquals(List.of(), strings(alone, CUSTOM + ".MatchedStatements.member"));
+        assertEquals(List.of("implicitDeny"), strings(alone, CUSTOM_RESOURCES + ".EvalResourceDecision"));
+    }
+
+    /** A key an excluding resource pattern is written with is named as one of an including pattern is. */
     @Test
     void aVariableInAnExcludingResourcePatternIsNamed() {
         String document = """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject",
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:PutObject",
                  "NotResource":"arn:aws:s3:::my-other-bucket/${aws:username}"}]}""";
 
         XmlPath answer = answer(custom("s3:GetObject", BUCKET).formParam(INPUT_1, document));
 
+        assertEquals(List.of("implicitDeny"), strings(answer, CUSTOM + ".EvalDecision"));
         assertEquals(List.of("aws:username"), strings(answer, CUSTOM + ".MissingContextValues.member"));
-        // The pattern excludes nothing without a value, so the statement still allows the action.
-        assertEquals(List.of("allowed"), strings(answer, CUSTOM + ".EvalDecision"));
     }
 
     /**
@@ -372,10 +476,7 @@ class IamSimulateResultDetailIntegrationTest {
                 .formParam(INPUT_1, present)), CUSTOM + ".MissingContextValues.member"));
     }
 
-    /**
-     * A context key "is not case sensitive", so two resources whose statements spell one key
-     * differently want the one key between them, however each of them writes it.
-     */
+    /** A context key "is not case sensitive", so two statements that spell one key differently name the one key. */
     @Test
     void oneKeyTwoSpellingsIsNamedOnceAtTheTop() {
         String document = """
@@ -388,7 +489,7 @@ class IamSimulateResultDetailIntegrationTest {
         XmlPath answer = answer(custom("s3:GetObject", BUCKET, OTHER_BUCKET).formParam(INPUT_1, document));
 
         assertEquals(List.of("s3:prefix"), strings(answer, CUSTOM + ".MissingContextValues.member"));
-        assertEquals(List.of("S3:Prefix"),
+        assertEquals(List.of("s3:prefix"),
                 strings(answer, CUSTOM_RESOURCES + ".find { it.EvalResourceName == '" + OTHER_BUCKET
                         + "' }.MissingContextValues.member"));
     }
@@ -404,17 +505,16 @@ class IamSimulateResultDetailIntegrationTest {
     }
 
     /**
-     * A statement scoped to one of the resources wants its keys for that resource alone, which is
-     * what the per-resource lists are for, and the top-level list is "the deduplicated set of
+     * A resource an action is allowed on names no key, and the top-level list is "the deduplicated set of
      * missing context values across all requested resources".
      */
     @Test
     void theKeysAreNamedPerResourceAndDedupedAtTheTop() {
         String document = """
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"s3:GetObject","Resource":"*"},
+                  {"Effect":"Allow","Action":"s3:GetObject","Resource":"%s"},
                   {"Effect":"Allow","Action":"s3:GetObject","Resource":"%s",
-                   "Condition":{"StringEquals":{"s3:prefix":"home/"}}}]}""".formatted(BUCKET);
+                   "Condition":{"StringEquals":{"s3:prefix":"home/"}}}]}""".formatted(OTHER_BUCKET, BUCKET);
 
         XmlPath answer = answer(custom("s3:GetObject", BUCKET, OTHER_BUCKET).formParam(INPUT_1, document));
 
@@ -487,10 +587,19 @@ class IamSimulateResultDetailIntegrationTest {
     }
 
     private static RequestSpecification simulateUser(String userName, String actionName, String resourceArn) {
+        return simulate("arn:aws:iam::" + ACCOUNT + ":user/" + userName, actionName, resourceArn);
+    }
+
+    private static RequestSpecification simulate(String sourceArn, String actionName, String resourceArn) {
         return iam("SimulatePrincipalPolicy")
-                .formParam("PolicySourceArn", "arn:aws:iam::" + ACCOUNT + ":user/" + userName)
+                .formParam("PolicySourceArn", sourceArn)
                 .formParam("ActionNames.member.1", actionName)
                 .formParam("ResourceArns.member.1", resourceArn);
+    }
+
+    private static RequestSpecification passedTo(RequestSpecification simulation, String service) {
+        return simulation.formParam("ContextEntries.member.1.ContextKeyName", "iam:PassedToService")
+                .formParam("ContextEntries.member.1.ContextKeyValues.member.1", service);
     }
 
     /** A user holding one inline policy, named {@code allow-it}, which is what a result reports. */

@@ -67,6 +67,17 @@ class VpcRouteChangeTest {
     }
 
     @Test
+    void aRouteWithoutAWholeAddressEndsTheScriptBeforeAnythingChanges() throws Exception {
+        for (String cut : List.of("v eth1", ".1 dev eth1", "0.1 dev eth1", "2.0.2.1. dev eth1", "192.0..1 dev eth1",
+                "1.192.0.2.1 dev eth1", "192.0.2.0/24 dev eth1", "dev")) {
+            Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()), cut + " \n", null);
+
+            assertEquals(1, result.exit(), cut);
+            assertEquals(List.of(SHOW), result.commands(), cut);
+        }
+    }
+
+    @Test
     void aNewNamespaceIsOpenedOnlyWithItsRoutes() throws Exception {
         Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()), "", null);
 
@@ -256,6 +267,19 @@ class VpcRouteChangeTest {
         Run result = run(script, "", "nft");
 
         assertEquals(43, result.exit());
+        assertEquals(List.of(RULES), result.commands());
+    }
+
+    /** Catches: a child that writes the script into a pipe loses a part of it when a signal interrupts it. */
+    @Test
+    void aScriptOfManyArgumentsIsPutTogetherWithoutAChild() throws Exception {
+        String script = "set -eu\n: '" + "x".repeat(11 * VpcRoutingCommands.ARGUMENT_LENGTH) + "'\nnft -f - <<EOF\nrule\nEOF\n";
+        String[] command = VpcRoutingCommands.shell(script);
+
+        assertEquals("eval \"${1}${2}${3}${4}${5}${6}${7}${8}${9}${10}${11}${12}\"", command[2]);
+        assertEquals(script, String.join("", List.of(command).subList(4, command.length)));
+        Run result = run(script, "", null);
+        assertEquals(0, result.exit());
         assertEquals(List.of(RULES), result.commands());
     }
 

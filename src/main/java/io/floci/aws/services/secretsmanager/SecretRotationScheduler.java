@@ -111,8 +111,11 @@ public class SecretRotationScheduler {
             try {
                 // Addressed by ARN, not name: the ARN names the owning account, and this thread
                 // has no request to resolve one from. A null Lambda ARN reuses the one already
-                // configured on the secret.
-                service.rotateSecret(entry.secret().getArn(), UUID.randomUUID().toString(),
+                // configured on the secret. A rotation its owning service didn't complete goes on.
+                String incomplete = entry.secret().getOwningService() == null ? null
+                        : SecretsManagerService.incompleteRotation(entry.secret());
+                service.rotateSecret(entry.secret().getArn(),
+                        incomplete != null ? incomplete : UUID.randomUUID().toString(),
                         null, null, true, entry.region());
                 LOG.infov("Triggered scheduled rotation for secret {0} in {1}",
                         entry.secret().getName(), entry.region());
