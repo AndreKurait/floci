@@ -11133,19 +11133,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public List<Map<String, String>> stopInstances(String region, List<String> instanceIds, boolean dryRun) {
         return operationAdmission.call(() -> {
-            if (!dryRun) {
-                requireStopAllowed(region, instanceIds);
+            if (dryRun) {
+                // A terminated instance passes: what AWS answers a dry run for one is not known.
+                instanceIds.forEach(id -> requireEc2ManagedInstance(region, id, "stopped"));
+                throw dryRunOperation();
             }
-            return stopInstancesAdmitted(region, instanceIds, dryRun);
+            // Checked for the whole request first: one instance that can't be stopped leaves the others running.
+            instanceIds.forEach(id -> requireStoppableInstance(region, id));
+            requireStopAllowed(region, instanceIds);
+            return stopInstancesAdmitted(region, instanceIds);
         });
     }
 
-    private List<Map<String, String>> stopInstancesAdmitted(String region, List<String> instanceIds, boolean dryRun) {
+    private List<Map<String, String>> stopInstancesAdmitted(String region, List<String> instanceIds) {
         ensureDefaultResources(region);
-        if (dryRun) {
-            instanceIds.forEach(id -> requireEc2ManagedInstance(region, id, "stopped"));
-            throw dryRunOperation();
-        }
         List<Map<String, String>> result = new ArrayList<>();
         boolean reconcileCapacity = false;
         try {
@@ -12490,7 +12491,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if ("terminate".equals(stored.getInstanceInitiatedShutdownBehavior())) {
                 terminateInstances(region, ids);
             } else {
-                operationAdmission.call(() -> stopInstancesAdmitted(region, ids, false));
+                operationAdmission.call(() -> stopInstancesAdmitted(region, ids));
             }
         });
     }
@@ -13309,6 +13310,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The instance '" + instanceId + "' is not in a state from which it can be started.", 400);
         }
         return inst;
+    }
+
+    /** As above, for StopInstances, whose text for a terminated instance AWS begins with "This". */
+    private void requireStoppableInstance(String region, String instanceId) {
+        Instance inst = requireEc2ManagedInstance(region, instanceId, "stopped");
+        if ("terminated".equals(inst.getState().getName())) {
+            throw new AwsException("IncorrectInstanceState",
+                    "This instance '" + instanceId + "' is not in a state from which it can be stopped.", 400);
+        }
     }
 
     private Instance getRequiredInstance(String region, String instanceId) {
