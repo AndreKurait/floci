@@ -436,7 +436,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
         CognitoIdentity identity = identityId == null ? newIdentity(pool, region)
                 : activeIdentity(pool, identityId, region);
-        if (link(pool, loginKeys, List.of(), identity)) {
+        if (link(pool, loginKeys, List.of(), identity, now())) {
             putPool(pool);
         }
         return identity.identityId();
@@ -461,11 +461,12 @@ public class CognitoIdentityService implements StoredResourceArns {
     }
 
     /**
-     * Links each login to the identity, which that modifies, and stores the identity; whether it changed what the pool
-     * holds. A login the identity has already changes nothing. The pool gets a new map, so a reader holds one whole.
+     * Links each login to the identity, which that modifies at {@code now}, and stores the identity; whether it changed
+     * what the pool holds. A login the identity has already changes nothing. The pool gets a new map, so a reader holds
+     * one whole.
      */
     private boolean link(IdentityPool pool, Map<String, String> loginKeys, List<String> developerUsers,
-                         CognitoIdentity identity) {
+                         CognitoIdentity identity, Instant now) {
         String identityId = identity.identityId();
         Map<String, String> linked = new LinkedHashMap<>(pool.getDeveloperIdentities());
         boolean modified = false;
@@ -474,7 +475,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
         boolean complete = identity.logins().containsAll(loginKeys.keySet())
                 && identity.developerUserIdentifiers().containsAll(developerUsers);
-        putIdentity(modified || !complete ? identity.linked(loginKeys.keySet(), developerUsers, now()) : identity);
+        putIdentity(modified || !complete ? identity.linked(loginKeys.keySet(), developerUsers, now) : identity);
         if (modified) {
             pool.setDeveloperIdentities(linked);
         }
@@ -935,7 +936,7 @@ public class CognitoIdentityService implements StoredResourceArns {
                 : activeIdentity(pool, identityId, region);
         String token = buildOpenIdToken(pool, identity.identityId(), developerProviderName, developerUserIdentifier,
                 principalTags, duration, region);
-        if (link(pool, loginKeys, List.of(developerUserIdentifier), identity)) {
+        if (link(pool, loginKeys, List.of(developerUserIdentifier), identity, now())) {
             poolModified = true;
         }
         if (poolModified) {
@@ -1433,10 +1434,11 @@ public class CognitoIdentityService implements StoredResourceArns {
             throw new AwsException("DeveloperUserAlreadyRegisteredException",
                     "The developer user is already registered with another identity.", 400);
         }
+        Instant now = now();
         CognitoIdentity identity = (selected == null ? newIdentity(pool, region) : selected)
-                .linked(Set.of(provider), List.of(user), now());
+                .linked(Set.of(provider), List.of(user), now);
         T result = beforePublish.apply(identity);
-        if (link(pool, Map.of(provider, provider + ":" + user), List.of(user), identity)) {
+        if (link(pool, Map.of(provider, provider + ":" + user), List.of(user), identity, now)) {
             pools.put(storageKey(pool), pool);
         }
         return result;
