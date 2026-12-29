@@ -439,7 +439,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // Tables' {prefix}).
             IamConditionContextResolver.readNoMembers(ctx);
         }
-        if (servesRestXml(credentialScope)) {
+        if (catalog.servesRestXml(credentialScope)) {
             // A REST-XML service's body is XML or an object's payload, which no JSON reader parses: it stays unread,
             // so an S3 upload streams to storage rather than sitting in memory while its resources are read.
             IamConditionContextResolver.readNoJsonBody(ctx);
@@ -551,7 +551,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (unmodeledRoute != null) {
             LOG.infov("IAM enforcement DENY: akid={0}, no {1} operation is sent with {2} on this path",
                     loggable(akid), unmodeledRoute.credentialScope(), ctx.getMethod());
-            ctx.abortWith(methodNotAllowedRestResponse(servesRestXml(unmodeledRoute.credentialScope())));
+            ctx.abortWith(methodNotAllowedRestResponse(catalog.servesRestXml(unmodeledRoute.credentialScope())));
             return;
         }
         if (routeModelOnly) {
@@ -644,7 +644,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId)),
                 requestContext.getS3AccessPointArn());
 
-        boolean restXml = servesRestXml(credentialScope);
+        boolean restXml = catalog.servesRestXml(credentialScope);
         Optional<PresignedScope> presignedScope = iamService.presignedScope(akid);
         if (presignedScope.isPresent()) {
             PresignedScope scope = presignedScope.get();
@@ -1303,12 +1303,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .filter(operation -> NoAuthOperations.rest(operation.model(), operation.operation())
                         || bearerToken && NoAuthOperations.bearer(operation.model(), operation.operation()))
                 .isPresent();
-    }
-
-    /** Whether the service the credential scope names answers in REST-XML, as Route 53 and CloudFront do. */
-    private boolean servesRestXml(String credentialScope) {
-        return credentialScope != null && catalog.byCredentialScope(credentialScope)
-                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
     }
 
     /**
@@ -5221,7 +5215,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (Boolean.TRUE.equals(ctx.getProperty(MEMORYDB_PARAMETER_GROUP_REQUEST))) {
             return jsonAccessDenied(accessDeniedMessage(action), 403);
         }
-        boolean restXml = servesRestXml(credentialScope);
+        boolean restXml = catalog.servesRestXml(credentialScope);
         return accessDeniedResponse(credentialScope, ResteasyRequests.mediaType(ctx), resourceArn, protocol, restXml,
                 message, IamActionRegistry.accessDeniedStatus(credentialScope, ctx, 403));
     }
@@ -5339,7 +5333,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /** An error in S3 Control's own envelope, as {@link #s3ControlXmlAccessDenied} answers a denial. */
-    private static Response s3ControlXmlError(String code, String message, int status) {
+    static Response s3ControlXmlError(String code, String message, int status) {
         return ProtocolErrorResponses.s3ControlError(status, code, message, xml -> { });
     }
 
@@ -5421,7 +5415,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return IamActionRegistry.isS3ControlRequest(credentialScope, ctx)
                     ? s3ControlXmlError(code, malformed, 400) : s3XmlError(code, malformed, 400);
         }
-        if (servesRestXml(credentialScope)) {
+        if (catalog.servesRestXml(credentialScope)) {
             return ProtocolErrorResponses.queryXml("IncompleteSignature", message, 400);
         }
         if (credentialScope != null) {
@@ -5457,7 +5451,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 LOG.debugv("Refusing unsigned REST request for {0} under IAM enforcement", route.credentialScope());
                 ctx.abortWith(IamActionRegistry.isS3ControlRequest(route.credentialScope(), ctx)
                         ? s3ControlXmlAccessDenied(S3_CONTROL_ANONYMOUS_DENIAL)
-                        : missingAuthenticationTokenRestResponse(servesRestXml(route.credentialScope())));
+                        : missingAuthenticationTokenRestResponse(catalog.servesRestXml(route.credentialScope())));
                 return;
             }
             if (restOperationServesWithoutCredentials(ctx, false)) {
