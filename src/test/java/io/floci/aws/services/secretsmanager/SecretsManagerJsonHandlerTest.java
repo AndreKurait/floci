@@ -468,7 +468,12 @@ class SecretsManagerJsonHandlerTest {
     void batchGetSecretValueRejectsMaxResultsOutOfRange() {
         ObjectNode req = MAPPER.createObjectNode();
         req.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("any");
-        assertMaxResultsRefused("BatchGetSecretValue", req, 20);
+        assertRefusal("InvalidRequestException", "Max results must not exceed 20.", "BatchGetSecretValue",
+                req.put("MaxResults", 21));
+        assertRefusal("ValidationException", "1 validation error detected: Value '0' at 'maxResults' failed to satisfy "
+                + "constraint: Member must have value greater than or equal to 1", "BatchGetSecretValue",
+                req.put("MaxResults", 0));
+        assertThat(handler.handle("BatchGetSecretValue", req.put("MaxResults", 20), REGION).getStatus(), is(200));
     }
 
     private void assertMaxResultsRefused(String action, ObjectNode request, int limit) {
@@ -580,11 +585,7 @@ class SecretsManagerJsonHandlerTest {
 
     @Test
     void batchGetSecretValueMissingParameters() {
-        ObjectNode batchReq = MAPPER.createObjectNode();
-        Response response = handler.handle("BatchGetSecretValue", batchReq, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).message(),
-                is("You must specify a list of Secret IDs or a filter value."));
+        assertBatchRefused("You must specify a list of Secret IDs or a filter value.", MAPPER.createObjectNode());
     }
 
     @Test
@@ -592,9 +593,9 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode batchReq = MAPPER.createObjectNode();
         batchReq.putArray("SecretIdList").add("secret1");
         batchReq.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("secret1");
-        Response response = handler.handle("BatchGetSecretValue", batchReq, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).message(), containsString("You cannot specify both SecretIdList and Filters"));
+        assertBatchRefused("You can't specify a secret ID list and filters in the same request.", batchReq);
+        batchReq.remove("Filters");
+        assertBatchRefused("Max results can only be used with filters.", batchReq.put("MaxResults", 1));
     }
 
     /** BatchGetSecretValue takes the Filter type ListSecrets takes, but answers for one in words of its own. */
@@ -611,12 +612,42 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode tooLong = MAPPER.createObjectNode();
         tooLong.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("v".repeat(513));
         assertBatchRefused("Filter value length cannot exceed 512.", tooLong);
+
+        ObjectNode malformed = MAPPER.createObjectNode();
+        malformed.putArray("Filters").addObject().put("Key", "tag-key").putArray("Values").add("ok").add("team#");
+        assertBatchRefused("Invalid filter values format: team#", malformed);
+
+        ObjectNode tooMany = MAPPER.createObjectNode();
+        ArrayNode values = tooMany.putArray("Filters").addObject().put("Key", "name").putArray("Values");
+        for (int i = 0; i < 10; i++) {
+            values.add("value-" + i);
+        }
+        assertThat(handler.handle("BatchGetSecretValue", tooMany, REGION).getStatus(), is(200));
+        values.add("value-10");
+        assertBatchRefused("The filter list has too many filters. You can include up to 10 filters.", tooMany);
     }
 
     private void assertBatchRefused(String message, ObjectNode request) {
         AwsException ex = expectAwsException("BatchGetSecretValue", request);
         assertThat(ex.getErrorCode(), is("InvalidParameterException"));
         assertThat(ex.getMessage(), is(message));
+    }
+
+    /** The second of two ids of one secret is named, be it missing or named by its name and by its ARN. */
+    @Test
+    void batchGetSecretValueRefusesToReadASecretTwice() {
+        String arn = createSecretReturningArn("twice");
+        createSecret("other");
+        for (List<String> ids : List.of(List.of("twice", "twice"), List.of("no-such", "other", "no-such"),
+                List.of("twice", arn), List.of(arn, "twice"))) {
+            ObjectNode request = MAPPER.createObjectNode();
+            ids.forEach(request.putArray("SecretIdList")::add);
+            assertRefusal("InvalidRequestException", "Duplicate secret ID encountered: " + ids.getLast()
+                    + ". You cannot enter duplicate secrets in the secret ID list.", "BatchGetSecretValue", request);
+        }
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("SecretIdList").add("other").add(arn);
+        assertThat(answer("BatchGetSecretValue", request).get("SecretValues").size(), is(2));
     }
 
     @Test
@@ -770,9 +801,10 @@ class SecretsManagerJsonHandlerTest {
         // A negative offset is an invalid token, not a valid query with no results.
         ObjectNode filterReq = MAPPER.createObjectNode();
         filterReq.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("any");
-        filterReq.put("NextToken", "-1");
-        assertRefusal("InvalidNextTokenException", "The pagination token is no longer valid.", "BatchGetSecretValue",
-                filterReq);
+        for (String token : List.of("-1", "Q".repeat(4097))) {
+            assertRefusal("InvalidNextTokenException", "The pagination token is no longer valid.",
+                    "BatchGetSecretValue", filterReq.put("NextToken", token));
+        }
     }
 
     @Test
@@ -2317,7 +2349,7 @@ class SecretsManagerJsonHandlerTest {
         for (int i = 0; i < 21; i++) {
             ids.add("secret-" + i);
         }
-        assertRefused("ValidationException", "BatchGetSecretValue", req);
+        assertBatchRefused("The secret ID list has too many IDs. You can include up to 20 secret IDs.", req);
     }
 
     @Test
@@ -2337,9 +2369,9 @@ class SecretsManagerJsonHandlerTest {
         for (int i = 0; i < 11; i++) {
             filters.addNameFilter("secret-" + i);
         }
-        Response response = handler.handle("BatchGetSecretValue", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertRefusal("ValidationException", "1 validation error detected: Value '[Filter(key=name, values=[secret-0]), "
+                + "Filter(key=name, values=[s ...' at 'filters' failed to satisfy constraint: Member must have "
+                + "length less than or equal to 10", "BatchGetSecretValue", req);
     }
 
     // ─── PutSecretValue / UpdateSecret value rules ─────────────────────────────

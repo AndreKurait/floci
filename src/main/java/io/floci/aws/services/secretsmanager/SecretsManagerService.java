@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -2796,7 +2797,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     /**
      * The secrets {@code secretIdList} names, each authorized by {@code authorizeEntry} once it resolves and
      * {@code access} asked for the version read: a secret either refuses goes to the result's errors under the id it
-     * was requested as, as any other secret that cannot be read.
+     * was requested as, as any other secret that cannot be read. A list that names one twice is refused as a whole.
      */
     BatchGetSecretValueResult batchGetSecretValue(List<String> secretIdList, String region,
                                                   Consumer<Secret> authorizeEntry, SecretKeyAccess access) {
@@ -2807,11 +2808,28 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             return BatchGetSecretValueResult.empty();
         }
 
+        Set<String> ids = new HashSet<>();
         for (String secretId : secretIdList) {
+            if (!ids.add(secretId)) {
+                throw duplicateSecretId(secretId);
+            }
+        }
+        Set<String> named = new HashSet<>();
+        for (String secretId : secretIdList) {
+            Secret secret;
             try {
                 checkSecretId(secretId, region);
-                Secret secret = resolveSecret(secretId, region);
+                secret = resolveSecret(secretId, region);
                 authorizeEntry.accept(secret);
+            } catch (AwsException e) {
+                errors.add(new BatchGetSecretValueError(secretId, e.getErrorCode(), e.getMessage()));
+                continue;
+            }
+            // The same secret by its name and by its ARN, told to a caller who may read it alone.
+            if (!named.add(secret.getArn())) {
+                throw duplicateSecretId(secretId);
+            }
+            try {
                 if (secret.getDeletedDate() != null) {
                     errors.add(new BatchGetSecretValueError(secretId, "InvalidRequestException",
                             SCHEDULED_DELETION_ERROR_MESSAGE));
@@ -2842,6 +2860,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
 
         return new BatchGetSecretValueResult(secretValues, errors);
+    }
+
+    private static AwsException duplicateSecretId(String secretId) {
+        return new AwsException("InvalidRequestException", "Duplicate secret ID encountered: " + secretId
+                + ". You cannot enter duplicate secrets in the secret ID list.", 400);
     }
 
     public Secret updateSecretVersionStage(String secretId, String moveToVersionId, String removeFromVersionId, String versionStage, String region) {

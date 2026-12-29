@@ -38,7 +38,8 @@ final class SecretsManagerRequestShapes {
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(MODEL,
                     RequestConstraintCheck.standardMessages("ValidationException"),
                     new RequestConstraintCheck.ViolationOrder(true, true, false),
-                    (shape, value) -> SmithyStructureText.of(MODEL.path("shapes"), shape, value))
+                    (shape, value) -> SmithyStructureText.of(MODEL.path("shapes"),
+                            "BatchFilter".equals(shape) ? "Filter" : shape, value))
             .withQuotedForm(Violations.QUOTED_SHORTENED);
 
     private static final String SECRET_BINARY = "SecretBinary";
@@ -46,6 +47,11 @@ final class SecretsManagerRequestShapes {
     private static final int LONGEST_SECRET_ID = 1024;
     private static final int LONGEST_NAME = 512;
     private static final Pattern NAME = Pattern.compile("[a-zA-Z0-9/_+=.@!-]+");
+    private static final JsonNode FILTER_VALUE = MODEL.path("shapes").path("FilterValueStringType");
+    static final int LONGEST_FILTER_VALUE = JsonNodes.asInt(FILTER_VALUE.path("max"), 0);
+    static final int MOST_FILTER_VALUES = JsonNodes.asInt(MODEL.path("shapes").path("FilterValuesStringList")
+            .path("max"), 0);
+    private static final Pattern FILTER_VALUE_FORM = Pattern.compile(JsonNodes.asText(FILTER_VALUE.path("pattern")));
 
     private SecretsManagerRequestShapes() {
     }
@@ -86,6 +92,10 @@ final class SecretsManagerRequestShapes {
     /** Whether {@code name} has the characters of a name alone, the {@code !} of a managed secret's among them. */
     static boolean hasNameCharacters(String name) {
         return NAME.matcher(name).matches();
+    }
+
+    static boolean isFilterValue(String value) {
+        return FILTER_VALUE_FORM.matcher(value).matches();
     }
 
     static AwsException invalidName() {

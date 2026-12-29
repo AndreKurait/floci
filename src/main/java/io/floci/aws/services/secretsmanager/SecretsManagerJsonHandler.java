@@ -52,12 +52,12 @@ public class SecretsManagerJsonHandler {
             "aws/secretsmanager-request-shapes.json", "Secrets Manager request shapes",
             RequestShapeCheck.UNMEASURED_WORDING);
 
-    private static final int MAX_FILTERS = 10;
+    /** The most secrets a BatchGetSecretValue names or answers in one page. */
+    private static final int MAX_BATCH = 20;
     private static final String DEFAULT_POLICY = "default";
     /** What a request creating a cross-account replica can't include, its primary giving it. */
     private static final List<String> NOT_ON_REPLICA =
             List.of("SecretString", "SecretBinary", "Description", "AddReplicaRegions", "Type");
-    private static final int MAX_FILTER_VALUE_LENGTH = 512;
     private static final int ROTATION_TOKEN_LENGTH = 36;
     /** "Allowed characters: letters, spaces, and numbers representable in UTF-8" and those named (CreateSecret's Tags). */
     private static final Pattern TAG_CHARACTERS = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
@@ -164,16 +164,13 @@ public class SecretsManagerJsonHandler {
         List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(
                 "secretsmanager:BatchGetSecretValue");
         if (!request.hasNonNull("SecretIdList") && !request.hasNonNull("Filters")) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "You must specify a list of Secret IDs or a filter value."))
-                    .build();
+            throw invalidParameter("You must specify a list of Secret IDs or a filter value.");
         }
-
         if (request.hasNonNull("SecretIdList") && request.hasNonNull("Filters")) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException", "You cannot specify both SecretIdList and Filters."))
-                    .build();
+            throw invalidParameter("You can't specify a secret ID list and filters in the same request.");
+        }
+        if (request.hasNonNull("SecretIdList") && request.hasNonNull("MaxResults")) {
+            throw invalidParameter("Max results can only be used with filters.");
         }
 
         List<SecretsManagerService.BatchSecretValue> values;
@@ -183,6 +180,10 @@ public class SecretsManagerJsonHandler {
         if (request.hasNonNull("SecretIdList")) {
             List<String> secretIdList = new ArrayList<>();
             request.path("SecretIdList").forEach(id -> secretIdList.add(JsonNodes.asText(id)));
+            if (secretIdList.size() > MAX_BATCH) {
+                throw invalidParameter("The secret ID list has too many IDs. You can include up to " + MAX_BATCH
+                        + " secret IDs.");
+            }
             SecretsManagerService.BatchGetSecretValueResult result = service.batchGetSecretValue(secretIdList,
                     region, secret -> authorizeEntry(caller, perEntry, secret.getArn(), region),
                     keys.access(caller, "BatchGetSecretValue"));
@@ -190,17 +191,14 @@ public class SecretsManagerJsonHandler {
             errors = result.errors();
         } else {
             // Validate paging inputs before the service scans and filters the whole store.
-            int maxResults = maxResults(request, 20, 20);
+            if (JsonNodes.asInt(request.path("MaxResults"), 0) > MAX_BATCH) {
+                throw new AwsException("InvalidRequestException", "Max results must not exceed " + MAX_BATCH + ".", 400);
+            }
+            int maxResults = maxResults(request, MAX_BATCH, MAX_BATCH);
 
             int startIndex = pageOffset(request);
 
             List<SecretsManagerService.Filter> filters = parseFilters(request);
-            if (filters.size() > MAX_FILTERS) {
-                return Response.status(400)
-                        .entity(new AwsErrorResponse("InvalidParameterException",
-                                "Filters can contain at most " + MAX_FILTERS + " items."))
-                        .build();
-            }
 
             List<SecretsManagerService.BatchSecretValue> allFilteredValues =
                     service.batchGetSecretValueByFilters(filters, region);
@@ -576,19 +574,28 @@ public class SecretsManagerJsonHandler {
             for (JsonNode f : filtersNode) {
                 String key = JsonNodes.asText(f.path("Key"), null);
                 if (key == null) {
-                    throw new AwsException("InvalidParameterException", "Invalid filter key.", 400);
+                    throw invalidParameter("Invalid filter key.");
                 }
                 if (!FILTER_KEYS.contains(key)) {
-                    throw new AwsException("InvalidParameterException", "Invalid filter Key: " + key, 400);
+                    throw invalidParameter("Invalid filter Key: " + key);
                 }
                 List<String> filterValues = new ArrayList<>();
                 f.path("Values").forEach(v -> filterValues.add(JsonNodes.asText(v)));
                 if (f.path("Values").isArray() && filterValues.isEmpty()) {
-                    throw new AwsException("InvalidParameterException", "Invalid filter values for key: " + key, 400);
+                    throw invalidParameter("Invalid filter values for key: " + key);
                 }
-                if (filterValues.stream().anyMatch(value -> value.length() > MAX_FILTER_VALUE_LENGTH)) {
-                    throw new AwsException("InvalidParameterException",
-                            "Filter value length cannot exceed " + MAX_FILTER_VALUE_LENGTH + ".", 400);
+                if (filterValues.size() > SecretsManagerRequestShapes.MOST_FILTER_VALUES) {
+                    throw invalidParameter("The filter list has too many filters. You can include up to "
+                            + SecretsManagerRequestShapes.MOST_FILTER_VALUES + " filters.");
+                }
+                for (String value : filterValues) {
+                    if (value.length() > SecretsManagerRequestShapes.LONGEST_FILTER_VALUE) {
+                        throw invalidParameter("Filter value length cannot exceed "
+                                + SecretsManagerRequestShapes.LONGEST_FILTER_VALUE + ".");
+                    }
+                    if (!SecretsManagerRequestShapes.isFilterValue(value)) {
+                        throw invalidParameter("Invalid filter values format: " + value);
+                    }
                 }
                 filters.add(new SecretsManagerService.Filter(key, filterValues));
             }
@@ -934,6 +941,10 @@ public class SecretsManagerJsonHandler {
             throw invalidNextToken();
         }
         return offset;
+    }
+
+    private static AwsException invalidParameter(String message) {
+        return new AwsException("InvalidParameterException", message, 400);
     }
 
     private static AwsException invalidNextToken() {

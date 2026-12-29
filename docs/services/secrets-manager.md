@@ -407,8 +407,11 @@ aws secretsmanager validate-resource-policy \
   `Effect` spelled `Allow` or `Deny`, which is also how it is read when it decides a request.
 - **A request is held to the API model**, generated from botocore's: a value outside a member's length, range, pattern
   or enum, and a required member left out, get one `ValidationException` that names every violation in AWS's words. As
-  on AWS, `SecretId`, a `KmsKeyId` of more than 2,048 characters and the `Filters` of `BatchGetSecretValue` have
-  refusals of their own. A secret that an earlier version stored under a name outside the rules is still found by it.
+  on AWS, `SecretId`, a `KmsKeyId` of more than 2,048 characters and the filters, the list and the pages of
+  `BatchGetSecretValue` have refusals of their own. A secret that an earlier version stored under a name outside the
+  rules is still found by it.
+- **`BatchGetSecretValue` reads a secret once.** A `SecretIdList` that names one twice, also by its name and by its
+  ARN, is refused as a whole.
 - **A request can be sent again with its `ClientRequestToken`.** `CreateSecret`, `PutSecretValue` and `UpdateSecret`
   answer it as they did the first time when it carries the value of the version the token names, and refuse it with
   `ResourceExistsException` when it carries another.

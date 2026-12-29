@@ -9,9 +9,10 @@ elements or map values. A deletion's `ForceDeleteWithoutRecovery`, a policy's `B
 replication's `ForceOverwriteReplicaSecret` are booleans there, which is what keeps a number from reaching a secret as
 `true` while the IAM condition keys of the same members carry no value.
 
-Three members carry no constraint, as Secrets Manager answers for them itself, in words of its own: `SecretId`,
-a `KmsKeyId` that is too long, and the `Filters` of BatchGetSecretValue. The values of an enum come in the order
-AWS lists them in.
+Some members carry less than their constraints, as Secrets Manager answers for them itself, in words of its own:
+`SecretId`, a `KmsKeyId` that is too long, and in BatchGetSecretValue each of the `Filters`, a `SecretIdList` or a
+`NextToken` that is too long and a `MaxResults` that is too high. The values of an enum come in the order AWS lists
+them in.
 
 The model is botocore's `secretsmanager/2017-10-17/service-2.json` (Apache-2.0, https://github.com/boto/botocore).
 It is located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the installed `botocore`
@@ -53,8 +54,13 @@ def leave_to_the_operation(model: dict) -> None:
     shapes["BatchFilterValues"] = {"type": "list", "member": {"shape": "BatchFilterText"}}
     shapes["BatchFilter"] = {"type": "structure", "members": {"Key": {"shape": "BatchFilterText"},
                                                               "Values": {"shape": "BatchFilterValues"}}}
-    shapes["BatchFilters"] = {"type": "list", "member": {"shape": "BatchFilter"}}
-    shapes["BatchGetSecretValueRequest"]["members"]["Filters"] = {"shape": "BatchFilters"}
+    shapes["BatchFilters"] = {"type": "list", "max": shapes["FiltersListType"]["max"],
+                              "member": {"shape": "BatchFilter"}}
+    shapes["BatchNextToken"] = {"type": "string", "min": shapes["NextTokenType"]["min"]}
+    shapes["BatchGetSecretValueRequest"]["members"].update(Filters={"shape": "BatchFilters"},
+                                                           NextToken={"shape": "BatchNextToken"})
+    del shapes["SecretIdListType"]["max"]
+    del shapes["MaxResultsBatchType"]["max"]
 
 
 def prepare(model: dict) -> dict:
