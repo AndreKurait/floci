@@ -5148,8 +5148,8 @@ public class CloudFormationService implements ResourceProvider {
                             ? resource.path("Properties").path("ServiceToken").toString() : null;
                 };
                 ResourceCreation<StackResource> creation = new ResourceCreation<StackResource>(sortedLogicalIds,
-                        creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
-                        customFunction,
+                        creationDependencies(resources, sortedLogicalIds, conditions, previous),
+                        maxConcurrentResources(), customFunction,
                         () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
                                 || waitConditionSignals.isCancelled(stack.getStackId())),
                         () -> waitConditionSignals.cancel(stack.getStackId()),
@@ -9932,7 +9932,8 @@ public class CloudFormationService implements ResourceProvider {
 
     /** What each resource of {@code order}, a creation order, waits for before it starts. */
     private Map<String, Set<String>> creationDependencies(JsonNode resources, List<String> order,
-                                                          Map<String, Boolean> conditions) {
+                                                          Map<String, Boolean> conditions,
+                                                          PreviousDeployment previous) {
         Set<String> ids = new LinkedHashSet<>(order);
         Map<String, Set<String>> dependencies = new HashMap<>();
         Set<String> earlier = new LinkedHashSet<>();
@@ -9947,6 +9948,7 @@ public class CloudFormationService implements ResourceProvider {
             earlier.add(id);
         }
         addImpliedDependencies(resources, dependencies);
+        awaitPoliciesOfPreviousTargets(resources, order, previous, dependencies);
         return dependencies;
     }
 
@@ -9960,7 +9962,10 @@ public class CloudFormationService implements ResourceProvider {
             String type = JsonNodes.asText(resources.path(policy).path("Type"), "");
             if (dependencies.containsKey(policy) && POLICY_TARGETS.containsKey(type)) {
                 List<String> earlier = earlierOfType.computeIfAbsent(type, none -> new ArrayList<>());
-                earlier.stream().filter(other -> mayBeForOneTarget(resources, type, other, policy))
+                JsonNode properties = resources.path(policy).path("Properties");
+                earlier.stream()
+                        .filter(other -> mayBeForOneTarget(resources, type, resources.path(other).path("Properties"),
+                                properties))
                         .filter(other -> !dependsOn(dependencies, other, policy))
                         .forEach(dependencies.get(policy)::add);
                 earlier.add(policy);
@@ -9968,10 +9973,44 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
-    /** False when the template itself shows that the two have no target in common, or policies of two names there. */
-    private static boolean mayBeForOneTarget(JsonNode resources, String type, String policy, String other) {
-        JsonNode one = resources.path(policy).path("Properties");
-        JsonNode two = resources.path(other).path("Properties");
+    /**
+     * Has a policy wait for each one before it in {@code order} with which it may share a target by what either had
+     * before the update. A policy that leaves a target looks whether another has it, and must not take off what that
+     * one is writing.
+     */
+    private static void awaitPoliciesOfPreviousTargets(JsonNode resources, List<String> order,
+                                                       PreviousDeployment previous,
+                                                       Map<String, Set<String>> dependencies) {
+        Map<String, Map<String, List<JsonNode>>> earlierOfType = new HashMap<>();
+        for (String policy : order) {
+            String type = JsonNodes.asText(resources.path(policy).path("Type"), "");
+            if (!POLICY_TARGETS.containsKey(type)) {
+                continue;
+            }
+            List<JsonNode> properties = new ArrayList<>(List.of(resources.path(policy).path("Properties")));
+            JsonNode before = previous.resources().path(policy);
+            if (type.equals(JsonNodes.asText(before.path("Type"), ""))) {
+                properties.add(before.path("Properties"));
+            }
+            JsonNode left = previous.left().path(policy);
+            if (!left.isMissingNode()) {
+                properties.add(left);
+            }
+            Map<String, List<JsonNode>> earlier = earlierOfType.computeIfAbsent(type, none -> new LinkedHashMap<>());
+            earlier.forEach((other, others) -> {
+                if (properties.stream().anyMatch(one -> others.stream()
+                        .anyMatch(two -> mayBeForOneTarget(resources, type, one, two)))) {
+                    dependencies.get(policy).add(other);
+                }
+            });
+            earlier.put(policy, properties);
+        }
+    }
+
+    /**
+     * False when the properties of two policies show that they have no target in common, or policies of two names there.
+     */
+    private static boolean mayBeForOneTarget(JsonNode resources, String type, JsonNode one, JsonNode two) {
         JsonNode name = one.path("PolicyName");
         JsonNode otherName = two.path("PolicyName");
         if (!name.equals(otherName) && isPlainName(name) && isPlainName(otherName)) {

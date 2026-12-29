@@ -3961,7 +3961,8 @@ A public `AWS::EC2::NatGateway` also waits for the `AWS::EC2::VPCGatewayAttachme
 VPC an internet gateway, when both are in the template. AWS creates a NAT gateway in the background,
 so a template works there without a `DependsOn` between the two. Policies that may be for
 [one bucket](#several-policies-for-one-bucket) or
-[one queue, topic or principal](#several-policies-for-one-queue-topic-or-principal) wait for each other, too.
+[one queue, topic or principal](#several-policies-for-one-queue-topic-or-principal) wait for each other, too, also in an
+update in which one leaves the target that another takes.
 
 When a resource fails, no other starts, and those still being created are cancelled:
 each ends `CREATE_FAILED` with `Resource creation cancelled`, and the reason for the
