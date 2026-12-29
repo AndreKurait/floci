@@ -32,6 +32,7 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
 
     private static final String ACCOUNT = "741618800001";
     private static final String CLUSTER = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/test";
+    private static final String QUEUE = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":orders";
     private static final String TASK = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":task-definition/test:1";
     private EventBridgeClient client;
     private String rule;
@@ -176,8 +177,11 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
         if (length > 80) {
             assertRejected("\"DeadLetterConfig\":{\"Arn\":\"" + arn + "\"}",
                     "Parameter " + arn + " is not valid. Reason: Provided Arn is not in correct format.");
+        } else if (fifo) {
+            assertRejected("\"DeadLetterConfig\":{\"Arn\":\"" + arn + "\"}",
+                    "SQS FIFO is not supported by Dead Letter Queues.");
         } else {
-            client.putTargets(request -> request.rule(rule).targets(Target.builder().id("t1").arn(CLUSTER)
+            client.putTargets(request -> request.rule(rule).targets(Target.builder().id("t1").arn(QUEUE)
                     .deadLetterConfig(config -> config.arn(arn)).build()));
             assertEquals(arn, listedTarget().deadLetterConfig().arn());
         }
@@ -188,7 +192,7 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
     void wellFormedRoleAndDeadLetterArnsRemainAccepted(String partition) {
         String role = "arn:" + partition + ":iam::" + ACCOUNT + ":role/service-role/target";
         String queue = "arn:" + partition + ":sqs:us-east-1:" + ACCOUNT + ":dlq";
-        client.putTargets(request -> request.rule(rule).targets(Target.builder().id("t1").arn(CLUSTER)
+        client.putTargets(request -> request.rule(rule).targets(Target.builder().id("t1").arn(queue)
                 .roleArn(role).deadLetterConfig(config -> config.arn(queue)).build()));
         assertEquals(role, listedTarget().roleArn());
         assertEquals(queue, listedTarget().deadLetterConfig().arn());
@@ -217,7 +221,7 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
                           {"Id":"t1","Arn":"%s"},
                           {"Id":"t2","Arn":"%s",%s}
                         ]}
-                        """.formatted(rule, CLUSTER, CLUSTER, fields))
+                        """.formatted(rule, QUEUE, CLUSTER, fields))
                 .when().post("/").then().statusCode(400)
                 .body("__type", equalTo(type))
                 .body("message", equalTo(message));

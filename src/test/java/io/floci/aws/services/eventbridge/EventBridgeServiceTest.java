@@ -1644,7 +1644,7 @@ class EventBridgeServiceTest {
     void crossAccountBusUpdateReplacesStoredTargetWithoutArn() {
         service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
                 null, null, null, REGION);
-        service.putTargets("role-rule", null, List.of(new Target("bus", null, null, null)), REGION);
+        service.restoreAcceptedTargets("role-rule", null, List.of(new Target("bus", null, null, null)), REGION);
         String arn = "arn:aws:events:us-east-1:111111111111:event-bus/destination";
 
         service.putTargets("role-rule", null, List.of(new Target("bus", arn, null, null)), REGION);

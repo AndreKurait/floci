@@ -35,6 +35,7 @@ import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.ConnectionState;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.EventBus;
+import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
 import io.floci.aws.services.eventbridge.model.Replay;
 import io.floci.aws.services.eventbridge.model.ReplayState;
 import io.floci.aws.services.eventbridge.model.Rule;
@@ -1076,6 +1077,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public int putTargets(String ruleName, String busName, List<Target> newTargets, String region) {
         validateTargetSettings(newTargets);
         InputTransformerValidation.requireModel(newTargets);
+        TargetValidation.require(newTargets, regionResolver.getAccountId());
         newTargets.forEach(EventBridgeService::requireOneInput);
         newTargets.forEach(InputTransformerValidation::validate);
         newTargets.forEach(appSyncTargetValidator::validate);
@@ -1155,6 +1157,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void applyKeptValues(Target target, Rule rule, List<Target> existing) {
         if (target.getEcsParameters() != null) {
             target.getEcsParameters().applyDefaults();
+        }
+        RedshiftDataParameters statement = target.getRedshiftDataParameters();
+        if (statement != null && statement.getWithEvent() == null) {
+            statement.setWithEvent(false);
         }
         if (target.getRoleArn() == null && isCrossAccountEventBus(target.getArn(), rule)) {
             existing.stream().filter(t -> t.getId().equals(target.getId()) && target.getArn().equals(t.getArn()))

@@ -127,7 +127,7 @@ final class EventBridgeErrors {
         return new AwsException("ManagedRuleException", message, 400);
     }
 
-    private static AwsException validation(String message) {
+    static AwsException validation(String message) {
         return new AwsException("ValidationException", message, 400);
     }
 
