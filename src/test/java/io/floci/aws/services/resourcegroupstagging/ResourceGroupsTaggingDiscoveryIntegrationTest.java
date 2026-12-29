@@ -708,7 +708,7 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
             .body("FailedResourcesMap['%s'].ErrorCode".formatted(foreignArn), equalTo("AccessDeniedException"))
             .body("FailedResourcesMap['%s'].StatusCode".formatted(foreignArn), equalTo(403));
         sqsQueueTags(queueUrl)
-            .body("Tags", anEmptyMap());
+            .body("$", not(hasKey("Tags")));
 
         sqs("DeleteQueue", """
                 {"QueueUrl": "%s"}
