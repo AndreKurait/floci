@@ -3,7 +3,6 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsQueryController;
 import io.floci.aws.testing.SamlMetadata;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.path.xml.XmlPath;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -12,14 +11,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
 /**
@@ -941,26 +938,17 @@ class IamIntegrationTest {
     @Test
     @Order(13)
     void listUsers() {
-        // Every page: the users other test classes left can fill the first one.
-        List<String> names = new ArrayList<>();
-        String marker = null;
-        do {
-            XmlPath page = given()
-                .formParam("Action", "ListUsers")
-                .formParams(marker == null ? Map.of() : Map.of("Marker", marker))
-                .header("Authorization",
-                        "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().xmlPath();
-            names.addAll(page.getList("ListUsersResponse.ListUsersResult.Users.member.UserName", String.class));
-            marker = page.getBoolean("ListUsersResponse.ListUsersResult.IsTruncated")
-                    ? page.getString("ListUsersResponse.ListUsersResult.Marker") : null;
-        } while (marker != null);
-
-        assertThat(names, hasItem("test-user"));
+        given()
+            .formParam("Action", "ListUsers")
+            .formParam("MaxItems", 1000)
+            .header("Authorization",
+                    "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ListUsersResponse.ListUsersResult.Users.member.find { it.UserName == 'test-user' }.UserName",
+                    equalTo("test-user"));
     }
 
     @Test
@@ -1036,7 +1024,7 @@ class IamIntegrationTest {
     void listRoles() {
         given()
             .formParam("Action", "ListRoles")
-            .formParam("MaxItems", "1000")
+            .formParam("MaxItems", 1000)
             .header("Authorization",
                     "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
         .when()
@@ -1504,8 +1492,8 @@ class IamIntegrationTest {
         // with a future policy name/path containing that substring.
         given()
             .formParam("Action", "ListPolicies")
-            .formParam("MaxItems", "1000")
             .formParam("Scope", "Local")
+            .formParam("MaxItems", 1000)
             .header("Authorization",
                     "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
         .when()
