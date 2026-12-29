@@ -621,7 +621,8 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 availabilityZone),
                 taken.getKeyName(), template.getUserData(), template.getEncodedUserData(),
                 ec2.iamInstanceProfileArn(template), template.effectiveAssociatePublicIpAddress(),
-                template.getMetadataOptions(), taken.getSecurityGroupIds(),
+                template.getMetadataOptions(), ec2.templateSecurityGroupIds(region, taken,
+                        !template.getNetworkInterfaces().isEmpty(), firstSet(override.subnetId(), takenSubnetId)),
                 launchTags(taken, given),
                 override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
                         : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),

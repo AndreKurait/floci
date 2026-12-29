@@ -103,9 +103,9 @@ class S3BucketPolicyCommitTest {
         refuseWrites();
 
         assertThrows(IllegalStateException.class, () -> service.putPublicAccessBlock("guarded", NEW_PAB));
-        assertEquals(OLD_PAB, service.getPublicAccessBlock("guarded"));
+        assertEquals(OLD_PAB, buckets.get("guarded").orElseThrow().getPublicAccessBlockConfiguration());
         assertThrows(IllegalStateException.class, () -> service.deletePublicAccessBlock("guarded"));
-        assertEquals(OLD_PAB, service.getPublicAccessBlock("guarded"));
+        assertEquals(OLD_PAB, buckets.get("guarded").orElseThrow().getPublicAccessBlockConfiguration());
     }
 
     @Test

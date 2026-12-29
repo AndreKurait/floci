@@ -3919,6 +3919,11 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   among: see [Log groups encrypted with a KMS key](cloudwatch.md#kms-keys).
   DynamoDB's come from its developer guide's page on the keys of encrypted tables: see
   [Tables encrypted with a KMS key](dynamodb.md#kms-keys).
+  EventBridge Scheduler's come from its user guide's page on encryption at rest, with the encryption context its example
+  event of a decryption shows: see [Customer managed keys](scheduler.md#kms-keys).
+  AppConfig's come from its user guide's page on security, whose AWS CloudTrail events show the encryption contexts. No
+  page gives its `kms:ViaService`, so the entries name that key as `undocumented`, and a condition on it is undecided:
+  see [Customer managed keys](appconfig.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -5430,9 +5435,12 @@ floci populates:
   partition, as IAM, Organizations, Route 53 and CloudFront have, is called in the Region of that endpoint whatever
   Region it is signed for: "IAM calls are always made to the us-east-1 Region"
   ([IAM user guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)). So a
-  policy that denies everything outside `eu-west-1` refuses each IAM request, as on AWS. An ARN that names a Region,
-  as a Data Exports export's does, is in that Region too. `iam:PassRole` is checked with the Region of the operation
-  that is given the role, and a request on a bucket has the bucket's Region.
+  policy that denies everything outside `eu-west-1` refuses each IAM request, as on AWS. A request to EC2 has the
+  same Region as `ec2:Region`, which "is specific to Amazon EC2 and is supported by all Amazon EC2 API actions"
+  ([EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html)), made directly, by
+  a role or by a stack. An ARN that names a Region, as a Data Exports export's does, is in that Region too.
+  `iam:PassRole` is checked with the Region of the operation that is given the role, and a request on a bucket has the
+  bucket's Region.
 - The `iam:` keys an IAM request carries in its own parameters, from
   `src/main/resources/aws/iam-condition-keys.json`. `tools/aws/regen_iam_condition_keys.py`
   generates it: for each action and `iam:` key the AWS Service Reference lists, the key is read
@@ -5727,10 +5735,17 @@ floci populates:
   (`asked` in `resourceKeys`). Readings where AWS says less: a launch giving no hop limit has the default one, 1, so the
   guide's policy on the hop limit, which it says also refuses such a launch, lets it through; the Spot Instances of an
   Auto Scaling group's mixed instances policy are checked as its launch template's market; and `CreateFleet` has no
-  `ec2:InstanceMarketType` or metadata key, as the Service Reference lists none on its instances. Not read yet, so
-  absent: an instance's `ec2:PlacementGroup`, `ec2:ProductCode`, `ec2:ManagedResourceOperator` and
-  `ec2:NewInstanceProfile`, a key pair's, an Elastic IP address's and a VPN connection's keys, `ec2:SecurityGroupID`
-  and, but for `CreatePlacementGroup` and `DeletePlacementGroup`, `ec2:PlacementGroupName`.
+  `ec2:InstanceMarketType` or metadata key, as the Service Reference lists none on its instances.
+  Read in the same way: a key pair's `ec2:KeyPairName` and `ec2:KeyPairType`, a new one's type the `KeyType` its
+  `CreateKeyPair` gives, else `rsa`; a security group's `ec2:SecurityGroupID`, absent for the group a
+  `CreateSecurityGroup` makes, which has no ID yet; an Elastic IP address's `ec2:AllocationId`, `ec2:Domain` and
+  `ec2:PublicIpAddress`, the address it was allocated with also while it is associated; and a placement group's
+  `ec2:PlacementGroupName`. `ec2:NewInstanceProfile`, "the ARN of the instance profile being attached", is the profile
+  an `AssociateIamInstanceProfile` or a `ReplaceIamInstanceProfileAssociation` names, by its ARN or by its name
+  (`requested` in the vendored file). Not read yet, so absent: an instance's `ec2:PlacementGroup`, `ec2:ProductCode` and
+  `ec2:ManagedResourceOperator`, and a VPN connection's keys. A stack's instance, volume, key pair, VPC peering
+  connection and placement group is checked on the whole request that makes it, right before it is made, so a policy
+  that asks for `ec2:Encrypted` holds for a stack's volume too.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
   an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
@@ -7078,9 +7093,18 @@ floci populates:
   gives them: "the key ARN of the KMS key in the request", "the list of Regions in which to replicate the secret",
   "whether the rotation rules of the secret are to be modified", and the member holding each. The User Guide's policy
   requiring a customer managed key denies both operations by `secretsmanager:KmsKeyArn`. `false` without
-  `RotationRules` is Floci's reading and has not been verified against AWS. The keys describing the stored secret
-  (`secretsmanager:SecretPrimaryRegion`, `secretsmanager:resource/AllowRotationLambdaArn`,
-  `secretsmanager:resource/Type`) are not read.
+  `RotationRules` is Floci's reading and has not been verified against AWS.
+- `secretsmanager:resource/AllowRotationLambdaArn`, `secretsmanager:resource/Type` and
+  `secretsmanager:SecretPrimaryRegion` on every operation acting on a secret: what Secrets Manager holds of it before
+  the request, as DescribeSecret answers it in `RotationLambdaARN`, `Type` and `PrimaryRegion`. So the policy AWS SAM's
+  `AWSSecretsManagerRotationPolicy` gives a rotation function's role reaches the secrets that function rotates, and no
+  other. A secret that no function rotates, one that is not a managed external secret, or one in a single Region has no
+  such key; the last is "if the secret is a multi-Region secret" in the reference. A `RotateSecret` or an
+  `UpdateSecret` giving another function or type is checked with the one the secret has, and what it asks for is
+  `secretsmanager:RotationLambdaARN` and `secretsmanager:Type`. `tools/aws/fetch_secretsmanager_conditions.py` vendors
+  the three rows with what the [API
+  reference](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_DescribeSecret.html) says of each
+  member.
 - `securityhub:TargetAccount`: the `AwsAccountId` of each finding of a `BatchImportFindings`, each finding checked with
   its own. `securityhub:ASFFSyntaxPath/<field>`: what a `BatchUpdateFindings` gives a specific field, as
   `securityhub:ASFFSyntaxPath/Workflow.Status`, every value of a list and of `UserDefinedFields` alike. As the

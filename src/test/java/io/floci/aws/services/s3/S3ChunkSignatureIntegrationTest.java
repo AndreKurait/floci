@@ -146,8 +146,10 @@ class S3ChunkSignatureIntegrationTest {
     @Test
     void aTrailerIsStoredOnlyAsItIsSigned() throws Exception {
         String path = "/" + BUCKET + "/trailer";
-        Map<String, String> headers = headers("STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER", "PUT", path);
-        headers.put("x-amz-trailer", "x-amz-checksum-crc32");
+        Map<String, String> trailer = Map.of("x-amz-trailer", "x-amz-checksum-crc32");
+        Map<String, String> headers = SIGNER.withContentSha256("STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER")
+                .headersFor("PUT", uri(path), trailer, new byte[0]);
+        headers.putAll(trailer);
         byte[] hello = "hello".getBytes(StandardCharsets.US_ASCII);
         S3ChunkedBody body = S3ChunkedBody.ofHeaders(headers, "test", hello)
                 .signTrailer("x-amz-checksum-crc32", "NhCmhg==");

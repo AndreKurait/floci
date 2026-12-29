@@ -122,6 +122,13 @@ public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
             // What ImportKeyPair answers for an empty PublicKeyMaterial.
             throw new AwsException("MissingParameter", "The request must contain the parameter PublicKeyMaterial", 400);
         }
+        if (publicKeyMaterial == null) {
+            Map<String, Object> members = new HashMap<>();
+            members.put("KeyName", name);
+            members.put("KeyType", keyType);
+            members.put("KeyFormat", keyFormat);
+            Ec2QueryForm.requireCreate("ec2:CreateKeyPair", "key-pair", members, tags, ctx);
+        }
         KeyPair key = publicKeyMaterial == null
                 ? ec2Service.createKeyPair(ctx.region(), name, keyType, keyFormat)
                 : ec2Service.importKeyPair(ctx.region(), name, publicKeyMaterial);

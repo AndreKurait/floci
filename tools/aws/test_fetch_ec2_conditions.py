@@ -2,6 +2,8 @@
 """Tests for fetch_ec2_conditions.py, on a page in the Service Authorization Reference's markup."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 import fetch_ec2_conditions as f
@@ -20,11 +22,14 @@ ALIASES = row("ec2:Owner",
 SERVICE_ALIASES = row("ec2:VpceServiceOwner",
                       "Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an "
                       "AWS account ID)")
+REGION = row("ec2:Region", "Filters access by the name of the AWS Region")
+# A Region that is not the one called.
+SERVICE_REGION = row("ec2:VpceServiceRegion", "Filters access by the region of the VPC endpoint service")
 # "the ARN of the <thing>" names the thing a resource is of, not one a request uses.
 OF_THE = row("ec2:Subnet", "Filters access by the ARN of the subnet", "ARN")
 OTHER = row("ec2:InstanceType", "Filters access by the type of the instance")
 # The rows of the keys read from a member none of their names gives, as every page has them.
-MEMBER_ROWS = "".join(row(reading["key"], reading["row"]) for reading in f.MEMBERS)
+MEMBER_ROWS = "".join(row(reading["key"], reading["row"]) for reading in (*f.MEMBERS, *f.REQUESTED))
 
 
 def action(name: str, description: str, rowspan: int = 1) -> str:
@@ -39,7 +44,7 @@ FLEET = action("CreateFleet", FLEET_SAYS, rowspan=2) + "<tr><td><p>instance*</p>
 PLAIN = action("CreateVpc", "Grants permission to create a VPC with a specified CIDR block")
 
 
-def page(rows: str = ARN_OF + SPECIFIED_IN + ALIASES + SERVICE_ALIASES + OF_THE + OTHER,
+def page(rows: str = ARN_OF + SPECIFIED_IN + ALIASES + SERVICE_ALIASES + REGION + SERVICE_REGION + OF_THE + OTHER,
          actions: str = FLEET + PLAIN, members: str = MEMBER_ROWS) -> str:
     return (f"<table><tr><th>Actions</th><th>Description</th><th>Resource types (*required)</th>"
             f"<th>Condition keys</th><th>Dependent actions</th></tr>{actions}</table>"
@@ -131,19 +136,29 @@ def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="gives no key"):
         f.build(pages(page(ARN_OF + ALIASES + OTHER)))
     with pytest.raises(ValueError, match="gives no key"):
-        f.build(pages(page(ARN_OF + SPECIFIED_IN + OTHER)))
+        f.build(pages(page(ARN_OF + SPECIFIED_IN + REGION + OTHER)))
+    with pytest.raises(ValueError, match="none holding the Region"):
+        f.build(pages(page(ARN_OF + SPECIFIED_IN + ALIASES + SERVICE_REGION + OTHER)))
     with pytest.raises(ValueError, match="gives no action"):
         f.build(pages(page(actions=PLAIN)))
     with pytest.raises(ValueError, match="lists no resources"):
         f.build(pages(listing="<p>Launch templates.</p>"))
 
 
+def test_the_key_holding_the_region_called_is_read_and_no_other_region():
+    keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
+    assert keys["ec2:Region"] == {"key": "ec2:Region", "regionCalled": True,
+                                  "row": "Filters access by the name of the AWS Region"}
+    assert "ec2:VpceServiceRegion" not in keys
+
+
 def test_the_file_is_stale_when_the_page_says_something_else():
     vendored = f.build(pages())
     assert not f.stale(vendored, page(), LISTS, OPTIONS)
     assert f.stale(vendored, page(ARN_OF.replace("a launch template", "a launch configuration") + SPECIFIED_IN
-                                  + ALIASES), LISTS, OPTIONS)
-    assert f.stale(vendored, page(ARN_OF + SPECIFIED_IN + ALIASES.replace("aws-marketplace, ", "")), LISTS, OPTIONS)
+                                  + ALIASES + REGION), LISTS, OPTIONS)
+    assert f.stale(vendored, page(ARN_OF + SPECIFIED_IN + ALIASES.replace("aws-marketplace, ", "") + REGION), LISTS,
+                   OPTIONS)
     assert f.stale(vendored, page(actions=action("CreateFleet", FLEET_SAYS.replace("RunInstances", "CreateFleet"))),
                    LISTS, OPTIONS)
     assert f.stale({**vendored, "members": vendored["members"][1:]}, page(), LISTS, OPTIONS)
@@ -201,3 +216,15 @@ def test_the_keys_a_parameter_of_a_call_is_checked_by_are_read_with_its_actions(
 def test_a_page_saying_it_in_other_words_or_of_a_key_not_read_is_refused(said, says):
     with pytest.raises(ValueError, match="its wording changed"):
         f.build(pages(options=OPTIONS.replace(said, says)))
+
+
+@pytest.mark.parametrize(("part", "value", "says"), [
+    ("row", "Filters access by a profile", "not 'Filters access by a profile'"),
+    ("actions", ["RunInstances"], "of RunInstances's IamInstanceProfile"),
+    ("member", "Profile", "of AssociateIamInstanceProfile's Profile")])
+def test_a_key_of_what_a_request_gives_is_refused_where_its_sources_say_otherwise(part, value, says):
+    reading = f.REQUESTED[0]
+    rows = {reading["key"]: reading["row"]}
+    assert f.requested_rows(rows, f.ec2_model()) == [reading]
+    with pytest.raises(ValueError, match=re.escape(says)):
+        f.requested_rows(rows, f.ec2_model(), ({**reading, part: value},))

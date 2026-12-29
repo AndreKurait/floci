@@ -2925,6 +2925,57 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void theSecondRecordOfALentInterfaceGoesAtTheStartAndEveryOtherStays() {
+        String owner = "111111111111";
+        String borrower = "222222222222";
+        AccountAwareStorageBackend<NetworkInterface> store = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", store)));
+        store.putForAccount(owner, "us-east-1::eni-lent", interfaceOf(owner, "eni-lent"));
+        store.putForAccount(borrower, "us-east-1::eni-lent", interfaceOf(owner, "eni-lent"));
+        store.putForAccount(borrower, "us-east-1::eni-own", interfaceOf(borrower, "eni-own"));
+        store.putForAccount(borrower, "us-east-1::eni-unowned", interfaceOf(null, "eni-unowned"));
+        store.putForAccount(borrower, "us-east-1::eni-left", interfaceOf(owner, "eni-left"));
+
+        service.dropSecondInterfaceRecords();
+        service.dropSecondInterfaceRecords();
+
+        assertEquals(Set.of(owner + " eni-lent", borrower + " eni-own", borrower + " eni-unowned",
+                borrower + " eni-left"), store.scanAllAccountEntries(key -> true).stream()
+                .map(entry -> entry.accountId() + " " + entry.value().getNetworkInterfaceId())
+                .collect(Collectors.toSet()));
+    }
+
+    @Test
+    void aDeletedSecondRecordOfALentInterfaceLeavesTheOwnersTags() {
+        String owner = "111111111111";
+        String borrower = "000000000000";
+        String region = "us-east-1";
+        AccountAwareStorageBackend<NetworkInterface> store = AccountAwareStorageBackend.inMemory(borrower);
+        AccountAwareStorageBackend<List<Tag>> tagStore = AccountAwareStorageBackend.inMemory(borrower);
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of(
+                "ec2-network-interfaces.json", store, "ec2-tags.json", tagStore)));
+        store.putForAccount(owner, region + "::eni-lent", interfaceOf(owner, "eni-lent"));
+        NetworkInterface second = interfaceOf(owner, "eni-lent");
+        second.setStatus("available");
+        store.putForAccount(borrower, region + "::eni-lent", second);
+        tagStore.putForAccount(owner, region + "::eni-lent", List.of(new Tag("team", "owner")));
+        tagStore.putForAccount(borrower, region + "::eni-lent", List.of(new Tag("team", "borrower")));
+
+        service.deleteNetworkInterface(region, "eni-lent");
+
+        assertTrue(store.getForAccount(borrower, region + "::eni-lent").isEmpty());
+        assertEquals("owner", service.resourceTags(owner, region, "eni-lent").getFirst().getValue());
+        assertTrue(service.resourceTags(borrower, region, "eni-lent").isEmpty());
+    }
+
+    private static NetworkInterface interfaceOf(String ownerId, String id) {
+        NetworkInterface made = new NetworkInterface();
+        made.setNetworkInterfaceId(id);
+        made.setOwnerId(ownerId);
+        return made;
+    }
+
+    @Test
     void tagsStoredByBareIdMoveUnderTheirResourcesRegionAndOrphansAreDropped() {
         AccountAwareStorageBackend<List<Tag>> tagStore = AccountAwareStorageBackend.inMemory("000000000000");
         Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));

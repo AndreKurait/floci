@@ -2,7 +2,9 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -38,6 +40,7 @@ class AwsIncludeIntegrationTest {
 
     private static final Logger LOG = Logger.getLogger(AwsIncludeIntegrationTest.class);
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
+    private static final String AUTHORIZATION = EnforcementFixtures.auth("000000000000", "cloudformation");
 
     @Inject
     S3Service s3Service;
@@ -140,6 +143,64 @@ class AwsIncludeIntegrationTest {
 
         assertDoesNotThrow(() -> mapper.readTree(definition),
                 "the deployed definition does not parse as JSON: " + definition);
+    }
+
+    /**
+     * The template keeps its text and only the snippet in S3 is another one: the policies of the snippet are those of
+     * the update, so it writes them, also where the properties read alike in the template.
+     */
+    @Test
+    void aPolicyOfASnippetThatChangedIsWrittenAlthoughTheTemplateIsTheSame() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String snippets = "aws-include-policy-" + suffix;
+        String bucket = "aws-include-policed-" + suffix;
+        String stackName = "aws-include-policies-" + suffix;
+        stacksToDelete.add(stackName);
+        String template = """
+                {"Resources": {
+                  "Key": {"Type": "AWS::KMS::Key", "Properties": {"Description": "included", "KeyPolicy": {
+                    "Fn::Transform": {"Name": "AWS::Include", "Parameters": {"Location": "%1$s"}}}}},
+                  "Bucket": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%3$s"}},
+                  "Policy": {"Type": "AWS::S3::BucketPolicy", "Properties": {"Bucket": {"Ref": "Bucket"},
+                    "PolicyDocument": {
+                      "Fn::Transform": {"Name": "AWS::Include", "Parameters": {"Location": "%2$s"}}}}}}}"""
+                .formatted(putSnippet(snippets, "key.json", keyPolicy("before")),
+                        putSnippet(snippets + "-s3", "bucket.json", bucketPolicy(bucket, "before")), bucket);
+        CfnRequests.deploy("CreateStack", stackName, template, AUTHORIZATION, "CREATE_COMPLETE");
+        String key = CfnRequests.physicalId(stackName, "Key", AUTHORIZATION);
+        assertThat(kmsKeyPolicy(key), containsString("before"));
+        assertThat(s3Service.getBucketPolicy(bucket), containsString("before"));
+
+        replaceSnippet(snippets, "key.json", keyPolicy("after"));
+        replaceSnippet(snippets + "-s3", "bucket.json", bucketPolicy(bucket, "after"));
+        CfnRequests.deploy("UpdateStack", stackName, template, AUTHORIZATION, "UPDATE_COMPLETE");
+
+        assertThat(CfnRequests.physicalId(stackName, "Key", AUTHORIZATION), equalTo(key));
+        assertThat(kmsKeyPolicy(key), containsString("after"));
+        assertThat(s3Service.getBucketPolicy(bucket), containsString("after"));
+    }
+
+    private static String keyPolicy(String id) {
+        return """
+                {"Version": "2012-10-17", "Id": "%s", "Statement": [{"Effect": "Allow", "Action": "kms:*",
+                 "Principal": {"AWS": "arn:aws:iam::000000000000:root"}, "Resource": "*"}]}""".formatted(id);
+    }
+
+    private static String bucketPolicy(String bucket, String id) {
+        return """
+                {"Version": "2012-10-17", "Id": "%s", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject",
+                 "Principal": {"AWS": "arn:aws:iam::000000000000:root"}, "Resource": "arn:aws:s3:::%s/*"}]}"""
+                .formatted(id, bucket);
+    }
+
+    private void replaceSnippet(String bucket, String key, String content) {
+        s3Service.putObject(bucket, key, content.getBytes(StandardCharsets.UTF_8), "application/json", Map.of());
+    }
+
+    private static String kmsKeyPolicy(String key) {
+        return given().header("Authorization", EnforcementFixtures.auth("000000000000", "kms"))
+                .header("X-Amz-Target", "TrentService.GetKeyPolicy").contentType("application/x-amz-json-1.1")
+                .body("{\"KeyId\":\"" + key + "\"}").post("/").then().statusCode(200).extract().path("Policy");
     }
 
     @Test

@@ -250,20 +250,21 @@ public class AmazonMqConfigurationService implements ResourceProvider, Resettabl
     }
 
     /**
-     * Puts the data of revision {@code latest} back, for the rollback of a stack that added revision {@code added}, or
-     * null when that is not known. Its own revision is taken off again when no other came after {@code latest}. One
-     * that someone else added stays, as a broker may name it: the former data then comes back as a new revision, also
-     * past the {@link #MAX_REVISIONS} a request can reach.
+     * Puts the data of revision {@code latest} back, for the rollback of a stack that added a revision at
+     * {@code added}, or null when that is not known. Its own revision is taken off again when no other came after
+     * {@code latest}. One that someone else added stays, as a broker may name it, also when it has the number of the
+     * stack's, taken off before: the former data then comes back as a new revision, also past the
+     * {@link #MAX_REVISIONS} a request can reach.
      */
-    public void undoUpdate(String id, int latest, Integer added) {
+    public void undoUpdate(String id, int latest, Instant added) {
         String key = key(regionResolver.getRegion(), id);
         stored(() -> {
             synchronized (lock(key)) {
                 MqConfiguration configuration = describe(id);
                 List<Revision> former = configuration.revisions().stream()
                         .filter(revision -> revision.revision() <= latest).toList();
-                List<Integer> since = configuration.revisions().stream().map(Revision::revision)
-                        .filter(revision -> revision > latest).toList();
+                List<Instant> since = configuration.revisions().stream()
+                        .filter(revision -> revision.revision() > latest).map(Revision::created).toList();
                 if (since.isEmpty()) {
                     return null;
                 }

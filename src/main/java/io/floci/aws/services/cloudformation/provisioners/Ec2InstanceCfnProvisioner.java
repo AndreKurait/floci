@@ -418,6 +418,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 undoFailedInPlaceUpdate(r, ctx, failure);
                 throw failure;
             }
+            ctx.noteChange(true);
             Instance reconciled = findInstance(region, prior.getInstanceId());
             Instance current = reconciled != null ? reconciled : prior;
             r.setPhysicalId(current.getInstanceId());
@@ -446,6 +447,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 property -> props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property)), template,
                 launchZone, asked, Boolean.TRUE.equals(propagateTags));
         ctx.requireCreateRequest("ec2:RunInstances", SentRequest.form(request));
+        if (props != null && hasGroups(engine.resolveNodeOmittingNoValue(props.get("SecurityGroups")))) {
+            // Read here alone: a change of them replaces the instance.
+            if (request.containsKey("SubnetId")) {
+                throw new AwsException("InvalidParameterCombination",
+                        Ec2LaunchTemplateInputs.GROUP_NAMES_AND_SUBNET, 400);
+            }
+            securityGroupIds = ec2Service.launchSecurityGroupIds(region, request);
+        }
         String existingInterface = request.getFirst("NetworkInterface.1.NetworkInterfaceId");
         Boolean deleteInterface = ctx.resolveOptionalBoolean(primaryInterface, "DeleteOnTermination");
         LaunchAddresses addresses = LaunchAddresses.of(request);
@@ -464,7 +473,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 requireNoneBesideInterfaces(request);
             }
             if (securityGroupIds.isEmpty()) {
-                securityGroupIds = taken.getSecurityGroupIds();
+                securityGroupIds = taken.getSecurityGroups().isEmpty() ? taken.getSecurityGroupIds()
+                        : ec2Service.templateSecurityGroupIds(region, taken, primaryInterface != null
+                                || !ltData.getNetworkInterfaces().isEmpty(), request.getFirst("SubnetId"));
             }
             LaunchTemplateData.NetworkInterface placed = taken.primaryNetworkInterface();
             if (placed != null) {

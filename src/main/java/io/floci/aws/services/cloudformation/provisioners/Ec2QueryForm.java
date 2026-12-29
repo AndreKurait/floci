@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -45,6 +47,23 @@ final class Ec2QueryForm {
         } else if (!value.isNull()) {
             request.putSingle(prefix + name, JsonNodes.asText(value));
         }
+    }
+
+    /**
+     * Requires what the request for {@code operation} needs that makes a {@code resourceType} with {@code tags}, right
+     * before it is made, as the same request made directly needs it: on what it asks for of the resource, such as
+     * {@code ec2:KeyPairType}. A member that is null isn't in it, nor are the tags CloudFormation gives.
+     */
+    static void requireCreate(String operation, String resourceType, Map<String, Object> members, List<Tag> tags,
+                              ProvisionContext ctx) {
+        MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
+        members.forEach((name, value) -> {
+            if (value != null) {
+                request.putSingle(name, value.toString());
+            }
+        });
+        tag(request, 1, resourceType, tags.stream().filter(tag -> !SystemTags.given(tag.getKey())).toList());
+        ctx.requireCreateRequest(operation, SentRequest.form(request));
     }
 
     /** Gives {@code request} the {@code tags} of a new resource of {@code resourceType} as its {@code position}th. */

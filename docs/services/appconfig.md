@@ -168,8 +168,8 @@ clear validators omitted from the template, and restore the prior schema on roll
 survive restart. External schema references are refused, and an inline schema is read as version 4 whichever version
 its `$schema` names.
 `CreateConfigurationProfile` and `UpdateConfigurationProfile` store a `KmsKeyIdentifier` and return it with the
-`KmsKeyArn` built from it. Floci looks up no key and checks no key permission, and hosted content is not encrypted
-with it.
+`KmsKeyArn` built from it. Neither looks the key up, as on AWS: writing a hosted version is the first use of it. See
+[Customer managed keys](#kms-keys).
 
 Clearing `Description` with an empty string returns `Description: ""` in the update response.
 The following `GetConfigurationProfile` response omits `Description`; other fields retain their values.
@@ -352,6 +352,42 @@ as a string. Rules of the form `(eq $attribute "value")` are
 encoded; a profile with any other rule is returned unchanged, as JSON, and Floci logs a warning, as it does for a
 caller that does not accept Ion.
 
+## Customer managed keys {#kms-keys}
+
+A hosted configuration version is encrypted with the key its profile's `KmsKeyIdentifier` names when it is written, and
+keeps that key when the profile names another later. What a deployment serves is encrypted with the key
+`StartDeployment` names. A version, its list entry and a deployment return that key's `KmsKeyArn`; one named by an alias
+returns the alias's ARN and stays with the key the alias named then.
+
+- `KmsKeyIdentifier` is a key ID, an alias or the ARN of either. It applies to hosted configurations only: a profile of
+  another source is refused with `BadRequestException`.
+- `StartDeployment` of a version encrypted with such a key needs a `KmsKeyIdentifier`, and is refused with
+  `BadRequestException` without one.
+- The key has to be an enabled symmetric encryption key of the configuration's Region. AppConfig relays what AWS KMS
+  answers for any other as a `BadRequestException`, and stores nothing. The version or the deployment is not
+  readable while its key is disabled or pending deletion.
+- A version or deployment stored by an earlier Floci version has no key and is read as before.
+
+The points above hold with IAM enforcement on or off. With it enabled, the caller also needs these permissions on the
+key, as the [user guide](https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-security.html) gives them:
+
+| Operation | Needs on the key | Encryption context |
+|---|---|---|
+| `CreateHostedConfigurationVersion` | `kms:GenerateDataKey` | the version's ARN |
+| `GetHostedConfigurationVersion` | `kms:Decrypt` | the version's ARN |
+| `StartDeployment`, on the version's key | `kms:Decrypt` | the version's ARN |
+| `StartDeployment`, on the key it names | `kms:GenerateDataKey` | the deployment's ARN |
+| `GetLatestConfiguration`, `GetConfiguration` | `kms:Decrypt` | the deployment's ARN |
+
+- A version's ARN is under `kms:EncryptionContext:aws:appconfig:hostedconfigurationversion:arn` and a deployment's under
+  `kms:EncryptionContext:aws:appconfig:deployment:arn`.
+- `aws:CalledVia` is `appconfig.amazonaws.com`. AWS does not document AppConfig's `kms:ViaService`, so Floci cannot
+  decide a condition on it: an Allow that needs it does not hold, and a Deny on it does.
+- A refused `GetLatestConfiguration` leaves its token usable, so the poll can be repeated once the caller may decrypt.
+- The [AppConfig agent](lambda.md) of a function decrypts as the role it reads as.
+- The guide names `GetLatestConfiguration` alone for the read of a deployment. That the deprecated `GetConfiguration`
+  needs the same is Floci's choice. `ValidateConfiguration` asks for no permission on the key, as the guide names none.
+
 ## CloudFormation
 
 Floci provisions these resource types:
@@ -402,7 +438,9 @@ updates use `StopDeployment` with `AllowRevert=true`. Deleting a displaced deplo
 does not revert a newer one. Already reverted deployments and deployments outside
 their 72-hour revert window need no further change. Other failures, including missing
 prior configuration content, propagate instead of reporting successful cleanup.
-`KmsKeyIdentifier`, `DynamicExtensionParameters` and deployment `Tags` are rejected.
+A deployment's `KmsKeyIdentifier` is passed on, and what the version and the deployment need on their
+[keys](#kms-keys) is checked for whoever the stack acts as.
+`DynamicExtensionParameters` and deployment `Tags` are rejected.
 Alarm-triggered rollback fails an in-progress stack deployment and restores the previous
 configuration. This lifecycle does not add gradual per-client content delivery.
 

@@ -656,7 +656,8 @@ public final class IamAuthorizedActions {
      * unknown: a grant always has its operations. {@code unknown} names the members of a grant that AWS may send but
      * documents no value of, such as the grantee where the pages don't say who it is for, or every one where they say
      * only that a grant is created. The body leaves them out, and a condition on a key read from one is undecided
-     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}).
+     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}). It names a condition key itself, {@code kms:ViaService}, for a service
+     * whose value of it no page gives, and {@code viaService} is null then.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia,
@@ -1799,6 +1800,19 @@ public final class IamAuthorizedActions {
         String own = namespace + ":" + operation;
         String renamed = Holder.TABLE.actions().get(own);
         return renamed != null ? renamed : Holder.TABLE.spellings().getOrDefault(own, own);
+    }
+
+    /**
+     * The action AWS checks for {@code operation}, as {@code <namespace>:<Operation>}, where the request comes by no
+     * route: for a name that two APIs of the namespace have, the action of the API the namespace is named for, which
+     * is API Gateway's {@code apigateway:PATCH} for an UpdateStage and S3's {@code s3:GetBucketPublicAccessBlock} for a
+     * GetPublicAccessBlock, or else {@link #actionFor(String, String)}'s.
+     */
+    public static String actionOf(String operation) {
+        int colon = operation.indexOf(':');
+        String namespace = operation.substring(0, colon);
+        String byModel = Holder.TABLE.byModel().get(operation + "@" + namespace);
+        return byModel != null ? byModel : actionFor(namespace, operation.substring(colon + 1));
     }
 
     /**
@@ -4167,6 +4181,9 @@ public final class IamAuthorizedActions {
         Map<String, List<String>> members = new LinkedHashMap<>();
         Set<String> lists = new HashSet<>();
         Set<String> unknown = new HashSet<>();
+        use.path("undocumented").forEach(key -> unknown.add(JsonNodes.asText(key, "")));
+        boolean undocumentedHolds = !use.has("undocumented") || viaService == null
+                && unknown.equals(Set.of(action.substring(0, Math.max(0, action.indexOf(':'))) + ":ViaService"));
         use.path("request").properties().forEach(member -> {
             if (CREATE_GRANT.equals(action) && member.getValue().isNull()) {
                 unknown.add(member.getKey());
@@ -4181,7 +4198,7 @@ public final class IamAuthorizedActions {
         });
         int colon = action.indexOf(':');
         if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace + ":")
-                || type == null || endpoint == null
+                || type == null || endpoint == null || !undocumentedHolds
                 || calledVia != null && !calledVia.equals(ServicePrincipals.of(calledVia))
                 || members.values().stream().anyMatch(values -> values.isEmpty() || values.contains(""))
                 || CREATE_GRANT.equals(action) && !(lists.contains(OPERATIONS) && !lists.contains(GRANTEE)

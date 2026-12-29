@@ -176,6 +176,11 @@ class CloudFrontS3AuthServingTest {
                 .then().statusCode(403);
     }
 
+    /** What S3 answers a viewer whose signature leaves out an x-amz- header of its request. */
+    int statusOfAnUnsignedAmzHeader() {
+        return 403;
+    }
+
     @Test
     void oacNoOverridePreservesViewerAuthorization() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
@@ -189,6 +194,10 @@ class CloudFrontS3AuthServingTest {
         .then()
                 .statusCode(200)
                 .body(equalTo("PRIVATE-ORIGIN"));
+
+        viewerSigned(distribution, "test", "test", "/index.html")
+                .header("x-amz-request-payer", "requester")
+                .when().get("/index.html").then().statusCode(statusOfAnUnsignedAmzHeader());
 
         viewerSigned(distribution, "unknown", "unknown", "/index.html")
         .when()

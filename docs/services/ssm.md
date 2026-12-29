@@ -44,9 +44,6 @@ association and the `document/<name>` its `Name` gives.
 `ModifyDocumentPermission`, given in `Name` by its ARN. With IAM enforcement on, the caller's policy must allow
 that ARN. A document the owner did not share is `InvalidDocument`.
 
-`GetParameters` returns successful parameters alphabetically by `Name`, preserving
-the selected versions and labels.
-
 `DescribeParameters` includes the stored parameter's `ARN` in each metadata entry, matching
 `GetParameter`. This applies to filtered and paginated results as well.
 
@@ -105,26 +102,8 @@ without a label filter continue to return the latest version of each parameter.
 
 ### Patch baseline configuration
 
-With IAM enforcement enabled, `SendCommand` checks its document ARN and every
-explicit instance target. EC2 targets use `ec2:...:instance/<id>` resources;
-hybrid managed nodes use `ssm:...:managed-instance/<id>`. The two implemented
-AWS shell documents use AWS-owned document ARNs with an empty account field.
-A document grant alone cannot authorize an instance, and an explicit deny on
-either resource prevents submission.
-
-Custom documents retain `CreateDocument.Tags` and expose their own tags through
-the document description and `ResourceType=Document` tagging APIs. Tags survive
-document updates and storage reloads. A same-named parameter has separate tags.
-The three document tagging APIs authorize the document ARN identified by `ResourceId`.
-Command authorization reads `aws:ResourceTag/<key>` from each document and
-`ssm:resourceTag/<key>` from each EC2 target. One target's tags cannot authorize
-another target in the same command. Tag-selected `Targets`, hybrid-node tag
-conditions and shared cross-account command documents remain unsupported.
-
 | Action | Description |
 |---|---|
-| `RegisterManagedInstance` | Register an EC2 agent public key using verified instance identity credentials |
-
 | `CreatePatchBaseline` | Store a customer baseline's approval rules, patch lists, repository sources and tags |
 | `GetPatchBaseline` | Read customer configuration and patch-group bindings |
 | `UpdatePatchBaseline` | Change supplied fields, or replace optional configuration with `Replace=true` |

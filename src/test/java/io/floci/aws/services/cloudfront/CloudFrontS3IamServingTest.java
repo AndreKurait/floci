@@ -36,6 +36,12 @@ class CloudFrontS3IamServingTest extends CloudFrontS3AuthServingTest {
                 + "SignedHeaders=host;x-amz-date, Signature=abc123";
     }
 
+    /** IAM enforcement alone verifies no signature, so it does not look at what one leaves out either. */
+    @Override
+    int statusOfAnUnsignedAmzHeader() {
+        return 200;
+    }
+
     @Test
     void aForwardedViewerSignatureNeedsItsPrincipalsIdentityGrant() {
         // Under enforce-auth alone the same read is served: S3 checks only the bucket policy, which denies nothing.

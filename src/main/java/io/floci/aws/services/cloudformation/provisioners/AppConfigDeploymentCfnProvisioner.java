@@ -5,6 +5,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.DeploymentStopException;
 import io.floci.aws.services.appconfig.model.Deployment;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -30,18 +31,21 @@ public class AppConfigDeploymentCfnProvisioner implements CfnResourceProvisioner
 
     private final AppConfigService service;
     private final ServiceConfigAccess serviceConfig;
+    private final CfnOperationCaller operationCaller;
     private final LongSupplier nanoTime;
     private final Sleeper sleeper;
 
     @Inject
-    public AppConfigDeploymentCfnProvisioner(AppConfigService service, ServiceConfigAccess serviceConfig) {
-        this(service, serviceConfig, System::nanoTime, Thread::sleep);
+    public AppConfigDeploymentCfnProvisioner(AppConfigService service, ServiceConfigAccess serviceConfig,
+                                             CfnOperationCaller operationCaller) {
+        this(service, serviceConfig, operationCaller, System::nanoTime, Thread::sleep);
     }
 
     AppConfigDeploymentCfnProvisioner(AppConfigService service, ServiceConfigAccess serviceConfig,
-                                    LongSupplier nanoTime, Sleeper sleeper) {
+                                      CfnOperationCaller operationCaller, LongSupplier nanoTime, Sleeper sleeper) {
         this.service = service;
         this.serviceConfig = serviceConfig;
+        this.operationCaller = operationCaller;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
     }
@@ -87,7 +91,7 @@ public class AppConfigDeploymentCfnProvisioner implements CfnResourceProvisioner
         if (resolved == null || !resolved.isObject()) {
             throw invalid(TYPE + " requires Properties.");
         }
-        for (String unsupported : Set.of("KmsKeyIdentifier", "DynamicExtensionParameters", "Tags")) {
+        for (String unsupported : Set.of("DynamicExtensionParameters", "Tags")) {
             if (resolved.hasNonNull(unsupported)) {
                 throw invalid(TYPE + " does not yet support " + unsupported + ".");
             }
@@ -101,13 +105,17 @@ public class AppConfigDeploymentCfnProvisioner implements CfnResourceProvisioner
         if (resolved.hasNonNull("Description")) {
             request.put("Description", text(resolved, "Description", 0, 1024));
         }
+        if (resolved.hasNonNull("KmsKeyIdentifier")) {
+            request.put("KmsKeyIdentifier", text(resolved, "KmsKeyIdentifier", 1, 2048));
+        }
         if (ctx.isUpdate() && resolved.toString().equals(resource.getAttributes().get(PROPERTIES_ATTR))
                 && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
             return;
         }
         Map<String, String> before = Map.copyOf(resource.getAttributes());
         ctx.requireCreate(resource, properties, true);
-        Deployment deployment = service.startDeployment(app, environment, request);
+        Deployment deployment = service.startDeployment(app, environment, request,
+                operationCaller.caller(ctx.region()));
         resource.setPhysicalId(deployment.getApplicationId() + "|" + deployment.getEnvironmentId()
                 + "|" + deployment.getDeploymentNumber());
         resource.getAttributes().put("DeploymentNumber", Integer.toString(deployment.getDeploymentNumber()));

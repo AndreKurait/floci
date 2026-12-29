@@ -412,6 +412,37 @@ class StepFunctionsControlTaskIamIntegrationTest {
         assertEquals(200, scheduler("GET", name, null).statusCode());
     }
 
+    /** Scheduler encrypts a schedule's payload with its customer managed key as who creates it, here the task's role. */
+    @Test
+    void aScheduleUnderAKeyNeedsATaskRoleThatMayUseTheKey() throws Exception {
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ACCOUNT, "kms"),
+                "alias/sfn-control-" + UUID.randomUUID());
+        String name = schedule();
+        cleanup.register(() -> scheduler("DELETE", name, null));
+        Map<String, Object> arguments = new LinkedHashMap<>(scheduleRequest(name, "rate(1 hour)"));
+        arguments.put("KmsKeyArn", key);
+        Map<String, Object> task = Map.of("Type", "Task",
+                "Resource", "arn:aws:states:::aws-sdk:scheduler:createSchedule", "Parameters", arguments, "End", true);
+        List<Map<String, Object>> create = List.of(
+                Map.of("Effect", "Allow", "Action", "iam:PassRole", "Resource", scheduleRole()),
+                Map.of("Effect", "Allow", "Action", "scheduler:CreateSchedule", "Resource", scheduleArn(name)));
+
+        Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
+                role(STATES_TRUST, policy(create))), "{}"));
+        assertEquals("FAILED", refused.jsonPath().getString("status"), refused.asString());
+        assertTrue(refused.jsonPath().getString("cause").contains("Unable to access the KMS key " + key),
+                refused.asString());
+        assertEquals(404, scheduler("GET", name, null).statusCode());
+
+        List<Map<String, Object>> withKey = new ArrayList<>(create);
+        withKey.add(Map.of("Effect", "Allow", "Action", List.of("kms:DescribeKey", "kms:GenerateDataKey"),
+                "Resource", key));
+        Response allowed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
+                role(STATES_TRUST, policy(withKey))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(key, scheduler("GET", name, null).jsonPath().getString("KmsKeyArn"));
+    }
+
     /**
      * The service role a stack is created with is {@code cloudformation:RoleArn} to the call, as it is to a direct
      * {@code CreateStack}: a Deny of {@code CreateStack} for that role refuses it, and one for another role does not.

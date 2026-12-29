@@ -532,6 +532,10 @@ deletable source on `*`, rejecting that policy and bypassing a deny on the sourc
 corrects this one resource reading while keeping the reference's recorded types. This is a documented
 compatibility correction, not a claim that AWS authorization was measured.
 
+`actionConditionKeys` holds the condition keys of its own service that the reference lists for each action, on the
+action, on a resource type for it or on a type it acts on. In a request known in part those may have a value, and so
+may a key of `policyConditionKeys` listed for no action at all; one listed for other actions alone has none.
+
 The Service Reference is live rather than a pinned dependency, so a fresh generation is not
 byte-identical. The two gates split along the sources:
 
@@ -606,6 +610,7 @@ import fetch_s3_multi_region_access_points
 import fetch_s3_object_lambda
 import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
+import fetch_secretsmanager_conditions
 import fetch_secretsmanager_cross_account_replication
 import fetch_secretsmanager_required_permissions
 import fetch_ses_address_conditions
@@ -1203,13 +1208,17 @@ STRUCTURE_KEYS = ("ec2",)
 # (tools/aws/fetch_rds_conditions.py: "the type of DB instance class"), held by botocore's `DBInstance`. Its source also
 # gives the value of an instance holding none (`unset`: "To indicate a DB instance that does not have PIOPS enabled,
 # specify 0"), and says a request naming the value itself is read first (`requestFirst`): the class a ModifyDBInstance
-# asks for, not the one the instance has.
+# asks for, not the one the instance has; and for Secrets Manager, whose secret the Service Reference gives
+# `secretsmanager:SecretPrimaryRegion`, `secretsmanager:resource/AllowRotationLambdaArn` and
+# `secretsmanager:resource/Type`, whose rows name what of it each holds (tools/aws/fetch_secretsmanager_conditions.py:
+# "the ARN of the rotation Lambda function associated with the secret"), each a member of DescribeSecret's answer.
 # Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
                       "events": (fetch_eventbridge_conditions.OUTPUT, "records", "member"),
                       "kms": (fetch_kms_conditions.OUTPUT, "properties", "property"),
                       "rds": (fetch_rds_conditions.OUTPUT, "storedKeys", "member"),
+                      "secretsmanager": (fetch_secretsmanager_conditions.OUTPUT, "storedKeys", "member"),
                       "ssm": (fetch_ssm_conditions.OUTPUT, "documentKeys", "member")}
 # ---------------------------------------------------------------------------------------------------------------------
 # SUPPLIED_TAG_SOURCES: namespaces whose vendored source gives the tags the service itself applies to a resource, which
@@ -1294,6 +1303,13 @@ INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 # other namespace's keys are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
+# ---------------------------------------------------------------------------------------------------------------------
+# REGION_KEY_SOURCES: namespaces whose vendored source of condition key rows gives a key holding the Region called
+# (`regionCalled`), which each request of the namespace then has (`region_called_keys`). Granted for EC2, whose
+# Service Authorization Reference row says `ec2:Region` "Filters access by the name of the AWS Region"
+# (tools/aws/fetch_ec2_conditions.py). Every other namespace's requests are unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+REGION_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # NAMED_MEMBER_SOURCES: namespaces whose vendored source also gives keys read from a member none of their names gives,
@@ -1302,8 +1318,9 @@ ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 # Reference row and botocore's sentence on the member the source holds for each (tools/aws/fetch_ec2_conditions.py:
 # `ec2:MetadataHttpTokens`, an instance's `MetadataOptions.HttpTokens`; `ec2:InstanceMarketType`, its
 # `InstanceLifecycle`, else `on-demand`), with the EC2 user guide's sentence on the keys a parameter of a call is
-# checked by, of an instance a ModifyInstanceMetadataOptions changes too (`asked`). A key the Service Reference does not list on the type fails the run, and so
-# does one whose name gives a member.
+# checked by, of an instance a ModifyInstanceMetadataOptions changes too (`asked`), and the keys holding what a request
+# gives the resource (`requested`: `ec2:NewInstanceProfile`, AssociateIamInstanceProfile's `IamInstanceProfile`). A key
+# the Service Reference does not list on the type fails the run, and so does one whose name gives a member.
 # ---------------------------------------------------------------------------------------------------------------------
 NAMED_MEMBER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
@@ -2034,7 +2051,9 @@ def named_member_keys(document: dict, resource: dict, inferred: dict[str, dict],
     the source says a parameter of an action's call is checked by (`asked`) has as `"asked"`, by action, the wire name
     of the request's own member named as the last step of the resource's: `HttpTokens` for
     `ec2:ModifyInstanceMetadataOptions`, on the instance's `MetadataOptions.HttpTokens`. An action whose request has no
-    such member makes the resource, which holds what it asks for (RunInstances)."""
+    such member makes the resource, which holds what it asks for (RunInstances). A key the source says holds what a
+    request gives (`requested`: `ec2:NewInstanceProfile`, AssociateIamInstanceProfile's `IamInstanceProfile`) has
+    `"asked"` alone, for the actions the reference lists it for whose requests have that member."""
     namespace, kind = document["Name"], resource["Name"]
     if namespace not in NAMED_MEMBER_SOURCES:
         return {}
@@ -2058,6 +2077,18 @@ def named_member_keys(document: dict, resource: dict, inferred: dict[str, dict],
                 asked[f"{namespace}:{action}"] = _ec2_wire_name(last, member)
         if asked:
             found[row["key"]]["asked"] = asked
+    for row in source["requested"]:
+        if row["type"] != kind:
+            continue
+        giving = sorted(action["Name"] for action in document.get("Actions", []) if any(
+            named["Name"] == kind and row["key"] in (named.get("ConditionKeys") or ())
+            for named in action.get("Resources") or ())
+            and row["member"] in shapes[operations[action["Name"]].get("input", {}).get("shape")].get("members", {}))
+        if row["key"] in inferred or row["key"] in found or giving != sorted(row["actions"]):
+            raise ValueError(f"{NAMED_MEMBER_SOURCES[namespace].name} says {', '.join(row['actions'])} give {row['key']} "
+                             f"on {namespace}'s {kind}, which the reference lists for {', '.join(giving) or 'none'}")
+        found[row["key"]] = {"asked": {f"{namespace}:{action}": _ec2_wire_name(row["member"], shapes[
+            operations[action]["input"]["shape"]]["members"][row["member"]]) for action in giving}}
     return found
 
 
@@ -2487,7 +2518,8 @@ def unlisted_resource_keys(documents: list[dict], keys: dict[str, dict[str, dict
     """For each operation of `UNLISTED_KEY_NAMESPACES`, by each type it acts on that has resource keys (`keys`), the
     keys its action's own `Resources[type].ConditionKeys` in the Service Reference leaves out, sorted; an operation and
     type leaving none out are absent. A type the action lists no row for is absent too: the reference says nothing of
-    its keys there, and the reader keeps them. AWS lists ec2:KmsKeyId ("the ID of an AWS KMS key provided in the
+    its keys there, and the reader keeps them. A key with no member is given for the actions asking for it alone. AWS
+    lists ec2:KmsKeyId ("the ID of an AWS KMS key provided in the
     request") on CreateVolume's volume alone, so AttachVolume's volume leaves it out."""
     result: dict[str, dict[str, list[str]]] = {}
     for document in documents:
@@ -2507,7 +2539,7 @@ def unlisted_resource_keys(documents: list[dict], keys: dict[str, dict[str, dict
             for kind in entry.get("types", []):
                 held = keys.get(namespace, {}).get(kind, {})
                 if kind in listed and held:
-                    left_out = sorted(key for key in held if key not in listed[kind])
+                    left_out = sorted(key for key, spec in held.items() if "member" in spec and key not in listed[kind])
                     if left_out:
                         found[kind] = left_out
             if found:
@@ -2772,6 +2804,42 @@ def policy_condition_keys(documents: list[dict], namespaces: set[str]) -> dict[s
             else:
                 keys.add(key["Name"])
         found[document["Name"]] = {"keys": sorted(keys), "variable": [list(parts) for parts in sorted(variable)]}
+    return found
+
+
+def _open_name(key: str) -> str:
+    """A condition key's name, up to its placeholder with a `*` where it holds one: `ec2:ResourceTag/*`, also for
+    `secretsmanager:ResourceTag/tag-key`, whose `tag-key` stands for any."""
+    tag = TAG_KEY_PREFIX_RE.fullmatch(key)
+    if tag is not None:
+        return tag.group("prefix") + "*"
+    named = POLICY_KEY_PLACEHOLDER_RE.search(key)
+    return key if named is None else key[:named.start()] + "*"
+
+
+def action_condition_keys(documents: list[dict], namespaces: set[str]) -> dict[str, list[dict[str, list[str]]]]:
+    """For each namespace the file reads, the condition keys of its own that the Service Reference lists for each of its
+    actions: on the action, on a resource type for it, or on a type it acts on (`secretsmanager:resource/Type`, on
+    each action on a secret). Actions listing the same keys are given together, and one listing none is left out, as
+    its request has none of them. A key whose name holds a placeholder is given up to it, with a `*`
+    (`kms:EncryptionContext:*`, `_open_name`)."""
+    found = {}
+    for document in sorted(documents, key=lambda document: document["Name"]):
+        namespace = document["Name"]
+        if namespace not in namespaces:
+            continue
+        types = {resource["Name"]: resource.get("ConditionKeys") or [] for resource in document.get("Resources", [])}
+        groups = {}
+        for action in document.get("Actions", []):
+            keys = set(action.get("ActionConditionKeys") or ())
+            for resource in action.get("Resources") or ():
+                keys |= {*(resource.get("ConditionKeys") or ()), *types.get(resource["Name"], ())}
+            own = tuple(sorted({_open_name(key) for key in keys if key.lower().startswith(namespace.lower() + ":")}))
+            if own:
+                groups.setdefault(own, []).append(action["Name"])
+        if groups:
+            found[namespace] = [{"keys": list(keys), "actions": sorted(actions)}
+                                for keys, actions in sorted(groups.items())]
     return found
 
 
@@ -8256,6 +8324,30 @@ def inherited_members(model: dict, kind: str, request: set[str]) -> list[str]:
                           if shapes[ref["shape"]].get("type") == "structure"]
     shared = max((sorted(request & set(shape.get("members", {}))) for shape in candidates), key=len)
     return shared if len(shared) > 1 else []
+
+
+def region_called_keys(documents: list[dict]) -> dict[str, list[str]]:
+    """The keys every request of a namespace holds the Region called in, by namespace, from its vendored source of
+    condition key rows (`REGION_KEY_SOURCES`, `regionCalled`): `ec2:Region`, "the name of the AWS Region", which "is
+    specific to Amazon EC2 and is supported by all Amazon EC2 API actions" (the EC2 user guide's example policy that
+    restricts access to a Region, beside the same one on `aws:RequestedRegion`). The Service Reference lists it on every
+    action of the namespace; one it lists on some alone would be given to the others too, so that fails the run."""
+    found = {}
+    for document in documents:
+        namespace = document["Name"]
+        if namespace not in REGION_KEY_SOURCES:
+            continue
+        rows = json.loads(REGION_KEY_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]
+        keys = sorted(row["key"] for row in rows if row.get("regionCalled"))
+        for key in keys:
+            without = [action["Name"] for action in document.get("Actions", [])
+                       if key not in (action.get("ActionConditionKeys") or [])]
+            if without:
+                raise ValueError(f"the Service Reference lists {key}, the Region called, on some of {namespace}'s "
+                                 f"actions alone, not on {', '.join(without[:5])}")
+        if keys:
+            found[namespace] = keys
+    return found
 
 
 def inherited_keys(documents: list[dict], operations: dict[str, dict]) -> dict[str, dict[str, dict]]:
@@ -14274,6 +14366,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "recordedFormats": used_recorded_formats(operations, merged_formats(formats, path_formats)),
         "policyActions": listed_actions,
         "policyConditionKeys": policy_condition_keys(documents, read_namespaces),
+        "actionConditionKeys": action_condition_keys(documents, read_namespaces),
         "resourceTagKeys": tag_keys,
         "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
         "tagKeyFormats": tag_key_formats(formats),
@@ -14283,6 +14376,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
         "unlistedResourceKeys": unlisted,
         "unlistedResourceKeysBasis": unlisted_keys_basis(keys, operations, unlisted),
+        "regionCalledKeys": region_called_keys(documents),
         "inheritedKeys": inherited_keys(documents, operations),
         "inheritedAs": inherited_as(documents, operations),
         "routes": inference_routes(formats, operations, data, namespaces),
@@ -15107,10 +15201,10 @@ def render(document: dict) -> str:
     """The document with one operation to a line."""
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats", "recordedFormats",
-                "policyActions", "policyConditionKeys",
+                "policyActions", "policyConditionKeys", "actionConditionKeys",
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys", "containerKeys",
                 "resourceKeys", "madeResourceKeys", "unlistedResourceKeys", "unlistedResourceKeysBasis",
-                "inheritedKeys", "inheritedAs",
+                "regionCalledKeys", "inheritedKeys", "inheritedAs",
                 "routes", "accessPoints", "multiRegionAccessPoints", "recordForwarded", "unqualified", "mintedIds", "mintedSuffixes",
                 "integerVariables", "lowercaseVariables", "withoutLeadingSlash", "lowercasedVariables",
                 "versionedVariables", "headerArns", "keyResources",
@@ -15185,7 +15279,8 @@ FOUND_ONLY = {"arnOf", "fixed"}
 def _policy_tables_problems(document: dict, formats: dict[str, dict[str, str]]) -> list[str]:
     """Problems of the actions and condition keys a resource policy of each namespace the file reads may name
     (`policyActions`, `policyConditionKeys`): an action of an unusable name, or acting on a type the namespace has no
-    ARN format for, and a key or the start of one outside its namespace's names."""
+    ARN format for, and a key or the start of one outside its namespace's names; and of the keys each action lists
+    (`actionConditionKeys`): one of another namespace, or an action the namespace does not list or lists twice."""
     actions = document.get("policyActions")
     keys = document.get("policyConditionKeys")
     namespaces = set(document["namespaces"])
@@ -15214,6 +15309,17 @@ def _policy_tables_problems(document: dict, formats: dict[str, dict[str, str]]) 
                            and ":" in "".join(parts) for parts in named["variable"]):
             problems.append(f"policyConditionKeys of {namespace} is not its sorted keys and the sorted parts of each "
                             f"key with a placeholder around its placeholders")
+    listing = document.get("actionConditionKeys")
+    if not isinstance(listing, dict):
+        return [*problems, "actionConditionKeys is not the keys the actions of each namespace list"]
+    for namespace, groups in listing.items():
+        named = [action for group in groups for action in group["actions"]]
+        if set(named) - set(actions.get(namespace, {})) or len(named) != len(set(named)) \
+                or any(not group["keys"] or group["keys"] != sorted(set(group["keys"])) for group in groups) \
+                or not all(re.fullmatch(rf"{re.escape(namespace)}:[^\s$<>{{}}*]+\*?", key, re.IGNORECASE)
+                           for group in groups for key in group["keys"]):
+            problems.append(f"actionConditionKeys of {namespace} is not sorted keys of its own for each of its actions, "
+                            f"an action once")
     return problems
 
 
@@ -15398,14 +15504,15 @@ def validate(document: dict) -> list[str]:
             not isinstance(kinds, dict) or any(
                 kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
                 or list(keys) != sorted(keys) or any(
-                    not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
+                    not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+(?:/[A-Za-z0-9]+)?", key)
+                    or not isinstance(spec, dict)
                     or set(spec) - {"member", "alias", "arn", "fill", "identityPoliciesOnly", "partitions", "unset",
                                     "requestFirst", "asked"}
                     or not _valid_asked(spec.get("asked", {"": ""}), namespace, kind, document.get("operations", {}))
                     or not isinstance(spec.get("unset", "0"), str) or not spec.get("unset", "0")
                     or spec.get("requestFirst", True) is not True
                     or not _valid_partitions(spec.get("partitions", ["aws"]))
-                    or not isinstance(spec.get("member"), str)
+                    or not isinstance(spec.get("member"), str) and set(spec) != {"asked"}
                     or "alias" in spec and (not isinstance(spec["alias"], str) or "arn" in spec)
                     or spec.get("identityPoliciesOnly", True) is not True
                     or ("arn" in spec and spec["arn"] not in formats.get(namespace, {}))
@@ -15421,6 +15528,10 @@ def validate(document: dict) -> list[str]:
     if not _valid_unlisted_keys(document.get("unlistedResourceKeys", {}), document.get("operations", {}),
                                 resource_keys_document):
         problems.append("unlistedResourceKeys is not resource keys of types the operations act on")
+    if any(namespace not in document.get("namespaces", {}) or not keys
+           or any(not key.startswith(namespace + ":") for key in keys)
+           for namespace, keys in document.get("regionCalledKeys", {}).items()):
+        problems.append("regionCalledKeys is not the keys of namespaces the table reads")
     if not _valid_inherited_keys(document.get("inheritedKeys", {}), formats):
         problems.append("inheritedKeys is not the ARN and override keys of a type a request takes parameters from")
     if not _valid_inherited_as(document.get("inheritedAs", {}), document.get("operations", {})):
@@ -16338,6 +16449,8 @@ def main(argv: list[str] | None = None) -> int:
         if document.get("unlistedResourceKeys", {}) != unlisted_resource_keys(documents, upstream_keys,
                                                                               document["operations"]):
             untrue.append("unlistedResourceKeys differ from AWS Service Reference")
+        if document.get("regionCalledKeys", {}) != region_called_keys(documents):
+            untrue.append("regionCalledKeys differ from AWS Service Reference and the vendored key rows")
         if document.get("inheritedKeys", {}) != inherited_keys(documents, document["operations"]):
             untrue.append("inheritedKeys differ from AWS Service Reference and the vendored key rows")
         if document.get("inheritedAs", {}) != inherited_as(documents, document["operations"]):
@@ -16349,6 +16462,8 @@ def main(argv: list[str] | None = None) -> int:
                 untrue.append("policyConditionKeys differ from AWS Service Reference")
         except ValueError as e:
             untrue.append(str(e))
+        if document.get("actionConditionKeys") != action_condition_keys(documents, set(document["namespaces"])):
+            untrue.append("actionConditionKeys differ from AWS Service Reference")
         untrue += verify_route_keys(document, documents)
         untrue += verify_forwarded(document, documents)
         try:

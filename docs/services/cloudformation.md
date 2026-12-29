@@ -37,6 +37,10 @@ leaves the instance where it is. A changed `KernelId` or `RamdiskId` stops and s
 instance has `AdditionalInfo`, which AWS keeps for itself, fails, as on AWS, and so does one whose instance has a
 `HostResourceGroupArn`, as Floci has no host resource groups.
 
+The `SecurityGroups` of an `AWS::EC2::Instance` are the names of groups of the default VPC, or references to groups of
+the template. As for `RunInstances`, a name the default VPC holds no group of and a `SubnetId` beside them are refused.
+A change of them replaces the instance. The `SecurityGroups` of an `AWS::EC2::LaunchTemplate` are given the same way.
+
 `AWS::EC2::Instance` uses the resolved `NetworkInterfaces` entry with `DeviceIndex`
 `0` for its subnet, `GroupSet` security groups, launch-time
 `AssociatePublicIpAddress` setting and `DeleteOnTermination`, and for its addresses:
@@ -521,7 +525,7 @@ only the failed update declared is deleted.
 | `ListExports` | - |
 | `SetStackPolicy` | Store a stack policy given as `StackPolicyBody` or `StackPolicyURL`; only its structure is checked, and the policy is not enforced. `CreateStack` stores its policy and `UpdateStack` applies its policy once the update completes |
 | `GetStackPolicy` | Return the stored stack policy as submitted, including for a deleted stack by stack id |
-| `DescribeStackResource` | Get a specific stack resource, with its `Metadata` as JSON whose functions are resolved. `cfn-init` and `cfn-get-metadata` read it, also while the resource is still being created. With `ContentType=JSON`, which they and `cfn-signal` send, it and `SignalResource` answer JSON. Give the tools a role or keys (`--role`, `--access-key` and `--secret-key`): without them they sign with the identity of the instance, which Floci does not take. A resource that the `Metadata` reads is created first, as one that a property reads |
+| `DescribeStackResource` | Get a specific stack resource, with its `Metadata` as JSON whose functions are resolved. `cfn-init` and `cfn-get-metadata` read it, also while the resource is still being created. With `ContentType=JSON`, which they and `cfn-signal` send, it and `SignalResource` answer JSON. On an instance they [need no credentials](#instances-without-credentials). A resource that the `Metadata` reads is created first, as one that a property reads |
 | `DescribeOrganizationsAccess` | - |
 | `ActivateOrganizationsAccess` | - |
 | `CreateStackSet` | Create a stack set from a template |
@@ -539,6 +543,26 @@ only the failed update declared is deleted.
 | `ListTypes` | The public resource types this deployment provisions (every type a provisioner serves whose service is enabled, plus the SAM `AWS::Serverless::` types), in name order and paginated. A private, module, hook or deprecated listing is empty |
 | `DescribeType` | One of those types: its ARN, `FULLY_MUTABLE` provisioning type, `LIVE` status and a minimal resource provider schema that names the type and takes any property. A type this deployment does not provision is `TypeNotFoundException` |
 <!-- floci:actions:end -->
+
+## Instances without credentials
+
+`cfn-init`, `cfn-get-metadata` and `cfn-signal` [need no
+credentials](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-helper-scripts-reference.html) on an
+instance of the stack they are told: "if no credentials are specified, CloudFormation checks for stack membership and
+limits the scope of the call to the stack that the instance belongs to". They then send the instance identity document
+and its signature (`Authorization: CFN_V1 <document>:<signature>`), and Floci takes them so, with IAM enforcement on or
+off:
+
+- The signature has to be the one Floci's [metadata service](ec2.md) gave for that document. Account, Region and
+  instance are the document's. Floci's key is new after a restart, and the tools read both anew for each call.
+- The instance has to be `pending` or `running`, and to be a resource of the stack or in an Auto Scaling group that is
+  one. A stack nested in it, or the one it is nested in, is another stack.
+- It may ask for `DescribeStackResource` and `SignalResource`, by `GET`, as the tools do.
+
+Every other Query request with this header is refused: `IncompleteSignature` (400) for a document that is not signed and
+for a `POST`, `AccessDenied` (403) for the rest, with the same message whether the stack belongs to somebody else or does
+not exist. AWS documents neither what makes an instance belong to a stack nor these errors. `cfn-hup` can reload its
+metadata this way, but the commands it takes from a listener are not implemented.
 
 ## IAM Enforcement
 
@@ -892,6 +916,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   `AWS::CodeBuild::Project` and an `AWS::CloudFormation::StackSet` get their whole list of tags with the update, so a
   tag given outside the stack goes there, too; for a stack set that [needs
   `cloudformation:UntagResource`](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html).
+- An `AWS::KMS::Key` and an `AWS::KMS::ReplicaKey` that get another value for a tag lose the tag first and are given it
+  again, as [their published handlers](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-kms/blob/074efa5e6127d5d384e40618c31e557942e2a248/common/src/main/java/software/amazon/kms/common/TagHelper.java#L119-L155)
+  do. That needs `kms:UntagResource` beside `kms:TagResource`, and so does its rollback; a new tag needs the second
+  alone. The handlers compare the tags of the two templates, so a tag that both have with the same value stays as the
+  key has it, also where it was changed or lost outside the stack.
 - An update that only takes tags away gives none: another tag of the template that was changed or lost outside the stack
   stays as it is until an update gives a tag. The eleven types put it back, and need the action that gives tags for it.
 - AWS has not published the handlers of other types. Where each request that writes a property has to have a value for
@@ -1031,6 +1060,12 @@ are all it may need, more than one request takes, so Floci asks for less:
   resource names that one, as a named query does the workgroup its deletion needs the right on. What neither tells,
   such as the ID in the ARN of a web ACL to be created, refuses nothing: an `Allow` that depends on it holds and a
   `Deny` does not.
+  What a resource that is there holds is known, also where it holds nothing: an EC2 instance without an instance
+  profile has no `ec2:InstanceProfile` and a secret without a rotation function no
+  `secretsmanager:resource/AllowRotationLambdaArn`, so an `Allow` by either does not hold for it, as for a direct
+  request. A key of the service that the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
+  lists for other actions alone is known to be absent too: `ec2:InstanceType` for a VPC.
   A changed tag of a resource that the stack knows by its name alone, as a Glue job, is asked for on that resource.
 - The action that tags a new resource, or sets a part of it, is asked for on the new resource, as for a direct request.
   A security group with tags needs `ec2:CreateTags` on `security-group/*`; the same action on `instance/*` doesn't give
@@ -1378,7 +1413,7 @@ cross-resource references.
 | IAM Identity Center | `Application` (`Ref` and `ApplicationArn` return the ARN; an update leaves a dropped setting and the portal's `Visibility`, which `UpdateApplication` cannot change), `ApplicationAssignment` (`Ref` returns `<application ARN>|<principal type>|<principal ID>`), `Assignment`, `Instance`, `InstanceAccessControlAttributeConfiguration` (`Ref` returns the instance's ARN; an instance has one, so another fails), `PermissionSet` |
 | Identity Store | `Group` (`Ref` returns `<group ID>|<identity store ID>`; an update leaves an attribute that the template drops), `GroupMembership` (`Ref` returns `<membership ID>|<identity store ID>`), `User` (`Ref` returns the ARN; an update leaves an attribute that the template drops) |
 | SSM | `Association` (Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)), `Document` (JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties), `Parameter`, `PatchBaseline` (backed by SSM configuration, tags and patch-group bindings; OperatingSystem changes replace the baseline; DefaultBaseline only registers a default; does not execute patches on managed nodes), `ResourceDataSync` (owns SSM inventory delivery configuration with legacy or nested S3 destinations; destination changes require replacement; checks SSM admission status; does not collect guest inventory), `ResourcePolicy` (for an Advanced parameter or the Region's OpsItem group; `Ref` returns `<policy ID>|<resource ARN>`; a policy that is there already fails the create), `ServiceSetting` (`Ref` returns the ARN; takes over the value the setting has, and a delete resets it to the default) |
-| KMS | `Key` (created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`, keeping tags added outside the stack; `RotationPeriodInDays` applies only while `EnableKeyRotation` is true; a template that drops `Description`, `Enabled` or `EnableKeyRotation` clears the description, enables the key and turns rotation off, a dropped `RotationPeriodInDays` goes back to 365 days, a dropped `KeyPolicy` restores the account default, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back; a key that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one), `Alias`, `ReplicaKey` (replicates the key at `PrimaryKeyArn` into the stack's Region; deploying it needs `kms:ReplicateKey` on the primary key and `kms:CreateKey`, and another `KeyPolicy` needs `kms:PutKeyPolicy`; every property but `PrimaryKeyArn` updates in place, a dropped `Description` becoming empty and a dropped `Enabled` true; a replica that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one) |
+| KMS | `Key` (created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`, keeping tags added outside the stack and those changed there whose value the template keeps; `RotationPeriodInDays` applies only while `EnableKeyRotation` is true; a template that drops `Description`, `Enabled` or `EnableKeyRotation` clears the description, enables the key and turns rotation off, a dropped `RotationPeriodInDays` goes back to 365 days, a dropped `KeyPolicy` restores the account default, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back; a key that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one), `Alias`, `ReplicaKey` (replicates the key at `PrimaryKeyArn` into the stack's Region; deploying it needs `kms:ReplicateKey` on the primary key and `kms:CreateKey`, and another `KeyPolicy` needs `kms:PutKeyPolicy`; every property but `PrimaryKeyArn` updates in place, a dropped `Description` becoming empty and a dropped `Enabled` true; a replica that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one) |
 | Payment Cryptography | `Alias` (without a `KeyArn` an update detaches it from its key), `Key` (`Ref` returns the ARN; `Enabled`, `Policy`, `ReplicationRegions` and `Tags` update in place, and a change of what is fixed at creation fails; a deleted key is `DELETE_PENDING` for seven days) |
 | Secrets Manager | `Secret`, `ResourcePolicy`, `RotationSchedule`, `SecretTargetAttachment` |
 | Security Hub | `ActionTarget` (`Ref` returns the ARN), `AutomationRule` (`Ref` returns the ARN; a status or `IsTerminal` that the template drops stays), `ConfigurationPolicy` (`Ref` returns the ARN; an update leaves a description that the template drops), `DelegatedAdmin` (`Ref` returns `<account>/<Region>`; only the management account of an organization can make it), `FindingAggregator` (`Ref` returns the ARN; it fails when the account has one), `Hub` (`Ref` returns the ARN; it fails when Security Hub is on already; another `EnableDefaultStandards` changes nothing later), `Insight` (`Ref` returns the ARN), `OrganizationConfiguration` (`Ref` returns `<account>/<Region>/securityhub-organization-configuration`; a deleted one leaves local configuration that enables nothing in new accounts), `PolicyAssociation` (`Ref` returns `<TargetType>/<TargetId>`; it fails when the target has a policy of its own already), `Standard` (`Ref` returns the ARN of the subscription; it fails when the standard is enabled already, as those of `EnableDefaultStandards` are; `DisabledStandardsControls` is ignored) |

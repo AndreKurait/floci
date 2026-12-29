@@ -237,6 +237,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> inlineChanges = new LinkedHashMap<>();
         Set<String> ownedTags = ownedTagKeys;
         boolean boundaryChangedByThisAttempt = false;
+        String changedBoundary = null;
         boolean leavesManaged = !createdRole && left.test("ManagedPolicyArns");
         boolean leavesInline = !createdRole && left.test("Policies");
         try {
@@ -256,6 +257,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // changed boundary, and remove one only if the role has one and the template dropped it.
             // ID-verified like the trust-policy write, here and in the rollback restore.
             if (!createdRole && !leavesBoundary && !Objects.equals(permissionsBoundary, priorPermissionsBoundary)) {
+                // Read before the write, so that nothing is left to fail once the role is changed.
+                changedBoundary = permissionsBoundary == null ? null : iam.canonicalPolicyArn(permissionsBoundary);
                 applyPermissionsBoundary(resolvedRoleName, permissionsBoundary, roleId);
                 boundaryChangedByThisAttempt = true;
             }
@@ -358,7 +361,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             }
             recordChanges(snapshot, inlineChanges,
                     IamUpdateUndo.union(attachedByThisAttempt, detachedByThisAttempt.keySet()), attachedPolicyIds,
-                    changedTrust, boundaryChangedByThisAttempt, permissionsBoundary);
+                    changedTrust, boundaryChangedByThisAttempt, changedBoundary);
             ObjectNode written = snapshot;
             boolean undone = CfnRollback.attemptIamCleanup(failure,
                     "undo the changes to role " + resolvedRoleName, () -> undoUpdate(written, detachedByThisAttempt));
@@ -383,7 +386,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         if (!createdRole) {
             recordChanges(snapshot, inlineChanges,
                     IamUpdateUndo.union(attachedByThisAttempt, detachedByThisAttempt.keySet()), attachedPolicyIds,
-                    changedTrust, boundaryChangedByThisAttempt, permissionsBoundary);
+                    changedTrust, boundaryChangedByThisAttempt, changedBoundary);
             store(r, snapshot);
         }
 
@@ -437,7 +440,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             changes.put("trust", changedTrust);
         }
         if (boundaryChanged) {
-            changes.put("boundary", boundary == null ? null : iam.canonicalPolicyArn(boundary));
+            changes.put("boundary", boundary);
         }
     }
 

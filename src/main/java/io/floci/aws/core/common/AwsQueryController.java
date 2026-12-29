@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.services.autoscaling.AutoScalingLaunchAccess;
 import io.floci.aws.services.autoscaling.AutoScalingQueryHandler;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
+import io.floci.aws.services.cloudformation.InstanceIdentityController;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsQueryHandler;
 import io.floci.aws.services.cognito.CognitoJsonHandler;
 import io.floci.aws.services.docdb.DocDbQueryHandler;
@@ -173,6 +174,11 @@ public class AwsQueryController {
     }
 
     private Response dispatch(String authorization, MultivaluedMap<String, String> formParams) {
+        if (InstanceIdentityController.isIdentity(authorization)) {
+            // Only that controller takes it. Here the request would be served as one without a caller.
+            AwsException refusal = InstanceIdentityController.notSigned();
+            return xmlErrorResponse(refusal.getErrorCode(), refusal.getMessage(), refusal.getHttpStatus());
+        }
         String action = AwsQueryServiceResolver.action(formParams);
         if (action == null) {
             return xmlErrorResponse("MissingAction",

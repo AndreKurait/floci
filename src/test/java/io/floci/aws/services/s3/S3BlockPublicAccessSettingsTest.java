@@ -96,15 +96,15 @@ class S3BlockPublicAccessSettingsTest {
                 .blocksAnything());
     }
 
-    /** The flags are XML Schema booleans, whose values are true, false, 1 and 0, with their whitespace collapsed. */
+    /** The flags are XML Schema booleans: true and false in any case, 1 and 0, with their whitespace collapsed. */
     @Test
     void aFlagHoldsAnXmlSchemaBoolean() {
-        for (String value : new String[] {"true", "false", "1", "0", " true "}) {
+        for (String value : new String[] {"true", "false", "1", "0", " true ", "True"}) {
             assertTrue(S3BlockPublicAccessSettings.flagsAreBooleans(
                     "<PublicAccessBlockConfiguration><BlockPublicAcls>" + value
                             + "</BlockPublicAcls></PublicAccessBlockConfiguration>"), value);
         }
-        for (String value : new String[] {"not-a-boolean", "yes", "TRUE"}) {
+        for (String value : new String[] {"not-a-boolean", "yes", "on"}) {
             assertFalse(S3BlockPublicAccessSettings.flagsAreBooleans(
                     "<PublicAccessBlockConfiguration><RestrictPublicBuckets>" + value
                             + "</RestrictPublicBuckets></PublicAccessBlockConfiguration>"), value);

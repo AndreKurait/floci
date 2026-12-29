@@ -9679,6 +9679,168 @@ def test_an_xray_guide_the_generator_cannot_read_fails_rather_than_dropping_a_ch
         r.xray_forwarded(documents, source, via)
 
 
+# The EventBridge Scheduler user guide's page on a customer managed key, as
+# tools/aws/fetch_scheduler_kms_permissions.py copies it.
+SCHEDULER_KMS = {
+    "caller": {"validates": {"action": "kms:DescribeKey"}, "encrypts": {"action": "kms:GenerateDataKey"},
+               "decrypts": {"action": "kms:Decrypt"}},
+    "executionRole": {"decrypts": {"action": "kms:Decrypt"}},
+    "event": {"name": "Decrypt", "identity": "AssumedRole", "issuer": "Role", "invokedBy": None,
+              "encryptionContext": {"key": "aws:scheduler:schedule:arn", "service": "scheduler",
+                                    "resource": "schedule"}}}
+SCHEDULER_OPERATIONS = ("CreateSchedule", "DeleteSchedule", "GetSchedule", "UpdateSchedule")
+SCHEDULER_REFERENCE = [
+    service("scheduler", {name: [f"scheduler:{name}"] for name in SCHEDULER_OPERATIONS}),
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+        for name in ("DescribeKey", "GenerateDataKey", "Decrypt")]}]
+SCHEDULER_KMS_MODEL = {
+    "operations": {name: {"input": {"shape": name}} for name in ("DescribeKey", "GenerateDataKey", "Decrypt")},
+    "shapes": {"DescribeKey": {"members": {"KeyId": {}}}, "GenerateDataKey": {"members": {"EncryptionContext": {}}},
+               "Decrypt": {"members": {"EncryptionContext": {}}}}}
+
+
+def scheduler_model(create=("Key", "Name"), update=("Key", "Name"), read=("Key", "Name")):
+    def structure(shapes):
+        return {"members": {shape: {"shape": shape} for shape in shapes}}
+    return {"metadata": {"endpointPrefix": "scheduler"},
+            "operations": {"CreateSchedule": {"input": {"shape": "Create"}, "output": {"shape": "Name"}},
+                           "UpdateSchedule": {"input": {"shape": "Update"}, "output": {"shape": "Name"}},
+                           "GetSchedule": {"input": {"shape": "Name"}, "output": {"shape": "Read"}},
+                           "DeleteSchedule": {"input": {"shape": "Name"}}},
+            "shapes": {"Create": structure(create), "Update": structure(update), "Read": structure(read),
+                       "Key": {"pattern": "arn:aws[a-z-]*:kms:[a-z0-9\\-]+:\\d{12}:(key|alias)\\/[0-9a-zA-Z-_]*"},
+                       "Name": {"pattern": "[0-9a-zA-Z-_.]+"}}}
+
+
+def scheduler_forwarded(documents=SCHEDULER_REFERENCE, source=None, **model):
+    return r.scheduler_forwarded(documents, source or SCHEDULER_KMS, scheduler_model(**model), SCHEDULER_KMS_MODEL)
+
+
+def test_a_schedule_with_a_customer_managed_key_has_scheduler_make_the_requests_its_guide_names():
+    found = scheduler_forwarded()
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "scheduler"}
+    context = {"context": {"member": "EncryptionContext", "key": "aws:scheduler:schedule:arn", "arn": "resource"}}
+    # An operation given the key looks at it and encrypts with it, one giving it back decrypts, any other neither.
+    encrypts = [{"action": "kms:DescribeKey", **use}, {"action": "kms:GenerateDataKey", **use, **context}]
+    assert found == {"scheduler": {"CreateSchedule": encrypts,
+                                   "GetSchedule": [{"action": "kms:Decrypt", **use, **context}],
+                                   "UpdateSchedule": encrypts}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert scheduler_forwarded(SCHEDULER_REFERENCE[1:]) == {}
+
+
+def test_the_pinned_model_of_scheduler_gives_the_vendored_requests():
+    assert r.scheduler_forwarded(SCHEDULER_REFERENCE, r.load_scheduler_kms_permissions())["scheduler"] == json.loads(
+        r.OUTPUT.read_text())["forwarded"]["scheduler"]
+
+
+def test_the_vendored_scheduler_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_scheduler_kms_permissions(tmp_path / "scheduler-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**SCHEDULER_KMS, "executionRole": {"decrypts": {"action": "kms:ReEncryptFrom"}}}}, "not one action"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "name": "GenerateDataKey"}}}, "not one action"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "invokedBy": "scheduler.amazonaws.com"}}},
+     "own session"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "encryptionContext": {
+        "key": "aws:scheduler:arn", "service": "scheduler", "resource": "schedule-group"}}}}, "not of a schedule"),
+    ({"create": ("Name",), "update": ("Name",)}, "requests of \\[\\]"),
+    ({"read": ("Name",)}, "answers of \\[\\]"),
+    ({"documents": [service("scheduler", {"CreateSchedule": [], "GetSchedule": []}), SCHEDULER_REFERENCE[1]]},
+     "UpdateSchedule"),
+    ({"documents": [SCHEDULER_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_a_scheduler_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        scheduler_forwarded(**changed)
+
+
+# The AWS AppConfig user guide on a customer managed key and AWS's recorded check of a hosted version's encryption
+# context, as tools/aws/fetch_appconfig_kms_permissions.py copies them.
+APPCONFIG_KMS = {
+    "versionEncrypted": {"operations": ["CreateHostedConfigurationVersion"]},
+    "versionDecrypted": {"operations": ["GetHostedConfigurationVersion", "StartDeployment"]},
+    "deploymentEncrypted": {"operations": ["StartDeployment"]},
+    "callers": {"CreateHostedConfigurationVersion": {"action": "kms:GenerateDataKey"},
+                "StartDeployment": {"action": "kms:GenerateDataKey*"},
+                "GetLatestConfiguration": {"action": "kms:Decrypt"}},
+    "event": {"name": "Decrypt", "invokedBy": "appconfig.amazonaws.com", "encryptionContext": {
+        "key": "aws:appconfig:deployment:arn", "service": "appconfig", "resource": "deployment"}},
+    "versionContext": {"key": "aws:appconfig:hostedconfigurationversion:arn",
+                       "resource": "hostedconfigurationversion"}}
+APPCONFIG_OPERATIONS = ("CreateHostedConfigurationVersion", "GetHostedConfigurationVersion", "GetLatestConfiguration",
+                        "StartDeployment")
+APPCONFIG_REFERENCE = [
+    {**service("appconfig", {name: [f"appconfig:{name}"] for name in APPCONFIG_OPERATIONS}),
+     "Resources": [{"Name": "deployment"}, {"Name": "hostedconfigurationversion"}]},
+    {"Name": "kms", "Actions": [{"Name": name, "Resources": [{"Name": "key"}],
+                                 "ActionConditionKeys": ["kms:ViaService"]}
+                                for name in ("GenerateDataKey", "Decrypt")]}]
+
+
+def appconfig_forwarded(documents=APPCONFIG_REFERENCE, via=None, **changed):
+    return r.appconfig_forwarded(documents, {**APPCONFIG_KMS, **changed}, via or {})
+
+
+def test_configuration_data_under_a_customer_managed_key_has_appconfig_make_the_requests_its_guide_names():
+    found = appconfig_forwarded()
+    use = {"type": "key", "endpoint": "appconfig", "undocumented": ["kms:ViaService"],
+           "calledVia": "appconfig.amazonaws.com"}
+    version = {"context": {"member": "EncryptionContext", "key": "aws:appconfig:hostedconfigurationversion:arn",
+                           "arn": "resource"}}
+    deployment = {"context": {"member": "EncryptionContext", "key": "aws:appconfig:deployment:arn", "arn": "resource"}}
+    assert found == {"appconfig": {
+        "CreateHostedConfigurationVersion": [{"action": "kms:GenerateDataKey", **use, **version}],
+        "GetHostedConfigurationVersion": [{"action": "kms:Decrypt", **use, **version}],
+        "GetLatestConfiguration": [{"action": "kms:Decrypt", **use, **deployment}],
+        "StartDeployment": [{"action": "kms:Decrypt", **use, "source": True, **version},
+                            {"action": "kms:GenerateDataKey", **use, **deployment}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert appconfig_forwarded(APPCONFIG_REFERENCE[1:]) == {}
+
+
+@pytest.mark.parametrize("changed", [{"undocumented": []}, {"undocumented": ["kms:CallerAccount"]},
+                                     {"undocumented": "kms:ViaService"}, {"viaService": "kms:ViaService"}])
+def test_only_the_via_service_key_of_the_action_is_undocumented_and_not_beside_its_value(changed):
+    document = anchored()
+    document["forwarded"] = appconfig_forwarded()
+    document["forwarded"]["appconfig"]["GetLatestConfiguration"][0].update(changed)
+    assert any("forwarded appconfig:GetLatestConfiguration" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_sources_of_appconfig_give_the_vendored_requests():
+    assert r.appconfig_forwarded(APPCONFIG_REFERENCE, r.load_appconfig_kms_permissions(), r.load_via_services())[
+        "appconfig"] == json.loads(r.OUTPUT.read_text())["forwarded"]["appconfig"]
+
+
+def test_the_vendored_appconfig_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_appconfig_kms_permissions(tmp_path / "appconfig-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"callers": {**APPCONFIG_KMS["callers"], "GetLatestConfiguration": {"action": "kms:ReEncryptFrom"}}}, "not one"),
+    ({"callers": {**APPCONFIG_KMS["callers"], "StartDeployment": {"action": "kms:Encrypt"}}}, "not one"),
+    ({"callers": {**APPCONFIG_KMS["callers"], "GetConfiguration": {"action": "kms:Decrypt"}}}, "not one"),
+    ({"deploymentEncrypted": {"operations": ["StopDeployment"]}}, "not one"),
+    ({"versionContext": {**APPCONFIG_KMS["versionContext"], "resource": "version"}}, "not of two of its own"),
+    ({"documents": [service("appconfig", {"StartDeployment": []}) | {"Resources": APPCONFIG_REFERENCE[0]["Resources"]},
+                    APPCONFIG_REFERENCE[1]]}, "GetLatestConfiguration"),
+    ({"documents": [APPCONFIG_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+    ({"via": {"AWS AppConfig": "appconfig.AWS_region.amazonaws.com"}}, "read the value from the guide's row"),
+])
+def test_an_appconfig_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        appconfig_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

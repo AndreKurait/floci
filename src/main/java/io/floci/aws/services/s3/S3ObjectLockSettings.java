@@ -5,7 +5,12 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlParser.XmlElement;
 import io.floci.aws.services.s3.model.ObjectLockRetention;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -13,6 +18,11 @@ import java.util.Map;
  * value that S3 does not know locks nothing, though the request that sent it was answered as done.
  */
 final class S3ObjectLockSettings {
+
+    /** S3 was recorded naming the date it refuses in this form, on Pacific time. */
+    private static final DateTimeFormatter REFUSED_DATE =
+            DateTimeFormatter.ofPattern("EEE MMM dd HH:mm:ss zzz yyyy", Locale.US)
+                    .withZone(ZoneId.of("America/Los_Angeles"));
 
     private S3ObjectLockSettings() {
     }
@@ -23,7 +33,7 @@ final class S3ObjectLockSettings {
      * it. Floci has no event holds, so its duration is read as the period of the mode, and without a mode as nothing.
      */
     static ObjectLockRetention defaultRetention(String configurationXml) {
-        XmlElement configuration = document(configurationXml, "ObjectLockEnabled", "Rule");
+        XmlElement configuration = only(document(configurationXml), "ObjectLockEnabled", "Rule");
         if (!"Enabled".equals(text(configuration, "ObjectLockEnabled"))) {
             throw S3Controller.malformedXml();
         }
@@ -72,7 +82,7 @@ final class S3ObjectLockSettings {
 
     /** The status of a {@code LegalHold}, read as the policy check reads it ({@link S3ObjectActions}). */
     static String legalHold(String legalHoldXml) {
-        document(legalHoldXml, "Status");
+        only(document(legalHoldXml), "Status");
         String status = XmlParser.extractFirst(legalHoldXml, "Status", null);
         if (!isLegalHoldStatus(status)) {
             throw S3Controller.malformedXml();
@@ -88,6 +98,44 @@ final class S3ObjectLockSettings {
         }
     }
 
+    /** The retain-until date an object is created with, null for none; S3 takes one in the future. */
+    static Instant retainUntilHeader(String date, Instant now) {
+        if (date == null) {
+            return null;
+        }
+        String header = "x-amz-object-lock-retain-until-date";
+        try {
+            Instant retainUntil = Instant.parse(date);
+            if (!retainUntil.isAfter(now)) {
+                throw retainUntilNotInTheFuture(header, date);
+            }
+            return retainUntil;
+        } catch (DateTimeParseException e) {
+            throw new AwsException("InvalidArgument", "The retain until date must be provided in ISO 8601 format", 400,
+                    Map.of("ArgumentName", header, "ArgumentValue", date));
+        }
+    }
+
+    /**
+     * Refuses a {@code Retention} that would leave the object without the protection it asks for: a date that is not
+     * in the future, and an event hold on its own, which Floci does not have and which S3 sets beside the retention
+     * in place.
+     */
+    static void requireRetentionThatHolds(String retentionXml, String mode, Instant retainUntil, Instant now) {
+        if (mode == null && retainUntil == null) {
+            if (!document(retentionXml).children().isEmpty()) {
+                throw new AwsException("NotImplemented", "Floci does not support Object Lock event holds.", 501);
+            }
+        } else if (isRetentionMode(mode) && retainUntil != null && !retainUntil.isAfter(now)) {
+            throw retainUntilNotInTheFuture("RetainUntilDate", REFUSED_DATE.format(retainUntil));
+        }
+    }
+
+    private static AwsException retainUntilNotInTheFuture(String name, String date) {
+        return new AwsException("InvalidArgument", "The retain until date must be in the future!", 400,
+                Map.of("ArgumentName", name, "ArgumentValue", date));
+    }
+
     static boolean isRetentionMode(String mode) {
         return "GOVERNANCE".equals(mode) || "COMPLIANCE".equals(mode);
     }
@@ -96,12 +144,12 @@ final class S3ObjectLockSettings {
         return "ON".equals(status) || "OFF".equals(status);
     }
 
-    private static XmlElement document(String xml, String... elements) {
+    private static XmlElement document(String xml) {
         XmlElement root = XmlParser.parseDocumentElementTree(xml);
         if (root == null) {
             throw S3Controller.malformedXml();
         }
-        return only(root, elements);
+        return root;
     }
 
     /** {@code parent}, refused when it holds an element of another name, which the schema does not have. */

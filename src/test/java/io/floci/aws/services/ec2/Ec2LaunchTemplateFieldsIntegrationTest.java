@@ -336,10 +336,8 @@ class Ec2LaunchTemplateFieldsIntegrationTest {
     }
 
     @Test
-    void securityGroupsByNameAreAcceptedAndIgnored() {
-        // By-name SecurityGroups stay out of scope (see docs/services/ec2.md): resolving names to
-        // IDs would need lookup machinery no other EC2 action here has either. The request must
-        // still succeed, and SecurityGroupIds — the supported form — must be unaffected.
+    void securityGroupsByNameAreKeptBesideThoseById() {
+        // The template keeps each as it was given; a launch from it finds the group a name stands for.
         String name = uniqueName("sg-by-name-lt");
         given()
             .formParam("Action", "CreateLaunchTemplate")
@@ -354,9 +352,8 @@ class Ec2LaunchTemplateFieldsIntegrationTest {
             .statusCode(200);
 
         describeLatest(name)
-            .body(DATA + "securityGroupIdSet.item", equalTo("sg-1111111111111111a"));
-        assertFalse(describeBody(name).contains("my-app-sg"),
-                "SecurityGroups (by name) is accepted and ignored, not stored");
+            .body(DATA + "securityGroupIdSet.item", equalTo("sg-1111111111111111a"))
+            .body(DATA + "securityGroupSet.item", equalTo("my-app-sg"));
     }
 
     @Test

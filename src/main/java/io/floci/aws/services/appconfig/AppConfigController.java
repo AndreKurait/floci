@@ -1,6 +1,7 @@
 package io.floci.aws.services.appconfig;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -16,6 +17,7 @@ import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersionSummary;
 import io.floci.aws.services.appconfig.model.Validator;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -319,13 +321,14 @@ public class AppConfigController {
                                                      @HeaderParam("Content-Type") String contentType,
                                                      @HeaderParam("Description") String description,
                                                      @Context HttpHeaders headers,
+                                                     @Context UriInfo uriInfo,
                                                      byte[] content) {
         requireProfileIdLengths(appId, profileId);
         AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
         HostedConfigurationVersion version = service.createHostedConfigurationVersionById(
                 profile.applicationId(), profile.profileId(), content, contentType, description,
                 headers.getHeaderString("VersionLabel"),
-                parseLatestVersionNumber(headers.getHeaderString("Latest-Version-Number")));
+                parseLatestVersionNumber(headers.getHeaderString("Latest-Version-Number")), caller(headers, uriInfo));
         return versionResponse(version, 201);
     }
 
@@ -341,13 +344,14 @@ public class AppConfigController {
     @Path("/applications/{appId}/configurationprofiles/{profileId}/hostedconfigurationversions/{versionNumber}")
     public Response getHostedConfigurationVersion(@PathParam("appId") String appId,
                                                   @PathParam("profileId") String profileId,
-                                                  @PathParam("versionNumber") int versionNumber) {
+                                                  @PathParam("versionNumber") int versionNumber,
+                                                  @Context HttpHeaders headers, @Context UriInfo uriInfo) {
         requireProfileIdLengths(appId, profileId);
         AppConfigRequestTargets.ProfileTarget profile = naming(
                 () -> service.hostedVersionNotFound(appId, profileId, versionNumber),
                 () -> targets.profile(appId, profileId));
         HostedConfigurationVersion version = service.getHostedConfigurationVersionById(
-                profile.applicationId(), profile.profileId(), versionNumber);
+                profile.applicationId(), profile.profileId(), versionNumber, caller(headers, uriInfo));
         return versionResponse(version, 200);
     }
 
@@ -375,6 +379,9 @@ public class AppConfigController {
         }
         if (v.getVersionLabel() != null) {
             rb.header("VersionLabel", v.getVersionLabel());
+        }
+        if (v.getKmsKeyArn() != null) {
+            rb.header("KmsKeyArn", v.getKmsKeyArn());
         }
         return rb.build();
     }
@@ -433,7 +440,9 @@ public class AppConfigController {
 
     @POST
     @Path("/applications/{appId}/environments/{envId}/deployments")
-    public Response startDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId, String body) throws IOException {
+    public Response startDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId,
+                                    @Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                    String body) throws IOException {
         requireEnvironmentIdLengths(appId, envId);
         Map<String, Object> request = JsonNodes.members(objectMapper, body);
         Deployment deployment;
@@ -443,11 +452,12 @@ public class AppConfigController {
             AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileIdentifier);
             Map<String, Object> pinned = new HashMap<>(request);
             pinned.put("ConfigurationProfileId", profile.profileId());
-            deployment = service.startDeploymentById(environment.applicationId(), environment.environmentId(), pinned);
+            deployment = service.startDeploymentById(environment.applicationId(), environment.environmentId(), pinned,
+                    caller(headers, uriInfo));
         } else {
-            deployment = service.startDeployment(appId, envId, request);
+            deployment = service.startDeployment(appId, envId, request, caller(headers, uriInfo));
         }
-        return Response.status(201).entity(deployment).build();
+        return Response.status(201).entity(resourceResponse(deployment)).build();
     }
 
     @GET
@@ -480,12 +490,14 @@ public class AppConfigController {
     }
 
     /**
-     * An application or environment as AWS answers it. Their models carry the tags storage keeps, which AWS returns
-     * only through ListTagsForResource, so the stored {@code tags} member is left out of the answer.
+     * An application, environment or deployment as AWS answers it. The models of the first two carry the tags storage
+     * keeps, which AWS returns only through ListTagsForResource, so the stored {@code tags} member is left out of the
+     * answer, as a deployment's own record of its key is.
      */
     private ObjectNode resourceResponse(Object model) {
         ObjectNode node = objectMapper.valueToTree(model);
         node.remove(STORED_TAGS_MEMBER);
+        node.remove(Deployment.DATA_KEY);
         return node;
     }
 
@@ -504,8 +516,8 @@ public class AppConfigController {
     public Response getDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId, @PathParam("deploymentNumber") int deploymentNumber) {
         requireEnvironmentIdLengths(appId, envId);
         AppConfigRequestTargets.EnvironmentTarget environment = deploymentEnvironment(appId, envId, deploymentNumber);
-        return Response.ok(service.getDeploymentById(environment.applicationId(), environment.environmentId(),
-                deploymentNumber)).build();
+        return Response.ok(resourceResponse(service.getDeploymentById(environment.applicationId(),
+                environment.environmentId(), deploymentNumber))).build();
     }
 
     @DELETE
@@ -515,8 +527,14 @@ public class AppConfigController {
                                    @HeaderParam("Allow-Revert") boolean allowRevert) {
         requireEnvironmentIdLengths(appId, envId);
         AppConfigRequestTargets.EnvironmentTarget environment = deploymentEnvironment(appId, envId, deploymentNumber);
-        return Response.status(202).entity(service.stopDeploymentById(environment.applicationId(),
-                environment.environmentId(), deploymentNumber, allowRevert)).build();
+        return Response.status(202).entity(resourceResponse(service.stopDeploymentById(environment.applicationId(),
+                environment.environmentId(), deploymentNumber, allowRevert))).build();
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     private static void requireApplicationIdLength(String applicationId) {
@@ -586,6 +604,7 @@ public class AppConfigController {
                                      @PathParam("configuration") String configuration,
                                      @QueryParam("client_id") String clientId,
                                      @HeaderParam("Accept") String accept,
+                                     @Context HttpHeaders headers,
                                      @Context UriInfo uriInfo) {
         // Read raw: @QueryParam turns an empty value into null, but AWS rejects an empty version.
         String clientVersion = uriInfo.getQueryParameters().getFirst("client_configuration_version");
@@ -600,7 +619,7 @@ public class AppConfigController {
         }
         AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, configuration);
         LegacyConfiguration data = dataService.getConfigurationById(applicationId, environment.environmentId(),
-                profile.profileId(), clientVersion, accept);
+                profile.profileId(), clientVersion, accept, caller(headers, uriInfo));
         if (data.configurationVersion().equals(clientVersion) && !data.s3Source()) {
             return Response.noContent()
                     .header("Configuration-Version", data.configurationVersion())

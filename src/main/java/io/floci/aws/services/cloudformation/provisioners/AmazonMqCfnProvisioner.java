@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.amazonmq.AmazonMqResourceType;
 import io.floci.aws.services.amazonmq.AmazonMqService;
@@ -18,6 +19,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -41,7 +43,7 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String BROKER = "AWS::AmazonMQ::Broker";
     private static final String CONFIGURATION = "AWS::AmazonMQ::Configuration";
     private static final String LATEST_REVISION = "latestRevision";
-    private static final String ADDED_REVISION = "addedRevision";
+    private static final String ADDED_REVISION = "addedRevisionCreated";
     private static final Duration STARTUP = Duration.ofMinutes(30);
 
     private final AmazonMqService brokers;
@@ -197,8 +199,8 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
         String data = text(values, "Data");
         String description = text(values, "Description");
         if (data != null && !configurations.holds(id, data, description)) {
-            rememberForUndo(r, ADDED_REVISION, MAPPER.valueToTree(
-                    configurations.update(id, data, description).configuration().latest().revision()));
+            rememberForUndo(r, ADDED_REVISION, StringNode.valueOf(
+                    configurations.update(id, data, description).configuration().latest().created().toString()));
         }
     }
 
@@ -215,12 +217,15 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
             return;
         }
         // Floci once kept the whole configuration here, whose revisions are counted from 1, and not what the update
-        // added. A snapshot of this form without that is of an update that added none.
+        // added, and after that the number of the added revision. A snapshot of the later forms without either is of an
+        // update that added none.
         if (!held.has(LATEST_REVISION)) {
             configurations.undoUpdate(physicalId, held.path("revisions").size(), null);
         } else if (held.has(ADDED_REVISION)) {
             configurations.undoUpdate(physicalId, held.get(LATEST_REVISION).asInt(),
-                    held.get(ADDED_REVISION).asInt());
+                    Instant.parse(JsonNodes.asText(held.get(ADDED_REVISION))));
+        } else if (held.has("addedRevision")) {
+            configurations.undoUpdate(physicalId, held.get(LATEST_REVISION).asInt(), null);
         }
     }
 

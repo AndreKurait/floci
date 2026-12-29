@@ -533,7 +533,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "default-storage-class")) {
                 s3Service.authorizeBucketWrite(bucket,
                         IamAuthorizedActions.actionFor("s3", "PutBucketDefaultStorageClass"), authorization);
-                s3Service.putBucketDefaultStorageClass(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketDefaultStorageClass(bucket, requiredDocument(body, null));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "tagging")) {
@@ -551,7 +551,8 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "logging")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketLogging"), authorization);
-                s3Service.putBucketLogging(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketLogging(bucket,
+                        requiredDocument(body, "BucketLoggingStatus", "LoggingEnabled"));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "policy")) {
@@ -562,7 +563,7 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "cors")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketCors"), authorization);
-                s3Service.putBucketCors(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketCors(bucket, requiredDocument(body, "CORSConfiguration"));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "lifecycle")) {
@@ -570,7 +571,7 @@ public class S3Controller {
                         authorization);
                 String requestedSize = httpHeaders.getHeaderString("x-amz-transition-default-minimum-object-size");
                 String storedSize = s3Service.putBucketLifecycle(bucket,
-                        new String(body, StandardCharsets.UTF_8), requestedSize);
+                        wholeDocument(body, "LifecycleConfiguration"), requestedSize);
                 return Response.ok()
                         .header("x-amz-transition-default-minimum-object-size", storedSize)
                         .build();
@@ -612,7 +613,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "requestPayment")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketRequestPayment"),
                         authorization);
-                s3Service.putBucketRequestPayment(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketRequestPayment(bucket, requiredDocument(body, "RequestPaymentConfiguration"));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "accelerate")) {
@@ -1138,10 +1139,12 @@ public class S3Controller {
             }
             if (params.has("retention")) {
                 checkVersionId(bucket, versionId);
-                String retention = new String(readWholeBody(body), StandardCharsets.UTF_8);
+                byte[] retentionBody = readWholeBody(body);
                 s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
-                        "PutObjectRetention"), authorization,
-                        S3ObjectActions.retentionBodyConditions(retention, clock.instant()));
+                        "PutObjectRetention"), authorization, S3ObjectActions.retentionBodyConditions(
+                                new String(retentionBody, StandardCharsets.UTF_8), clock.instant()));
+                String retention = wholeDocument(retentionBody, "Retention",
+                        "Mode", "RetainUntilDate", "EventHold", "EventHoldDuration");
                 // The bypass is needed only for a change that shortens or removes a governance lock.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
@@ -3234,7 +3237,7 @@ public class S3Controller {
     // --- Bucket Tagging ---
 
     private Response handlePutBucketTagging(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = requiredDocument(body, "Tagging", "TagSet");
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
         Map<String, String> held = s3Service.getBucketTagging(bucket);
@@ -3677,6 +3680,9 @@ public class S3Controller {
                                                boolean bypass) {
         String mode = XmlParser.extractFirst(xml, "Mode", null);
         Instant retainUntil = retentionRetainUntil(xml);
+        // A bucket without Object Lock and a missing object are reported first.
+        s3Service.getObjectLockState(bucket, key, versionId);
+        S3ObjectLockSettings.requireRetentionThatHolds(xml, mode, retainUntil, clock.instant());
         s3Service.putObjectRetention(bucket, key, versionId, mode, retainUntil, bypass);
         return Response.ok().build();
     }
@@ -5401,10 +5407,9 @@ public class S3Controller {
      * Reads the Object Lock headers of a PutObject, CopyObject or CreateMultipartUpload, refusing
      * them as S3 was recorded refusing them, with InvalidArgument naming the header: a mode and a
      * retain-until date come together or not at all, checked first, the mode is GOVERNANCE or
-     * COMPLIANCE, and a legal hold is ON or OFF. A date that is not an ISO 8601 timestamp is refused
-     * the same way; its message is floci's.
+     * COMPLIANCE, a legal hold is ON or OFF, and the date is an ISO 8601 timestamp in the future.
      */
-    private static ObjectLockHeaders objectLockHeaders(HttpHeaders httpHeaders) {
+    private ObjectLockHeaders objectLockHeaders(HttpHeaders httpHeaders) {
         String mode = httpHeaders.getHeaderString("x-amz-object-lock-mode");
         String retainUntil = httpHeaders.getHeaderString("x-amz-object-lock-retain-until-date");
         if ((mode == null) != (retainUntil == null)) {
@@ -5419,17 +5424,8 @@ public class S3Controller {
         }
         String legalHold = httpHeaders.getHeaderString("x-amz-object-lock-legal-hold");
         S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
-        Instant retainUntilDate = null;
-        if (retainUntil != null) {
-            try {
-                retainUntilDate = Instant.parse(retainUntil);
-            } catch (DateTimeParseException e) {
-                throw new AwsException("InvalidArgument",
-                        "The x-amz-object-lock-retain-until-date header must be an ISO 8601 timestamp.", 400,
-                        Map.of("ArgumentName", "x-amz-object-lock-retain-until-date", "ArgumentValue", retainUntil));
-            }
-        }
-        return new ObjectLockHeaders(mode, retainUntilDate, legalHold);
+        return new ObjectLockHeaders(mode, S3ObjectLockSettings.retainUntilHeader(retainUntil, clock.instant()),
+                legalHold);
     }
 
     /**
@@ -5607,10 +5603,10 @@ public class S3Controller {
     }
 
     private Response handlePutBucketWebsite(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = requiredDocument(body, "WebsiteConfiguration");
         List<String> children = XmlParser.childElementNames(xml, "WebsiteConfiguration");
         if (children.contains("RedirectAllRequestsTo")) {
-            s3Service.putBucketWebsite(bucket, redirectAllConfiguration(body, xml, children));
+            s3Service.putBucketWebsite(bucket, redirectAllConfiguration(xml, children));
             return Response.ok().build();
         }
         String indexDoc = XmlParser.extractFirst(xml, "Suffix", null);
@@ -5622,13 +5618,7 @@ public class S3Controller {
         return Response.ok().build();
     }
 
-    private static WebsiteConfiguration redirectAllConfiguration(byte[] body, String xml, List<String> children) {
-        try {
-            XmlParser.parseDocument(body);
-        } catch (Exception malformed) {
-            throw new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed or did not validate against our published schema.", 400);
-        }
+    private static WebsiteConfiguration redirectAllConfiguration(String xml, List<String> children) {
         if (children.size() != 1) {
             throw new AwsException("MalformedXML",
                     "RedirectAllRequestsTo cannot be combined with IndexDocument, ErrorDocument or RoutingRules.", 400);
@@ -6541,20 +6531,25 @@ public class S3Controller {
      * The body of a settings request whose document S3's model requires: a request without a body is
      * {@code MissingRequestBodyError}, any other is read as {@link #wholeDocument} reads it.
      */
-    private static String requiredDocument(byte[] body, String root) {
+    private static String requiredDocument(byte[] body, String root, String... elements) {
         if (body == null || body.length == 0) {
             throw new AwsException("MissingRequestBodyError", "Request Body is empty", 400);
         }
-        return wholeDocument(body, root);
+        return wholeDocument(body, root, elements);
     }
 
     /**
-     * The body of a settings request, one whole XML document with the root element {@code root}. A body that is cut
-     * off is {@code MalformedXML}, as the settings after the cut would otherwise be stored as not given.
+     * The body of a settings request, one whole XML document with the root element {@code root}, or any where that is
+     * null, as S3 was recorded taking another for a bucket's default storage class. A body that is cut off is
+     * {@code MalformedXML}, as the settings after the cut would otherwise be stored as not given; so is one whose root
+     * holds anything but {@code elements}, where they are given, as a misspelled one reads as a setting left out.
      */
-    private static String wholeDocument(byte[] body, String root) {
+    private static String wholeDocument(byte[] body, String root, String... elements) {
         String xml = new String(body, StandardCharsets.UTF_8);
-        if (!root.equals(XmlParser.rootElementName(xml))) {
+        XmlParser.XmlElement document = XmlParser.parseDocumentElementTree(xml);
+        List<String> known = List.of(elements);
+        if (document == null || root != null && !root.equals(document.name())
+                || !known.isEmpty() && !document.children().stream().allMatch(child -> known.contains(child.name()))) {
             throw malformedXml();
         }
         return xml;

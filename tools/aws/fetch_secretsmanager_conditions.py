@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Vendor what each AWS Secrets Manager condition key no one request member is named as holds of a request into
-tools/aws/sources/secretsmanager-condition-keys.json, a source of the request condition key table.
+"""Vendor what each AWS Secrets Manager condition key no one request member is named as holds, of a request or of the
+secret it names, into tools/aws/sources/secretsmanager-condition-keys.json, a source of the request condition key table
+and of the request resource table.
 
 AWS's Service Reference gives CreateSecret and UpdateSecret the keys `secretsmanager:KmsKeyId` and
 `secretsmanager:KmsKeyArn`, CreateSecret and ReplicateSecretToRegions `secretsmanager:AddReplicaRegions`, and
@@ -44,8 +45,31 @@ service, one the reference lists by its prefix, whose page gives the resource ty
 This script copies, for each of those keys, its row, the operations whose page gives such a member, the member's path
 from the request's top level and what each page says of it; for the key ARN, the service and resource type its row
 names, with that type's ARN; and for whether the rotation rules are modified, the member whose presence says so
-(`present`). A page saying any of it in other words, or giving no member, or several, fails the run. Nothing in the
-output is written by hand; regen_request_condition_keys.py reads it.
+(`present`).
+
+The reference lists three keys on the secret itself, whose rows say what of the secret each holds:
+
+    secretsmanager:resource/AllowRotationLambdaArn  Filters access by the ARN of the rotation Lambda function
+                                                    associated with the secret
+    secretsmanager:resource/Type                    Filters access by the managed external secret type associated with
+                                                    the secret
+    secretsmanager:SecretPrimaryRegion              Filters access by primary region in which the secret is created if
+                                                    the secret is a multi-Region secret
+
+and DescribeSecret's page the member of its answer holding it:
+
+    RotationLambdaARN  The ARN of the Lambda function that Secrets Manager invokes to rotate the secret.
+    Type               The exact string that identifies the partner that holds the external secret.
+    PrimaryRegion      The Region the secret is in. If a secret is replicated to other Regions, the replicas are listed
+                       in ReplicationStatus.
+
+    https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_DescribeSecret.html
+
+Each is copied with its row, that member and what the page says of it (`storedKeys`).
+
+A page saying any of it in other words, or giving no member, or several, fails the run. Nothing in the output is
+written by hand; regen_request_condition_keys.py reads what a request gives, regen_iam_request_resources.py what the
+secret holds.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_secretsmanager_conditions.py           # rewrite the vendored file from the pages
@@ -70,11 +94,13 @@ API = "https://docs.aws.amazon.com/secretsmanager/latest/apireference/"
 # The pages of the operations the reference lists the keys on, and of the structure a replica Region is given in.
 OPERATIONS = ("CreateSecret", "UpdateSecret", "ReplicateSecretToRegions", "RotateSecret")
 REPLICA = "ReplicaRegionType"
-PAGES = (PAGE, INDEX, KMS_PAGE, *(f"{API}API_{name}.html" for name in (*OPERATIONS, REPLICA)))
+# The operation whose answer is what Secrets Manager holds of a secret.
+DESCRIBE = "DescribeSecret"
+PAGES = (PAGE, INDEX, KMS_PAGE, *(f"{API}API_{name}.html" for name in (*OPERATIONS, REPLICA, DESCRIBE)))
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/secretsmanager-condition-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys",)
+FIELDS = ("keys", "storedKeys")
 
 KEY_RE = re.compile(r"^secretsmanager:[A-Za-z]+$")
 # What a row says the key holds: the ARN or the identifier of a key of another service, by the service's and the
@@ -93,6 +119,20 @@ RULES_MEMBER_RE = re.compile(r"^A structure that defines the rotation configurat
 MEMBER_RE = re.compile(r'<dt id="SecretsManager-(?P<of>(?P<operation>[A-Za-z]+)-request|Type-(?P<type>[A-Za-z]+))-'
                        r'(?P<name>[A-Za-z]+)">.*?</dt>\s*<dd>(?P<said>.*?)</dd>', re.S)
 ELEMENT_RE = re.compile(r"Type: Array of (?P<type>[A-Za-z]+) objects")
+STORED_KEY_RE = re.compile(r"^secretsmanager:(?:resource/)?[A-Za-z]+$")
+# What the row of each key of the secret itself says it holds, with what DescribeSecret's page says of the member of its
+# answer holding that.
+STORED = (
+    (re.compile(r"^Filters access by the ARN of the rotation Lambda function associated with the secret$"),
+     re.compile(r"^The ARN of the Lambda function that Secrets Manager invokes to rotate the secret\.")),
+    (re.compile(r"^Filters access by the managed external secret type associated with the secret$"),
+     re.compile(r"^The exact string that identifies the partner that holds the external secret\.")),
+    (re.compile(r"^Filters access by primary region in which the secret is created if the secret is a multi-Region "
+                r"secret$"),
+     re.compile(r"^The Region the secret is in\. If a secret is replicated to other Regions, ")))
+# Each member of DescribeSecret's answer.
+ANSWER_RE = re.compile(rf'<dt id="SecretsManager-{DESCRIBE}-response-(?P<name>[A-Za-z]+)">.*?</dt>\s*'
+                       r'<dd>(?P<said>.*?)</dd>', re.S)
 
 
 def members(page: str, named: str, saying: re.Pattern) -> list[tuple[str, str, str]]:
@@ -144,6 +184,24 @@ def entry(key: str, row: str, found: dict[str, tuple[str, str, str]], read: dict
             "memberSentences": {operation: said for operation, (_, said, _) in sorted(found.items())}}
 
 
+def stored_keys(fetch) -> list[dict]:
+    """Each key whose row says what of the secret itself it holds, with the member of DescribeSecret's answer whose
+    page says it holds that."""
+    url = f"{API}API_{DESCRIBE}.html"
+    answer = [(found.group("name"), first_sentence(found.group("said"))) for found in ANSWER_RE.finditer(fetch(url))]
+    rows = key_rows(fetch(PAGE), STORED_KEY_RE, PAGE)
+    keys = []
+    for row_re, member_re in STORED:
+        named = [(key, row) for key, row in rows if row_re.match(row)]
+        held = [(member, said) for member, said in answer if member_re.match(said)]
+        if len(named) != 1 or len(held) != 1:
+            raise ValueError(f"{PAGE} gives {len(named)} keys '{row_re.pattern}', and {url} {len(held)} members "
+                             f"'{member_re.pattern}', not one each: their wording changed")
+        (key, row), (member, said) = named[0], held[0]
+        keys.append({"key": key, "operation": DESCRIBE, "member": member, "row": row, "memberSentence": said})
+    return sorted(keys, key=lambda each: each["key"])
+
+
 def build(fetch) -> dict:
     keys = []
     holds = set()
@@ -186,9 +244,12 @@ def build(fetch) -> dict:
                     "keys says it holds what no one request member is named as: the operations whose API reference "
                     "page gives such a member, the member's path from the request's top level, or the member whose "
                     "presence the key says (present), the resource type of the service a key ARN's row names with its "
-                    "ARN, the row and each page's sentence, each copied as it stands.",
+                    "ARN, the row and each page's sentence, each copied as it stands. storedKeys: each key whose row "
+                    "says what of the secret itself it holds, with the member of the operation's answer whose page "
+                    "says it holds that.",
         },
         "keys": sorted(keys, key=lambda each: each["key"]),
+        "storedKeys": stored_keys(fetch),
     }
 
 
@@ -201,7 +262,8 @@ def stale(vendored: dict, *pages: str) -> bool:
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
                                 "the Service Authorization Reference and the Secrets Manager API reference",
-                                "request-condition-keys-sync", lambda built: f"{len(built['keys'])} keys")
+                                "request-condition-keys-sync",
+                                lambda built: f"{len(built['keys']) + len(built['storedKeys'])} keys")
 
 
 if __name__ == "__main__":

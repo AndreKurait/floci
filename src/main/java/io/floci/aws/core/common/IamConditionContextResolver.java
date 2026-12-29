@@ -52,7 +52,7 @@ import io.floci.aws.services.lambda.LambdaRuntimeManagementService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
-import io.floci.aws.services.memorydb.MemoryDbParameterGroupService;
+import io.floci.aws.services.memorydb.MemoryDbGroupService;
 import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
 import io.floci.aws.services.s3.S3ControlTagConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
@@ -300,7 +300,7 @@ public class IamConditionContextResolver {
     private final ResolvedServiceCatalog serviceCatalog;
     private final Instance<BatchSchedulingPolicyService> batchSchedulingPolicies;
 
-    private final Instance<MemoryDbParameterGroupService> memoryDbParameterGroups;
+    private final Instance<MemoryDbGroupService> memoryDbGroups;
 
     private final Instance<CloudWatchLogsService> logsService;
 
@@ -325,7 +325,7 @@ public class IamConditionContextResolver {
             Instance<LambdaRuntimeManagementService> runtimeManagement,
             Instance<EcrService> ecrService,
             Instance<CloudFrontFunctionTesting> cloudFrontFunctionTesting,
-            Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
+            Instance<MemoryDbGroupService> memoryDbGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies,
             Instance<RequestConditionSpelling> requestConditionSpellings,
             Instance<StoredResourceArns> storedResourceArns,
@@ -334,7 +334,7 @@ public class IamConditionContextResolver {
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
-                memoryDbParameterGroups, batchSchedulingPolicies, requestConditionSpellings, storedResourceArns,
+                memoryDbGroups, batchSchedulingPolicies, requestConditionSpellings, storedResourceArns,
                 regionResolver, Clock.systemUTC());
     }
 
@@ -394,13 +394,13 @@ public class IamConditionContextResolver {
             Instance<LambdaRuntimeManagementService> runtimeManagement,
             Instance<EcrService> ecrService,
             Instance<CloudFrontFunctionTesting> cloudFrontFunctionTesting,
-            Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
+            Instance<MemoryDbGroupService> memoryDbGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
-                memoryDbParameterGroups, batchSchedulingPolicies, null, null, null, Clock.systemUTC());
+                memoryDbGroups, batchSchedulingPolicies, null, null, null, Clock.systemUTC());
     }
 
     public IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -472,13 +472,13 @@ public class IamConditionContextResolver {
             Instance<LambdaRuntimeManagementService> runtimeManagement,
             Instance<EcrService> ecrService,
             Instance<CloudFrontFunctionTesting> cloudFrontFunctionTesting,
-            Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
+            Instance<MemoryDbGroupService> memoryDbGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
-                memoryDbParameterGroups, batchSchedulingPolicies, null, null, null, clock);
+                memoryDbGroups, batchSchedulingPolicies, null, null, null, clock);
     }
 
     private IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -501,7 +501,7 @@ public class IamConditionContextResolver {
             Instance<LambdaRuntimeManagementService> runtimeManagement,
             Instance<EcrService> ecrService,
             Instance<CloudFrontFunctionTesting> cloudFrontFunctionTesting,
-            Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
+            Instance<MemoryDbGroupService> memoryDbGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies,
             Instance<RequestConditionSpelling> requestConditionSpellings,
             Instance<StoredResourceArns> storedResourceArns,
@@ -527,7 +527,7 @@ public class IamConditionContextResolver {
         this.runtimeManagement = runtimeManagement;
         this.ecrService = ecrService;
         this.cloudFrontFunctionTesting = cloudFrontFunctionTesting;
-        this.memoryDbParameterGroups = memoryDbParameterGroups;
+        this.memoryDbGroups = memoryDbGroups;
         this.batchSchedulingPolicies = batchSchedulingPolicies;
         this.requestConditionSpellings = requestConditionSpellings;
         this.storedResourceArns = new StoredResourceArnsByNamespace(storedResourceArns);
@@ -930,11 +930,39 @@ public class IamConditionContextResolver {
         String partition = AwsArnUtils.parse(resource).partition();
         Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>();
         typeKeys(namespace, resource).forEach((key, spec) -> {
-            if (spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
+            if (spec.member() != null && spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
                 keys.put(key, spec);
             }
         });
         return keys;
+    }
+
+    /**
+     * The keys the request-resource table reads from what a service holds of {@code resource}, but for those a request
+     * for {@code action} gives itself: one the resource holds nothing for, a request for the action does not have.
+     */
+    public static List<String> heldKeys(String action, String resource) {
+        if (!AwsArnUtils.isArn(resource)) {
+            return List.of();
+        }
+        Set<String> requested = EksAccessEntryUpdateConditions.requestOnlyKeys(action);
+        return typeKeys(AwsArnUtils.parse(resource).service(), resource).entrySet().stream()
+                .filter(key -> key.getValue().member() != null && !key.getValue().asked().containsKey(action))
+                .map(Map.Entry::getKey)
+                .filter(key -> !requested.contains(key) && !RequestConditionKeys.takes(action, key))
+                .toList();
+    }
+
+    /**
+     * The condition keys of its own service that a request for {@code action} may have: those the Service Reference
+     * lists for it or names for the service without listing them for any action, one whose name holds a placeholder up
+     * to it with a {@code *}, and those the request condition key table reads from its request. {@code <service>:*} for
+     * an action the reference does not have.
+     */
+    public static List<String> ownKeys(String action) {
+        List<String> listed = RequestResourceMembers.table().actionConditionKeys().get(action);
+        return listed == null ? List.of(action.substring(0, action.indexOf(':') + 1) + "*")
+                : Stream.concat(listed.stream(), RequestConditionKeys.requestKeys(action).stream()).distinct().toList();
     }
 
     /** The keys the request-resource table gives the types whose format the ARN {@code resource} fits. */
@@ -1590,13 +1618,13 @@ public class IamConditionContextResolver {
             }
         }
         if (!"memorydb:CreateParameterGroup".equals(action)
-                && memoryDbParameterGroups != null && memoryDbParameterGroups.isResolvable()) {
+                && memoryDbGroups != null && memoryDbGroups.isResolvable()) {
             String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
             String account = requestContext.getAccountId() == null ? config.defaultAccountId() : requestContext.getAccountId();
             String partition = requestContext.getPartition() == null
                     ? AwsRegions.partitionFor(region) : requestContext.getPartition();
             String arn = MemoryDbParameterGroupTarget.resourceArn(action, body, partition, region, account);
-            memoryDbParameterGroups.get().iamTags(arn, partition, region, account).forEach((key, value) ->
+            memoryDbGroups.get().parameterGroupTags(arn, partition, region, account).forEach((key, value) ->
                     conditions.computeIfAbsent(RESOURCE_TAG_PREFIX + key, ignored -> new ArrayList<>()).add(value));
         }
         return conditions.isEmpty() ? null : conditions;
@@ -2191,8 +2219,7 @@ public class IamConditionContextResolver {
     }
 
     private static String requestAction(String operation) {
-        int colon = operation.indexOf(':');
-        return IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
+        return IamAuthorizedActions.actionOf(operation);
     }
 
     /**
@@ -3821,7 +3848,14 @@ public class IamConditionContextResolver {
             }
         }
         List<String> invokedIn = conditions.remove(INVOKED_IN);
-        putRegionCalled(conditions, invokedIn == null ? region : invokedIn.getFirst());
+        String calledIn = invokedIn == null ? region : invokedIn.getFirst();
+        putRegionCalled(conditions, calledIn);
+        if (action != null && action.indexOf(':') > 0) {
+            // A service's own key for it too, ec2:Region.
+            RequestResourceMembers.table().regionCalledKeys()
+                    .getOrDefault(action.substring(0, action.indexOf(':')), Set.of())
+                    .forEach(key -> putIfPresent(conditions, key, calledIn));
+        }
         putDirectCallValues(conditions);
         // This key exists for signed AWS credentials, not anonymous resource-policy callers.
         if ("anonymous".equals(accountId)) {
@@ -4037,7 +4071,7 @@ public class IamConditionContextResolver {
     /**
      * The condition keys the body {@code request} of the request {@code use} gives carries, whoever makes it: those of
      * its members, a grant's encryption context among them, and as unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS})
-     * those of the members AWS documents no value of.
+     * those of the members AWS documents no value of, and those keys it documents none of for the service.
      */
     public Map<String, List<String>> carriedConditions(IamAuthorizedActions.Forwarded use, JsonNode request,
                                                        String region, String accountId) {
@@ -4051,11 +4085,13 @@ public class IamConditionContextResolver {
             return context;
         }
         // A key naming each pair of a map (kms:EncryptionContext:${EncryptionContextKey}) is unknown for every pair.
-        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, RequestConditionKeys.requestKeys(use.action()).stream()
+        Stream<String> ofMembers = RequestConditionKeys.requestKeys(use.action()).stream()
                 .filter(key -> RequestConditionKeys.members(use.action(), key).stream()
                         .anyMatch(member -> use.unknown().contains(member.split("\\.", 2)[0])))
-                .map(key -> KEY_VARIABLE.matcher(key).replaceFirst("*"))
-                .toList());
+                .map(key -> KEY_VARIABLE.matcher(key).replaceFirst("*"));
+        // A key no member holds, as kms:ViaService, is named itself.
+        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, Stream.concat(ofMembers,
+                use.unknown().stream().filter(name -> name.indexOf(':') > 0)).toList());
         return context;
     }
 
@@ -4946,8 +4982,7 @@ public class IamConditionContextResolver {
     // ── EC2 ─────────────────────────────────────────────────────────────────────
 
     private Map<String, List<String>> ec2ConditionContext(String action, ContainerRequestContext ctx) {
-        if ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action)
-                || "ec2:DescribePlacementGroups".equals(action)) {
+        if ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action)) {
             return placementGroupConditionContext(action, ctx);
         }
         if ("ec2:RunInstances".equals(action)) {
@@ -4980,10 +5015,6 @@ public class IamConditionContextResolver {
         Map<String, String> form = formParameters(ctx);
         String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
         Map<String, List<String>> conditions = new LinkedHashMap<>();
-        conditions.put("ec2:Region", List.of(region));
-        if ("ec2:DescribePlacementGroups".equals(action)) {
-            return conditions;
-        }
         String name = form.get("GroupName");
         if (name != null) {
             conditions.put("ec2:PlacementGroupName", List.of(name));
@@ -5345,6 +5376,19 @@ public class IamConditionContextResolver {
                 : withEc2ArnContext(action, resource, region, accountId, form, context);
     }
 
+    /**
+     * The keys of the EC2 resource {@code resource} that hold what a request for {@code action} asks for
+     * ({@link RequestResourceMembers.ResourceKey#asked}) and that {@code parameters}, those known of it, give no value.
+     */
+    public static List<String> keysNotAskedFor(String action, String resource, Map<String, String> parameters) {
+        return !AwsArnUtils.isArn(resource) ? List.of()
+                : ec2ResourceKeys(AwsArnUtils.parse(resource).resourceType()).entrySet().stream()
+                .filter(key -> key.getValue().asked().containsKey(action))
+                .filter(key -> parameters.keySet().stream().noneMatch(given -> (given + ".")
+                        .startsWith(key.getValue().asked().get(action) + ".")))
+                .map(Map.Entry::getKey).toList();
+    }
+
     private Map<String, List<String>> withEc2ArnContext(String action, String resource, String region,
                                                         String accountId, Map<String, String> form,
                                                         Map<String, List<String>> context) {
@@ -5370,10 +5414,11 @@ public class IamConditionContextResolver {
         List<String> prefixes = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault("ec2", Map.of()).getOrDefault(parts[0], List.of());
         if (callerResource && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(parts[0])
-                && ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action))) {
-            // A delete's tags and strategy are those of the group the request was first checked on, and a create's, for
-            // a group no store holds yet, come from its request (placementGroupConditionContext), so neither is
-            // cleared here.
+                && ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action))
+                && context != null && context.containsKey("ec2:PlacementGroupName")) {
+            // A direct delete's tags and strategy are those of the group the request was first checked on, and a direct
+            // create's, for a group no store holds yet, come from its request (placementGroupConditionContext), so
+            // neither is cleared here. A stack's request has none of them yet.
             return context;
         }
         // A resource another account shares with the caller has its keys too, read in its owner's account.
@@ -5388,13 +5433,22 @@ public class IamConditionContextResolver {
         result.keySet().removeIf(key -> prefixes.stream().anyMatch(key::startsWith) || keys.containsKey(key));
         if (!keys.isEmpty()) {
             inArnScope(resource, () -> {
-                putResourceKeys(result, resourceRegion, action, parts[0], ec2Service.get()
+                Supplier<Optional<Object>> held = () -> Optional.ofNullable(ec2Service.get()
                         .heldResources(resourceRegion, parts[0], List.of(parts[1])).get(parts[1]));
+                Supplier<Optional<Object>> made = () -> storedResourceArns("ec2").stream()
+                        .<Object>flatMap(reader -> reader.made(action, parts[0], form, resourceRegion).stream())
+                        .findFirst();
+                // What a create names itself, a key pair, has the keys the request gives it, whatever has its name.
+                putResourceKeys(result, resourceRegion, action, parts[0], (action.startsWith("ec2:Create")
+                        ? made.get().or(held) : held.get().or(made)).orElse(null));
                 return result;
             });
             // What the request asks for goes before what EC2 holds: a policy on it is not met by the value it replaces.
             keys.forEach((key, spec) -> {
-                String asked = spec.asked().containsKey(action) ? form.get(spec.asked().get(action)) : null;
+                String parameter = spec.asked().get(action);
+                String asked = parameter == null ? null : spec.member() != null ? form.get(parameter)
+                        : ec2Service.get().iamReadProfileArn(form.get(parameter + ".Name"),
+                                form.get(parameter + ".Arn"));
                 if (asked != null && !asked.isBlank()) {
                     result.put(key, List.of(asked));
                 }
@@ -5622,7 +5676,7 @@ public class IamConditionContextResolver {
         String account = requestContext.getAccountId();
         String partition = regionResolver.partitionForRegion(region);
         keys.forEach((key, spec) -> {
-            if (unlisted.contains(key)) {
+            if (unlisted.contains(key) || spec.member() == null) {
                 return;
             }
             String given = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)

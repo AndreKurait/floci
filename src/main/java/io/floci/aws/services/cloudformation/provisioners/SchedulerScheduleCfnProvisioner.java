@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.scheduler.EcsTargetShape;
@@ -50,10 +51,12 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             .build();
 
     private final SchedulerService schedulerService;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public SchedulerScheduleCfnProvisioner(SchedulerService schedulerService) {
+    public SchedulerScheduleCfnProvisioner(SchedulerService schedulerService, CfnOperationCaller operationCaller) {
         this.schedulerService = schedulerService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -120,7 +123,8 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             Schedule current = schedulerService.getSchedule(name, group, ctx.region());
             snapshot(resource, current, ctx.region(), null, null);
             try {
-                schedule = schedulerService.updateSchedule(request, ctx.region());
+                schedule = schedulerService.updateSchedule(request, ctx.region(),
+                        operationCaller.caller(ctx.region()));
             } catch (RuntimeException failure) {
                 if (ctx.mayUndo(resource)) {
                     restoreAfterFailure(resource, failure);
@@ -136,7 +140,8 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 // Keep a moving schedule from firing at both addresses while the stack update
                 // waits for its other resources. The original is restored if creation fails.
                 schedulerService.updateScheduleWithoutRoleCheck(paused, ctx.region());
-                schedule = schedulerService.createSchedule(request, ctx.region());
+                schedule = schedulerService.createSchedule(request, ctx.region(),
+                        operationCaller.caller(ctx.region()));
             } catch (RuntimeException failure) {
                 if (ctx.mayUndo(resource)) {
                     restoreAfterFailure(resource, failure);
@@ -146,7 +151,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         } else {
             // The rollback of a schedule made here deletes it; it undoes no earlier update of the one before it.
             resource.getAttributes().remove(SNAPSHOT_ATTR);
-            schedule = schedulerService.createSchedule(request, ctx.region());
+            schedule = schedulerService.createSchedule(request, ctx.region(), operationCaller.caller(ctx.region()));
         }
         if (!sameAddress) {
             retireDisplaced(resource, address(schedule.getGroupName(), schedule.getName()));

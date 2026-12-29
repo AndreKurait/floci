@@ -9,16 +9,20 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.services.iam.AccessDeniedMessages;
+import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -43,16 +47,18 @@ public class SchedulerExecutionRole {
     private final ServiceRoleAuthorizer serviceRoles;
     private final SqsKeyAuthorizer queueKeys;
     private final SnsKeyAuthorizer topicKeys;
+    private final KmsService kms;
 
     @Inject
     public SchedulerExecutionRole(EmulatorConfig config, RoleResourceAccessAuthorizer roleAccess,
                                   ServiceRoleAuthorizer serviceRoles, SqsKeyAuthorizer queueKeys,
-                                  SnsKeyAuthorizer topicKeys) {
+                                  SnsKeyAuthorizer topicKeys, KmsService kms) {
         this.config = config;
         this.roleAccess = roleAccess;
         this.serviceRoles = serviceRoles;
         this.queueKeys = queueKeys;
         this.topicKeys = topicKeys;
+        this.kms = kms;
     }
 
     /** Why the role cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
@@ -116,6 +122,33 @@ public class SchedulerExecutionRole {
                 : roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
                         owner.accountId())).map(message -> AccessDeniedMessages.withCaller(message,
                         sessionArn(roleArn)));
+    }
+
+    /**
+     * Why Scheduler could not decrypt the schedule's payload for a delivery, or nothing when it could or the schedule
+     * names no customer managed key. The guide's AWS CloudTrail event has the execution role's own session make that
+     * request, with the schedule's ARN as its encryption context, so it is decided as the same request the role made
+     * directly: it carries no {@code kms:ViaService}, which "only applies for Forward access sessions"
+     * (https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html). A key that is disabled or pending
+     * deletion decrypts nothing with IAM enforcement off either. One AWS KMS does not hold is refused with enforcement
+     * on alone: a schedule stored before its key was checked can name one.
+     */
+    Optional<UnreadablePayloadException> payloadRefusal(Schedule schedule) {
+        String key = schedule.getKmsKeyArn();
+        if (key == null) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
+        Forwarded decryption = ScheduleKeys.decryption();
+        ObjectNode request = decryption.request(schedule.getArn(), Map.of()).put("KeyId", key);
+        Optional<String> refused = refusal(schedule, decryption.action(), SentRequest.json(request), owner.region());
+        if (refused.isPresent()) {
+            return refused.map(message -> new UnreadablePayloadException("AccessDeniedException", message));
+        }
+        return kms.dataKeyRefusal(key, owner.accountId(), owner.region())
+                .filter(unusable -> unusable.keyState() != null || config.services().iam().enforcementEnabled())
+                .map(unusable -> new UnreadablePayloadException(unusable.error().getErrorCode(),
+                        unusable.error().getMessage()));
     }
 
     /**

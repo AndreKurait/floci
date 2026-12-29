@@ -71,8 +71,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * change them, and those of {@link CloudFormationTagUpdateTest} for the types that the audit has none of. The test
  * stands between the provisioners and the services. It first lets an update through and notes which calls change what
  * the services have stored. Then it makes the update once for each of these calls but the first, and refuses that one.
- * A type whose update makes only one such call has nothing to undo, and a call that takes away what a replacement has
- * replaced does not fail the update.
+ * A call that takes away what a replacement has replaced does not fail the update. After the last of them an update
+ * may still read what the resource has now, so the first call that comes then is refused, too.
  *
  * <p>{@code half-made-updates.tsv} has what stays: a type, the start of a field, and the reason. A field with its
  * value, as {@code RawMessageDelivery = false}, is for this value alone, and a file with {@code >>} is for a record
@@ -217,9 +217,28 @@ abstract class CloudFormationHalfMadeUpdateFixture {
         });
     }
 
+    /**
+     * The calls of an update.
+     *
+     * @param changing those that change something, in their order
+     * @param after    the first one after them, or null
+     */
+    private record Calls(List<String> changing, String after) {
+
+        /** Those that find something changed when they are refused, the last one first. */
+        List<String> lastFirst() {
+            List<String> calls = new ArrayList<>(changing.subList(Math.min(1, changing.size()), changing.size()));
+            if (after != null) {
+                calls.add(after);
+            }
+            return calls.reversed();
+        }
+    }
+
     private void refuseEach(CloudFormationClient client, String name, JsonNode one, JsonNode first, JsonNode second,
-                            List<String> calls, List<Left> found) {
-        for (int number = 1; number < calls.size(); number++) {
+                            Calls made, List<Left> found) {
+        List<String> calls = made.lastFirst();
+        for (int number = 0; number < calls.size(); number++) {
             String call = calls.get(number);
             String stack = ("h" + name + number).toLowerCase();
             try {
@@ -231,29 +250,34 @@ abstract class CloudFormationHalfMadeUpdateFixture {
     }
 
     private void leaveAtTheLast(CloudFormationClient client, String name, JsonNode one, JsonNode first,
-                                JsonNode second, List<String> calls, List<Left> found) throws IOException {
+                                JsonNode second, Calls made, List<Left> found) throws IOException {
         // The last call leaves the most behind. One after the update is done does not fail it.
         boolean failed = false;
-        for (int number = calls.size() - 1; number > 0 && !failed; number--) {
+        List<String> calls = made.lastFirst();
+        for (int number = 0; number < calls.size() && !failed; number++) {
             String stack = ("n" + name + number).toLowerCase();
-            failed = leave(client, name, one, first, second, stack, calls.get(number), found);
+            String call = calls.get(number);
+            failed = leave(client, name, one, first, second, stack, call, found) && !call.equals(made.after());
         }
     }
 
     private void continueRollbacks(CloudFormationClient client, String name, JsonNode one, JsonNode first,
-                                   JsonNode second, List<String> calls, List<Left> found) throws IOException {
+                                   JsonNode second, Calls made, List<Left> found) throws IOException {
         continueRollback(client, name, one, first, second, ("c" + name).toLowerCase(), LATER, found);
         boolean failed = false;
-        for (int number = calls.size() - 1; number > 0 && !failed; number--) {
+        List<String> calls = made.lastFirst();
+        for (int number = 0; number < calls.size() && !failed; number++) {
             String stack = ("c" + name + number).toLowerCase();
-            failed = continueRollback(client, name, one, first, second, stack, calls.get(number), found);
+            String call = calls.get(number);
+            failed = continueRollback(client, name, one, first, second, stack, call, found)
+                    && !call.equals(made.after());
         }
     }
 
     /** Fails an update of a case at the {@code calls} it makes. */
     private interface Failure {
         void of(CloudFormationClient client, String name, JsonNode one, JsonNode first, JsonNode second,
-                List<String> calls, List<Left> found) throws IOException;
+                Calls calls, List<Left> found) throws IOException;
     }
 
     private void failEach(int part, Failure failure) throws Exception {
@@ -380,26 +404,28 @@ abstract class CloudFormationHalfMadeUpdateFixture {
                       Failure failure, List<Left> found) {
         String type = one.get("type").asString();
         String stack = ("w" + name).toLowerCase();
-        List<String> calls = List.of();
+        List<String> changing = List.of();
+        String after = null;
         try {
             String id = create(client, stack, template(one, type, first, stack, false));
             CALLS.watch(others(type));
             try {
                 CfnStackWaits.updateStack(client, stack, template(one, type, second, stack, true), "UPDATE_COMPLETE");
             } finally {
-                calls = CALLS.changing();
+                after = CALLS.afterThem();
+                changing = CALLS.changing();
                 delete(client, id);
             }
         } catch (Exception | AssertionError notUpdated) {
             report(found, type, name, "", "not updated", notUpdated.toString());
             return;
         }
-        if (calls.isEmpty()) {
+        if (changing.isEmpty()) {
             report(found, type, name, "", "no call seen", "");
         }
-        LOG.info("CALLS\t" + type + "\t" + name + "\t" + String.join(" ", calls));
+        LOG.info("CALLS\t" + String.join("\t", type, name, String.join(" ", changing), "then " + after));
         try {
-            failure.of(client, name, one, first, second, calls, found);
+            failure.of(client, name, one, first, second, new Calls(changing, after), found);
         } catch (Exception | AssertionError failed) {
             report(found, type, name, "", "failed", failed.toString());
         }
@@ -610,6 +636,8 @@ abstract class CloudFormationHalfMadeUpdateFixture {
         private Path storage;
         private Pattern others;
         private List<String> changing;
+        /** The first call after the last of those that change something, or null. */
+        private String afterThem;
         private String refused;
         private boolean refusesAllAfter;
         private boolean refusesAll;
@@ -707,11 +735,13 @@ abstract class CloudFormationHalfMadeUpdateFixture {
                         ? stand(answer.getClass(), answer) : answer;
             } finally {
                 inCall.set(false);
-                if (watched && !READS.matcher(method).find() && !written().equals(before)) {
-                    synchronized (this) {
-                        if (changing != null) {
-                            changing.add(name);
-                        }
+                boolean changes = watched && !READS.matcher(method).find() && !written().equals(before);
+                synchronized (this) {
+                    if (changing != null && changes) {
+                        changing.add(name);
+                        afterThem = null;
+                    } else if (changing != null && !changing.isEmpty() && afterThem == null) {
+                        afterThem = name;
                     }
                 }
             }
@@ -747,12 +777,17 @@ abstract class CloudFormationHalfMadeUpdateFixture {
             made.clear();
             this.others = others;
             changing = new ArrayList<>();
+            afterThem = null;
         }
 
         synchronized List<String> changing() {
             List<String> calls = changing;
             changing = null;
             return calls;
+        }
+
+        synchronized String afterThem() {
+            return afterThem;
         }
 
         /** Refuses {@code call}, and with {@code allAfter} each later one that can change something. */

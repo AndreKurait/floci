@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -75,9 +76,19 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
             throw new AwsException("MissingParameter", "The request must contain the parameter PeerVpcId", 400);
         }
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        VpcPeeringConnection made = ec2.createVpcPeeringConnection(region, ctx.resolveOptional(props, "VpcId"),
-                peerVpcId, ctx.resolveOptional(props, "PeerOwnerId"), ctx.resolveOptional(props, "PeerRegion"),
-                Ec2Tags.validatedTags(tags));
+        List<Tag> connectionTags = Ec2Tags.validatedTags(tags);
+        String vpcId = ctx.resolveOptional(props, "VpcId");
+        String peerOwnerId = ctx.resolveOptional(props, "PeerOwnerId");
+        String peerRegion = ctx.resolveOptional(props, "PeerRegion");
+        Map<String, Object> members = new HashMap<>();
+        members.put("VpcId", vpcId);
+        members.put("PeerVpcId", peerVpcId);
+        members.put("PeerOwnerId", peerOwnerId);
+        members.put("PeerRegion", peerRegion);
+        Ec2QueryForm.requireCreate("ec2:CreateVpcPeeringConnection", "vpc-peering-connection", members, connectionTags,
+                ctx);
+        VpcPeeringConnection made = ec2.createVpcPeeringConnection(region, vpcId, peerVpcId, peerOwnerId, peerRegion,
+                connectionTags);
         String id = made.getVpcPeeringConnectionId();
         r.setPhysicalId(id);
         r.getAttributes().put("Id", id);
@@ -90,7 +101,7 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
                 access.require(accept, MAPPER.createObjectNode().put("VpcPeeringConnectionId", id),
                         made.getAccepterVpcInfo().getRegion());
             }
-            asAccepter(made, role, accept, Map.of(), peerRegion -> ec2.acceptVpcPeeringConnection(peerRegion, id));
+            asAccepter(made, role, accept, Map.of(), acceptIn -> ec2.acceptVpcPeeringConnection(acceptIn, id));
             Boolean accepterDns = dnsOption(props, "PeerVpcPeeringConnectionOptions", ctx);
             Boolean requesterDns = dnsOption(props, "VpcPeeringConnectionOptions", ctx);
             requireOwnOptions(r, connection(region, id), accepterDns, requesterDns, ctx);

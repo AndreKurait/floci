@@ -2198,7 +2198,7 @@ public class AslExecutor {
         // AWS SDK service integrations: EventBridge Scheduler
         if (integration.isSdkService("scheduler")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkScheduler(integration, input, region);
+            return invokeAwsSdkScheduler(integration, input, region, Caller.role(taskRoleArn));
         }
 
         // EventBridge optimized integration
@@ -2530,7 +2530,8 @@ public class AslExecutor {
      * Service and parsing failures stay inside the translation that makes them reachable for
      * {@code Retry} and {@code Catch}.
      */
-    private JsonNode invokeAwsSdkScheduler(StatesIntegration integration, JsonNode input, String region) {
+    private JsonNode invokeAwsSdkScheduler(StatesIntegration integration, JsonNode input, String region,
+                                           Caller caller) {
         String action = integration.api();
         boolean deleting = "deleteSchedule".equals(action);
         boolean creating = "createSchedule".equals(action);
@@ -2548,8 +2549,8 @@ public class AslExecutor {
                     normalizeAwsSdkSchedulerInput(input));
             request.setName(JsonNodes.asText(input.path("Name"), null));
             Schedule schedule = creating
-                    ? schedulerService.createSchedule(request, region)
-                    : schedulerService.updateSchedule(request, region);
+                    ? schedulerService.createSchedule(request, region, caller)
+                    : schedulerService.updateSchedule(request, region, caller);
             ObjectNode response = objectMapper.createObjectNode();
             response.put("ScheduleArn", schedule.getArn());
             return response;

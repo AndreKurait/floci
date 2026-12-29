@@ -2682,10 +2682,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      *
      * <p>The caller is the one {@code Credential} the signature verifier reads ({@link SigV4AuthorizationHeader}), so a
      * header that names a second credential elsewhere in its text is never evaluated as that other key. The credential
-     * has to be scoped to the action's service, as SigV4 requires of a request to that service; the route maps no
-     * action, so nothing else holds a request signed for another service to it. An account's root key is
-     * checked as the account's root even where no service control policy limits it: a resource reached by its own
-     * address, as a function URL is, may be another account's, whose policy then has to allow the root.
+     * has to be scoped to the action's service, as SigV4 requires of a request to that service; a function URL refuses
+     * one signed for another service itself, before it asks here. An account's root key is checked as the account's
+     * root even where no service control policy limits it: a resource reached by its own address, as a function URL is,
+     * may be another account's, whose policy then has to allow the root.
      *
      * @throws AwsException when the request carries no readable credential, one scoped to another service or one IAM
      *         does not know, with the codes {@link #filter} answers an inactive key or an expired session with, and as
@@ -2973,20 +2973,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * Authorizes a resource a handler reads entry by entry, one of many the request does not name, as {@link #filter}
      * checks one a request names: with the condition keys of the tags its service holds on it ({@code
-     * aws:ResourceTag/<key>}, {@code secretsmanager:ResourceTag/<key>}), so a grant or a deny scoped to a tag holds for
-     * each entry as it does for a request reading that entry alone. A Secrets Manager batch read checks each secret it
+     * aws:ResourceTag/<key>}, {@code secretsmanager:ResourceTag/<key>}) and of what else it holds of it
+     * ({@code secretsmanager:resource/AllowRotationLambdaArn}), so a grant or a deny scoped to either holds for each
+     * entry as it does for a request reading that entry alone. A Secrets Manager batch read checks each secret it
      * returns so.
      */
     public void authorizeEntryResource(String authorizationHeader, String action, String resource) {
         authorizeEntryResource(authorizationHeader, action, resource, Map.of());
     }
 
-    /** Authorizes an entry with its stored tags and the request's authentication conditions. */
+    /** Authorizes an entry with what its service holds of it and the request's authentication conditions. */
     public void authorizeEntryResource(String authorizationHeader, String action, String resource,
                                        Map<String, List<String>> authenticationConditions) {
-        Map<String, List<String>> tags = conditionContextResolver.resourceTags(action, resource);
-        authorizeAdditionalResource(authorizationHeader, action, resource, null, null,
-                authenticationConditions, null, tags == null ? Map.of() : tags);
+        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, authenticationConditions, null,
+                conditionContextResolver.withResourceContext(Map.of(), action, resource));
     }
 
     /**

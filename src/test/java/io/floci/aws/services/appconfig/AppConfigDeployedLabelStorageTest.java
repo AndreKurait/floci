@@ -9,7 +9,10 @@ import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.services.appconfig.model.DeploymentSummary;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.testing.StorageFactories;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -41,6 +44,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @Timeout(30)
 class AppConfigDeployedLabelStorageTest {
@@ -175,12 +179,16 @@ class AppConfigDeployedLabelStorageTest {
             assertDeployment(start(service, selection, "empty-release"), "1", "empty-release");
             AppConfigDataService data = data(factory, service);
             AppConfigDataController controller = new AppConfigDataController(data, MAPPER);
-            try (Response first = controller.getLatestConfiguration(session(data, selection), null)) {
+            HttpHeaders headers = mock(HttpHeaders.class);
+            UriInfo uri = mock(UriInfo.class);
+            when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+            try (Response first = controller.getLatestConfiguration(session(data, selection), null,
+                    headers, uri)) {
                 assertArrayEquals(new byte[0], (byte[]) first.getEntity());
                 assertEquals("empty-release", first.getHeaderString("Version-Label"));
                 assertEquals("application/json", first.getHeaderString("Content-Type"));
                 String token = first.getHeaderString("Next-Poll-Configuration-Token");
-                try (Response unchanged = controller.getLatestConfiguration(token, null)) {
+                try (Response unchanged = controller.getLatestConfiguration(token, null, headers, uri)) {
                     assertArrayEquals(new byte[0], (byte[]) unchanged.getEntity());
                     assertNull(unchanged.getHeaderString("Version-Label"));
                     assertEquals("application/json", unchanged.getHeaderString("Content-Type"));

@@ -6,7 +6,9 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -50,7 +52,7 @@ class AppConfigHostedVersionMergeTest {
         when(headers.getHeaderString("VersionLabel")).thenReturn("first");
         when(headers.getHeaderString("Latest-Version-Number")).thenReturn("0");
         try (Response response = controller.createHostedConfigurationVersion(fixture.app(), fixture.profile(),
-                "application/octet-stream", "description", headers, CONTENT)) {
+                "application/octet-stream", "description", headers, uri(), CONTENT)) {
             assertEquals(201, response.getStatus());
             assertEquals("first", response.getHeaderString("VersionLabel"));
             assertEquals("1", response.getHeaderString("Version-Number"));
@@ -58,13 +60,15 @@ class AppConfigHostedVersionMergeTest {
         }
         when(headers.getHeaderString("VersionLabel")).thenReturn("second");
         assertEquals(409, assertThrows(AwsException.class, () -> controller.createHostedConfigurationVersion(
-                fixture.app(), fixture.profile(), "application/octet-stream", null, headers, CONTENT)).getHttpStatus());
+                fixture.app(), fixture.profile(), "application/octet-stream", null, headers, uri(), CONTENT))
+                .getHttpStatus());
         when(headers.getHeaderString("Latest-Version-Number")).thenReturn("not-an-integer");
         assertEquals(400, assertThrows(AwsException.class, () -> controller.createHostedConfigurationVersion(
-                fixture.app(), fixture.profile(), "application/octet-stream", null, headers, CONTENT)).getHttpStatus());
+                fixture.app(), fixture.profile(), "application/octet-stream", null, headers, uri(), CONTENT))
+                .getHttpStatus());
         when(headers.getHeaderString("Latest-Version-Number")).thenReturn("1");
         try (Response response = controller.createHostedConfigurationVersion(fixture.app(), fixture.profile(),
-                "application/octet-stream", null, headers, CONTENT)) {
+                "application/octet-stream", null, headers, uri(), CONTENT)) {
             assertEquals("2", response.getHeaderString("Version-Number"));
             assertEquals("second", response.getHeaderString("VersionLabel"));
         }
@@ -120,6 +124,12 @@ class AppConfigHostedVersionMergeTest {
         HostedConfigurationVersion next = fixture.service().createHostedConfigurationVersion(
                 fixture.app(), fixture.profile(), CONTENT, "application/octet-stream", null, "second", 1);
         assertEquals(2, next.getVersionNumber());
+    }
+
+    private static UriInfo uri() {
+        UriInfo uri = mock(UriInfo.class);
+        when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        return uri;
     }
 
     private static Fixture fixture() {
