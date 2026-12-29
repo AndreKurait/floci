@@ -465,24 +465,14 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         }
         LambdaAlias current = currentAlias(ctx, functionName, aliasName);
         if (current != null) {
-            ObjectNode deployment = LambdaAliasDeployment.request(r, current, functionVersion, policy);
-            if (deployment != null) {
-                LambdaAliasDeployment.NEEDED.forEach(action ->
-                        ctx.requireUpdateAction(action, LambdaAliasDeployment.CREATE_DEPLOYMENT, deployment));
-            }
+            deployments.requireShift(r, ctx.region(), current, functionVersion, policy);
             snapshotAlias(r, current, ctx);
-            String formerVersion = current.getFunctionVersion();
             CfnRollback.guarded(r, ctx, false, () -> {}, () -> restoreAlias(r, ctx.progress()), () -> {
                 dropProvisionedBeforeMove(functionName, aliasName, provisionedCount, ctx);
-                LambdaAlias updated;
-                try {
-                    deployments.shift(r, ctx.region(), current, functionVersion, policy, ctx.progress());
-                    updated = updateAlias(ctx.region(), functionName, aliasName,
-                            functionVersion, description,
-                            routingConfig != null ? routingConfig : Map.of());
-                } finally {
-                    undoneByDeployment(r, functionName, aliasName, formerVersion, ctx);
-                }
+                deployments.shift(r, ctx.region(), current, functionVersion, policy, ctx.progress());
+                LambdaAlias updated = updateAlias(ctx.region(), functionName, aliasName,
+                        functionVersion, description,
+                        routingConfig != null ? routingConfig : Map.of());
                 if (description == null && ctx.droppedProperties(props).contains("Description")) {
                     updated = clearDescription(ctx.region(), functionName, aliasName);
                 }
@@ -516,23 +506,6 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             ReplacementCleanup.record(r, ctx, attributesBefore);
         }
         r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-    }
-
-    /**
-     * Has the rollback ask for the deployment that {@link #restoreAlias} makes by the previous template's policy, where
-     * the alias is on another version than {@code formerVersion} by now. A deployment that failed may have moved it
-     * too.
-     */
-    private void undoneByDeployment(StackResource r, String functionName, String aliasName, String formerVersion,
-                                    ProvisionContext ctx) {
-        JsonNode policy = LambdaAliasDeployment.resolvedPolicy(ctx.priorUpdatePolicy());
-        LambdaAlias moved = policy == null ? null : currentAlias(ctx, functionName, aliasName);
-        ObjectNode deployment = moved == null ? null
-                : LambdaAliasDeployment.request(r, moved, formerVersion, policy);
-        if (deployment != null) {
-            LambdaAliasDeployment.NEEDED.forEach(action ->
-                    ctx.undoneByAction(r, action, LambdaAliasDeployment.CREATE_DEPLOYMENT, deployment));
-        }
     }
 
     private LambdaAlias currentAlias(ProvisionContext ctx, String functionName, String aliasName) {

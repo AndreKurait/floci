@@ -2356,12 +2356,16 @@ for the type's update handler. It lists neither action on application revisions 
 [`CreateDeployment` made directly](codedeploy.md#deployment-execution) needs, so an update
 needs neither. An alias refused one of them stays as it is.
 
-A failed update stops any active deployment before restoring the prior alias.
-Rollback uses the previous template's resolved deployment policy, whose deployment needs
-the same permissions on its group, and restores the
+A failed update stops any active deployment before restoring the prior alias, which needs
+`codedeploy:StopDeployment`, also in AWS's list for the update handler.
+Rollback uses the previous template's resolved deployment policy. Where the alias is on
+another version by then, also one it was given outside the stack, that starts a deployment,
+which needs the same permissions on its group; where it is on the previous version, none is
+started and none needed. Rollback also restores the
 alias description, routing weights and provisioned concurrency. Failed restoration
 remains retryable through `ContinueUpdateRollback`. Deployment stabilization has a
-24-hour emulator limit; configured traffic intervals are not shortened.
+24-hour emulator limit, after which the deployment is stopped too; configured traffic
+intervals are not shortened.
 CodeDeploy's automatic Lambda alarm/rollback policies remain a separate gap.
 
 `FunctionName` of an `AWS::Lambda::Alias` can be the full or partial ARN of another account's function, whose policy
