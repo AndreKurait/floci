@@ -1014,7 +1014,8 @@ def test_secretsmanager_shapes_leave_to_the_operation_what_aws_answers_there():
     assert shapes[shapes["SecretIdListType"]["member"]]["max"] == 2048
     assert "max" not in shapes[shapes["CreateSecretRequest"]["members"]["KmsKeyId"]]
     batch = shapes[shapes["BatchGetSecretValueRequest"]["members"]["Filters"]]
-    assert batch == {"type": "list", "member": "BatchFilter"}
+    assert batch == {"type": "list", "max": 10, "member": "BatchFilter"}
+    assert "max" not in shapes["SecretIdListType"] and "max" not in shapes["MaxResultsBatchType"]
     assert shapes[shapes["ListSecretsRequest"]["members"]["Filters"]]["max"] == 10
     assert shapes["SecretStringType"]["sensitive"] and shapes["SecretBinaryType"]["sensitive"]
 
