@@ -302,6 +302,7 @@ public class ContainerBuilder {
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
         private Long pidsLimit;
+        private String runtime;
         private boolean noNewPrivileges;
         private HealthCheck healthCheck;
         private String httpsFlociEndpoint;
@@ -1013,6 +1014,12 @@ public class ContainerBuilder {
             return this;
         }
 
+        /** Starts the container with the OCI runtime that the Docker daemon has under this name, not with its default. */
+        public Builder withRuntime(String name) {
+            this.runtime = name;
+            return this;
+        }
+
         /** Prevents exec from granting privileges through setuid or file capabilities. */
         public Builder withNoNewPrivileges() {
             this.noNewPrivileges = true;
@@ -1141,7 +1148,7 @@ public class ContainerBuilder {
                                     .sorted(Map.Entry.comparingByKey())
                                     .map(entry -> new Ulimit(entry.getKey(), entry.getValue().soft(),
                                             entry.getValue().hard()))
-                                    .toList(), endpointSysctls),
+                                    .toList(), endpointSysctls, runtime),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),

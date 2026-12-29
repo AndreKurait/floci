@@ -33,6 +33,7 @@ import java.util.Map;
  *        {@code -1} meaning unlimited
  * @param endpointSysctls settings for the interface Docker gives the container on its network, written as Docker's
  *        {@code com.docker.network.endpoint.sysctls} names them, with {@code IFNAME} for the interface
+ * @param runtime name that the Docker daemon knows the container's OCI runtime by (null = daemon default)
  */
 public record LinuxOptions(
         List<String> capAdd,
@@ -50,7 +51,8 @@ public record LinuxOptions(
         Long pidsLimit,
         boolean noNewPrivileges,
         List<Ulimit> ulimits,
-        Map<String, String> endpointSysctls
+        Map<String, String> endpointSysctls,
+        String runtime
 ) {
     public LinuxOptions {
         storageOpts = storageOpts == null ? Map.of() : Map.copyOf(storageOpts);
@@ -81,7 +83,7 @@ public record LinuxOptions(
                         String pidMode, String apparmorProfile, String stopSignal, Long pidsLimit,
                         boolean noNewPrivileges, List<Ulimit> ulimits) {
         this(capAdd, capDrop, devices, shmSizeBytes, tmpfs, storageOpts, memorySwapBytes, memorySwappiness,
-                networkSysctls, pidMode, apparmorProfile, stopSignal, pidsLimit, noNewPrivileges, ulimits, Map.of());
+                networkSysctls, pidMode, apparmorProfile, stopSignal, pidsLimit, noNewPrivileges, ulimits, Map.of(), null);
     }
 
     public LinuxOptions(List<String> capAdd, List<String> capDrop, List<Device> devices,

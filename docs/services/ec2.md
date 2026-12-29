@@ -3742,6 +3742,19 @@ volume there, the instance has no swap space. Nothing is written to the volume. 
 counts from the next replacement of the root volume on. A reboot, or a stop and a start, keep what the launch gave,
 where on AWS the image's boot looks again.
 
+### Runtime of the container
+
+An image can name the OCI runtime that starts its instances' containers, by the name that the Docker daemon has it under:
+
+```yaml
+dockerRuntime: own-clock
+```
+
+Register the runtime first, under `runtimes` in the daemon's `daemon.json`. An instance whose image names a runtime that
+the daemon does not have fails to launch. Without the word, the daemon's default runtime starts it. One use is a runtime
+that gives the container a time namespace of its own, so that the instance's time since boot starts at zero with every
+launch and reboot, as on AWS. A container otherwise reads the Docker host's.
+
 ### Image-owned data-volume mounts
 
 An image with `guestRuntime: image` can declare its data mount:

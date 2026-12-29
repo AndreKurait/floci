@@ -238,6 +238,7 @@ public class Ec2ImageCatalog {
             require(image.creationDate, "creationDate");
             image.validateVolumeMounts();
             image.validateSwapDevice();
+            image.validateDockerRuntime();
             image.validateGuestVm();
 
             for (String alias : image.aliases()) {
@@ -364,6 +365,11 @@ public class Ec2ImageCatalog {
          * there can swap as much as the volume holds, and sees that in {@code /proc/swaps}.
          */
         public String swapDevice;
+        /**
+         * The OCI runtime for the instance's container, by the name that the Docker daemon has it under, in place of the
+         * daemon's default: one that gives an instance a clock since boot of its own, for example.
+         */
+        public String dockerRuntime;
         public String provenance;
         public List<VolumeMount> volumeMounts = List.of();
 
@@ -425,6 +431,13 @@ public class Ec2ImageCatalog {
                     || volumeMounts.stream().anyMatch(mount -> mount.device().equals(swapDevice))) {
                 throw new IllegalStateException("EC2 image catalog image " + imageId
                         + " cannot have its swap device in a guest VM or at a volume mount");
+            }
+        }
+
+        private void validateDockerRuntime() {
+            if (dockerRuntime != null && !dockerRuntime.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]*")) {
+                throw new IllegalStateException("EC2 image catalog image " + imageId + " needs the name of a runtime of the"
+                        + " Docker daemon, not " + dockerRuntime);
             }
         }
 

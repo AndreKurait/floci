@@ -120,6 +120,16 @@ class Ec2ExternalImageCatalogTest {
         assertThrows(IllegalStateException.class, () -> extension("", "swapDevice: ../sdc").images());
     }
 
+    @Test
+    void anImageNamesTheDockerRuntimeOfItsInstances() throws Exception {
+        ResolvedAmiImage image =
+                new AmiImageResolver(extension("", "dockerRuntime: own-clock")).resolveImage("ami-local-worker");
+        assertEquals("own-clock", image.dockerRuntime());
+        assertEquals("own-clock", image.withDockerImage("other:1").withVolumeMounts(List.of()).withSwapGib(1).dockerRuntime());
+        assertNull(new AmiImageResolver(extension("", "")).resolveImage("ami-local-worker").dockerRuntime());
+        assertThrows(IllegalStateException.class, () -> extension("", "dockerRuntime: ../runc").images());
+    }
+
     private Ec2ImageCatalog extension(String settings, String field) throws Exception {
         Path file = directory.resolve("extension.yaml");
         String id = field.startsWith("imageId: ") ? field.substring("imageId: ".length()) : "ami-local-worker";

@@ -2859,6 +2859,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (linux.apparmorProfile() != null) {
             securityOptions.add("apparmor=" + linux.apparmorProfile());
         }
+        if (linux.runtime() != null) {
+            hostConfig.withRuntime(linux.runtime());
+        }
         if (linux.noNewPrivileges()) {
             securityOptions.add("no-new-privileges:true");
         }
