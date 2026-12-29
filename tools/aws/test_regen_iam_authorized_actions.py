@@ -9760,6 +9760,87 @@ def test_a_scheduler_guide_the_generator_cannot_read_fails_rather_than_dropping_
         scheduler_forwarded(**changed)
 
 
+# The AWS AppConfig user guide on a customer managed key and AWS's recorded check of a hosted version's encryption
+# context, as tools/aws/fetch_appconfig_kms_permissions.py copies them.
+APPCONFIG_KMS = {
+    "versionEncrypted": {"operations": ["CreateHostedConfigurationVersion"]},
+    "versionDecrypted": {"operations": ["GetHostedConfigurationVersion", "StartDeployment"]},
+    "deploymentEncrypted": {"operations": ["StartDeployment"]},
+    "callers": {"CreateHostedConfigurationVersion": {"action": "kms:GenerateDataKey"},
+                "StartDeployment": {"action": "kms:GenerateDataKey*"},
+                "GetLatestConfiguration": {"action": "kms:Decrypt"}},
+    "event": {"name": "Decrypt", "invokedBy": "appconfig.amazonaws.com", "encryptionContext": {
+        "key": "aws:appconfig:deployment:arn", "service": "appconfig", "resource": "deployment"}},
+    "versionContext": {"key": "aws:appconfig:hostedconfigurationversion:arn",
+                       "resource": "hostedconfigurationversion"}}
+APPCONFIG_OPERATIONS = ("CreateHostedConfigurationVersion", "GetHostedConfigurationVersion", "GetLatestConfiguration",
+                        "StartDeployment")
+APPCONFIG_REFERENCE = [
+    {**service("appconfig", {name: [f"appconfig:{name}"] for name in APPCONFIG_OPERATIONS}),
+     "Resources": [{"Name": "deployment"}, {"Name": "hostedconfigurationversion"}]},
+    {"Name": "kms", "Actions": [{"Name": name, "Resources": [{"Name": "key"}],
+                                 "ActionConditionKeys": ["kms:ViaService"]}
+                                for name in ("GenerateDataKey", "Decrypt")]}]
+
+
+def appconfig_forwarded(documents=APPCONFIG_REFERENCE, via=None, **changed):
+    return r.appconfig_forwarded(documents, {**APPCONFIG_KMS, **changed}, via or {})
+
+
+def test_configuration_data_under_a_customer_managed_key_has_appconfig_make_the_requests_its_guide_names():
+    found = appconfig_forwarded()
+    use = {"type": "key", "endpoint": "appconfig", "undocumented": ["kms:ViaService"],
+           "calledVia": "appconfig.amazonaws.com"}
+    version = {"context": {"member": "EncryptionContext", "key": "aws:appconfig:hostedconfigurationversion:arn",
+                           "arn": "resource"}}
+    deployment = {"context": {"member": "EncryptionContext", "key": "aws:appconfig:deployment:arn", "arn": "resource"}}
+    assert found == {"appconfig": {
+        "CreateHostedConfigurationVersion": [{"action": "kms:GenerateDataKey", **use, **version}],
+        "GetHostedConfigurationVersion": [{"action": "kms:Decrypt", **use, **version}],
+        "GetLatestConfiguration": [{"action": "kms:Decrypt", **use, **deployment}],
+        "StartDeployment": [{"action": "kms:Decrypt", **use, "source": True, **version},
+                            {"action": "kms:GenerateDataKey", **use, **deployment}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert appconfig_forwarded(APPCONFIG_REFERENCE[1:]) == {}
+
+
+@pytest.mark.parametrize("changed", [{"undocumented": []}, {"undocumented": ["kms:CallerAccount"]},
+                                     {"undocumented": "kms:ViaService"}, {"viaService": "kms:ViaService"}])
+def test_only_the_via_service_key_of_the_action_is_undocumented_and_not_beside_its_value(changed):
+    document = anchored()
+    document["forwarded"] = appconfig_forwarded()
+    document["forwarded"]["appconfig"]["GetLatestConfiguration"][0].update(changed)
+    assert any("forwarded appconfig:GetLatestConfiguration" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_sources_of_appconfig_give_the_vendored_requests():
+    assert r.appconfig_forwarded(APPCONFIG_REFERENCE, r.load_appconfig_kms_permissions(), r.load_via_services())[
+        "appconfig"] == json.loads(r.OUTPUT.read_text())["forwarded"]["appconfig"]
+
+
+def test_the_vendored_appconfig_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_appconfig_kms_permissions(tmp_path / "appconfig-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"callers": {**APPCONFIG_KMS["callers"], "GetLatestConfiguration": {"action": "kms:ReEncryptFrom"}}}, "not one"),
+    ({"callers": {**APPCONFIG_KMS["callers"], "StartDeployment": {"action": "kms:Encrypt"}}}, "not one"),
+    ({"callers": {**APPCONFIG_KMS["callers"], "GetConfiguration": {"action": "kms:Decrypt"}}}, "not one"),
+    ({"deploymentEncrypted": {"operations": ["StopDeployment"]}}, "not one"),
+    ({"versionContext": {**APPCONFIG_KMS["versionContext"], "resource": "version"}}, "not of two of its own"),
+    ({"documents": [service("appconfig", {"StartDeployment": []}) | {"Resources": APPCONFIG_REFERENCE[0]["Resources"]},
+                    APPCONFIG_REFERENCE[1]]}, "GetLatestConfiguration"),
+    ({"documents": [APPCONFIG_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+    ({"via": {"AWS AppConfig": "appconfig.AWS_region.amazonaws.com"}}, "read the value from the guide's row"),
+])
+def test_an_appconfig_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        appconfig_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

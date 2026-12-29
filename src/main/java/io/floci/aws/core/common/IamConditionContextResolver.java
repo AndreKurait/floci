@@ -4071,7 +4071,7 @@ public class IamConditionContextResolver {
     /**
      * The condition keys the body {@code request} of the request {@code use} gives carries, whoever makes it: those of
      * its members, a grant's encryption context among them, and as unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS})
-     * those of the members AWS documents no value of.
+     * those of the members AWS documents no value of, and those keys it documents none of for the service.
      */
     public Map<String, List<String>> carriedConditions(IamAuthorizedActions.Forwarded use, JsonNode request,
                                                        String region, String accountId) {
@@ -4085,11 +4085,13 @@ public class IamConditionContextResolver {
             return context;
         }
         // A key naming each pair of a map (kms:EncryptionContext:${EncryptionContextKey}) is unknown for every pair.
-        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, RequestConditionKeys.requestKeys(use.action()).stream()
+        Stream<String> ofMembers = RequestConditionKeys.requestKeys(use.action()).stream()
                 .filter(key -> RequestConditionKeys.members(use.action(), key).stream()
                         .anyMatch(member -> use.unknown().contains(member.split("\\.", 2)[0])))
-                .map(key -> KEY_VARIABLE.matcher(key).replaceFirst("*"))
-                .toList());
+                .map(key -> KEY_VARIABLE.matcher(key).replaceFirst("*"));
+        // A key no member holds, as kms:ViaService, is named itself.
+        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, Stream.concat(ofMembers,
+                use.unknown().stream().filter(name -> name.indexOf(':') > 0)).toList());
         return context;
     }
 

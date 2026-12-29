@@ -760,8 +760,10 @@ final class CfnProvisionerFixture {
                 discovered.add(new AppConfigCfnProvisioner(appConfigService));
                 ServiceConfigAccess serviceConfig = mock(ServiceConfigAccess.class);
                 when(serviceConfig.isEnabled("appconfig")).thenReturn(true);
-                discovered.add(new AppConfigDeploymentCfnProvisioner(appConfigService, serviceConfig));
-                discovered.add(new AppConfigHostedVersionCfnProvisioner(appConfigService, serviceConfig));
+                discovered.add(new AppConfigDeploymentCfnProvisioner(appConfigService, serviceConfig,
+                        mock(CfnOperationCaller.class)));
+                discovered.add(new AppConfigHostedVersionCfnProvisioner(appConfigService, serviceConfig,
+                        mock(CfnOperationCaller.class)));
             }
             if (signerService != null) {
                 discovered.add(new SignerCfnProvisioner(signerService));

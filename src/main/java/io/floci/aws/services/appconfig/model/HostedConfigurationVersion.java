@@ -8,6 +8,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class HostedConfigurationVersion {
+    private static final String DATA_KEY = "dataKeyArn";
     @JsonProperty("ApplicationId")
     private String applicationId;
     @JsonProperty("ConfigurationProfileId")
@@ -23,6 +24,13 @@ public class HostedConfigurationVersion {
     @JsonProperty("VersionLabel")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String versionLabel;
+    @JsonProperty("KmsKeyArn")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String kmsKeyArn;
+    // The key the data was encrypted with, whatever the alias kmsKeyArn may be names later. No answer holds it.
+    @JsonProperty(DATA_KEY)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String dataKeyArn;
 
     public HostedConfigurationVersion() {}
 
@@ -45,4 +53,10 @@ public class HostedConfigurationVersion {
     public void setContentType(String contentType) { this.contentType = contentType; }
     public String getVersionLabel() { return versionLabel; }
     public void setVersionLabel(String versionLabel) { this.versionLabel = versionLabel; }
+
+    public String getKmsKeyArn() { return kmsKeyArn; }
+    public void setKmsKeyArn(String kmsKeyArn) { this.kmsKeyArn = kmsKeyArn; }
+
+    public String getDataKeyArn() { return dataKeyArn; }
+    public void setDataKeyArn(String dataKeyArn) { this.dataKeyArn = dataKeyArn; }
 }

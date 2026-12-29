@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
@@ -21,10 +22,13 @@ public class AppConfigHostedVersionCfnProvisioner implements CfnResourceProvisio
 
     private final AppConfigService service;
     private final ServiceConfigAccess serviceConfig;
+    private final CfnOperationCaller operationCaller;
 
-    public AppConfigHostedVersionCfnProvisioner(AppConfigService service, ServiceConfigAccess serviceConfig) {
+    public AppConfigHostedVersionCfnProvisioner(AppConfigService service, ServiceConfigAccess serviceConfig,
+                                                CfnOperationCaller operationCaller) {
         this.service = service;
         this.serviceConfig = serviceConfig;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -82,7 +86,7 @@ public class AppConfigHostedVersionCfnProvisioner implements CfnResourceProvisio
         // Empty CFN labels create unlabeled versions; keep the original properties for replacement detection.
         HostedConfigurationVersion version = service.createHostedConfigurationVersion(
                 app, profile, content.getBytes(StandardCharsets.UTF_8), contentType, description,
-                label == null || label.isEmpty() ? null : label, latest);
+                label == null || label.isEmpty() ? null : label, latest, operationCaller.caller(ctx.region()));
         resource.setPhysicalId(version.getApplicationId() + "|" + version.getConfigurationProfileId()
                 + "|" + version.getVersionNumber());
         resource.getAttributes().put("VersionNumber", Integer.toString(version.getVersionNumber()));

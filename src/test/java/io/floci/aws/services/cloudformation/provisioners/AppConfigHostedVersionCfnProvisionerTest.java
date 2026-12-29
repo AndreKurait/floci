@@ -5,8 +5,11 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -35,11 +38,18 @@ class AppConfigHostedVersionCfnProvisionerTest {
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private final AppConfigService service = mock(AppConfigService.class);
     private final ServiceConfigAccess serviceConfig = mock(ServiceConfigAccess.class);
+    private final CfnOperationCaller operations = mock(CfnOperationCaller.class);
+    private final Caller caller = Caller.role("arn:aws:iam::000000000000:role/stack");
     private final AppConfigHostedVersionCfnProvisioner provisioner =
-            new AppConfigHostedVersionCfnProvisioner(service, serviceConfig);
+            new AppConfigHostedVersionCfnProvisioner(service, serviceConfig, operations);
     private final ProvisionContext context = new ProvisionContext(CloudFormationTemplateEngine.standalone(
             "000000000000", "us-east-1", "hosted", JSON, value -> value),
             "us-east-1", "000000000000", "hosted");
+
+    @BeforeEach
+    void theStackActsAsItsRole() {
+        when(operations.caller("us-east-1")).thenReturn(caller);
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
@@ -61,7 +71,8 @@ class AppConfigHostedVersionCfnProvisionerTest {
         version.setConfigurationProfileId("prof001");
         version.setVersionNumber(7);
         when(service.createHostedConfigurationVersion(eq("application-name"), eq("profile-name"),
-                any(byte[].class), eq("application/json"), isNull(), isNull(), isNull())).thenReturn(version);
+                any(byte[].class), eq("application/json"), isNull(), isNull(), isNull(), eq(caller)))
+                .thenReturn(version);
         String content = "  {\"message\":\"café\"}\n";
         Map<String, Object> properties = properties(content);
         StackResource resource = resource();
@@ -74,7 +85,8 @@ class AppConfigHostedVersionCfnProvisionerTest {
         assertEquals("7", resource.getAttributes().get("VersionNumber"));
         ArgumentCaptor<byte[]> bytes = ArgumentCaptor.forClass(byte[].class);
         verify(service).createHostedConfigurationVersion(
-                eq("application-name"), eq("profile-name"), bytes.capture(), eq("application/json"), isNull(), isNull(), isNull());
+                eq("application-name"), eq("profile-name"), bytes.capture(), eq("application/json"), isNull(),
+                isNull(), isNull(), eq(caller));
         assertArrayEquals(content.getBytes(StandardCharsets.UTF_8), bytes.getValue());
     }
 
@@ -102,7 +114,8 @@ class AppConfigHostedVersionCfnProvisionerTest {
         version.setVersionNumber(7);
         String serviceLabel = label.isEmpty() ? null : label;
         when(service.createHostedConfigurationVersion(eq("application-name"), eq("profile-name"),
-                any(byte[].class), eq("application/json"), isNull(), eq(serviceLabel), eq(0))).thenReturn(version);
+                any(byte[].class), eq("application/json"), isNull(), eq(serviceLabel), eq(0), eq(caller)))
+                .thenReturn(version);
         Map<String, Object> properties = properties("{}");
         properties.put("LatestVersionNumber", 0);
         properties.put("VersionLabel", label);
@@ -111,7 +124,7 @@ class AppConfigHostedVersionCfnProvisionerTest {
         provisioner.provision(resource, JSON.valueToTree(properties), context);
 
         verify(service).createHostedConfigurationVersion(eq("application-name"), eq("profile-name"),
-                any(byte[].class), eq("application/json"), isNull(), eq(serviceLabel), eq(0));
+                any(byte[].class), eq("application/json"), isNull(), eq(serviceLabel), eq(0), eq(caller));
         assertEquals("7", provisioner.referenceValue(resource.getPhysicalId()));
         assertEquals("7", provisioner.publicPhysicalId(resource.getPhysicalId()));
         assertEquals("7", resource.getAttributes().get("VersionNumber"));
@@ -126,14 +139,15 @@ class AppConfigHostedVersionCfnProvisionerTest {
         version.setConfigurationProfileId("prof001");
         version.setVersionNumber(7);
         when(service.createHostedConfigurationVersion(eq("application-name"), eq("profile-name"),
-                any(byte[].class), eq("application/json"), isNull(), isNull(), eq(Integer.MAX_VALUE))).thenReturn(version);
+                any(byte[].class), eq("application/json"), isNull(), isNull(), eq(Integer.MAX_VALUE), eq(caller)))
+                .thenReturn(version);
         Map<String, Object> properties = properties("{}");
         properties.put("LatestVersionNumber", Integer.toString(Integer.MAX_VALUE));
 
         provisioner.provision(resource(), JSON.valueToTree(properties), context);
 
         verify(service).createHostedConfigurationVersion(eq("application-name"), eq("profile-name"),
-                any(byte[].class), eq("application/json"), isNull(), isNull(), eq(Integer.MAX_VALUE));
+                any(byte[].class), eq("application/json"), isNull(), isNull(), eq(Integer.MAX_VALUE), eq(caller));
     }
 
     @ParameterizedTest

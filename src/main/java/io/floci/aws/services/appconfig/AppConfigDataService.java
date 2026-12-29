@@ -10,6 +10,7 @@ import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.ConfigurationSession;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.core.storage.StorageBackend;
 import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -187,6 +188,14 @@ public class AppConfigDataService {
 
     /** {@code accept} is the caller's Accept header: the AppConfig Agent asks for Ion to evaluate variant flags itself. */
     public ConfigurationData getLatestConfiguration(String token, String accept) {
+        return getLatestConfiguration(token, accept, null);
+    }
+
+    /**
+     * {@link #getLatestConfiguration(String, String)} for {@code caller}, who has AppConfig decrypt what a deployment
+     * with a customer managed key serves. A caller refused that keeps the token.
+     */
+    public ConfigurationData getLatestConfiguration(String token, String accept, Caller caller) {
         ConfigurationSession session = sessionStore.get(token)
                 .orElseThrow(() -> new AwsException("BadRequestException", "Invalid configuration token", 400));
         synchronized (session) {
@@ -196,11 +205,12 @@ public class AppConfigDataService {
             if (session.isPollIntervalRequired() && clock.millis() < session.getCurrentTokenNotBeforeEpochMillis()) {
                 throw pollIntervalNotSatisfied();
             }
-            return pollConfiguration(session, token, accept);
+            return pollConfiguration(session, token, accept, caller);
         }
     }
 
-    private ConfigurationData pollConfiguration(ConfigurationSession session, String token, String accept) {
+    private ConfigurationData pollConfiguration(ConfigurationSession session, String token, String accept,
+                                                Caller caller) {
         // The IDs the session stored, as IDs: an ID is never read as the name of another resource.
         resource("Configuration", "ConfigurationToken", token, ignored -> {
             appConfigService.findApplication(session.getApplicationId())
@@ -214,8 +224,9 @@ public class AppConfigDataService {
         int pollInterval = normalizePollInterval(session.getRequiredMinimumPollIntervalInSeconds());
         session.setRequiredMinimumPollIntervalInSeconds(pollInterval);
 
+        String activeVersion = appConfigService.getActiveVersion(session.getApplicationId(), session.getEnvironmentId(),
+                session.getConfigurationProfileId(), caller);
         appConfigService.configurationRead(session.getEnvironmentId(), session.getConfigurationProfileId());
-        String activeVersion = appConfigService.getActiveVersion(session.getEnvironmentId(), session.getConfigurationProfileId());
         boolean changed = activeVersion != null && !activeVersion.equals(session.getLastConfigurationVersion());
 
         ConfigurationContent version = null;
@@ -286,16 +297,16 @@ public class AppConfigDataService {
             throw missingEnvironment(e);
         }
         ConfigurationProfile profile = appConfigService.resolveConfigurationProfile(app.getId(), configuration);
-        return legacyConfiguration(env, profile, clientVersion, accept);
+        return legacyConfiguration(env, profile, clientVersion, accept, null);
     }
 
     /**
-     * {@link #getConfiguration} for the application, environment and profile IDs the request already resolved (for
-     * IAM): looked up as IDs only, so a rename or a delete and re-create in between cannot serve another
-     * application's configuration. The caller has run {@link #requireLegacyRequest}.
+     * {@link #getConfiguration} for {@code caller}, and for the application, environment and profile IDs the request
+     * already resolved (for IAM): looked up as IDs only, so a rename or a delete and re-create in between cannot serve
+     * another application's configuration. The caller has run {@link #requireLegacyRequest}.
      */
     public LegacyConfiguration getConfigurationById(String applicationId, String environmentId, String profileId,
-                                                     String clientVersion, String accept) {
+                                                     String clientVersion, String accept, Caller caller) {
         Application app = appConfigService.findApplication(applicationId)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Application not found", 404));
         Environment env = appConfigService.findEnvironment(environmentId)
@@ -305,7 +316,7 @@ public class AppConfigDataService {
         ConfigurationProfile profile = appConfigService.findConfigurationProfile(profileId)
                 .filter(value -> app.getId().equals(value.getApplicationId()))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Configuration profile not found", 404));
-        return legacyConfiguration(env, profile, clientVersion, accept);
+        return legacyConfiguration(env, profile, clientVersion, accept, caller);
     }
 
     /** The checks GetConfiguration makes of what the caller wrote, before anything is looked up. */
@@ -332,8 +343,9 @@ public class AppConfigDataService {
     }
 
     private LegacyConfiguration legacyConfiguration(Environment env, ConfigurationProfile profile,
-                                                    String clientVersion, String accept) {
-        String active = appConfigService.getActiveVersion(env.getId(), profile.getId());
+                                                    String clientVersion, String accept, Caller caller) {
+        String active = appConfigService.getActiveVersion(profile.getApplicationId(), env.getId(), profile.getId(),
+                caller);
         if (active == null) {
             throw new AwsException("BadRequestException", "No configuration is deployed", 400);
         }
