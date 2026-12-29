@@ -26,7 +26,7 @@
 | `PutEvents` | Publish custom events to an event bus |
 | `TestEventPattern` | Test whether a sample event matches a given pattern (no targets fired) |
 | `ListTagsForResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
-| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
+| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does. A tag without its `Key` or `Value`, which AWS's model requires, answers 400 `ValidationException`, here and in `CreateEventBus` and `PutRule` |
 | `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
