@@ -108,6 +108,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static final String POLICY_TAKEOVER_ATTR = "__FlociBucketPolicyTakeover";
     /** Kept with a bucket whose put-back of another resource's policy failed, which a later cleanup makes again. */
     private static final String OWED_PUT_BACK_NOTE = "policyPutBack";
+    /** The properties of a lifecycle rule that limit it to objects of a size, in the order S3 returns them. */
+    private static final List<String> OBJECT_SIZES = List.of("ObjectSizeGreaterThan", "ObjectSizeLessThan");
     private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
     private static final String BUCKET_OWNER_ENFORCED_CONTROLS = new XmlBuilder()
             .start("OwnershipControls", AwsNamespaces.S3).start("Rule")
@@ -1281,6 +1283,49 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         };
     }
 
+    /** Whether the bucket has lifecycle rules, and none of them is limited to objects of a size. */
+    public boolean hasLifecycleRulesWithoutSizes(String bucketName) {
+        return s3Service.findBucketLifecycle(bucketName).filter(stored ->
+                OBJECT_SIZES.stream().noneMatch(size -> stored.contains("<" + size + ">"))).isPresent();
+    }
+
+    /** Whether the properties of a bucket limit a lifecycle rule to objects of a size. */
+    public static boolean declaresLifecycleSizes(JsonNode properties) {
+        return lifecycleRules(properties).valueStream().anyMatch(rule ->
+                OBJECT_SIZES.stream().anyMatch(rule::hasNonNull));
+    }
+
+    /**
+     * Gives the lifecycle rules of a bucket the object sizes that {@code properties} declare, and says whether it did:
+     * only where the bucket still has the rules exactly as an earlier version wrote them for these properties. That
+     * version left the sizes out, so that the rules applied to every object of their prefix.
+     */
+    public boolean restoreLifecycleSizes(String bucketName, JsonNode properties, ProvisionContext ctx) {
+        String stored = s3Service.findBucketLifecycle(bucketName).orElse(null);
+        // NoncurrentVersionExpirationInDays was once left out too. Such a rule gets its sizes and nothing more.
+        for (List<String> alsoLeftOut : List.of(List.<String>of(), List.of("NoncurrentVersionExpirationInDays"))) {
+            JsonNode rules = without(lifecycleRules(properties), alsoLeftOut);
+            if (lifecycleXml(without(rules, OBJECT_SIZES), ctx).equals(stored)) {
+                return s3Service.replaceBucketLifecycle(bucketName, stored, lifecycleXml(rules, ctx));
+            }
+        }
+        return false;
+    }
+
+    private static JsonNode lifecycleRules(JsonNode properties) {
+        return properties.path("LifecycleConfiguration").path("Rules");
+    }
+
+    private static JsonNode without(JsonNode rules, List<String> properties) {
+        JsonNode copy = rules.deepCopy();
+        copy.forEach(rule -> {
+            if (rule instanceof ObjectNode declared) {
+                declared.remove(properties);
+            }
+        });
+        return copy;
+    }
+
     /** CloudFormation's lifecycle rule property names, spelled as the S3 API's XML. */
     private String lifecycleXml(JsonNode rules, ProvisionContext ctx) {
         XmlBuilder xml = new XmlBuilder().start("LifecycleConfiguration", AwsNamespaces.S3);
@@ -1336,27 +1381,28 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /**
      * What the rule applies to. S3 requires a Filter on every rule and takes more than one condition in an And only.
      * A rule without a condition applies to the whole bucket, which is an empty prefix, and one with an object size
-     * alone reaches S3 as an And of an empty prefix and the size, as AWS's evaluation suite records it.
+     * alone reaches S3 as an And of an empty prefix and the size, as AWS's evaluation suite records it. A size or a
+     * tag that is declared but resolves to nothing is written as it is: S3 then applies the rule to no object, where
+     * leaving the condition out would apply it to every one.
      */
     private void appendLifecycleFilter(XmlBuilder xml, JsonNode rule, ProvisionContext ctx) {
         String prefix = Objects.requireNonNullElse(ctx.resolveOptional(rule, "Prefix"), "");
-        JsonNode tags = rule.path("TagFilters");
-        int tagCount = tags.isArray() ? tags.size() : 0;
-        boolean sized = isSet(ctx.resolveOptional(rule, "ObjectSizeGreaterThan"))
-                || isSet(ctx.resolveOptional(rule, "ObjectSizeLessThan"));
-        boolean and = sized || tagCount > (prefix.isEmpty() ? 1 : 0);
+        JsonNode declared = rule.path("TagFilters");
+        List<JsonNode> tags = declared.isArray() ? declared.valueStream().toList()
+                : rule.hasNonNull("TagFilters") ? List.of(declared) : List.of();
+        boolean sized = OBJECT_SIZES.stream().anyMatch(rule::hasNonNull);
+        boolean and = sized || tags.size() > (prefix.isEmpty() ? 1 : 0);
         xml.start("Filter");
         if (and) {
             xml.start("And");
         }
-        if (sized || tagCount == 0 || !prefix.isEmpty()) {
+        if (sized || tags.isEmpty() || !prefix.isEmpty()) {
             xml.elem("Prefix", prefix);
         }
-        for (int i = 0; i < tagCount; i++) {
-            appendLifecycleTag(xml, tags.get(i), ctx);
+        tags.forEach(tag -> appendLifecycleTag(xml, tag, ctx));
+        for (String size : OBJECT_SIZES) {
+            xml.elem(size, ctx.resolveOptional(rule, size));
         }
-        appendResolved(xml, "ObjectSizeGreaterThan", rule, "ObjectSizeGreaterThan", ctx);
-        appendResolved(xml, "ObjectSizeLessThan", rule, "ObjectSizeLessThan", ctx);
         if (and) {
             xml.end("And");
         }

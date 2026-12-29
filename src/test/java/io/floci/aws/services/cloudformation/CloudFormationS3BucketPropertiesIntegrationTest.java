@@ -2,8 +2,10 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -12,6 +14,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.restassured.RestAssured.given;
@@ -22,6 +26,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -36,6 +41,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 class CloudFormationS3BucketPropertiesIntegrationTest {
+
+    private static final String DEFAULT_ACCOUNT = "000000000000";
+
+    @Inject
+    StackLifecycleSizesStartupHook storedSizes;
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -592,6 +602,74 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
             given().when().head("/" + bucket + "/" + keySizeTags[0]).then().statusCode(200)
                     .header("x-amz-expiration", rule == null ? nullValue() : endsWith("rule-id=\"" + rule + "\""));
         });
+    }
+
+    /** A size and a tag that name nothing limit the rule to no object, where dropping them would take them all. */
+    @Test
+    void aLifecycleRuleWithAnEmptyConditionExpiresNothing() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-lifecycle-empty-" + suffix;
+        String stackId = stack("CreateStack", "cfn-lifecycle-empty-stack-" + suffix, """
+            { "Parameters": { "Least": { "Type": "String", "Default": "" } },
+              "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s",
+              "LifecycleConfiguration": { "Rules": [
+                { "Id": "size", "Status": "Enabled", "Prefix": "size/", "ExpirationInDays": 1,
+                  "ObjectSizeGreaterThan": { "Ref": "Least" } },
+                { "Id": "tag", "Status": "Enabled", "Prefix": "tag/", "ExpirationInDays": 1,
+                  "TagFilters": { "Ref": "Least" } },
+                { "Id": "all", "Status": "Enabled", "Prefix": "all/", "ExpirationInDays": 1 }
+              ] } } } } }
+            """.formatted(bucket));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        assertEquals("size: null, tag: null, all: all", Stream.of("size", "tag", "all")
+                .map(prefix -> prefix + ": " + expiringRule(bucket, prefix + "/object", 5, DEFAULT_ACCOUNT))
+                .collect(Collectors.joining(", ")));
+    }
+
+    /** An earlier version stored the rules of a stack without their sizes, and they stay stored until a start. */
+    @Test
+    void theStartGivesStoredLifecycleRulesTheSizesOfTheirStack() {
+        String account = TestAccounts.randomId();
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-lifecycle-stored-" + suffix;
+        String stackName = "cfn-lifecycle-stored-stack-" + suffix;
+        given().header("Authorization", authorization(account, "cloudformation"))
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack").formParam("StackName", stackName).formParam("TemplateBody", """
+                { "Parameters": { "Least": { "Type": "Number", "Default": 4 } },
+                  "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s",
+                  "LifecycleConfiguration": { "Rules": [ { "Id": "large", "Status": "Enabled", "Prefix": "logs/",
+                    "ExpirationInDays": 1, "ObjectSizeGreaterThan": { "Ref": "Least" } } ] } } } } }
+                """.formatted(bucket))
+        .when().post("/").then().statusCode(200);
+        awaitStatus(stackName, "CREATE_COMPLETE", authorization(account, "cloudformation"));
+        given().header("Authorization", authorization(account, "s3")).contentType("application/xml")
+            .body("<LifecycleConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Rule><ID>large</ID>"
+                    + "<Status>Enabled</Status><Filter><Prefix>logs/</Prefix></Filter><Expiration><Days>1</Days>"
+                    + "</Expiration></Rule></LifecycleConfiguration>")
+        .when().put("/" + bucket + "?lifecycle").then().statusCode(200);
+        assertEquals("large", expiringRule(bucket, "logs/four", 4, account));
+
+        storedSizes.restoreSizes();
+
+        assertNull(expiringRule(bucket, "logs/four", 4, account));
+        assertEquals("large", expiringRule(bucket, "logs/five", 5, account));
+    }
+
+    /** The id of the lifecycle rule that expires a new object of this size, or null for none. */
+    private static String expiringRule(String bucket, String key, int size, String account) {
+        String authorization = authorization(account, "s3");
+        given().header("Authorization", authorization).body("x".repeat(size))
+        .when().put("/" + bucket + "/" + key).then().statusCode(200);
+        String expiration = given().header("Authorization", authorization)
+        .when().head("/" + bucket + "/" + key).then().statusCode(200).extract().header("x-amz-expiration");
+        return expiration == null ? null : expiration.replaceFirst(".*rule-id=\"(.*)\"$", "$1");
+    }
+
+    private static String authorization(String account, String service) {
+        return "AWS4-HMAC-SHA256 Credential=" + account + "/20260205/us-east-1/" + service + "/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
     }
 
     @Test

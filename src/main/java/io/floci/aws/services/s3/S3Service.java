@@ -9421,6 +9421,30 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return size;
     }
 
+    /** The lifecycle configuration the bucket has, or empty for a bucket without one and for one that is gone. */
+    public Optional<String> findBucketLifecycle(String bucketName) {
+        return bucketStore.get(bucketName).map(Bucket::getLifecycleConfiguration);
+    }
+
+    /**
+     * Replaces the lifecycle configuration of a bucket that still has {@code current}, and says whether it did. The
+     * bucket keeps its default minimum object size for transitions.
+     */
+    public boolean replaceBucketLifecycle(String bucketName, String current, String lifecycle) {
+        Bucket bucket = bucketStore.get(bucketName).orElse(null);
+        if (bucket == null) {
+            return false;
+        }
+        synchronized (bucket) {
+            if (!current.equals(bucket.getLifecycleConfiguration())) {
+                return false;
+            }
+            bucket.setLifecycleConfiguration(lifecycle);
+            bucketStore.put(bucketName, bucket);
+        }
+        return true;
+    }
+
     public void deleteBucketLifecycle(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
