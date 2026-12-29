@@ -17214,7 +17214,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private boolean securityGroupUsedIn(String region, String groupId, Predicate<String> vpcs) {
         return pendingSecurityGroupAssignments.containsKey(callerAccountId() + "::" + key(region, groupId))
                 || networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
-                        .anyMatch(eni -> vpcs.test(eni.getVpcId()) && names(eni.getGroups(), groupId))
+                        .anyMatch(eni -> vpcs.test(eni.getVpcId()) && names(eni.getGroups(), groupId)
+                                && !isDeletedBeforeItsHostEnds(region, eni))
                 || instances.scan(k -> k.startsWith(region + "::")).stream()
                         .filter(instance -> instance.getState() == null
                                 || !"terminated".equals(instance.getState().getName()))
@@ -17231,9 +17232,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** By the instance's own groups or those of its interfaces, which may be stored with the instance only. */
     private static boolean usesGroup(Instance instance, String groupId, Predicate<String> vpcs) {
-        return vpcs.test(instance.getVpcId()) && names(instance.getSecurityGroups(), groupId)
-                || nullToEmpty(instance.getNetworkInterfaces()).stream()
-                        .anyMatch(eni -> vpcs.test(eni.getVpcId()) && names(eni.getGroups(), groupId));
+        List<InstanceNetworkInterface> attached = nullToEmpty(instance.getNetworkInterfaces());
+        // An instance's own groups are those of its primary interface.
+        boolean primaryDeleted = attached.stream().anyMatch(eni -> eni.getDeviceIndex() == 0
+                && instance.hasDeletedInterface(eni.getNetworkInterfaceId()));
+        return !primaryDeleted && vpcs.test(instance.getVpcId()) && names(instance.getSecurityGroups(), groupId)
+                || attached.stream().anyMatch(eni -> !instance.hasDeletedInterface(eni.getNetworkInterfaceId())
+                        && vpcs.test(eni.getVpcId()) && names(eni.getGroups(), groupId));
     }
 
     private static boolean names(List<GroupIdentifier> groups, String groupId) {
@@ -32603,7 +32608,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 continue;
             }
             for (InstanceNetworkInterface eni : inst.getNetworkInterfaces()) {
-                if (!networkInterfaceIds.isEmpty()
+                if (inst.hasDeletedInterface(eni.getNetworkInterfaceId()) || !networkInterfaceIds.isEmpty()
                         && !networkInterfaceIds.contains(eni.getNetworkInterfaceId())) {
                     continue;
                 }
@@ -32667,7 +32672,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (NetworkInterface standalone : standaloneInterfaces) {
             NetworkInterface ni = (readOnly ? releasedIfHostIsGone(safeAccount, region, standalone)
                     : releaseIfHostIsGone(safeAccount, region, standalone)).orElse(null);
-            if (ni == null) {
+            if (ni == null || isDeletedBeforeItsHostEnds(region, ni)) {
                 continue;
             }
             if (freedIds.contains(ni.getNetworkInterfaceId())) {
@@ -34619,14 +34624,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
                 requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
-                NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-                if (goesWithItsHost(region, ni)) {
-                    // Listed as available, so accepted: the end of its instance, which is under way, deletes it.
+                if (networkInterfaceId != null && deleteBeforeItsHostEnds(region, networkInterfaceId)) {
                     return;
                 }
+                NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
                 if (isTaken(ni)) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
+                    throw networkInterfaceInUse(networkInterfaceId);
                 }
                 releaseInterfaceAddresses(region, networkInterfaceId, true);
                 networkInterfaces.delete(key(region, networkInterfaceId));
@@ -35955,14 +35958,49 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 key(region, attachment.getInstanceId())).orElse(null);
     }
 
-    /** Whether the terminating instance of {@code ni} has freed it and deletes it at its end ({@link #isFreed}). */
-    private boolean goesWithItsHost(String region, NetworkInterface ni) {
-        NetworkInterfaceAttachment attachment = ni.getAttachment();
-        if (attachment == null || attachment.getInstanceId() == null || !attachment.isDeleteOnTermination()) {
+    /**
+     * Deletes an interface its terminating instance has {@link #isFreed freed}: from now on it is not listed and has no
+     * security groups. Its address stays taken until the end of the instance, which removes what is left of it.
+     *
+     * @return false for an interface that no instance is about to delete
+     */
+    private boolean deleteBeforeItsHostEnds(String region, String networkInterfaceId) {
+        NetworkInterface stored = networkInterfaces.get(key(region, networkInterfaceId)).orElse(null);
+        // One that RunInstances made is only on its instance. Another account's, attached there, is not the caller's.
+        Instance host = stored == null ? interfaceHost(region, networkInterfaceId).orElse(null)
+                : attachedHost(region, stored);
+        InstanceNetworkInterface attached = host == null ? null : instanceCopy(host, networkInterfaceId);
+        if (attached == null) {
             return false;
         }
-        Instance host = host(interfaceAccount(null, ni), region, attachment);
-        return host != null && host.isInterfacesFreed();
+        if (host.hasDeletedInterface(networkInterfaceId)) {
+            throw networkInterfaceNotFound(networkInterfaceId);
+        }
+        if (isFreed(host, attached)) {
+            host.addDeletedInterface(networkInterfaceId);
+            return true;
+        }
+        if (stored == null) {
+            throw networkInterfaceInUse(networkInterfaceId);
+        }
+        return false;
+    }
+
+    private static AwsException networkInterfaceInUse(String networkInterfaceId) {
+        return new AwsException("InvalidParameterValue",
+                "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
+    }
+
+    /** Whether a caller has deleted {@code ni} before its terminating instance did ({@link #deleteBeforeItsHostEnds}). */
+    private boolean isDeletedBeforeItsHostEnds(String region, NetworkInterface ni) {
+        Instance host = attachedHost(region, ni);
+        return host != null && host.hasDeletedInterface(ni.getNetworkInterfaceId());
+    }
+
+    private Instance attachedHost(String region, NetworkInterface ni) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        return attachment == null || attachment.getInstanceId() == null ? null
+                : host(interfaceAccount(null, ni), region, attachment);
     }
 
     /**
