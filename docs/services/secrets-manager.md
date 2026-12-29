@@ -421,6 +421,8 @@ aws secretsmanager validate-resource-policy \
   that does not exist, answering its name and an ARN, all as on AWS. `DeleteSecret`'s `DeletionDate` is the end of the
   window, the `DeletedDate` of `DescribeSecret` and `ListSecrets` the time of the request. Floci does not remove a
   secret when its window ends.
+- **`DeleteSecret` turns rotation off**, and `RestoreSecret` does not turn it on again, as on AWS. The secret keeps its
+  rotation function and rules, so a `RotateSecret` that names neither starts it again.
 - **`PrimaryRegion` and `ReplicationStatus` appear only on multi-region secrets**, matching AWS's
   "only returns fields that have a value" rule: a standalone secret carries neither, and the `primary-region` filter
   does not match it. `ReplicationStatus` is `DescribeSecret`'s alone.

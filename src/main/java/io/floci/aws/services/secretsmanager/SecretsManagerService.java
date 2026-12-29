@@ -1522,6 +1522,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             Instant deletedDate = now.plusSeconds((long) windowDays * 86400);
             secret.setDeletedDate(deletedDate);
             secret.setDeletionRequestedDate(now);
+            // Restoring the secret doesn't turn its rotation on again; its function and rules are kept for RotateSecret.
+            secret.setRotationEnabled(false);
+            secret.setNextRotationDate(null);
             store.put(storageKey, secret);
             LOG.infov("Scheduled deletion of secret: {0} at {1}", secret.getName(), deletedDate);
             return secret;

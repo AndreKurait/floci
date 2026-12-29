@@ -25,6 +25,7 @@ import java.util.List;
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -122,6 +123,32 @@ class SecretRotationSchedulerTest {
         assertNotNull(next, "enabling rotation must schedule the next one");
         assertTrue(next.isAfter(before.plus(13, ChronoUnit.DAYS)));
         assertTrue(next.isBefore(before.plus(15, ChronoUnit.DAYS)));
+    }
+
+    /** Recorded by AWS: a scheduled deletion turns rotation off, and restoring the secret does not turn it on. */
+    @Test
+    void deletingASecretTurnsItsRotationOffUntilItIsRotatedAgain() {
+        enableRotation("deleted", new Secret.RotationRules(30, null, null));
+        service.deleteSecret("deleted", null, false, REGION);
+        assertRotationOff();
+
+        service.restoreSecret("deleted", REGION);
+        assertRotationOff();
+        assertEquals("v1", service.getSecretValue("deleted", null, null, REGION).getSecretString());
+        scheduler.tick(time.now().plus(60, ChronoUnit.DAYS));
+        assertRotationOff();
+
+        service.rotateSecret("deleted", null, null, null, false, REGION);
+        assertTrue(service.describeSecret("deleted", REGION).isRotationEnabled());
+        assertEquals(time.now().plus(30, ChronoUnit.DAYS), nextRotation("deleted"));
+    }
+
+    private void assertRotationOff() {
+        Secret secret = service.describeSecret("deleted", REGION);
+        assertFalse(secret.isRotationEnabled());
+        assertTrue(secret.isRotationConfigured());
+        assertNull(secret.getNextRotationDate());
+        assertEquals(LAMBDA_ARN, secret.getRotationLambdaArn());
     }
 
     @Test
