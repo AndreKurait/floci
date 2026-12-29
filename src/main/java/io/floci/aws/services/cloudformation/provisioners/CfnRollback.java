@@ -322,8 +322,8 @@ public final class CfnRollback {
 
     /**
      * The Amplify Gen 3 app, environment or domain as it was stored before an in-place update, so a failed stack update
-     * can put it back. Written and spent by {@code AmplifyGen3CfnProvisioner} and
-     * {@code AmplifyGen3DomainCfnProvisioner}.
+     * can put it back. Written and spent by {@code AmplifyGen3CfnProvisioner},
+     * {@code AmplifyGen3DomainCfnProvisioner} and {@code AmplifyGen3ConnectCfnProvisioner}.
      */
     public static final String AMPLIFY_GEN3_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyGen3UpdateSnapshot";
 

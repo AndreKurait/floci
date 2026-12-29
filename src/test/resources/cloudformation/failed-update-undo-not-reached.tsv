@@ -1,5 +1,6 @@
 AWS::ACMPCA::Certificate	replaces the resource
 AWS::ACMPCA::Permission	replaces the resource
+AWS::AmplifyGen3::IntegrationConnection	replaces the resource
 AWS::ApiGateway::Resource	replaces the resource
 AWS::ApiGateway::UsagePlanKey	replaces the resource
 AWS::AppConfig::Deployment	replaces the resource
