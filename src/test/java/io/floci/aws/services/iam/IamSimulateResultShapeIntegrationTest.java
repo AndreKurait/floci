@@ -31,10 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * parses evaluation results per resource ARN, update your code to read per-resource decisions from
  * {@code ResourceSpecificResults} rather than from the top-level result."
  *
- * <p>{@code EvalResourceName} names no resource at the top any more. It carries "the ARN template
- * for the simulated resource type (for example, {@code arn:${Partition}:s3:::${BucketName}/${KeyName}}),
- * or {@code *} if no ARN format is defined for the action. This is not a specific
- * customer-provided resource ARN", and the resources the call named carry their ARNs below.
+ * <p>{@code EvalResourceName} carries "the ARN template for the simulated resource type (for example,
+ * {@code arn:${Partition}:s3:::${BucketName}/${KeyName}}), or {@code *} if no ARN format is defined for the
+ * action" where the call named several resources. AWS's evaluation suite records the resource itself where it
+ * named one, and {@code *} where it named none.
  */
 @QuarkusTest
 class IamSimulateResultShapeIntegrationTest {
@@ -154,21 +154,46 @@ class IamSimulateResultShapeIntegrationTest {
      * tables carry for IAM's own actions and for every other namespace they read.
      */
     @Test
-    void theResourceNameAtTheTopIsTheActionsOwnTemplate() {
+    void theResourceNameAtTheTopIsTheActionsOwnTemplateForSeveralResources() {
         XmlPath answer = answer(custom(allowAll("*"),
-                List.of("iam:GetUser", "ssm:GetParameter"), List.of(OBJECT_A)));
+                List.of("iam:GetUser", "ssm:GetParameter"), List.of(OBJECT_A, OBJECT_B)));
 
         assertEquals(List.of(USER_TEMPLATE, PARAMETER_TEMPLATE),
                 strings(answer, CUSTOM + ".EvalResourceName"));
-        // The resource the call named is still answered for, under its own ARN.
-        assertEquals(List.of(OBJECT_A, OBJECT_A), strings(answer, CUSTOM_RESOURCES + ".EvalResourceName"));
+        // The resources the call named are still answered for, under their own ARNs.
+        assertEquals(List.of(OBJECT_A, OBJECT_B, OBJECT_A, OBJECT_B),
+                strings(answer, CUSTOM_RESOURCES + ".EvalResourceName"));
+    }
+
+    @Test
+    void theResourceNameAtTheTopIsTheOneResourceTheCallNamedOrTheWildcard() {
+        List<String> actions = List.of("iam:GetUser", "s3:GetObject");
+
+        XmlPath named = answer(custom(allowAll("*"), actions, List.of(OBJECT_A)));
+        assertEquals(List.of(OBJECT_A, OBJECT_A), strings(named, CUSTOM + ".EvalResourceName"));
+
+        XmlPath unnamed = answer(custom(allowAll("*"), actions, List.of()));
+        assertEquals(List.of("*", "*"), strings(unnamed, CUSTOM + ".EvalResourceName"));
+    }
+
+    /** A resource's own result has no list that would be empty, where the top one always has both. */
+    @Test
+    void aResourcesOwnResultLeavesItsEmptyListsOut() {
+        XmlPath allowed = answer(custom(allowAll("s3:GetObject"), List.of("s3:GetObject"), List.of(OBJECT_A)));
+        assertEquals(1, allowed.getList(CUSTOM_RESOURCES + ".MatchedStatements").size());
+        assertEquals(List.of(), allowed.getList(CUSTOM_RESOURCES + ".MissingContextValues"));
+
+        XmlPath denied = answer(custom(allowAll("s3:GetObject"), List.of("s3:PutObject"), List.of(OBJECT_A)));
+        assertEquals(List.of(), denied.getList(CUSTOM_RESOURCES + ".MatchedStatements"));
+        assertEquals(List.of(""), strings(denied, CUSTOM + ".MatchedStatements"));
+        assertEquals(List.of(""), strings(denied, CUSTOM + ".MissingContextValues"));
     }
 
     /** A policy action name is case-insensitive, and the template it names is read the same way. */
     @Test
     void anActionNamedInAnotherCaseStillNamesItsTemplate() {
         XmlPath answer = answer(custom(allowAll("*"),
-                List.of("IAM:GetUser", "ssm:getparameter"), List.of(OBJECT_A)));
+                List.of("IAM:GetUser", "ssm:getparameter"), List.of(OBJECT_A, OBJECT_B)));
 
         assertEquals(List.of(USER_TEMPLATE, PARAMETER_TEMPLATE),
                 strings(answer, CUSTOM + ".EvalResourceName"));
@@ -183,7 +208,7 @@ class IamSimulateResultShapeIntegrationTest {
     @Test
     void anActionWithNoOnePublishedTemplateNamesTheWildcard() {
         XmlPath answer = answer(custom(allowAll("*"),
-                List.of("ec2:RunInstances", "iam:ListUsers", "s3:GetObject"), List.of(OBJECT_A)));
+                List.of("ec2:RunInstances", "iam:ListUsers", "s3:GetObject"), List.of(OBJECT_A, OBJECT_B)));
 
         assertEquals(nCopies(3, "*"), strings(answer, CUSTOM + ".EvalResourceName"));
     }

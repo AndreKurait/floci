@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -34,8 +35,9 @@ class IamSimulationResourceContextTest {
             """;
     private final IamService service = mock(IamService.class);
     private final IamQueryHandler handler = new IamQueryHandler(service,
-            new IamPolicyEvaluator(JacksonConfig.jsonMapper()), null, null, null, null, null, null, null,
-            new RequestContext(), null, mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
+            new IamPolicyEvaluator(JacksonConfig.jsonMapper()), null, null, null, null, null, null,
+            new RegionResolver("us-east-1", "000000000000"), new RequestContext(), null,
+            mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
 
     @ParameterizedTest
     @ValueSource(strings = {"aws:ResourceArn", "aws:ARN"})
@@ -89,7 +91,8 @@ class IamSimulationResourceContextTest {
     @ValueSource(strings = {"aws:ResourceArn", "aws:ARN"})
     void principalAndBoundaryEvaluationsUseIndependentResourceContexts(String key) throws Exception {
         String policy = allowExact(key, PUBLIC);
-        when(service.resolvePrincipalContext(anyString(), any(PolicyExclusions.class)))
+        when(service.effectiveScpLevels(anyString())).thenReturn(null);
+        when(service.resolvePolicySource(anyString(), any(PolicyExclusions.class)))
                 .thenReturn(CallerContext.named(List.of(policy), List.of(PolicySource.input("1")), null));
         MultivaluedMap<String, String> principal = new MultivaluedHashMap<>();
         principal.putSingle("PolicySourceArn", "arn:aws:iam::000000000000:user/simulation-user");

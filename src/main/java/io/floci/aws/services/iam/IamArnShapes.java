@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
 import jakarta.ws.rs.core.MultivaluedMap;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -58,6 +59,10 @@ final class IamArnShapes {
 
     /** The member the two principal simulators resolve an entity from. */
     private static final String POLICY_SOURCE_ARN = "PolicySourceArn";
+
+    /** What {@link #POLICY_SOURCE_ARN} can name. */
+    private static final List<IamResourceType> IDENTITIES =
+            List.of(IamResourceType.USER, IamResourceType.GROUP, IamResourceType.ROLE);
 
     private static final String POLICY_ARN = "PolicyArn";
 
@@ -119,6 +124,27 @@ final class IamArnShapes {
     }
 
     /**
+     * The kind of entity a {@code PolicySourceArn} names: a user, a group or a role. AWS's evaluation suite records one
+     * sentence for every other value: no ARN at all, a policy's or an instance profile's, and a user's whose name is
+     * longer than any can be.
+     */
+    static IamResourceType policySourceType(String value) {
+        if (AwsArnUtils.isArn(value)) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
+            for (IamResourceType type : IDENTITIES) {
+                if ("iam".equals(arn.service()) && arn.resource().startsWith(type.prefix()) && fits(arn.resource())) {
+                    return type;
+                }
+            }
+        }
+        throw invalidPolicySource(value);
+    }
+
+    static AwsException invalidPolicySource(String value) {
+        return new AwsException("InvalidInput", "Invalid ARN provided in the request: " + value, 400);
+    }
+
+    /**
      * Refuses a {@code PolicySourceArn} of {@code *}, which names no entity and is answered ahead
      * of the member's declared length. Every other value is left to the length and then to the
      * resolver, which refuses what parses as no ARN in the operation's own sentence.
@@ -129,8 +155,13 @@ final class IamArnShapes {
             return;
         }
         if ("*".equals(params.getFirst(POLICY_SOURCE_ARN))) {
-            throw new AwsException("InvalidInput", "Invalid Entity Arn: *"
-                    + " does not clearly define entity type and name.", 400);
+            throw anyEntity();
         }
+    }
+
+    /** What the simulators answer {@code *} with where they need one entity. */
+    static AwsException anyEntity() {
+        return new AwsException("InvalidInput",
+                "Invalid Entity Arn: * does not clearly define entity type and name.", 400);
     }
 }

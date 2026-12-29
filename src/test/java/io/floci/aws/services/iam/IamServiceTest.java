@@ -22,6 +22,7 @@ import io.floci.aws.services.iam.model.LambdaExecutionBinding;
 import io.floci.aws.services.iam.model.LoginProfile;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.OrganizationRootFeatures;
+import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyVersion;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.VerifiedIdentityContext;
@@ -4042,6 +4043,38 @@ class IamServiceTest {
         }
         // The user the tail named exists, so the refusal is the parse rather than the lookup.
         assertNotNull(iamService.resolvePrincipalContext("arn:aws:iam::000000000000:user/bob"));
+    }
+
+    @Test
+    void aPolicySourceIsAUserAGroupOrARoleWithThePoliciesItHolds() {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
+                + "\"Resource\":\"*\"}]}";
+        iamService.createUser("bob", "/");
+        iamService.createGroup("admins", "/");
+        iamService.addUserToGroup("admins", "bob");
+        iamService.putGroupPolicy("admins", "reads", policy);
+
+        CallerContext group = iamService.resolvePolicySource("arn:aws:iam::000000000000:group/admins",
+                PolicyExclusions.NONE);
+        assertEquals(List.of(policy), group.identityPolicies());
+        assertEquals(new PolicySource("group_admins_reads", "IAM Policy"), group.identityPolicySource(0));
+        // Its member holds the same policy, named by the group that has it.
+        assertEquals(group.identityPolicySource(0),
+                iamService.resolvePolicySource("arn:aws:iam::000000000000:user/bob", PolicyExclusions.NONE)
+                        .identityPolicySource(0));
+        assertEquals(List.of(policy), iamService.resolveAttachedPrincipalContext(
+                "arn:aws:iam::000000000000:group/admins").identityPolicies());
+    }
+
+    @Test
+    void aPolicySourceThatIsNotThereIsNotRetrieved() {
+        for (String resource : List.of("user/absent", "group/absent", "role/absent")) {
+            AwsException refusal = assertThrows(AwsException.class, () -> iamService.resolvePolicySource(
+                    "arn:aws:iam::000000000000:" + resource, PolicyExclusions.NONE), resource);
+
+            assertEquals("NoSuchEntity", refusal.getErrorCode());
+            assertEquals("Unable to retrieve specified IAM entity.", refusal.getMessage());
+        }
     }
 
     @Test
