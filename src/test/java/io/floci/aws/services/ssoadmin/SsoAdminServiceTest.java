@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.identitystore.model.User;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
@@ -1137,6 +1138,56 @@ class SsoAdminServiceTest {
                 () -> service.listApplicationAssignmentsForPrincipal(memberRequest, "222233334444"));
         memberRequest.putObject("Filter").put("ApplicationArn", application.applicationArn());
         assertEquals(1, service.listApplicationAssignmentsForPrincipal(memberRequest, "222233334444").items().size());
+    }
+
+    @Test
+    void anApplicationIsForItsAssignedUsersUnlessItNeedsNoAssignment() {
+        String application = createApplication("Use App", "use-app-token").applicationArn();
+        String store = service.getIdentityStoreId();
+        String group = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        ObjectNode user = mapper.createObjectNode().put("ApplicationArn", application)
+                .put("PrincipalId", PRINCIPAL_ID).put("PrincipalType", "USER");
+        ObjectNode asGroup = user.deepCopy().put("PrincipalType", "GROUP");
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+
+        service.createApplicationAssignment(asGroup);
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+        service.createApplicationAssignment(user);
+        assertTrue(service.mayUseApplication(application, PRINCIPAL_ID));
+        service.deleteApplicationAssignment(user);
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+
+        service.createApplicationAssignment(asGroup.deepCopy().put("PrincipalId", group));
+        Mockito.when(identityStoreService.groupIdsForUser(store, PRINCIPAL_ID)).thenReturn(Set.of(group));
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID), "A user the store does not hold");
+        Mockito.when(identityStoreService.findUser(store, PRINCIPAL_ID))
+                .thenReturn(Optional.of(Mockito.mock(User.class)));
+        assertTrue(service.mayUseApplication(application, PRINCIPAL_ID));
+        Mockito.when(identityStoreService.groupIdsForUser(store, PRINCIPAL_ID)).thenReturn(Set.of());
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+
+        service.putApplicationAssignmentConfiguration(mapper.createObjectNode().put("ApplicationArn", application)
+                .put("AssignmentRequired", false));
+        assertTrue(service.mayUseApplication(application, PRINCIPAL_ID));
+    }
+
+    @Test
+    void aTokensUserIsTheOneTheIssuersMappingNames() {
+        ObjectNode request = trustedTokenIssuerRequest("Mapped", "mapped-token");
+        request.withObject("TrustedTokenIssuerConfiguration").withObject("OidcJwtConfiguration")
+                .put("ClaimAttributePath", "profile.email").put("IdentityStoreAttributePath", "emails.value");
+        TrustedTokenIssuer issuer = service.createTrustedTokenIssuer(request, ACCOUNT_ID);
+        User user = Mockito.mock(User.class);
+        Mockito.when(user.userId()).thenReturn(PRINCIPAL_ID);
+        Mockito.when(identityStoreService.findOnlyUser(service.getIdentityStoreId(), "emails.value", "ada@example.com"))
+                .thenReturn(Optional.of(user));
+
+        ObjectNode claims = mapper.createObjectNode().put("email", "ada@example.com");
+        assertTrue(service.userOfToken(issuer, claims).isEmpty());
+        claims.putObject("profile").putArray("email").add("ada@example.com");
+        assertTrue(service.userOfToken(issuer, claims).isEmpty());
+        claims.putObject("profile").put("email", "ada@example.com");
+        assertEquals(Optional.of(PRINCIPAL_ID), service.userOfToken(issuer, claims));
     }
 
     @Test

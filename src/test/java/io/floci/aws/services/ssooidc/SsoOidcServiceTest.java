@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -35,13 +36,14 @@ class SsoOidcServiceTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final IdentityStoreService identityStore = mock(IdentityStoreService.class);
+    private final SsoAdminService ssoAdmin = mock(SsoAdminService.class);
     private SsoOidcService service;
 
     @BeforeEach
     void setUp() {
         service = new SsoOidcService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), identityStore, "http://localhost:4566/");
+                new InMemoryStorage<>(), identityStore, ssoAdmin, "http://localhost:4566/");
     }
 
     @Test
@@ -213,27 +215,67 @@ class SsoOidcServiceTest {
         refresh.put("grantType", "refresh_token");
         refresh.put("refreshToken", source.refreshToken());
         assertOidcError("invalid_scope",
-                () -> service.createIamToken(refresh, sourceApplication, List.of("api:write")));
+                () -> service.createIamToken(refresh, sourceApplication, List.of("api:write"), null));
         assertEquals(sourceApplication,
-                service.createIamToken(refresh, sourceApplication, List.of("api:read")).clientId());
+                service.createIamToken(refresh, sourceApplication, List.of("api:read"), null).clientId());
 
         ObjectNode jwt = mapper.createObjectNode();
         jwt.put("grantType", "urn:ietf:params:oauth:grant-type:jwt-bearer");
         jwt.put("assertion", "header.payload.signature");
+        when(ssoAdmin.mayUseApplication(targetApplication, USER)).thenReturn(true);
         assertEquals(targetApplication,
-                service.createIamToken(jwt, targetApplication, List.of("openid")).clientId());
+                service.createIamToken(jwt, targetApplication, List.of("openid"), USER).clientId());
 
         ObjectNode exchange = mapper.createObjectNode();
         exchange.put("grantType", "urn:ietf:params:oauth:grant-type:token-exchange");
         exchange.put("subjectToken", source.accessToken());
         exchange.put("subjectTokenType", "urn:ietf:params:oauth:token-type:access_token");
         exchange.put("requestedTokenType", "urn:ietf:params:oauth:token-type:access_token");
-        TokenSession exchanged = service.createIamToken(exchange, targetApplication, List.of("openid"));
+        TokenSession exchanged = service.createIamToken(exchange, targetApplication, List.of("openid"), null);
         assertEquals(targetApplication, exchanged.clientId());
         assertNull(exchanged.refreshToken());
 
         assertOidcError("invalid_grant",
-                () -> service.createIamToken(exchange, sourceApplication, List.of("openid")));
+                () -> service.createIamToken(exchange, sourceApplication, List.of("openid"), null));
+    }
+
+    @Test
+    void anApplicationsTokensGoToTheUsersWhoMayUseIt() {
+        String source = "arn:aws:sso::123456789012:application/ssoins-7223b02a5d9f7c8e/apl-1111111111111111";
+        String target = "arn:aws:sso::123456789012:application/ssoins-7223b02a5d9f7c8e/apl-2222222222222222";
+        ObjectNode jwt = mapper.createObjectNode().put("grantType", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+                .put("assertion", "header.payload.signature");
+        assertOidcError("access_denied", () -> service.createIamToken(jwt, source, List.of("openid"), USER));
+        assertOidcError("access_denied",
+                () -> service.createIamToken(applicationCode(source), source, List.of(), null));
+
+        when(ssoAdmin.mayUseApplication(source, USER)).thenReturn(true);
+        TokenSession session = service.createIamToken(jwt, source, List.of("openid"), USER);
+        assertEquals(USER, session.principalId());
+        assertEquals(USER, service.createIamToken(applicationCode(source), source, List.of(), null).principalId());
+
+        ObjectNode exchange = mapper.createObjectNode()
+                .put("grantType", "urn:ietf:params:oauth:grant-type:token-exchange")
+                .put("subjectToken", session.accessToken())
+                .put("subjectTokenType", "urn:ietf:params:oauth:token-type:access_token");
+        assertOidcError("access_denied", () -> service.createIamToken(exchange, target, List.of("openid"), null));
+        when(ssoAdmin.mayUseApplication(target, USER)).thenReturn(true);
+        assertEquals(USER, service.createIamToken(exchange, target, List.of("openid"), null).principalId());
+
+        when(ssoAdmin.mayUseApplication(source, USER)).thenReturn(false);
+        ObjectNode refresh = mapper.createObjectNode().put("grantType", "refresh_token")
+                .put("refreshToken", session.refreshToken());
+        assertOidcError("access_denied", () -> service.createIamToken(refresh, source, List.of("openid"), null));
+    }
+
+    private ObjectNode applicationCode(String application) {
+        String verifier = "01234567890123456789012345678901234567890123456789";
+        String callback = "http://127.0.0.1:8400/callback";
+        String challenge = Base64Url.encode(Digests.sha256(verifier.getBytes(StandardCharsets.US_ASCII)));
+        return mapper.createObjectNode().put("grantType", "authorization_code").put("codeVerifier", verifier)
+                .put("redirectUri", callback)
+                .put("code", service.createAuthorizationCodeForPrincipal(application, callback, challenge,
+                        List.of(callback), USER).code());
     }
 
     @Test

@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IdentityContexts;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.SsoResourceType;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
@@ -53,10 +54,12 @@ public class SsoOidcService implements Resettable, IdentityContexts {
     private final StorageBackend<String, AuthorizationCode> authorizationCodes;
     private final StorageBackend<String, TokenSession> tokenSessions;
     private final IdentityStoreService identityStore;
+    private final SsoAdminService ssoAdmin;
     private final String baseUrl;
 
     @Inject
-    public SsoOidcService(StorageFactory storageFactory, IdentityStoreService identityStore, EmulatorConfig config) {
+    public SsoOidcService(StorageFactory storageFactory, IdentityStoreService identityStore, SsoAdminService ssoAdmin,
+                          EmulatorConfig config) {
         this(storageFactory.create("ssooidc", "ssooidc-registered-clients.json",
                         new TypeReference<Map<String, RegisteredClient>>() {}),
                 storageFactory.create("ssooidc", "ssooidc-device-authorizations.json",
@@ -65,7 +68,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
                         new TypeReference<Map<String, AuthorizationCode>>() {}),
                 storageFactory.create("ssooidc", "ssooidc-token-sessions.json",
                         new TypeReference<Map<String, TokenSession>>() {}),
-                identityStore, trimTrailingSlash(config.effectiveBaseUrl()));
+                identityStore, ssoAdmin, trimTrailingSlash(config.effectiveBaseUrl()));
     }
 
     SsoOidcService(StorageBackend<String, RegisteredClient> clients,
@@ -73,12 +76,14 @@ public class SsoOidcService implements Resettable, IdentityContexts {
                    StorageBackend<String, AuthorizationCode> authorizationCodes,
                    StorageBackend<String, TokenSession> tokenSessions,
                    IdentityStoreService identityStore,
+                   SsoAdminService ssoAdmin,
                    String baseUrl) {
         this.clients = clients;
         this.deviceAuthorizations = deviceAuthorizations;
         this.authorizationCodes = authorizationCodes;
         this.tokenSessions = tokenSessions;
         this.identityStore = identityStore;
+        this.ssoAdmin = ssoAdmin;
         this.baseUrl = trimTrailingSlash(baseUrl);
     }
 
@@ -309,14 +314,16 @@ public class SsoOidcService implements Resettable, IdentityContexts {
         return issueToken(client.clientId(), client.scopes(), true, principalId);
     }
 
-    public synchronized TokenSession createIamToken(JsonNode request, String applicationArn, List<String> grantedScopes) {
+    /** {@code assertedUserId} is the user a JWT Bearer grant's assertion is of, and null for every other grant. */
+    public synchronized TokenSession createIamToken(JsonNode request, String applicationArn, List<String> grantedScopes,
+                                                    String assertedUserId) {
         String grantType = requiredText(request, "grantType");
         return switch (grantType) {
             case "authorization_code" -> createIamTokenFromAuthorizationCode(request, applicationArn, grantedScopes);
             case "refresh_token" -> createIamTokenFromRefreshToken(request, applicationArn, grantedScopes);
             case "urn:ietf:params:oauth:grant-type:jwt-bearer" -> {
                 requiredText(request, "assertion");
-                yield issueToken(applicationArn, grantedScopes, true, null);
+                yield issueApplicationToken(applicationArn, grantedScopes, true, assertedUserId);
             }
             case "urn:ietf:params:oauth:grant-type:token-exchange" ->
                     createIamTokenFromExchange(request, applicationArn, grantedScopes);
@@ -341,7 +348,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
             throw new SsoOidcException("invalid_grant", "Authorization code validation failed", 400);
         }
         authorizationCodes.delete(code);
-        return issueToken(applicationArn, grantedScopes, true, authorizationCode.principalId());
+        return issueApplicationToken(applicationArn, grantedScopes, true, authorizationCode.principalId());
     }
 
     private TokenSession createIamTokenFromRefreshToken(
@@ -352,7 +359,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
             throw new SsoOidcException("invalid_scope", "Requested scopes exceed the refresh token scopes", 400);
         }
         rotateRefreshToken(prior);
-        return issueToken(applicationArn, grantedScopes, true, prior.principalId());
+        return issueApplicationToken(applicationArn, grantedScopes, true, prior.principalId());
     }
 
     private TokenSession createIamTokenFromExchange(
@@ -372,8 +379,17 @@ public class SsoOidcService implements Resettable, IdentityContexts {
         if (applicationArn.equals(subject.clientId())) {
             throw new SsoOidcException("invalid_grant", "Subject token must be issued to a different application", 400);
         }
-        return issueToken(applicationArn, grantedScopes,
+        return issueApplicationToken(applicationArn, grantedScopes,
                 !"urn:ietf:params:oauth:token-type:access_token".equals(requestedTokenType), subject.principalId());
+    }
+
+    /** A token of a sign-in that names no user, as one without a local principal, is nobody's to assign. */
+    private TokenSession issueApplicationToken(String applicationArn, List<String> scopes, boolean issueRefreshToken,
+                                               String principalId) {
+        if (principalId != null && !ssoAdmin.mayUseApplication(applicationArn, principalId)) {
+            throw new SsoOidcException("access_denied", "The user is not assigned to the application", 400);
+        }
+        return issueToken(applicationArn, scopes, issueRefreshToken, principalId);
     }
 
     public TokenSession requireRefreshToken(String applicationArn, String refreshToken) {
