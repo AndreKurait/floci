@@ -1,8 +1,8 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -11,6 +11,8 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 
 import java.io.ByteArrayInputStream;
 import java.net.URI;
@@ -19,6 +21,10 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
+import static io.floci.aws.testing.IamTestPolicies.allowIf;
+import static io.floci.aws.testing.IamTestPolicies.both;
+import static io.floci.aws.testing.IamTestPolicies.deny;
+import static io.floci.aws.testing.IamTestPolicies.equal;
 import static io.floci.aws.testing.SignedRestRequests.denied;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
@@ -45,9 +51,9 @@ import static org.mockito.Mockito.when;
 @TestProfile(SignedIamEnforcementProfile.class)
 class ApsDataPlaneIamEnforcementIntegrationTest {
 
-    private static final String ACCOUNT = "000000000000";
-
-    private final AwsRequestSigner admin = AwsRequestSigner.signedAs("test", "test", "aps");
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    private final AwsRequestSigner admin = account.signer("aps");
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -67,28 +73,23 @@ class ApsDataPlaneIamEnforcementIntegrationTest {
         String workspace = createWorkspace("{}");
         String data = "/workspaces/" + workspace;
         String actions = "[\"aps:DescribeWorkspace\",\"aps:DeleteWorkspace\"]";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-ctl-", "access",
-                allow(actions, workspaceArn(workspace)))) {
-            AwsRequestSigner caller = user.signer("aps");
-            send(caller, "GET", data, null, null).then().statusCode(200);
-            denied(send(caller, "GET", data + "/api/v1/query?query=up", null, null), "aps:QueryMetrics");
-            denied(send(caller, "GET", data + "/api/v1/labels", null, null), "aps:GetLabels");
-            denied(send(caller, "POST", data + "/api/v1/remote_write", "x", "application/x-protobuf"),
-                    "aps:RemoteWrite");
-            denied(send(caller, "DELETE", data + "/alertmanager/api/v2/silence/s-1", null, null),
-                    "aps:DeleteAlertManagerSilence");
-            // Beneath the workspace's own path, where its GET and DELETE once took every path, no API is served: such a
-            // path is not routed to the data plane at all, and S3 answers it as any request it takes.
-            send(caller, "GET", data + "/api/v1/status/config", null, null).then().statusCode(not(equalTo(200)));
-            // Sent to the data plane, straight to its internal prefix or with a method its API does not take, it is
-            // no operation, never DescribeWorkspace or DeleteWorkspace.
-            unknown(send(caller, "GET", ApsDataPlaneRouteFilter.INTERNAL_PREFIX + data + "/api/v1/status/config", null,
-                    null));
-            unknown(send(caller, "DELETE", data + "/api/v1/series", null, null));
-            send(admin, "GET", data, null, null).then().statusCode(200);
-        } finally {
-            send(admin, "DELETE", data, null, null);
-        }
+        AwsRequestSigner caller = account.userSigner("aps", allow(actions, workspaceArn(workspace)));
+        send(caller, "GET", data, null, null).then().statusCode(200);
+        denied(send(caller, "GET", data + "/api/v1/query?query=up", null, null), "aps:QueryMetrics");
+        denied(send(caller, "GET", data + "/api/v1/labels", null, null), "aps:GetLabels");
+        denied(send(caller, "POST", data + "/api/v1/remote_write", "x", "application/x-protobuf"),
+                "aps:RemoteWrite");
+        denied(send(caller, "DELETE", data + "/alertmanager/api/v2/silence/s-1", null, null),
+                "aps:DeleteAlertManagerSilence");
+        // Beneath the workspace's own path, where its GET and DELETE once took every path, no API is served: such a
+        // path is not routed to the data plane at all, and S3 answers it as any request it takes.
+        send(caller, "GET", data + "/api/v1/status/config", null, null).then().statusCode(not(equalTo(200)));
+        // Sent to the data plane, straight to its internal prefix or with a method its API does not take, it is
+        // no operation, never DescribeWorkspace or DeleteWorkspace.
+        unknown(send(caller, "GET", ApsDataPlaneRouteFilter.INTERNAL_PREFIX + data + "/api/v1/status/config", null,
+                null));
+        unknown(send(caller, "DELETE", data + "/api/v1/series", null, null));
+        send(admin, "GET", data, null, null).then().statusCode(200);
 
         verify(cortex, never()).forward(any(), anyString(), anyString(), anyString(), any(), any(), any());
     }
@@ -97,49 +98,39 @@ class ApsDataPlaneIamEnforcementIntegrationTest {
     void eachApiIsAllowedByItsOwnActionOnTheWorkspaceItsPathNames() throws Exception {
         String allowed = createWorkspace("{}");
         String other = createWorkspace("{}");
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-query-", "access",
-                allow("\"aps:QueryMetrics\"", workspaceArn(allowed)))) {
-            AwsRequestSigner caller = user.signer("aps");
-            String data = "/workspaces/" + allowed;
-            send(caller, "GET", data + "/api/v1/query?query=up", null, null).then().statusCode(200);
-            send(caller, "POST", data + "/api/v1/query_range", "query=up&start=1&end=2&step=1",
-                    "application/x-www-form-urlencoded").then().statusCode(200);
-            denied(send(caller, "GET", "/workspaces/" + other + "/api/v1/query?query=up", null, null),
-                    "aps:QueryMetrics");
-            denied(send(caller, "POST", data + "/api/v1/remote_write", "x", "application/x-protobuf"),
-                    "aps:RemoteWrite");
-            denied(send(caller, "GET", data + "/api/v1/series?match%5B%5D=up", null, null), "aps:GetSeries");
-            denied(send(caller, "GET", data + "/api/v1/label/job/values", null, null), "aps:GetLabels");
-            denied(send(caller, "GET", data + "/alertmanager/api/v2/alerts/groups", null, null),
-                    "aps:ListAlertManagerAlertGroups");
-        } finally {
-            send(admin, "DELETE", "/workspaces/" + allowed, null, null);
-            send(admin, "DELETE", "/workspaces/" + other, null, null);
-        }
+        AwsRequestSigner caller = account.userSigner("aps", allow("\"aps:QueryMetrics\"", workspaceArn(allowed)));
+        String data = "/workspaces/" + allowed;
+        send(caller, "GET", data + "/api/v1/query?query=up", null, null).then().statusCode(200);
+        send(caller, "POST", data + "/api/v1/query_range", "query=up&start=1&end=2&step=1",
+                "application/x-www-form-urlencoded").then().statusCode(200);
+        denied(send(caller, "GET", "/workspaces/" + other + "/api/v1/query?query=up", null, null),
+                "aps:QueryMetrics");
+        denied(send(caller, "POST", data + "/api/v1/remote_write", "x", "application/x-protobuf"),
+                "aps:RemoteWrite");
+        denied(send(caller, "GET", data + "/api/v1/series?match%5B%5D=up", null, null), "aps:GetSeries");
+        denied(send(caller, "GET", data + "/api/v1/label/job/values", null, null), "aps:GetLabels");
+        denied(send(caller, "GET", data + "/alertmanager/api/v2/alerts/groups", null, null),
+                "aps:ListAlertManagerAlertGroups");
 
-        verify(cortex, times(2)).forward(any(), eq(ACCOUNT + "_" + allowed), anyString(), anyString(), any(), any(),
+        verify(cortex, times(2))
+                .forward(any(), eq(account.id() + "_" + allowed), anyString(), anyString(), any(), any(),
                 any());
-        verify(cortex, never()).forward(any(), eq(ACCOUNT + "_" + other), anyString(), anyString(), any(), any(), any());
+        verify(cortex, never())
+                .forward(any(), eq(account.id() + "_" + other), anyString(), anyString(), any(), any(), any());
     }
 
     @Test
     void aDenyOfOneApiRefusesItWhateverElseAllowsIt() throws Exception {
         String workspace = createWorkspace("{}");
         String data = "/workspaces/" + workspace;
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":["
-                + "{\"Effect\":\"Allow\",\"Action\":\"aps:*\",\"Resource\":\"*\"},"
-                + "{\"Effect\":\"Deny\",\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\"}]}";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-deny-", "access", policy)) {
-            AwsRequestSigner caller = user.signer("aps");
-            denied(send(caller, "GET", data + "/api/v1/query?query=up", null, null), "aps:QueryMetrics");
-            denied(send(caller, "POST", data + "/api/v1/query", "query=up", "application/x-www-form-urlencoded"),
-                    "aps:QueryMetrics");
-            send(caller, "GET", data + "/api/v1/labels", null, null).then().statusCode(200);
-            send(caller, "POST", data + "/api/v1/remote_write", "x", "application/x-protobuf").then()
-                    .statusCode(200);
-        } finally {
-            send(admin, "DELETE", data, null, null);
-        }
+        AwsRequestSigner caller = account.userSigner("aps",
+                both(allow("\"aps:*\"", "*"), deny(allow("\"aps:QueryMetrics\"", "*"))));
+        denied(send(caller, "GET", data + "/api/v1/query?query=up", null, null), "aps:QueryMetrics");
+        denied(send(caller, "POST", data + "/api/v1/query", "query=up", "application/x-www-form-urlencoded"),
+                "aps:QueryMetrics");
+        send(caller, "GET", data + "/api/v1/labels", null, null).then().statusCode(200);
+        send(caller, "POST", data + "/api/v1/remote_write", "x", "application/x-protobuf").then()
+                .statusCode(200);
 
         verify(cortex, never()).forward(any(), anyString(), anyString(), eq("api/v1/query"), any(), any(), any());
     }
@@ -148,17 +139,11 @@ class ApsDataPlaneIamEnforcementIntegrationTest {
     void aDenyOfRemoteWriteRefusesItWhateverElseAllowsIt() throws Exception {
         String workspace = createWorkspace("{}");
         String data = "/workspaces/" + workspace;
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":["
-                + "{\"Effect\":\"Allow\",\"Action\":\"aps:*\",\"Resource\":\"*\"},"
-                + "{\"Effect\":\"Deny\",\"Action\":\"aps:RemoteWrite\",\"Resource\":\"*\"}]}";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-deny-write-", "access", policy)) {
-            AwsRequestSigner caller = user.signer("aps");
-            denied(send(caller, "POST", data + "/api/v1/remote_write", "x", "application/x-protobuf"),
-                    "aps:RemoteWrite");
-            send(caller, "GET", data + "/api/v1/query?query=up", null, null).then().statusCode(200);
-        } finally {
-            send(admin, "DELETE", data, null, null);
-        }
+        AwsRequestSigner caller = account.userSigner("aps",
+                both(allow("\"aps:*\"", "*"), deny(allow("\"aps:RemoteWrite\"", "*"))));
+        denied(send(caller, "POST", data + "/api/v1/remote_write", "x", "application/x-protobuf"),
+                "aps:RemoteWrite");
+        send(caller, "GET", data + "/api/v1/query?query=up", null, null).then().statusCode(200);
 
         verify(cortex, never()).forward(any(), anyString(), anyString(), eq("api/v1/remote_write"), any(), any(),
                 any());
@@ -168,19 +153,12 @@ class ApsDataPlaneIamEnforcementIntegrationTest {
     void aResourceTagConditionReadsTheTagsOfTheWorkspaceTheDataPlanePathNames() throws Exception {
         String tagged = createWorkspace("{\"tags\":{\"team\":\"metrics\"}}");
         String untagged = createWorkspace("{}");
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\","
-                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"metrics\"}}}]}";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-tag-", "access", policy)) {
-            AwsRequestSigner caller = user.signer("aps");
-            send(caller, "GET", "/workspaces/" + tagged + "/api/v1/query?query=up", null, null).then()
-                    .statusCode(200);
-            denied(send(caller, "GET", "/workspaces/" + untagged + "/api/v1/query?query=up", null, null),
-                    "aps:QueryMetrics");
-        } finally {
-            send(admin, "DELETE", "/workspaces/" + tagged, null, null);
-            send(admin, "DELETE", "/workspaces/" + untagged, null, null);
-        }
+        AwsRequestSigner caller = account.userSigner("aps",
+                allowIf(equal("aws:ResourceTag/team", "metrics"), "\"aps:QueryMetrics\""));
+        send(caller, "GET", "/workspaces/" + tagged + "/api/v1/query?query=up", null, null).then()
+                .statusCode(200);
+        denied(send(caller, "GET", "/workspaces/" + untagged + "/api/v1/query?query=up", null, null),
+                "aps:QueryMetrics");
     }
 
     /**
@@ -191,19 +169,16 @@ class ApsDataPlaneIamEnforcementIntegrationTest {
     void aRequestNamingAnotherWorkspacesTenantReadsOnlyItsOwn() throws Exception {
         String allowed = createWorkspace("{}");
         String other = createWorkspace("{}");
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-tenant-", "access",
-                allow("\"aps:QueryMetrics\"", workspaceArn(allowed)))) {
-            SignedRestRequests.send(endpoint, user.signer("aps"), "GET",
-                    "/workspaces/" + allowed + "/api/v1/query?query=up", null, null,
-                    Map.of("X-Scope-OrgID", ACCOUNT + "_" + other)).then().statusCode(200);
-        } finally {
-            send(admin, "DELETE", "/workspaces/" + allowed, null, null);
-            send(admin, "DELETE", "/workspaces/" + other, null, null);
-        }
+        AccessKey user = account.user(allow("\"aps:QueryMetrics\"", workspaceArn(allowed)));
+        SignedRestRequests.send(endpoint, TestAccount.signer(user, "aps"), "GET",
+                "/workspaces/" + allowed + "/api/v1/query?query=up", null, null,
+                Map.of("X-Scope-OrgID", account.id() + "_" + other)).then().statusCode(200);
 
-        verify(cortex).forward(any(), eq(ACCOUNT + "_" + allowed), eq("GET"), eq("api/v1/query"), eq("query=up"), any(),
+        verify(cortex).forward(any(), eq(account.id() + "_" + allowed), eq("GET"), eq("api/v1/query"), eq("query=up"),
+                any(),
                 any());
-        verify(cortex, never()).forward(any(), eq(ACCOUNT + "_" + other), anyString(), anyString(), any(), any(), any());
+        verify(cortex, never())
+                .forward(any(), eq(account.id() + "_" + other), anyString(), anyString(), any(), any(), any());
     }
 
     @Test

@@ -1,36 +1,29 @@
 package io.floci.aws.services.stepfunctions;
 
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.DescribeExecutionResponse;
 import software.amazon.awssdk.services.sfn.model.ExecutionListItem;
 import software.amazon.awssdk.services.sfn.model.ExecutionStatus;
 import software.amazon.awssdk.services.sfn.model.HistoryEvent;
-import software.amazon.awssdk.services.sfn.model.SfnException;
-import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -44,7 +37,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(SignedIamEnforcementProfile.class)
 class StepFunctionsMapRunChildIamIntegrationTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String LABEL = "Fan";
     private static final String DEFINITION = """
             {"QueryLanguage":"JSONata","StartAt":"Fan","States":{"Fan":{"Type":"Map","Label":"Fan","End":true,
@@ -53,118 +45,87 @@ class StepFunctionsMapRunChildIamIntegrationTest {
                 "StartAt":"Keep","States":{"Keep":{"Type":"Pass","End":true}}}}}}""";
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    @TestHTTPResource
-    URI endpoint;
+    final TestAccount account = new TestAccount();
 
     @Test
-    void aGrantOnTheLabelledExecutionArnReachesTheChildrenAndNotTheParentExecution() throws Exception {
+    void aGrantOnTheLabelledExecutionArnReachesTheChildrenAndNotTheParentExecution() {
         Fixture fixture = fixture("data");
-        try (SignedIamUsers.User user = user(List.of(allow("states:DescribeExecution", fixture.childPattern())));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            assertDoesNotThrow(() -> actor.describeExecution(request -> request.executionArn(fixture.child())));
-            assertDenied(actor, fixture.parent());
-        }
+        SfnClient actor = user(allow("states:DescribeExecution", fixture.childPattern()));
+        assertDoesNotThrow(() -> actor.describeExecution(request -> request.executionArn(fixture.child())));
+        assertDenied(actor, fixture.parent());
     }
 
     @Test
-    void aGrantOnTheStateMachinesOwnExecutionsDoesNotReachItsChildren() throws Exception {
+    void aGrantOnTheStateMachinesOwnExecutionsDoesNotReachItsChildren() {
         Fixture fixture = fixture("data");
-        try (SignedIamUsers.User user = user(List.of(allow("states:DescribeExecution", fixture.parentPattern())));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            assertDoesNotThrow(() -> actor.describeExecution(request -> request.executionArn(fixture.parent())));
-            assertDenied(actor, fixture.child());
-        }
+        SfnClient actor = user(allow("states:DescribeExecution", fixture.parentPattern()));
+        assertDoesNotThrow(() -> actor.describeExecution(request -> request.executionArn(fixture.parent())));
+        assertDenied(actor, fixture.child());
     }
 
     @Test
-    void aDenyOnAChildHoldsUnderAnAllowOnEverything() throws Exception {
+    void aDenyOnAChildHoldsUnderAnAllowOnEverything() {
         Fixture fixture = fixture("data");
-        try (SignedIamUsers.User user = user(List.of(allow("states:*", "*"),
-                Map.of("Effect", "Deny", "Action", "states:DescribeExecution", "Resource", fixture.child())));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            assertDenied(actor, fixture.child());
-            assertDoesNotThrow(() -> actor.describeExecution(request -> request.executionArn(fixture.parent())));
-            assertDoesNotThrow(() -> actor.describeExecution(request -> request.executionArn(fixture.otherChild())));
-        }
+        SfnClient actor = user(allow("states:*", "*"),
+                statement("Deny", "states:DescribeExecution", fixture.child()));
+        assertDenied(actor, fixture.child());
+        assertDoesNotThrow(() -> actor.describeExecution(request -> request.executionArn(fixture.parent())));
+        assertDoesNotThrow(() -> actor.describeExecution(request -> request.executionArn(fixture.otherChild())));
     }
 
     @Test
-    void theHistoryAndTheStopOfAChildAreCheckedOnItsOwnArn() throws Exception {
+    void theHistoryAndTheStopOfAChildAreCheckedOnItsOwnArn() {
         Fixture fixture = fixture("data");
-        try (SignedIamUsers.User user = user(List.of(
-                allow("states:GetExecutionHistory", fixture.childPattern()),
-                allow("states:StopExecution", fixture.parentPattern())));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            assertDoesNotThrow(() -> actor.getExecutionHistory(request -> request.executionArn(fixture.child())));
-            SfnException stop = assertThrows(SfnException.class,
-                    () -> actor.stopExecution(request -> request.executionArn(fixture.child())));
-            assertEquals("AccessDeniedException", stop.awsErrorDetails().errorCode());
-        }
+        SfnClient actor = user(allow("states:GetExecutionHistory", fixture.childPattern()),
+                allow("states:StopExecution", fixture.parentPattern()));
+        assertDoesNotThrow(() -> actor.getExecutionHistory(request -> request.executionArn(fixture.child())));
+        assertAwsError("AccessDeniedException", 400,
+                () -> actor.stopExecution(request -> request.executionArn(fixture.child())));
     }
 
     @Test
-    void aResourceTagConditionReadsTheTagsOfTheStateMachineWhoseMapRanTheChild() throws Exception {
+    void aResourceTagConditionReadsTheTagsOfTheStateMachineWhoseMapRanTheChild() {
         Fixture fixture = fixture("data");
-        try (SignedIamUsers.User data = user(List.of(tagged("StringEquals", "data")));
-             SfnClient dataActor = client(data.accessKeyId(), data.secretAccessKey());
-             SignedIamUsers.User web = user(List.of(tagged("StringEquals", "web")));
-             SfnClient webActor = client(web.accessKeyId(), web.secretAccessKey())) {
-            assertDoesNotThrow(() -> dataActor.describeExecution(request -> request.executionArn(fixture.child())));
-            assertDenied(webActor, fixture.child());
-        }
+        SfnClient dataActor = user(tagged("Allow", "data"));
+        SfnClient webActor = user(tagged("Allow", "web"));
+        assertDoesNotThrow(() -> dataActor.describeExecution(request -> request.executionArn(fixture.child())));
+        assertDenied(webActor, fixture.child());
     }
 
     @Test
-    void aResourceTagDenyOfTheStateMachineTagsRefusesItsChildren() throws Exception {
+    void aResourceTagDenyOfTheStateMachineTagsRefusesItsChildren() {
         Fixture fixture = fixture("data");
-        try (SignedIamUsers.User user = user(List.of(allow("states:*", "*"), Map.of("Effect", "Deny",
-                "Action", "states:DescribeExecution", "Resource", "*",
-                "Condition", Map.of("StringEquals", Map.of("aws:ResourceTag/team", "data")))));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            assertDenied(actor, fixture.child());
-            assertDenied(actor, fixture.parent());
-        }
+        SfnClient actor = user(allow("states:*", "*"), tagged("Deny", "data"));
+        assertDenied(actor, fixture.child());
+        assertDenied(actor, fixture.parent());
     }
 
-    private static Map<String, Object> allow(String action, String resource) {
-        return Map.of("Effect", "Allow", "Action", action, "Resource", resource);
+    private static String allow(String action, String resource) {
+        return statement("Allow", action, resource);
     }
 
-    private static Map<String, Object> tagged(String operator, String team) {
-        return Map.of("Effect", "Allow", "Action", "states:DescribeExecution", "Resource", "*",
-                "Condition", Map.of(operator, Map.of("aws:ResourceTag/team", team)));
+    private static String tagged(String effect, String team) {
+        return """
+                {"Effect":"%s","Action":"states:DescribeExecution","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"%s"}}}""".formatted(effect, team);
     }
 
     private static void assertDenied(SfnClient actor, String executionArn) {
-        SfnException denied = assertThrows(SfnException.class,
+        assertAwsError("AccessDeniedException", 400,
                 () -> actor.describeExecution(request -> request.executionArn(executionArn)));
-        assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
     }
 
-    private SignedIamUsers.User user(List<Map<String, Object>> statements) throws Exception {
-        return SignedIamUsers.createUser(endpoint, "map-child-", "mapchild",
-                MAPPER.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", statements)));
+    /** A client of a user with the statements alone. */
+    private SfnClient user(String... statements) {
+        return account.userClient(SfnClient.builder(), policyOf(String.join(",", statements)));
     }
 
     private Fixture fixture(String team) {
-        String name = "map-child-" + UUID.randomUUID();
-        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
-        cleanup.register(iam::close);
-        String role = iam.createRole(request -> request.roleName(name).assumeRolePolicyDocument("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
-                  "Principal":{"Service":"states.amazonaws.com"}}]}""")).role().arn();
-        cleanup.register(() -> iam.deleteRole(request -> request.roleName(name)));
-        iam.putRolePolicy(request -> request.roleName(name).policyName("starts").policyDocument("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":["states:StartExecution","states:DescribeExecution"],"Resource":"*"}]}"""));
-        cleanup.register(() -> iam.deleteRolePolicy(request -> request.roleName(name).policyName("starts")));
-        SfnClient admin = client("test", "test");
-        cleanup.register(admin::close);
-        String machine = admin.createStateMachine(request -> request.name(name).roleArn(role)
+        String role = account.role(IamTestPolicies.trustService("states.amazonaws.com"),
+                IamTestPolicies.allow("[\"states:StartExecution\",\"states:DescribeExecution\"]", "*")).arn();
+        SfnClient admin = account.client(SfnClient.builder());
+        String machine = admin.createStateMachine(request -> request.name("map-child").roleArn(role)
                 .definition(DEFINITION).tags(tag -> tag.key("team").value(team))).stateMachineArn();
-        cleanup.register(() -> admin.deleteStateMachine(request -> request.stateMachineArn(machine)));
         String parent = admin.startExecution(request -> request.stateMachineArn(machine)).executionArn();
         await("the parent execution to finish").atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(50))
                 .until(() -> admin.describeExecution(request -> request.executionArn(parent)).status()
@@ -183,10 +144,6 @@ class StepFunctionsMapRunChildIamIntegrationTest {
         assertTrue(child.startsWith(executionPrefix + "/" + LABEL + ":"), "unexpected child ARN: " + child);
         assertFalse(parent.startsWith(executionPrefix + "/"), "unexpected parent ARN: " + parent);
         return new Fixture(parent, child, otherChild, executionPrefix + "/" + LABEL + ":*", executionPrefix + ":*");
-    }
-
-    private SfnClient client(String access, String secret) {
-        return AwsTestClients.create(SfnClient.builder(), access, secret, Region.US_EAST_1);
     }
 
     private record Fixture(String parent, String child, String otherChild, String childPattern,
