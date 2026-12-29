@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -43,6 +44,15 @@ public interface RequestConditionSpelling {
      */
     default List<String> omitted(String action, String member, Function<String, List<String>> values) {
         return List.of();
+    }
+
+    /**
+     * The keys a request for {@code action} with {@code body} holds of what the service makes from the whole of it,
+     * where no member holds their value: AWS Private CA's describe the certificate it is asked to sign, which its
+     * template and its validity decide on besides the signing request. A key a member gives keeps that value.
+     */
+    default Map<String, List<String>> made(String action, JsonNode body, String partition) {
+        return Map.of();
     }
 
     /**
