@@ -16,13 +16,18 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.ServerSideEncryptionByDefault;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.EncryptionConfiguration;
 import software.amazon.awssdk.services.s3tables.model.GetTableResponse;
 import software.amazon.awssdk.services.s3tables.model.OpenTableFormat;
+import software.amazon.awssdk.utils.Md5Utils;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -46,6 +51,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class S3TablesKeyIamIntegrationTest {
 
     private static final List<String> MAINTAIN = List.of("kms:GenerateDataKey", "kms:Decrypt");
+    /** A Region whose buckets take a customer-provided key without having to be told so. */
+    private static final Region OPEN_TO_CUSTOMER_KEYS = Region.ME_SOUTH_1;
+    private static final byte[] CUSTOMER_KEY_BYTES = new byte[32];
+    private static final String CUSTOMER_KEY = Base64.getEncoder().encodeToString(CUSTOMER_KEY_BYTES);
+    private static final String CUSTOMER_KEY_MD5 = Md5Utils.md5AsBase64(CUSTOMER_KEY_BYTES);
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -57,6 +67,7 @@ class S3TablesKeyIamIntegrationTest {
     private S3TablesClient caller;
     private S3Client files;
     private String accessKey;
+    private String secretKey;
     private String key;
 
     @BeforeEach
@@ -68,6 +79,7 @@ class S3TablesKeyIamIntegrationTest {
         files = AwsTestClients.create(S3Client.builder().forcePathStyle(true), credentials.accessKeyId(),
                 credentials.secretAccessKey(), Region.US_EAST_1);
         accessKey = credentials.accessKeyId();
+        secretKey = credentials.secretAccessKey();
         key = kms.createKey().keyMetadata().arn();
     }
 
@@ -162,6 +174,120 @@ class S3TablesKeyIamIntegrationTest {
         assertEquals(200, load(bucket, "open"));
     }
 
+    // Catches: a file of a table with a key written without the right to that key because the bucket that holds it has
+    // another encryption, or the write asks for one of two layers, or a file of a table without one asking for a key.
+    @Test
+    void noOtherEncryptionStandsInForTheTablesKey() {
+        String bucket = bucket(root, null);
+        keyPolicy(maintenance("\"kms:GenerateDataKey\", \"kms:Decrypt\"", bucket + "/*"));
+        table(bucket, "orders", key);
+        table(bucket, "open", null);
+        String warehouse = warehouse(root, bucket, "orders");
+        String open = warehouse(root, bucket, "open");
+        String other = kms.createKey().keyMetadata().arn();
+        S3Client owner = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account, Region.US_EAST_1);
+        List<ServerSideEncryptionByDefault> settings = List.of(
+                ServerSideEncryptionByDefault.builder().sseAlgorithm("AES256").build(),
+                ServerSideEncryptionByDefault.builder().sseAlgorithm("aws:kms").kmsMasterKeyID(other).build());
+        for (ServerSideEncryptionByDefault set : settings) {
+            for (String each : List.of(warehouse, open)) {
+                owner.putBucketEncryption(put -> put.bucket(each).serverSideEncryptionConfiguration(with -> with
+                        .rules(rule -> rule.applyServerSideEncryptionByDefault(set))));
+            }
+            userMay(statement("Allow", "s3tables:*", "*"), statement("Allow", "kms:*", other));
+            assertNoRight("kms:GenerateDataKey", () -> write(warehouse));
+            assertNoRight("kms:GenerateDataKey", () -> files.createMultipartUpload(create -> create.bucket(warehouse)
+                    .key("data/parts")));
+            userMay(statement("Allow", "s3tables:*", "*"));
+            write(open);
+            assertEquals("rows", read(open, "data/part-0.parquet"));
+        }
+        owner.deleteBucketEncryption(delete -> delete.bucket(warehouse));
+        assertNoRight("kms:GenerateDataKey", () -> write(warehouse));
+        assertNoRight("kms:GenerateDataKey", () -> layered(warehouse, other));
+
+        userMay(statement("Allow", "s3tables:*", "*"), within("kms:GenerateDataKey", bucket + "/*"));
+        layered(warehouse, other);
+        layered(open, other);
+        HeadObjectResponse stored = owner.headObject(head -> head.bucket(warehouse).key("data/layered"));
+        assertEquals("aws:kms " + key, stored.serverSideEncryptionAsString() + " " + stored.ssekmsKeyId());
+        assertEquals("AES256", owner.headObject(head -> head.bucket(open).key("data/layered"))
+                .serverSideEncryptionAsString());
+        assertNoRight("kms:Decrypt", () -> read(warehouse, "data/layered"));
+    }
+
+    // Catches: a table's files opened by a key of the caller's own beside the right to the table's key, or refused where
+    // S3 takes such a key.
+    @Test
+    void aCustomerProvidedKeyNeedsTheTablesKeyToo() {
+        S3TablesClient tables = AwsTestClients.create(S3TablesClient.builder(), account, OPEN_TO_CUSTOMER_KEYS);
+        S3Client owner = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account,
+                OPEN_TO_CUSTOMER_KEYS);
+        S3Client user = AwsTestClients.create(S3Client.builder().forcePathStyle(true), accessKey, secretKey,
+                OPEN_TO_CUSTOMER_KEYS);
+        KmsClient regional = AwsTestClients.create(KmsClient.builder(), account, OPEN_TO_CUSTOMER_KEYS);
+        key = regional.createKey().keyMetadata().arn();
+        String bucket = bucket(tables, null);
+        keyPolicy(regional, maintenance("\"kms:GenerateDataKey\", \"kms:Decrypt\"", bucket + "/*"));
+        for (String name : List.of("orders", "open")) {
+            tables.createTable(create -> create.tableBucketARN(bucket).namespace("sales").name(name)
+                    .format(OpenTableFormat.ICEBERG).encryptionConfiguration("open".equals(name) ? null : managed(key)));
+        }
+        String warehouse = warehouse(tables, bucket, "orders");
+        String open = warehouse(tables, bucket, "open");
+        customerPut(owner, warehouse);
+        String upload = customerUpload(owner, warehouse);
+
+        userMay(statement("Allow", "s3tables:*", "*"));
+        assertNoRight("kms:GenerateDataKey", () -> customerPut(user, warehouse));
+        assertNoRight("kms:GenerateDataKey", () -> customerUpload(user, warehouse));
+        assertEquals("AccessDenied", assertThrows(S3Exception.class, () -> customerPart(user, warehouse, upload))
+                .awsErrorDetails().errorCode());
+        assertNoRight("kms:Decrypt", () -> customerGet(user, warehouse));
+        assertEquals(403, assertThrows(S3Exception.class, () -> user.headObject(head -> head.bucket(warehouse)
+                .key("customer").sseCustomerAlgorithm("AES256").sseCustomerKey(CUSTOMER_KEY)
+                .sseCustomerKeyMD5(CUSTOMER_KEY_MD5))).statusCode());
+        customerPut(user, open);
+        assertEquals("rows", customerGet(user, open));
+
+        userMay(statement("Allow", "s3tables:*", "*"), within("kms:*", bucket + "/*"));
+        customerPut(user, warehouse);
+        customerPart(user, warehouse, customerUpload(user, warehouse));
+        assertEquals("rows", customerGet(user, warehouse));
+    }
+
+    private static void customerPut(S3Client client, String warehouse) {
+        client.putObject(put -> put.bucket(warehouse).key("customer").sseCustomerAlgorithm("AES256")
+                .sseCustomerKey(CUSTOMER_KEY).sseCustomerKeyMD5(CUSTOMER_KEY_MD5), RequestBody.fromString("rows"));
+    }
+
+    private static String customerGet(S3Client client, String warehouse) {
+        return client.getObjectAsBytes(get -> get.bucket(warehouse).key("customer").sseCustomerAlgorithm("AES256")
+                .sseCustomerKey(CUSTOMER_KEY).sseCustomerKeyMD5(CUSTOMER_KEY_MD5)).asUtf8String();
+    }
+
+    private static String customerUpload(S3Client client, String warehouse) {
+        return client.createMultipartUpload(create -> create.bucket(warehouse).key("parts")
+                .sseCustomerAlgorithm("AES256").sseCustomerKey(CUSTOMER_KEY).sseCustomerKeyMD5(CUSTOMER_KEY_MD5))
+                .uploadId();
+    }
+
+    private static void customerPart(S3Client client, String warehouse, String upload) {
+        client.uploadPart(part -> part.bucket(warehouse).key("parts").uploadId(upload).partNumber(1)
+                .sseCustomerAlgorithm("AES256").sseCustomerKey(CUSTOMER_KEY).sseCustomerKeyMD5(CUSTOMER_KEY_MD5),
+                RequestBody.fromString("rows"));
+    }
+
+    private void layered(String warehouse, String kmsKey) {
+        files.putObject(put -> put.bucket(warehouse).key("data/layered").serverSideEncryption("aws:kms:dsse")
+                .ssekmsKeyId(kmsKey), RequestBody.fromString("rows"));
+    }
+
+    private static String warehouse(S3TablesClient client, String bucket, String name) {
+        return client.getTable(get -> get.tableBucketARN(bucket).namespace("sales").name(name)).warehouseLocation()
+                .substring("s3://".length());
+    }
+
     /** A table the user makes, whose first metadata file S3 Tables writes. */
     private GetTableResponse tableWithASchema(String bucket, String name, String kmsKey) {
         caller.createTable(create -> create.tableBucketARN(bucket).namespace("sales").name(name)
@@ -202,7 +328,8 @@ class S3TablesKeyIamIntegrationTest {
     private String bucket(S3TablesClient client, String kmsKey) {
         String arn = client.createTableBucket(create -> create.name(uniqueName("tables-"))
                 .encryptionConfiguration(kmsKey == null ? null : managed(kmsKey))).arn();
-        root.createNamespace(create -> create.tableBucketARN(arn).namespace("sales"));
+        (OPEN_TO_CUSTOMER_KEYS.equals(client.serviceClientConfiguration().region()) ? client : root)
+                .createNamespace(create -> create.tableBucketARN(arn).namespace("sales"));
         return arn;
     }
 
@@ -243,9 +370,13 @@ class S3TablesKeyIamIntegrationTest {
 
     /** Gives the key {@code statements} beside the one for the account's own administrators. */
     private void keyPolicy(String... statements) {
+        keyPolicy(kms, statements);
+    }
+
+    private void keyPolicy(KmsClient client, String... statements) {
         String administrators = "{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::" + account
                 + ":root\"}, \"Action\": \"kms:*\", \"Resource\": \"*\"}";
-        kms.putKeyPolicy(put -> put.keyId(key).policyName("default").policy("{\"Version\": \"2012-10-17\", "
+        client.putKeyPolicy(put -> put.keyId(key).policyName("default").policy("{\"Version\": \"2012-10-17\", "
                 + "\"Statement\": [" + administrators + ", " + String.join(", ", statements) + "]}"));
     }
 

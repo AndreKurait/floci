@@ -120,7 +120,7 @@ class S3TablesServiceTest {
         String warehouse = table.getWarehouseLocation().substring("s3://".length());
 
         assertEquals(Optional.of(new StoredResourceArns.DataHolder(table.getArn(),
-                Map.of("s3tables:namespace", "analytics", "s3tables:tableName", "events"))),
+                Map.of("s3tables:namespace", "analytics", "s3tables:tableName", "events"), null)),
                 service.tableOfWarehouse(warehouse));
         assertEquals(Optional.empty(), service.tableOfWarehouse("mine--table-s3"));
         assertEquals(Optional.empty(), service.tableOfWarehouse(BUCKET));
@@ -135,6 +135,36 @@ class S3TablesServiceTest {
         assertEquals("clicks", service.tableOfWarehouse(warehouse).orElseThrow().keys().get("s3tables:tableName"));
         service.deleteTable(bucket.getArn(), "analytics", "clicks", REGION);
         assertEquals(Optional.empty(), service.tableOfWarehouse(warehouse));
+    }
+
+    /** A table's files have the key of the table, or of its bucket when it was made, by whatever name it has now. */
+    @Test
+    void tableOfWarehouseHasTheKeyOfTheTable() {
+        String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT_ID + ":key/";
+        StorageBackend<String, TableBucket> backend = new InMemoryStorage<>();
+        S3TablesService stored = persistentService(backend);
+        String arn = stored.createTableBucket(BUCKET, managed(key + "default"), null, Map.of(), REGION).getArn();
+        stored.createNamespace(arn, List.of("analytics"), REGION);
+        String inherited = warehouse(stored, arn, "inherited", null);
+        String own = warehouse(stored, arn, "own", managed(key + "own"));
+        String plain = warehouse(stored, arn, "plain", Map.of("sseAlgorithm", "AES256"));
+
+        stored.putTableBucketEncryption(arn, managed(key + "later"), REGION);
+        stored.renameTable(arn, "analytics", "inherited", null, "renamed", null, REGION);
+        for (S3TablesService service : List.of(stored, persistentService(backend))) {
+            assertEquals(key + "default", service.tableOfWarehouse(inherited).orElseThrow().kmsKey());
+            assertEquals(key + "own", service.tableOfWarehouse(own).orElseThrow().kmsKey());
+            assertNull(service.tableOfWarehouse(plain).orElseThrow().kmsKey());
+        }
+    }
+
+    private static Map<String, String> managed(String key) {
+        return Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", key);
+    }
+
+    private static String warehouse(S3TablesService service, String bucket, String name, Object encryption) {
+        return service.createTable(bucket, "analytics", name, "ICEBERG", null, encryption, null, Map.of(), REGION)
+                .getWarehouseLocation().substring("s3://".length());
     }
 
     /** A bucket is known as a table's before S3 has it, and no longer where S3 does not make it. */

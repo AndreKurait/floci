@@ -1053,9 +1053,10 @@ public class IamConditionContextResolver {
     /**
      * What a request is decided as where the object it names is data another service keeps there: {@code action}, that
      * service's own, on {@code holder}, its resource, whose {@code keys} the request has. A null {@code action} says
-     * that none of that service's permits the request, so nothing does.
+     * that none of that service's permits the request, so nothing does. {@code kmsKey} is the ARN of the KMS key that
+     * resource has its data encrypted with, null for one without.
      */
-    public record HeldData(String action, String holder, Map<String, String> keys) {
+    public record HeldData(String action, String holder, Map<String, String> keys, String kmsKey) {
     }
 
     /**
@@ -1074,7 +1075,7 @@ public class IamConditionContextResolver {
                     : stored.dataHolder(arn);
             if (holder.isPresent()) {
                 return Optional.of(new HeldData(service.getValue().get(action), holder.get().arn(),
-                        holder.get().keys()));
+                        holder.get().keys(), holder.get().kmsKey()));
             }
         }
         return Optional.empty();

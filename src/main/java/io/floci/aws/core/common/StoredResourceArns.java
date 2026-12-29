@@ -170,10 +170,11 @@ public interface StoredResourceArns {
     }
 
     /**
-     * A resource whose data is an object of another service: its ARN, and the values of the condition keys its own
-     * service gives a request on that data, by key, since a request naming the object names none of them.
+     * A resource whose data is an object of another service: its ARN, the values of the condition keys its own service
+     * gives a request on that data, by key, since a request naming the object names none of them, and the ARN of the
+     * KMS key its data is encrypted with, null for one without.
      */
-    record DataHolder(String arn, Map<String, String> keys) {
+    record DataHolder(String arn, Map<String, String> keys, String kmsKey) {
     }
 
     /**
