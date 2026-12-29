@@ -5569,9 +5569,22 @@ def test_a_forwarded_context_of_pairs_holds_what_the_arn_gives_or_the_service_do
     assert r._forwarded_context_holds(context)
     assert r._forwarded_context_holds({**context, "pairs": {"SecretARN": "arn", "SecretVersionId": "given"}})
     assert r._forwarded_context_holds({**context, "pairs": {"aws:lambda:EventSourceArn": "givenOrNone"}})
+    assert r._forwarded_context_holds({**context, "pairs": {"aws:backup:backup-vault": "undocumented"}})
     for changed in ({"pairs": {}}, {"pairs": {"aws:ebs:id": "region"}}, {"pairs": {"": "name"}}, {"key": "aws:ebs:id"},
                     {"member": None}, {"pairs": ["name"]}):
         assert not r._forwarded_context_holds({**context, **changed})
+
+
+def test_a_pair_whose_value_no_page_gives_leaves_the_conditions_on_it_undecided():
+    use = {"action": "kms:Decrypt", "type": "key", "endpoint": "backup", "viaService": "kms:ViaService",
+           "context": {"member": "EncryptionContext", "pairs": {"aws:backup:backup-vault": "undocumented"}}}
+
+    def told(used):
+        return [each for each in r._section_problems({"forwarded": {"backup": {"CreateBackupVault": [used]}}}, {})
+                if each.startswith("forwarded ")]
+    assert not told({**use, "undocumented": ["kms:EncryptionContext:*"]})
+    assert told(use)
+    assert told({**use, "undocumented": ["kms:EncryptionContextKeys"]})
 
 
 def test_a_grants_context_is_held_in_its_constraints():
@@ -10218,6 +10231,102 @@ def test_the_vendored_efs_key_source_is_required(tmp_path):
 def test_an_efs_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         efs_forwarded(**changed)
+
+
+# The AWS Backup developer guide on the key of a vault, as tools/aws/fetch_backup_kms_permissions.py copies it.
+BACKUP_VIA = {"AWS Backup": "backup.AWS_region.amazonaws.com"}
+BACKUP_KEY_SOURCE = {
+    "vault": {"operation": "CreateBackupVault",
+              "actions": ["backup:CreateBackupVault", "backup-storage:MountCapsule", "kms:CreateGrant", "kms:Decrypt",
+                          "kms:RetireGrant"]},
+    "airGapped": {"actions": ["kms:DescribeKey"], "viaService": "backup.*.amazonaws.com"},
+    "grant": {"condition": {"ForAnyValue:StringEquals": {"kms:EncryptionContextKeys": "aws:backup:backup-vault"}}}}
+BACKUP_POLICIES = {"AWSBackupFullAccess": {"Statement": [
+    {"Action": ["kms:DescribeKey"]},
+    {"Action": ["kms:CreateGrant"], "Condition": BACKUP_KEY_SOURCE["grant"]["condition"]}]}}
+BACKUP_KEY_REFERENCE = [
+    service("backup", {name: [f"backup:{name}"] for name in (
+        "CreateBackupVault", "CreateLogicallyAirGappedBackupVault", "CreateBackupPlan")}),
+    {"Name": "kms", "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantOperations", "kms:ViaService"]},
+        {"Name": "Decrypt", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionAlgorithm", "kms:ViaService"]},
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:RequestAlias", "kms:ViaService"]}]}]
+BACKUP_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "backup"},
+    "operations": {name: {"input": {"shape": name}} for name in (
+        "CreateBackupVault", "CreateLogicallyAirGappedBackupVault", "CreateBackupPlan")},
+    "shapes": {"CreateBackupVault": {"type": "structure", "members": {"EncryptionKeyArn": {"shape": "Key"}}},
+               "CreateLogicallyAirGappedBackupVault": {"type": "structure", "members": {
+                   "EncryptionKeyArn": {"shape": "Key"}}},
+               "CreateBackupPlan": {"type": "structure", "members": {"BackupPlanName": {"shape": "Key"}}},
+               "Key": {"type": "string"}}}
+
+
+def backup_forwarded(documents=BACKUP_KEY_REFERENCE, source=BACKUP_KEY_SOURCE, via=None, policies=None, model=None):
+    return r.backup_forwarded(documents, source, BACKUP_VIA if via is None else via,
+                              BACKUP_POLICIES if policies is None else policies, model or BACKUP_KEY_MODEL)
+
+
+def test_a_request_making_a_backup_vault_needs_what_the_guide_lists_on_its_key():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "backup"}
+    found = backup_forwarded()
+    # Not the actions of the row that are no AWS KMS action, nor the one that retires a grant, nor an operation that
+    # names no key. The grant's context has the key both policies name, and what it holds is no page's.
+    assert found == {"backup": {
+        "CreateBackupVault": [
+            {"action": "kms:CreateGrant", **use, "context": {
+                "member": "Constraints.EncryptionContextSubset", "pairs": {"aws:backup:backup-vault": "undocumented"}},
+             "undocumented": ["kms:EncryptionContext:*", "kms:GrantConstraintSourceArn", "kms:GrantConstraintType"],
+             "request": {"GranteePrincipal": None, "GranteeServicePrincipal": None, "RetiringPrincipal": None,
+                         "RetiringServicePrincipal": None, "Operations": None}},
+            {"action": "kms:Decrypt", **use, "undocumented": ["kms:EncryptionAlgorithm"]}],
+        "CreateLogicallyAirGappedBackupVault": [
+            {"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert backup_forwarded(BACKUP_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_source_of_backup_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["backup"]
+    keys = {use["action"]: use.get("undocumented", []) for uses in vendored.values() for use in uses}
+    kms = {"Name": "kms", "Actions": [
+        {"Name": action.split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *(key.replace("*", "${Key}") for key in named)]}
+        for action, named in keys.items()]}
+    reference = [service("backup", {name: [f"backup:{name}"] for name in vendored}), kms]
+    assert r.backup_forwarded(reference, r.load_backup_kms_permissions(), r.load_via_services(),
+                              r.load_managed_policy_documents())["backup"] == vendored
+
+
+def test_the_vendored_backup_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_backup_kms_permissions(tmp_path / "backup-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {"AWS Backup": "backup-storage.AWS_region.amazonaws.com"}}, "not the endpoint of its operations"),
+    ({"source": {**BACKUP_KEY_SOURCE, "airGapped": {"actions": ["kms:DescribeKey"], "viaService": "x"}}}, "another, x"),
+    ({"source": {**BACKUP_KEY_SOURCE, "airGapped": {**BACKUP_KEY_SOURCE["airGapped"], "actions": []}}},
+     "asks nothing for one"),
+    ({"source": {**BACKUP_KEY_SOURCE, "vault": {"operation": "CreateBackupPlan", "actions": ["kms:Decrypt"]}}},
+     "'CreateBackupPlan'"),
+    ({"documents": [BACKUP_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+    ({"documents": [service("backup", {"CreateBackupVault": ["backup:CreateBackupVault"]}), BACKUP_KEY_REFERENCE[1]]},
+     "'CreateLogicallyAirGappedBackupVault'"),
+    ({"model": {**BACKUP_KEY_MODEL, "operations": {}}}, "gives .* no EncryptionKeyArn"),
+    ({"policies": {}}, "not both with one key"),
+    ({"policies": {"AWSBackupFullAccess": {"Statement": [{"Action": ["kms:CreateGrant"]}]}}}, "not both with one key"),
+    ({"source": {**BACKUP_KEY_SOURCE, "grant": {"condition": {}}}}, "not both with one key"),
+])
+def test_a_backup_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        backup_forwarded(**changed)
 
 
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.

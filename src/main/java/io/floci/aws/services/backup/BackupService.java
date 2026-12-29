@@ -19,6 +19,7 @@ import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.BackupVaultNotifications;
 import io.floci.aws.services.backup.model.Lifecycle;
 import io.floci.aws.services.backup.model.RecoveryPoint;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.core.storage.StorageBackend;
@@ -71,6 +72,7 @@ public class BackupService {
     private final RegionResolver regionResolver;
     private final SnsService snsService;
     private final BackupTopicAccess topicAccess;
+    private final BackupVaultKeys vaultKeys;
     private final int jobCompletionDelaySeconds;
     private final ObjectMapper objectMapper;
 
@@ -88,13 +90,16 @@ public class BackupService {
 
     @Inject
     public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-                         ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess) {
-        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, Clock.systemUTC());
+                         ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess,
+                         BackupVaultKeys vaultKeys) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, vaultKeys,
+                Clock.systemUTC());
     }
 
     BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-                  ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess, Clock clock) {
-        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, clock,
+                  ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess,
+                  BackupVaultKeys vaultKeys, Clock clock) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, vaultKeys, clock,
                 Executors.newSingleThreadScheduledExecutor(r -> {
                     Thread t = new Thread(r, "backup-job-scheduler");
                     t.setDaemon(true);
@@ -104,8 +109,8 @@ public class BackupService {
 
     /** For tests that decide when a job's delays elapse: the clock and the scheduler the jobs run on. */
     BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-                  ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess, Clock clock,
-                  ScheduledExecutorService scheduler) {
+                  ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess,
+                  BackupVaultKeys vaultKeys, Clock clock, ScheduledExecutorService scheduler) {
         this.clock = clock;
         this.scheduler = scheduler;
         this.vaultStore     = storageFactory.create("backup", "backup-vaults.json",     new TypeReference<>() {});
@@ -119,6 +124,7 @@ public class BackupService {
         this.objectMapper = objectMapper;
         this.snsService = snsService;
         this.topicAccess = topicAccess;
+        this.vaultKeys = vaultKeys;
         this.jobCompletionDelaySeconds = config.services().backup().jobCompletionDelaySeconds();
     }
 
@@ -184,7 +190,19 @@ public class BackupService {
     public BackupVault createBackupVault(String vaultName, String encryptionKeyArn,
                                          String creatorRequestId, Map<String, String> tags,
                                          String region) {
-        return createVault(new BackupVault(), vaultName, encryptionKeyArn, creatorRequestId, tags, region);
+        return createBackupVault(vaultName, encryptionKeyArn, creatorRequestId, tags, region, null);
+    }
+
+    /**
+     * @param caller who uses the vault's key, checked for the permissions on it; for null it is looked up alone
+     */
+    public BackupVault createBackupVault(String vaultName, String encryptionKeyArn,
+                                         String creatorRequestId, Map<String, String> tags,
+                                         String region, Caller caller) {
+        String key = encryptionKeyArn == null || encryptionKeyArn.isBlank() ? BackupVaultKeys.DEFAULT_ALIAS
+                : encryptionKeyArn;
+        return createVault("CreateBackupVault", caller, new BackupVault(), vaultName, key, creatorRequestId, tags,
+                region);
     }
 
     /**
@@ -193,12 +211,14 @@ public class BackupService {
      * shares the standard vault namespace and ARN shape, so DescribeBackupVault, DeleteBackupVault
      * and the tag operations reach it unchanged; what distinguishes it is VaultType, which the
      * Terraform provider checks on every read. Creation is synchronous here, so the vault is
-     * AVAILABLE at once rather than passing through CREATING.
+     * AVAILABLE at once rather than passing through CREATING. One that names no key is encrypted with a key AWS owns.
+     *
+     * @param caller who uses the vault's key, checked for the permissions on it; for null it is looked up alone
      */
     public BackupVault createLogicallyAirGappedBackupVault(String vaultName, String encryptionKeyArn,
                                                            String creatorRequestId, Map<String, String> tags,
                                                            Long minRetentionDays, Long maxRetentionDays,
-                                                           String region) {
+                                                           String region, Caller caller) {
         if (minRetentionDays == null) {
             throw new AwsException("MissingParameterValueException", "MinRetentionDays is required", 400);
         }
@@ -216,11 +236,13 @@ public class BackupService {
         vault.setLocked(true);
         vault.setMinRetentionDays(minRetentionDays);
         vault.setMaxRetentionDays(maxRetentionDays);
-        return createVault(vault, vaultName, encryptionKeyArn, creatorRequestId, tags, region);
+        return createVault("CreateLogicallyAirGappedBackupVault", caller, vault, vaultName, encryptionKeyArn,
+                creatorRequestId, tags, region);
     }
 
-    private BackupVault createVault(BackupVault vault, String vaultName, String encryptionKeyArn,
-                                    String creatorRequestId, Map<String, String> tags, String region) {
+    private BackupVault createVault(String operation, Caller caller, BackupVault vault, String vaultName,
+                                    String encryptionKeyArn, String creatorRequestId, Map<String, String> tags,
+                                    String region) {
         String key = vaultKey(region, vaultName);
         // Check and write under one monitor. Unsynchronised, two creates of the same name can
         // both find the name free and both write, so AlreadyExistsException never fires and the
@@ -240,7 +262,8 @@ public class BackupService {
             }
             vault.setBackupVaultName(vaultName);
             vault.setBackupVaultArn(regionResolver.buildArn("backup", region, BackupResourceType.BACKUP_VAULT.resource(vaultName)));
-            vault.setEncryptionKeyArn(encryptionKeyArn);
+            vault.setEncryptionKeyArn(encryptionKeyArn == null || encryptionKeyArn.isBlank() ? null
+                    : vaultKeys.use(operation, caller, encryptionKeyArn, vault.getBackupVaultArn()));
             long now = clock.instant().getEpochSecond();
             vault.setCreationDate(now);
             // Only an air-gapped vault arrives here locked. AWS creates it with a compliance-mode

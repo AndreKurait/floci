@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.BackupVaultNotifications;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -73,10 +74,12 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     private static final int CHANGEABLE_DAYS_MIN = 3;
 
     private final BackupService backupService;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public BackupVaultCfnProvisioner(BackupService backupService) {
+    public BackupVaultCfnProvisioner(BackupService backupService, CfnOperationCaller operationCaller) {
         this.backupService = backupService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -130,7 +133,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         ctx.requireCreate(r, props);
         requireLock(r, name, settings, ctx);
         BackupVault created = backupService.createBackupVault(name, encryptionKeyArn,
-                UUID.randomUUID().toString(), tags, ctx.region());
+                UUID.randomUUID().toString(), tags, ctx.region(), operationCaller.caller(ctx.region()));
         try {
             applySettings(created, settings, ctx.region(), Set.of());
         } catch (RuntimeException e) {

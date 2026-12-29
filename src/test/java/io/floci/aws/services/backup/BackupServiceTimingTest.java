@@ -47,7 +47,8 @@ class BackupServiceTimingTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().backup().jobCompletionDelaySeconds()).thenReturn(COMPLETION_DELAY_SECONDS);
         return new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(),
-                mock(SnsService.class), allowing(BackupTopicAccess.class), time.clock(), time.newScheduler());
+                mock(SnsService.class), allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class), time.clock(),
+                time.newScheduler());
     }
 
     private BackupJob startJob() {

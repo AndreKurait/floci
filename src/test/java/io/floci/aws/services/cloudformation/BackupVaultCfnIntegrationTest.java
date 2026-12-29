@@ -2,7 +2,9 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
@@ -47,7 +49,9 @@ class BackupVaultCfnIntegrationTest {
     private static final String ROLLBACK_STACK = "backup-vault-rollback-cfn-it";
     private static final String ROLLBACK_VAULT = "backup-vault-rollback-cfn-it-vault";
     private static final String REPLACED_STACK = "backup-vault-replaced-cfn-it";
-    private static final String KMS = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+    private static final String KMS_AUTH =
+            "AWS4-HMAC-SHA256 Credential=test/20260905/us-east-1/kms/aws4_request";
+    private static final String KEY_ALIAS = "alias/backup-vault-cfn-it";
 
     private static final String TEMPLATE = """
         {
@@ -70,7 +74,7 @@ class BackupVaultCfnIntegrationTest {
             "UnnamedRef": {"Value": {"Ref": "Unnamed"}}
           }
         }
-        """.formatted(NAMED, KMS);
+        """.formatted(NAMED, KEY_ALIAS);
 
     private static final String SETTINGS_TEMPLATE = """
         {
@@ -275,6 +279,7 @@ class BackupVaultCfnIntegrationTest {
 
     @Test
     void createUpdateAndDeleteBackupVaults() {
+        String key = EnforcementFixtures.createKmsKeyNamed(RestAssured.port, KMS_AUTH, KEY_ALIAS);
         cloudFormation("CreateStack", Map.of("TagValue", "v1"));
         String created = describeStacks("CREATE_COMPLETE");
         String namedArn = outputValue(created, "NamedArn");
@@ -286,7 +291,7 @@ class BackupVaultCfnIntegrationTest {
         describeVault(NAMED)
             .statusCode(200)
             .body("BackupVaultArn", equalTo(namedArn))
-            .body("EncryptionKeyArn", equalTo(KMS))
+            .body("EncryptionKeyArn", equalTo(key))
             .body("Tags.stack", equalTo("v1"))
             .body("Tags.team", equalTo("core"));
 
@@ -294,7 +299,8 @@ class BackupVaultCfnIntegrationTest {
         describeVault(unnamed)
             .statusCode(200)
             .body("BackupVaultName", startsWith(STACK + "-Unnamed-"))
-            .body("EncryptionKeyArn", nullValue());
+            .body("EncryptionKeyArn",
+                    equalTo(EnforcementFixtures.kmsKeyArn(RestAssured.port, KMS_AUTH, "alias/aws/backup")));
 
         cloudFormation("UpdateStack", Map.of("TagValue", "v2"));
         String updated = describeStacks("UPDATE_COMPLETE");

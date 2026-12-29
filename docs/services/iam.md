@@ -3936,6 +3936,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   EFS's come from AWS's create handler of `AWS::EFS::FileSystem`, for each operation with a `KmsKeyId`, where its user
   guide requires them too, with the encryption context the guide gives. It doesn't say what the grant holds, so the
   condition keys on it are undecided: see [KMS keys](efs.md#kms-keys).
+  AWS Backup's come from its developer guide, for the two operations that make a vault. What it doesn't say of a request
+  is `undocumented`: see [KMS keys](backup.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

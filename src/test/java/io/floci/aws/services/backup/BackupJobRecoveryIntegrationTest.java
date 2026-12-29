@@ -22,6 +22,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 @QuarkusTest
 class BackupJobRecoveryIntegrationTest {
@@ -36,7 +37,7 @@ class BackupJobRecoveryIntegrationTest {
         String vaultName = "restart-" + UUID.randomUUID();
         List<String> accounts = List.of("811111111111", "822222222222");
         BackupService first = new BackupService(storage, config, resolver, mapper, sns,
-                allowing(BackupTopicAccess.class));
+                allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class));
         AccountAwareStorageBackend<BackupJob> jobs = storage.create("backup", "backup-jobs.json",
                 new TypeReference<Map<String, BackupJob>>() {});
         try {
@@ -52,7 +53,7 @@ class BackupJobRecoveryIntegrationTest {
             first.shutdown();
         }
         BackupService restarted = new BackupService(storage, config, resolver, mapper, sns,
-                allowing(BackupTopicAccess.class));
+                allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class));
         try {
             restarted.resumeJobs();
             for (String account : accounts) {

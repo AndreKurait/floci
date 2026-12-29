@@ -1193,8 +1193,9 @@ final class CfnProvisionerFixture {
                 discovered.add(new SqsCfnProvisioner(sqsService));
             }
             if (backupService != null) {
-                discovered.add(new BackupVaultCfnProvisioner(backupService));
-                discovered.add(new BackupAirGappedVaultCfnProvisioner(backupService));
+                discovered.add(new BackupVaultCfnProvisioner(backupService, mock(CfnOperationCaller.class)));
+                discovered.add(new BackupAirGappedVaultCfnProvisioner(backupService,
+                        mock(CfnOperationCaller.class)));
                 discovered.add(new BackupPlanCfnProvisioner(backupService, mock(BackupAuditService.class)));
                 discovered.add(new BackupRestoreTestingCfnProvisioner(mock(BackupRestoreTestingService.class)));
             }

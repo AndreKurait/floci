@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.BackupVaultNotifications;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
@@ -58,7 +59,8 @@ class BackupVaultCfnProvisionerTest {
             new AwsException("ResourceNotFoundException", "Backup vault not found: my-vault", 400);
 
     private final BackupService backup = mock(BackupService.class);
-    private final BackupVaultCfnProvisioner provisioner = new BackupVaultCfnProvisioner(backup);
+    private final BackupVaultCfnProvisioner provisioner = new BackupVaultCfnProvisioner(backup,
+            mock(CfnOperationCaller.class));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
@@ -148,7 +150,7 @@ class BackupVaultCfnProvisionerTest {
 
     @Test
     void createSendsNameKeyAndTagsAndRecordsBothAttributes() {
-        when(backup.createBackupVault(eq("my-vault"), eq(KMS), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), eq(KMS), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", KMS, Map.of("env", "prod")));
         StackResource r = resource(null);
 
@@ -159,19 +161,19 @@ class BackupVaultCfnProvisionerTest {
         assertEquals(ARN, r.getAttributes().get("BackupVaultArn"));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
-        verify(backup).createBackupVault(eq("my-vault"), eq(KMS), anyString(), tags.capture(), eq(REGION));
+        verify(backup).createBackupVault(eq("my-vault"), eq(KMS), anyString(), tags.capture(), eq(REGION), any());
         assertEquals(Map.of("env", "prod"), tags.getValue());
     }
 
     @Test
     void unnamedVaultGetsAGeneratedName() {
-        when(backup.createBackupVault(anyString(), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(anyString(), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("generated", null, Map.of()));
 
         provisioner.provision(resource(null), mapper.createObjectNode(), ctx());
 
         ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
-        verify(backup).createBackupVault(name.capture(), isNull(), anyString(), eq(Map.of()), eq(REGION));
+        verify(backup).createBackupVault(name.capture(), isNull(), anyString(), eq(Map.of()), eq(REGION), any());
         assertTrue(name.getValue().startsWith("my-stack-MyVault-"), name.getValue());
         assertTrue(name.getValue().length() <= 50, name.getValue());
     }
@@ -186,7 +188,7 @@ class BackupVaultCfnProvisionerTest {
         TagFixtures.gave(r, "stale");
         provisioner.provision(r, props("my-vault", KMS, Map.of("env", "dev", "team", "core")), ctx("my-vault"));
 
-        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
+        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any(), any());
         verify(backup).untagResource(ARN, List.of("stale"));
         verify(backup).tagResource(ARN, Map.of("env", "dev", "team", "core"));
         assertEquals("my-vault", r.getPhysicalId());
@@ -201,7 +203,7 @@ class BackupVaultCfnProvisionerTest {
 
         provisioner.provision(r, mapper.createObjectNode(), ctx("my-stack-MyVault-abc"));
 
-        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
+        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any(), any());
         assertEquals("my-stack-MyVault-abc", r.getPhysicalId());
     }
 
@@ -212,7 +214,7 @@ class BackupVaultCfnProvisionerTest {
 
         provisioner.provision(resource("my-vault"), props("my-vault", KMS, Map.of("env", "prod")), ctx("my-vault"));
 
-        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
+        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any(), any());
         verify(backup, never()).tagResource(any(), anyMap());
         verify(backup, never()).untagResource(any(), anyList());
     }
@@ -220,7 +222,7 @@ class BackupVaultCfnProvisionerTest {
     @Test
     void anotherNameMakesAnotherVaultAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
         ObjectNode before = props("my-vault", KMS, Map.of("env", "prod"));
-        when(backup.createBackupVault(eq("other-vault"), eq(KMS), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("other-vault"), eq(KMS), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("other-vault", KMS, Map.of("env", "prod")));
 
         StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource("my-vault"),
@@ -229,7 +231,7 @@ class BackupVaultCfnProvisionerTest {
 
         assertEquals("other-vault", updated.getPhysicalId());
         verify(backup).createBackupVault(eq("other-vault"), eq(KMS), anyString(), eq(Map.of("env", "prod")),
-                eq(REGION));
+                eq(REGION), any());
         verify(backup).putBackupVaultAccessPolicy(eq("other-vault"), eq(REGION), anyString());
         verify(backup, never()).deleteBackupVault(any(), any());
 
@@ -239,7 +241,7 @@ class BackupVaultCfnProvisionerTest {
 
     @Test
     void aRollbackDeletesTheVaultThatReplacedTheOldOne() {
-        when(backup.createBackupVault(eq("other-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("other-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("other-vault", null, Map.of()));
         StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource("my-vault"),
                 props("other-vault", null, null),
@@ -259,9 +261,9 @@ class BackupVaultCfnProvisionerTest {
                 resource("my-vault"), props("my-vault", other, null),
                 ProvisionContexts.standalone("my-vault", props("my-vault", KMS, null))));
         assertTrue(e.getMessage().contains("my-vault"), e.getMessage());
-        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
+        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any(), any());
 
-        when(backup.createBackupVault(anyString(), eq(other), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(anyString(), eq(other), anyString(), anyMap(), eq(REGION), any()))
                 .thenAnswer(call -> vault(call.getArgument(0), other, Map.of()));
         StackResource unnamed = resource("my-stack-MyVault-abc");
         provisioner.provision(unnamed, props(null, other, null),
@@ -273,13 +275,13 @@ class BackupVaultCfnProvisionerTest {
     @Test
     void aVaultDeletedOutOfBandIsCreatedAgain() {
         when(backup.describeBackupVault("my-vault", REGION)).thenThrow(NOT_FOUND);
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
         StackResource r = resource("my-vault");
 
         provisioner.provision(r, props("my-vault", null, null), ctx("my-vault"));
 
-        verify(backup).createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION));
+        verify(backup).createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any());
         assertEquals(ARN, r.getAttributes().get("BackupVaultArn"));
     }
 
@@ -302,7 +304,7 @@ class BackupVaultCfnProvisionerTest {
 
     @Test
     void createAppliesThePolicyTheNotificationsAndTheLock() {
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
         StackResource r = resource(null);
 
@@ -319,7 +321,7 @@ class BackupVaultCfnProvisionerTest {
 
     @Test
     void aLockWithChangeableForDaysIsAComplianceLock() {
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
         ObjectNode props = props("my-vault", null, null);
         ObjectNode lock = props.putObject("LockConfiguration");
@@ -366,7 +368,7 @@ class BackupVaultCfnProvisionerTest {
 
     @Test
     void aSettingTheServiceRefusesOnCreateRemovesTheNewVault() {
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
         doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))
                 .when(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
@@ -382,7 +384,7 @@ class BackupVaultCfnProvisionerTest {
 
     @Test
     void aNewVaultThatCannotBeRemovedAgainStaysWithTheResource() {
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
         doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))
                 .when(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
@@ -484,7 +486,7 @@ class BackupVaultCfnProvisionerTest {
 
     @Test
     void aTemplateWithoutTheSettingsTouchesNoneOfThem() {
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
         when(backup.describeBackupVault("my-vault", REGION)).thenReturn(lockedVault(7L, 90L, null));
 
@@ -505,13 +507,13 @@ class BackupVaultCfnProvisionerTest {
 
         assertEquals("ValidationError", e.getErrorCode());
         assertTrue(e.getMessage().contains("Notifications"), e.getMessage());
-        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
+        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any(), any());
         verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
     }
 
     @Test
     void aNotificationsBlockWithoutEventsGoesToTheServiceToBeAnswered() {
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
         ObjectNode props = props("my-vault", null, null);
         props.putObject("Notifications").put("SNSTopicArn", TOPIC);
@@ -702,7 +704,7 @@ class BackupVaultCfnProvisionerTest {
 
     private void vaultGone() {
         when(backup.describeBackupVault("my-vault", REGION)).thenThrow(NOT_FOUND);
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
     }
 
@@ -756,7 +758,7 @@ class BackupVaultCfnProvisionerTest {
 
     @Test
     void aVaultCreatedByTheStackLeavesNoSnapshotToUndo() {
-        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION), any()))
                 .thenReturn(vault("my-vault", null, Map.of()));
         StackResource r = resource(null);
 

@@ -80,6 +80,7 @@ class BackupIntegrationTest {
                 Arc.container().instance(ObjectMapper.class).get(),
                 Arc.container().instance(SnsService.class).get(),
                 Arc.container().instance(BackupTopicAccess.class).get(),
+                Arc.container().instance(BackupVaultKeys.class).get(),
                 time.clock(), time.newScheduler()), BackupService.class);
     }
 
