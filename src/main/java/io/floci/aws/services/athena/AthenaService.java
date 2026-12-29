@@ -369,7 +369,8 @@ public class AthenaService {
                 if (s3TablesBucket != null) {
                     // In an S3 Tables catalog a database is a namespace of the table bucket.
                     icebergStatements.createNamespace(s3TablesBucket, createDatabaseDdl.name(),
-                            createDatabaseDdl.ifNotExists());
+                            createDatabaseDdl.ifNotExists(), callerAccess(regionResolver.getAccountId(),
+                                    iamEnforcementFilter.forwardableCaller()));
                 } else {
                     createGlueDatabase(createDatabaseDdl);
                 }
@@ -493,7 +494,8 @@ public class AthenaService {
                             // The query's reads and the table's files are the caller's, as a query's result is.
                             try (QueryCredentials credentials = queryCredentials(accountId, caller,
                                     createTableAs.query(), setupDdl,
-                                    AthenaCreateTableAsExecutor.location(createTableAs, createTarget), null)) {
+                                    AthenaCreateTableAsExecutor.location(createTableAs, createTarget), null,
+                                    s3Tables)) {
                                 createTableAsExecutor.execute(createTableAs, createTarget, setupDdl, credentials);
                             }
                             return null;
@@ -508,7 +510,7 @@ public class AthenaService {
                                 : engineStatementTypes(translated);
                         // Naming the columns only wraps the query, so its credentials reach what it reads either way.
                         try (QueryCredentials credentials = queryCredentials(accountId, caller, translated, setupDdl,
-                                outputLocation, icebergWrite)) {
+                                outputLocation, icebergWrite, s3Tables)) {
                             String duckQuery = withColumnNames(translated, named.placeholder(), setupDdl, credentials);
                             if (outputLocation != null && !iamEnforcementFilter.enforces()) {
                                 ensureOutputBucket(outputLocation);
@@ -2300,12 +2302,14 @@ public class AthenaService {
 
     /**
      * The credentials of a query that sends floci-duck {@code sql}, {@code setupDdl} and {@code outputLocation}: under
-     * IAM enforcement a forward access session of {@code caller} reaching what those name, and, for a write to an
-     * Iceberg table, the table's location, the output and the written table being the paths it may write. A query
-     * with no caller to act for fails, and never falls back to the account.
+     * IAM enforcement a forward access session of {@code caller} reaching what those name, where the tables of S3
+     * Tables catalogs {@code s3Tables} attaches are, and, for a write to an Iceberg table, the table's location, the
+     * output and the written table being the paths it may write. A query with no caller to act for fails, and never
+     * falls back to the account.
      */
     private QueryCredentials queryCredentials(String accountId, Optional<String> caller, String sql, String setupDdl,
-                                              String outputLocation, AthenaIcebergStatements.IcebergWrite icebergWrite) {
+                                              String outputLocation, AthenaIcebergStatements.IcebergWrite icebergWrite,
+                                              AthenaIcebergStatements.S3TablesAttachment s3Tables) {
         if (!iamEnforcementFilter.enforces()) {
             return QueryCredentials.ofAccount(accountId);
         }
@@ -2315,7 +2319,11 @@ public class AthenaService {
         if (icebergWrite != null && icebergWrite.location() != null) {
             writePaths.addAll(FlociDuckClient.s3Paths(icebergWrite.location()));
         }
-        List<String> readPaths = FlociDuckClient.s3Paths(sql, setupDdl);
+        List<String> readPaths = new ArrayList<>(FlociDuckClient.s3Paths(sql, setupDdl));
+        if (s3Tables != null) {
+            readPaths.addAll(FlociDuckClient.s3Paths(s3Tables.locations().toArray(String[]::new)));
+            writePaths.addAll(FlociDuckClient.s3Paths(s3Tables.written()));
+        }
         IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId, callerKey,
                 ATHENA_PRINCIPAL, readPaths, writePaths, FORWARD_ACCESS_LIFETIME);
         return new QueryCredentials(session.accessKeyId(), session.secretAccessKey(), session.sessionToken(),

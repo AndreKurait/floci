@@ -10668,6 +10668,8 @@ def test_the_vendored_s3_tables_sources_are_required(tmp_path):
         r.load_s3tables_kms_permissions(tmp_path / "s3tables-kms-permissions.json")
     with pytest.raises(FileNotFoundError):
         r.load_s3tables_data_actions(tmp_path / "s3tables-data-actions.json")
+    with pytest.raises(FileNotFoundError):
+        r.load_athena_s3tables_permissions(tmp_path / "athena-s3tables-permissions.json")
 
 
 TABLES_DATA = {"s3tables:GetTableData": ["GetObject", "ListParts"],
@@ -10714,6 +10716,71 @@ def test_an_api_of_a_tables_data_the_generator_cannot_place_fails_rather_than_dr
 def test_a_held_data_action_of_the_wrong_service_is_a_problem(held):
     assert [each for each in r._section_problems({"heldDataActions": {"s3tables": held}}, {})
             if each.startswith("heldDataActions")] != []
+
+
+TABLES_CATALOG_TYPES = {"CreateTable": "TableBucket", "GetTable": "Table", "GetTableData": "Table",
+                        "GetTableMetadataLocation": "Table", "ListTables": "TableBucket", "PutTableData": "Table",
+                        "RenameTable": "Table", "RevealTable": "Table"}
+TABLES_CATALOG_LIST = ("CreateTable", "GetTable", "GetTableData", "ListTables", "PutTableData")
+
+
+def catalog_actions(listed=TABLES_CATALOG_LIST, namespace="s3tables", types=None, routes=True, model=None,
+                    companions=("s3tables:GetTableData",)):
+    """`r.catalog_actions` on a list of the Athena guide and the S3 guide's operations of the Iceberg REST endpoint."""
+    documents = [{"Name": "s3tables", "Actions": [
+        {"Name": name, "Resources": [{"Name": each} for each in ([kind] if isinstance(kind, str) else kind)]}
+        for name, kind in {**TABLES_CATALOG_TYPES, **(types or {})}.items()]}]
+    operations = {"GetTableMetadataLocation": {"companions": [{"action": action} for action in companions]},
+                  "CreateTable": {"companions": [{"action": "s3tables:PutTableData"}]}, "ListTables": {},
+                  "RenameTable": {}}
+    answers = {"GetTable": ("metadataLocation", "versionToken", "name"), "ListTables": ("tables",),
+               "GetTableMetadataLocation": ("metadataLocation", "versionToken"),
+               "RevealTable": ("metadataLocation", "versionToken"), "CreateTable": ("versionToken",)}
+    return r.catalog_actions(
+        documents, {"s3tables-iceberg-rest": {"operations": operations}} if routes else {},
+        {"namespace": namespace, "actions": [f"s3tables:{name}" for name in listed]},
+        model or {"operations": {**{name: {"output": {"shape": name}} for name in answers}, "RenameTable": {}},
+                  "shapes": {name: {"members": dict.fromkeys(members)} for name, members in answers.items()}})
+
+
+def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guides():
+    found = catalog_actions()
+    # The Athena guide lists no action for a table's metadata location, which GetTable answers too, and no rename.
+    assert found == {"athena": {
+        "CreateTable": [{"action": "s3tables:CreateTable", "type": "TableBucket"},
+                        {"action": "s3tables:PutTableData", "type": "Table"}],
+        "GetTableMetadataLocation": [{"action": "s3tables:GetTable", "type": "Table"},
+                                     {"action": "s3tables:GetTableData", "type": "Table"}],
+        "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"}]}}
+    assert r._section_problems({"catalogActions": found}, {}) == r._section_problems({}, {})
+    assert catalog_actions((*TABLES_CATALOG_LIST, "GetTableMetadataLocation"))["athena"]["GetTableMetadataLocation"][0] \
+        == {"action": "s3tables:GetTableMetadataLocation", "type": "Table"}
+    assert catalog_actions(routes=False) == {}
+    assert r.catalog_actions([], {"s3tables-iceberg-rest": {"operations": {}}}, {}) == {}
+    vendored = json.loads(r.OUTPUT.read_text())["catalogActions"]
+    assert list(vendored) == ["athena"]
+    assert {each["action"] for needed in vendored["athena"].values() for each in needed} == set(
+        r.load_athena_s3tables_permissions()["actions"])
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"namespace": "glue"}, "lists permissions of glue, not of s3tables"),
+    ({"types": {"CreateTable": ["TableBucket", "Table"]}}, "not one"),
+    ({"types": {"CreateTable": []}}, "not one"),
+    ({"listed": (*TABLES_CATALOG_LIST, "RevealTable")}, "lacks s3tables:GetTableMetadataLocation, and"),
+    ({"companions": ("s3tables:GetTableData", "s3tables:RenameTable")}, "list doesn't hold them all"),
+])
+def test_a_permission_of_athenas_the_generator_cannot_place_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        catalog_actions(**changed)
+
+
+@pytest.mark.parametrize("needed", [[], {}, [{"action": "s3tables:DeleteTable"}],
+                                    [{"action": "DeleteTable", "type": "Table"}],
+                                    [{"action": "s3tables:DeleteTable", "type": ""}]])
+def test_a_catalog_action_without_an_action_on_a_type_is_a_problem(needed):
+    assert [each for each in r._section_problems({"catalogActions": {"athena": {"DeleteTable": needed}}}, {})
+            if each.startswith("catalogActions")] != []
 
 
 @pytest.mark.parametrize("changed, message", [

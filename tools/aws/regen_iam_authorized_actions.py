@@ -581,6 +581,9 @@ S3TABLES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-kms-permissio
 # The action of S3 Tables each S3 API of a table's objects needs, from the Amazon S3 user guide's page, as
 # tools/aws/fetch_s3tables_data_actions.py copies it.
 S3TABLES_DATA_ACTIONS = REPO_ROOT / "tools/aws/sources/s3tables-data-actions.json"
+# The actions of S3 Tables a principal querying S3 Tables with Athena needs, from the Amazon Athena user guide's page, as
+# tools/aws/fetch_athena_s3tables_permissions.py copies it.
+ATHENA_S3TABLES_PERMISSIONS = REPO_ROOT / "tools/aws/sources/athena-s3tables-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
@@ -2497,6 +2500,13 @@ def load_s3tables_data_actions(source: Path = S3TABLES_DATA_ACTIONS) -> dict:
     """The vendored Amazon S3 user guide's table of the actions of S3 Tables that S3's APIs on a table's objects need
     (`fetch_s3tables_data_actions`). The file is required: without it a table's data would be open to whoever may read
     or write the objects of any bucket."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_athena_s3tables_permissions(source: Path = ATHENA_S3TABLES_PERMISSIONS) -> dict:
+    """The vendored Amazon Athena user guide's list of the actions of S3 Tables that a principal querying S3 Tables with
+    Athena needs (`fetch_athena_s3tables_permissions`). The file is required: without it whoever may start a query could
+    create, read and delete any table of S3 Tables with it."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -9761,6 +9771,8 @@ S3TABLES_KEY_MEMBER = "encryptionConfiguration"
 # What the guide's example key policy says the encryption context of the maintenance principal's requests holds: the ARN
 # of something in a table, which is below the table's own ARN and its table bucket's.
 S3TABLES_CONTEXT = "<table-or-table-bucket-arn>/*"
+# The vendored routes of S3 Tables' Iceberg REST endpoint, whose page gives each operation its actions.
+S3TABLES_ICEBERG_ROUTES = "s3tables-iceberg-rest"
 
 
 def s3tables_forwarded(documents: list[dict], model: dict | None = None, kms_model: dict | None = None,
@@ -9868,6 +9880,58 @@ def held_data_actions(documents: list[dict], source: dict, authorized: dict,
                     raise ValueError(f"the S3 guide has {action} need both {found[action]} and {needed} on a table's "
                                      f"data")
     return {S3TABLES: dict(sorted(found.items()))}
+
+
+def catalog_actions(documents: list[dict], models: dict | None, source: dict,
+                    model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """What a request to an Iceberg REST catalog of S3 Tables that Athena makes for its caller needs the caller to be
+    allowed of S3 Tables, by `athena` and the operation of S3 Tables the request is: each action with the one resource
+    type the Service Reference gives it.
+
+    The Amazon S3 user guide's table of the catalog's operations, vendored with their routes (`models`), gives each its
+    action and those it needs beside it: loadTable is s3tables:GetTableMetadataLocation with s3tables:GetTableData. The
+    Amazon Athena user guide's list (`source`, `load_athena_s3tables_permissions`) holds "all s3tables permissions
+    required to perform any supported DDL or DML operation", so an action it lacks is not one Athena needs: the request
+    needs the one of the list whose operation answers everything the lacking one's does (botocore's `model`), as
+    GetTable answers a table's metadata location. An operation with none is one Athena doesn't make, and has no entry.
+
+    A list of another service, an action without one resource type, two operations answering what a lacking one does, or
+    an action the list lacks beside an operation's own fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if S3TABLES not in by_name or S3TABLES_ICEBERG_ROUTES not in (models or {}):
+        return {}
+    listed = source["actions"]
+    if source["namespace"] != S3TABLES:
+        raise ValueError(f"the Athena guide lists permissions of {source['namespace']}, not of {S3TABLES}")
+    model = model or _botocore_model(S3TABLES)
+
+    def answers(operation: str) -> set[str]:
+        output = model["operations"].get(operation, {}).get("output")
+        return set(model["shapes"][output["shape"]].get("members") or {}) if output else set()
+
+    def use(action: str) -> dict:
+        kinds = _action_and_types(by_name, action)[1]
+        if len(kinds) != 1:
+            raise ValueError(f"the Service Reference gives {action} the resource types {kinds}, not one")
+        return {"action": action, "type": kinds[0]}
+
+    found: dict[str, list[dict]] = {}
+    for operation, route in models[S3TABLES_ICEBERG_ROUTES]["operations"].items():
+        action = f"{S3TABLES}:{operation}"
+        if action not in listed:
+            answered = answers(operation)
+            instead = [each for each in listed if answered and answered <= answers(each.split(":", 1)[1])]
+            if not instead:
+                continue
+            if len(instead) != 1:
+                raise ValueError(f"the Athena guide's list lacks {action}, and {instead} of it all answer what it does")
+            action = instead[0]
+        beside = [companion["action"] for companion in route.get("companions") or []]
+        if not set(beside) <= set(listed):
+            raise ValueError(f"the S3 guide has {operation} need {beside} beside its own action, and the Athena guide's "
+                             f"list doesn't hold them all")
+        found[operation] = [use(each) for each in (action, *beside)]
+    return {"athena": dict(sorted(found.items()))}
 
 
 def _kms_actions(by_name: dict[str, dict], pattern: str) -> list[str]:
@@ -12891,6 +12955,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "principalKeys": s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
         "heldDataActions": held_data_actions(documents, load_s3tables_data_actions(), renamed,
                                              sections["versioned"]),
+        "catalogActions": catalog_actions(documents, models, load_athena_s3tables_permissions()),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -13294,6 +13359,14 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             if not ACTION_RE.match(action) or action.startswith(namespace + ":") or not action_of(namespace, needed):
                 problems.append(f"heldDataActions {namespace}:{action} is not another namespace's action with the one "
                                 f"of {namespace} needed in its place")
+    for service, operations in (document.get("catalogActions") or {}).items():
+        for operation, needed in (operations.items() if isinstance(operations, dict) else []):
+            if not NAME_RE.match(operation) or not isinstance(needed, list) or not needed \
+                    or not all(isinstance(each, dict) and set(each) == {"action", "type"}
+                               and ACTION_RE.match(str(each["action"])) and NAME_RE.match(str(each["type"]))
+                               for each in needed):
+                problems.append(f"catalogActions {service}:{operation} is not a list of actions, each on a resource "
+                                f"type")
     for section, namespace, operations in [(section, *each)
                                            for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys",
                                                            "atRestKeys", "principalKeys")
@@ -14641,6 +14714,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_agentcore_kms_permissions
                 import fetch_verifiedpermissions_kms_permissions
                 import fetch_cognito_kms_permissions
+                import fetch_athena_s3tables_permissions
                 import fetch_s3tables_data_actions
                 import fetch_s3tables_kms_permissions
                 import fetch_neptune_kms_permissions
@@ -14715,6 +14789,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_s3tables_kms_permissions.fetch_all, "Amazon S3 user guide on S3 Tables' keys"),
                     (S3TABLES_DATA_ACTIONS, load_s3tables_data_actions(), fetch_s3tables_data_actions,
                      fetch_s3tables_data_actions.fetch_all, "Amazon S3 user guide on S3 Tables' data"),
+                    (ATHENA_S3TABLES_PERMISSIONS, load_athena_s3tables_permissions(), fetch_athena_s3tables_permissions,
+                     fetch_athena_s3tables_permissions.fetch_all, "Amazon Athena user guide on S3 Tables"),
                     (VERIFIEDPERMISSIONS_KMS_PERMISSIONS, load_verifiedpermissions_kms_permissions(),
                      fetch_verifiedpermissions_kms_permissions, fetch_verifiedpermissions_kms_permissions.fetch_all,
                      "Amazon Verified Permissions user guide"),
@@ -15180,6 +15256,7 @@ def main(argv: list[str] | None = None) -> int:
                     "principalKeys": s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
                     "heldDataActions": held_data_actions(documents, load_s3tables_data_actions(), upstream,
                                                          named["versioned"]),
+                    "catalogActions": catalog_actions(documents, models, load_athena_s3tables_permissions()),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),

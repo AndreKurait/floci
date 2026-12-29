@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -60,7 +61,7 @@ class AthenaHiveDdlExecutorTest {
                 Mockito.mock(S3Service.class), iceberg);
 
         executor.execute(AthenaHiveDdl.parse("DROP TABLE orders"), "s3tablescatalog/lake", "sales");
-        verify(iceberg).dropS3Table("lake", "sales", "orders", false);
+        verify(iceberg).dropS3Table("lake", "sales", "orders", false, null);
         AwsException optimize = assertThrows(AwsException.class, () -> executor.execute(
                 AthenaHiveDdl.parse("OPTIMIZE orders REWRITE DATA USING BIN_PACK"), "s3tablescatalog/lake", "sales"));
         assertTrue(optimize.getMessage().contains("not supported on S3 Tables"), optimize.getMessage());
@@ -68,6 +69,22 @@ class AthenaHiveDdlExecutorTest {
         AwsException unsupported = assertThrows(AwsException.class, () -> executor.execute(
                 AthenaHiveDdl.parse("OPTIMIZE lake.events REWRITE DATA USING BIN_PACK"), "default"));
         assertEquals("OPTIMIZE is not supported yet", unsupported.getMessage());
+    }
+
+    /** A table of an S3 Tables catalog is created and dropped as the statement's caller. */
+    @Test
+    void aTableOfAnS3TablesCatalogIsCreatedAndDroppedWithTheCallersAccess() {
+        AthenaIcebergStatements iceberg = Mockito.mock(AthenaIcebergStatements.class);
+        AthenaHiveDdlExecutor executor = new AthenaHiveDdlExecutor(Mockito.mock(GlueService.class),
+                Mockito.mock(S3Service.class), iceberg);
+        AthenaIcebergStatements.CallerAccess access = access(new ArrayList<>(), true);
+
+        executor.execute(AthenaHiveDdl.parse("CREATE TABLE orders (id bigint) TBLPROPERTIES ('table_type'='ICEBERG')"),
+                "s3tablescatalog/lake", "sales", access);
+        executor.execute(AthenaHiveDdl.parse("DROP TABLE IF EXISTS orders"), "s3tablescatalog/lake", "sales", access);
+
+        verify(iceberg).createS3Table(eq("lake"), eq("sales"), any(), same(access));
+        verify(iceberg).dropS3Table("lake", "sales", "orders", true, access);
     }
 
     /**

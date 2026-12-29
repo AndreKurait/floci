@@ -1,6 +1,8 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
@@ -10,6 +12,8 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3tables.S3TablesService;
+import io.floci.aws.services.s3tables.model.TableBucket;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.SidecarIamEnforcementProfile;
@@ -25,6 +29,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.EncryptionConfiguration;
 import software.amazon.awssdk.services.athena.model.EncryptionOption;
+import software.amazon.awssdk.services.athena.model.QueryExecutionContext;
 import software.amazon.awssdk.services.athena.model.QueryExecutionState;
 import software.amazon.awssdk.services.athena.model.QueryExecutionStatus;
 
@@ -32,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,8 +56,17 @@ class AthenaForwardAccessSidecarIntegrationTest {
     private static final String ATHENA_AND_GLUE = """
             {"Effect":"Allow","Action":["athena:*","glue:*"],"Resource":"*"}""";
 
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+
     @Inject
     IamService iamService;
+
+    @Inject
+    S3TablesService s3Tables;
+
+    @Inject
+    GlueCatalogService catalogs;
 
     @Inject
     GlueService glueService;
@@ -183,6 +198,71 @@ class AthenaForwardAccessSidecarIntegrationTest {
         }
     }
 
+    /**
+     * The files of a table in a table bucket, and the catalog the engine finds them through, need the caller's
+     * permissions of S3 Tables (Athena user guide, "Register S3 table bucket catalogs and query Tables from Athena").
+     */
+    @Test
+    @Timeout(180)
+    void aTableOfAnS3TablesCatalogIsReadAndWrittenWithTheCallersPermissionsOfS3Tables() {
+        String queries = ATHENA_AND_GLUE + "," + writesResults() + """
+                ,{"Effect":"Allow","Action":["s3:*","s3tables:GetTableBucket","s3tables:GetNamespace",
+                  "s3tables:GetTable"],"Resource":"*"}""";
+        String reads = """
+                ,{"Effect":"Allow","Action":"s3tables:GetTableData","Resource":"*"}""";
+        String writes = """
+                ,{"Effect":"Allow","Action":["s3tables:PutTableData","s3tables:UpdateTableMetadataLocation"],
+                  "Resource":"*"}""";
+        TableBucket bucket = federatedTableBucket();
+        AccessKey key = withPolicy(queries);
+        try (AthenaClient athena = athena(key)) {
+            assertEquals(QueryExecutionState.FAILED, runIn(bucket, athena, "SELECT count(*) FROM orders").state());
+
+            withPolicy(queries + reads);
+            assertSucceeded(runIn(bucket, athena, "SELECT count(*) FROM orders"));
+            assertEquals(QueryExecutionState.FAILED, runIn(bucket, athena, "INSERT INTO orders VALUES (1)").state());
+
+            withPolicy(queries + reads + writes);
+            assertSucceeded(runIn(bucket, athena, "INSERT INTO orders VALUES (1)"));
+            assertSucceeded(runIn(bucket, athena, "SELECT count(*) FROM orders"));
+        } finally {
+            deleteFederatedTableBucket(bucket);
+        }
+    }
+
+    private static void assertSucceeded(QueryExecutionStatus status) {
+        assertEquals(QueryExecutionState.SUCCEEDED, status.state(), status.stateChangeReason());
+    }
+
+    /** A table bucket with the table {@code sales.orders}, and the Glue catalog Athena reaches it through. */
+    private TableBucket federatedTableBucket() {
+        return RequestScopes.callAs(ACCOUNT, REGION, () -> {
+            TableBucket made = s3Tables.createTableBucket("athena-fas-" + System.nanoTime(), null, null, Map.of(),
+                    REGION);
+            s3Tables.createNamespace(made.getArn(), List.of("sales"), REGION);
+            s3Tables.createTable(made.getArn(), "sales", "orders", "ICEBERG", Map.of("iceberg", Map.of("schema",
+                    Map.of("fields", List.of(Map.of("name", "id", "type", "long"))))), null, null, Map.of(), REGION);
+            catalogs.createCatalog("s3tablescatalog", JacksonConfig.jsonMapper().readTree(
+                    "{\"FederatedCatalog\":{\"Identifier\":\"" + made.getArn()
+                            + "\",\"ConnectionName\":\"aws:s3tables\"}}"), Map.of(), REGION);
+            return made;
+        });
+    }
+
+    private void deleteFederatedTableBucket(TableBucket bucket) {
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            catalogs.deleteCatalog("s3tablescatalog", REGION);
+            s3Tables.deleteTable(bucket.getArn(), "sales", "orders", REGION);
+            s3Tables.deleteNamespace(bucket.getArn(), "sales", REGION);
+            s3Tables.deleteTableBucket(bucket.getArn(), REGION);
+        });
+    }
+
+    private QueryExecutionStatus runIn(TableBucket bucket, AthenaClient athena, String sql) {
+        return run(athena, sql, context -> context.catalog("s3tablescatalog/" + bucket.getName()).database("sales"),
+                null);
+    }
+
     private String readsData() {
         return """
                 {"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket","s3:GetBucketLocation"],
@@ -213,10 +293,15 @@ class AthenaForwardAccessSidecarIntegrationTest {
 
     /** Runs {@code sql}, its results under the KMS key {@code kmsKey} when given. */
     private QueryExecutionStatus run(AthenaClient athena, String sql, String kmsKey) {
+        return run(athena, sql, context -> context.database(database), kmsKey);
+    }
+
+    private QueryExecutionStatus run(AthenaClient athena, String sql, Consumer<QueryExecutionContext.Builder> context,
+                                     String kmsKey) {
         EncryptionConfiguration encryption = kmsKey == null ? null : EncryptionConfiguration.builder()
                 .encryptionOption(EncryptionOption.SSE_KMS).kmsKey(kmsKey).build();
         String id = athena.startQueryExecution(request -> request.queryString(sql)
-                .queryExecutionContext(context -> context.database(database))
+                .queryExecutionContext(context)
                 .resultConfiguration(output -> output.outputLocation("s3://" + results + "/")
                         .encryptionConfiguration(encryption))).queryExecutionId();
         long deadline = System.nanoTime() + 60_000_000_000L;

@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -235,6 +236,62 @@ class AthenaIcebergStatementsTest {
             assertTrue(statements.s3TablesAttachment("SELECT * FROM " + split, "s3tablescatalog/lake", "sales", null)
                     .attachSql().contains("DESCRIBE "), split);
         }
+    }
+
+    /**
+     * The caller's session has to reach the files of the tables a query may name in S3 Tables catalogs, and to write
+     * those of the one it changes: by its full name, or, in a context catalog, by its namespace or without it.
+     */
+    @Test
+    void anAttachmentSaysWhereTheTablesAQueryNamesAreAndTheOneItChanges() {
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any(), any())).thenReturn("tok");
+        when(catalog.tableLocation(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+        s3Table("lake", "sales", "orders");
+        s3Table("lake", "ops", "runs");
+        s3Table("other", "ns", "t");
+
+        AthenaIcebergStatements.S3TablesAttachment merge = attachment("MERGE INTO orders USING ops.runs r "
+                + "ON orders.id = r.id WHEN MATCHED THEN DELETE");
+        assertEquals(List.of("s3://sales-orders", "s3://ops-runs"), merge.locations());
+        assertEquals("s3://sales-orders", merge.written());
+        AthenaIcebergStatements.S3TablesAttachment insert = attachment("INSERT INTO \"s3tablescatalog/other\".ns.t "
+                + "SELECT * FROM \"orders$files\"");
+        assertEquals(Set.of("s3://ns-t", "s3://sales-orders"), Set.copyOf(insert.locations()));
+        assertEquals("s3://ns-t", insert.written());
+        assertEquals("s3://ops-runs", attachment("DELETE FROM Ops.Runs").written());
+        AthenaIcebergStatements.S3TablesAttachment select = attachment("SELECT * FROM ops.runs");
+        assertEquals(List.of("s3://ops-runs"), select.locations());
+        assertNull(select.written());
+        AthenaIcebergStatements.S3TablesAttachment glueWrite = attachment(
+                "INSERT INTO awsdatacatalog.sales.orders SELECT * FROM ops.runs");
+        assertEquals(List.of("s3://ops-runs"), glueWrite.locations());
+        assertNull(glueWrite.written());
+
+        AthenaIcebergStatements.S3TablesAttachment unchecked = statements.s3TablesAttachment("DELETE FROM orders",
+                "s3tablescatalog/lake", "sales", null);
+        assertEquals(List.of(), unchecked.locations());
+        assertNull(unchecked.written());
+    }
+
+    /** The catalog is asked before the token is made, so that a query it refuses leaves none for the engine. */
+    @Test
+    void aCatalogThatRefusesTheCallerLeavesNoToken() {
+        IcebergRestException refused = InlineMocks.inlineMock(IcebergRestException.class);
+        when(refused.type()).thenReturn("AccessDeniedException");
+        when(catalog.loadNamespace("s3tablescatalog:lake", "sales")).thenThrow(refused);
+
+        assertThrows(IcebergRestException.class, () -> attachment("SELECT * FROM orders"));
+
+        verify(tokens, never()).mint(anyString(), anyString(), any(), any());
+    }
+
+    private AthenaIcebergStatements.S3TablesAttachment attachment(String query) {
+        return statements.s3TablesAttachment(query, "s3tablescatalog/lake", "sales", "AKIACALLER");
+    }
+
+    private void s3Table(String bucket, String namespace, String name) {
+        when(catalog.tableLocation("s3tablescatalog:" + bucket, namespace, name))
+                .thenReturn(Optional.of("s3://" + namespace + "-" + name));
     }
 
     @Test

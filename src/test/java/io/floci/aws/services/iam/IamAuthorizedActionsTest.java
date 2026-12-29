@@ -427,6 +427,40 @@ class IamAuthorizedActionsTest {
         assertFalse(IamAuthorizedActions.permitsHeldData("s3:PutObject"));
     }
 
+    /**
+     * The Amazon S3 user guide gives each operation of S3 Tables' Iceberg REST endpoint its actions, and the Amazon
+     * Athena user guide lists those a statement's caller needs. Its list has s3tables:GetTable, not
+     * s3tables:GetTableMetadataLocation, and nothing that renames a table.
+     */
+    @Test
+    void whatAthenaAsksOfAnS3TablesCatalogNeedsTheActionsOfTheTwoGuides() {
+        assertEquals(List.of("s3tables:GetTable", "s3tables:GetTableData"), catalogActions("GetTableMetadataLocation"));
+        assertEquals(List.of("s3tables:CreateTable", "s3tables:PutTableData"), catalogActions("CreateTable"));
+        assertEquals(List.of("s3tables:UpdateTableMetadataLocation", "s3tables:PutTableData", "s3tables:GetTableData"),
+                catalogActions("UpdateTableMetadataLocation"));
+        assertEquals(List.of("s3tables:DeleteTable"), catalogActions("DeleteTable"));
+        assertEquals(List.of(new IamAuthorizedActions.CatalogAction("s3tables:CreateNamespace", "TableBucket")),
+                IamAuthorizedActions.catalogActions("athena", "CreateNamespace"));
+        assertEquals(List.of(), catalogActions("RenameTable"));
+        assertEquals(List.of(), IamAuthorizedActions.catalogActions("glue", "DeleteTable"));
+    }
+
+    /** An action that is none, one on no type of resource and an operation without any fail. */
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "[{\"action\": \"DeleteTable\", \"type\": \"Table\"}]",
+            "[{\"action\": \"s3tables:DeleteTable\"}]"})
+    void aMalformedCatalogActionIsRefused(String actions) {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                + "\"catalogActions\": {\"athena\": {\"DeleteTable\": " + actions + "}}}")));
+    }
+
+    private static List<String> catalogActions(String operation) {
+        return IamAuthorizedActions.catalogActions("athena", operation).stream()
+                .map(IamAuthorizedActions.CatalogAction::action).toList();
+    }
+
     private static List<String> keyActions(String operation) {
         return IamAuthorizedActions.forwarded(operation).stream()
                 .map(IamAuthorizedActions.Forwarded::action).toList();
