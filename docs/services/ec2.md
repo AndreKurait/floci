@@ -1535,9 +1535,10 @@ A describe action that names an ID which is not there is refused, with the code 
 names the first such ID of the request; `DescribeInstances` and `DescribeInstanceStatus` name them all. The codes are
 those AWS's [evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/main/wire/ec2) records, such as
 `InvalidGroup.NotFound` for `DescribeSecurityGroups` and `InvalidParameterValue` for a Region name that
-`DescribeRegions` does not know. A filter only narrows what is named: an ID that is there and that a filter leaves out
-is no error. `DescribeSecurityGroups` looks a `GroupName` up in the default VPC alone, as AWS does; the `group-name`
-filter finds groups in every VPC.
+`DescribeRegions` does not know. An instance, network interface or VPC endpoint ID, a key pair ID and a launch template
+name of a form that cannot exist are refused as malformed before that. A filter only narrows what is named: an ID that
+is there and that a filter leaves out is no error. `DescribeSecurityGroups` looks a `GroupName` up in the default VPC
+alone, as AWS does; the `group-name` filter finds groups in every VPC.
 
 DescribeImages, DescribeInstanceTypes, DescribeAddressesAttribute, DescribeEgressOnlyInternetGateways, DescribeFlowLogs
 and DescribeVpcEndpointServices leave out what is not there instead.

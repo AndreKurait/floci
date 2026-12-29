@@ -125,7 +125,7 @@ class Ec2RamSharedParticipantViewIntegrationTest extends RamSharedSubnetFixture 
                 .describeInternetGateways(request -> request.internetGatewayIds(apart.igw())));
         assertAwsError("InvalidInternetGatewayID.NotFound", 400, () -> memberEc2
                 .describeInternetGateways(request -> request.internetGatewayIds(loose)));
-        assertAwsError("InvalidDhcpOptionsID.NotFound", 400, () -> memberEc2
+        assertAwsError("InvalidDhcpOptionID.NotFound", 400, () -> memberEc2
                 .describeDhcpOptions(request -> request.dhcpOptionsIds(otherDhcp)));
         Set<String> listed = memberEc2.describeInternetGateways().internetGateways().stream()
                 .map(InternetGateway::internetGatewayId).collect(Collectors.toSet());
@@ -149,7 +149,7 @@ class Ec2RamSharedParticipantViewIntegrationTest extends RamSharedSubnetFixture 
                 .describeNetworkAcls(request -> request.networkAclIds(gear.acl())));
         assertAwsError("InvalidInternetGatewayID.NotFound", 400, () -> memberEc2
                 .describeInternetGateways(request -> request.internetGatewayIds(gear.igw())));
-        assertAwsError("InvalidDhcpOptionsID.NotFound", 400, () -> memberEc2
+        assertAwsError("InvalidDhcpOptionID.NotFound", 400, () -> memberEc2
                 .describeDhcpOptions(request -> request.dhcpOptionsIds(dhcp)));
         assertEquals(1, ownerEc2.describeRouteTables(request -> request.routeTableIds(gear.route()))
                 .routeTables().size());
