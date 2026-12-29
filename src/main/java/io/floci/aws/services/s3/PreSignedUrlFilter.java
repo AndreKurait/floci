@@ -498,7 +498,8 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
         return errorResponse(new AwsException(code, message, status));
     }
 
-    static Response errorResponse(AwsException refusal) {
+    /** As above, with the details the refusal carries. */
+    public static Response errorResponse(AwsException refusal) {
         return ProtocolErrorResponses.s3Error(refusal.getHttpStatus(), refusal.getErrorCode(), refusal.getMessage(),
                 xml -> {
                     if (refusal.getExtendedData() != null) {

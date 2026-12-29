@@ -52,8 +52,10 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
+import io.floci.aws.services.s3.PreSignedUrlFilter;
 import io.floci.aws.services.s3.S3CloudTrailEvents;
 import io.floci.aws.services.s3.S3CloudTrailFilter;
+import io.floci.aws.services.s3.S3ConflictingParameters;
 import io.floci.aws.services.s3.S3ControlTagConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ResourceArns;
@@ -567,7 +569,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (!isRpcCall(ctx) && IamActionRegistry.ambiguousRoute(credentialScope, ctx)) {
             LOG.infov("IAM enforcement DENY: akid={0} action={1}, a request two operations'' routes take alike",
                     loggable(akid), action);
-            ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx));
+            ctx.abortWith(conflictingS3Parameters(credentialScope, ctx)
+                    .orElseGet(() -> accessDeniedForRequest(action, credentialScope, ctx)));
             return;
         }
         if (IamAuthorizedActions.needsNoPermission(action)) {
@@ -5141,6 +5144,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return ProtocolErrorResponses.isCbor(claimedProtocol(ctx))
                 ? ProtocolErrorResponses.cbor(ctx, code, message, 400)
                 : ProtocolErrorResponses.json(code, message, 400);
+    }
+
+    /** S3's own refusal of a request on an object whose parameters it was recorded refusing together. */
+    private static Optional<Response> conflictingS3Parameters(String credentialScope, ContainerRequestContext ctx) {
+        return "s3".equals(credentialScope) && ctx.getUriInfo().getPathParameters().containsKey("key")
+                ? S3ConflictingParameters.refusal(ctx.getMethod(), ctx.getUriInfo().getQueryParameters().keySet())
+                        .map(PreSignedUrlFilter::errorResponse)
+                : Optional.empty();
     }
 
     private Response accessDeniedForRequest(String action, String credentialScope, ContainerRequestContext ctx) {

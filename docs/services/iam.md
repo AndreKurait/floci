@@ -3997,9 +3997,9 @@ is checked on `arn:aws:s3:::bucket//email.txt`. `DeleteObjects` names its keys i
 filter does not read, so S3 checks each key itself. S3 runs only what botocore routes, so the operation that runs is
 the one checked: `SelectObjectContent` is `POST ?select&select-type=2` and reads the current version, and a tagging
 ARN is decoded once, as the Go SDK encodes it. An S3 Control route Floci does not serve reaches no handler. A request two operations' routes take
-alike, neither naming all the other needs, as one naming two of S3's sub-resources, runs as whichever its handler
-picks, so it is refused. A `HEAD` that Floci serves with the handler of a `GET`, as it serves every `HEAD` no
-handler of its own takes, is matched as that `GET`, since that operation is the one that runs: Lambda's `GetFunction` route takes
+alike, where the one that ranks first does not name every parameter the other needs, as one naming two of S3's
+sub-resources, runs as whichever its handler picks, so it is refused. A `HEAD` that Floci serves with the handler of a
+`GET`, as it serves every `HEAD` no handler of its own takes, is matched as that `GET`, since that operation is the one that runs: Lambda's `GetFunction` route takes
 a `HEAD` of a function. A path no model
 gives is not checked, and an unsigned request on one is not refused. A path a service's model gives, sent with a
 method it does not give there, is no operation of the service, so no action covers it: the request is refused with
@@ -4228,7 +4228,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
 - **Versions:** a `versionId` selects the version action AWS checks.
   - Reading a version needs `s3:GetObjectVersion`; `s3:GetObject` is not needed. Its
     attributes need `s3:GetObjectVersion` and `s3:GetObjectVersionAttributes`. Heading one needs
-    `s3:GetObject`, which the S3 user guide's permissions table gives `HeadObject` whatever version it names.
+    `s3:GetObjectVersion` as well: the API reference asks of `HeadObject` "the relevant read object (or version)
+    permission", although the S3 user guide's permissions table names `s3:GetObject` for it.
   - Deleting a version needs `s3:DeleteObjectVersion`, so a deny on it stops permanent deletes
     while a plain delete still adds a delete marker.
   - A version's ACL, tags and annotations use `s3:GetObjectVersionAcl`, `s3:PutObjectVersionAcl`,

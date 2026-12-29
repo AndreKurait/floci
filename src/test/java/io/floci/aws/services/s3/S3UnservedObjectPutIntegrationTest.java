@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -69,13 +70,45 @@ class S3UnservedObjectPutIntegrationTest {
         given().when().get("/" + bucket + "/source.txt").then().statusCode(200).body(equalTo("source"));
     }
 
-    /** GetObjectTorrent and GetPart, which Floci does not serve, get neither the object nor the list of its parts. */
-    @ParameterizedTest
-    @CsvSource({"torrent,torrent", "torrent&versionId=null,torrent", "part&partNumber=1&uploadId=u1,part"})
-    void aGetOfAnUnservedSubResourceIsNotAnsweredAsAnother(String query, String named) {
-        given().when().get("/" + bucket + "/" + KEY + "?" + query).then().statusCode(501)
+    @Test
+    void aGetOfAPartIsNotAnsweredWithTheListOfTheParts() {
+        given().when().get("/" + bucket + "/" + KEY + "?part&partNumber=1&uploadId=u1").then().statusCode(501)
                 .body("Error.Code", equalTo("NotImplemented"))
-                .body("Error.QueryParameter", equalTo(named));
+                .body("Error.QueryParameter", equalTo("part"));
+    }
+
+    /** As recorded in subresource-deletes-torrents-and-delete-markers of the AWS emulator evaluation suite. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "torrent|405|MethodNotAllowed|The specified method is not allowed against this resource."
+                    + "|ResourceType|TORRENT",
+            "torrent&versionId=null|400|InvalidArgument|This operation does not accept a version-id."
+                    + "|ArgumentValue|null",
+            "torrent&versionId=null&partNumber=1|400|InvalidArgument"
+                    + "|Conflicting query string parameters: partNumber, torrent|ArgumentValue|partNumber"})
+    void aTorrentIsRefused(String query, int status, String code, String message, String member, String value) {
+        for (String key : List.of(KEY, "missing.txt")) {
+            given().when().get("/" + bucket + "/" + key + "?" + query).then().statusCode(status)
+                    .body("Error.Code", equalTo(code))
+                    .body("Error.Message", equalTo(message))
+                    .body("Error." + member, equalTo(value));
+        }
+        given().when().get("/no-" + bucket + "/" + KEY + "?" + query).then().statusCode(status == 405 ? 404 : status)
+                .body("Error.Code", equalTo(status == 405 ? "NoSuchBucket" : code));
+    }
+
+    /** As recorded there and in get-object-two-subresources, whatever the order the request names the two in. */
+    @ParameterizedTest
+    @CsvSource({"acl&tagging,acl,tagging", "tagging&acl,acl,tagging", "tagging&partNumber=1,partNumber,tagging",
+            "torrent&partNumber=abc,partNumber,torrent"})
+    void parametersThatConflictAreRefusedBeforeTheBucketIsLookedUp(String query, String first, String second) {
+        for (String path : List.of(bucket + "/" + KEY, bucket + "/missing.txt", "no-" + bucket + "/" + KEY)) {
+            given().when().get("/" + path + "?" + query).then().statusCode(400)
+                    .body("Error.Code", equalTo("InvalidArgument"))
+                    .body("Error.Message", equalTo("Conflicting query string parameters: " + first + ", " + second))
+                    .body("Error.ArgumentName", equalTo("ResourceType"))
+                    .body("Error.ArgumentValue", equalTo(first));
+        }
     }
 
     /** Asserts the refusal for a key that is there, which keeps its object, and for one that isn't, which gets none. */

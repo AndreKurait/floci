@@ -1369,11 +1369,16 @@ public class S3Controller {
                 }
             }
 
-            for (String name : List.of("part", "torrent")) {
-                if (params.has(name)) {
-                    // GetPart and GetObjectTorrent are not served: neither is the list of the parts, nor the object.
-                    throw unservedQueryParameter(name);
-                }
+            Optional<AwsException> conflict = S3ConflictingParameters.refusal("GET", params.decoded().keySet());
+            if (conflict.isPresent()) {
+                throw conflict.get();
+            }
+            if (params.has("part")) {
+                // GetPart is not served, and is not the list of the parts.
+                throw unservedQueryParameter("part");
+            }
+            if (params.has("torrent")) {
+                throw torrentRefusal(bucket, params);
             }
 
             if (uploadId != null) {
@@ -5539,6 +5544,18 @@ public class S3Controller {
             }
             throw unservedQueryParameter(name);
         }
+    }
+
+    /** S3 refuses the torrent of every object, there or not. It checks the version before the bucket. */
+    private AwsException torrentRefusal(String bucket, S3QueryParams params) {
+        String versionId = params.first("versionId");
+        if (versionId != null) {
+            return new AwsException("InvalidArgument", "This operation does not accept a version-id.", 400,
+                    Map.of("ArgumentName", "versionId", "ArgumentValue", versionId));
+        }
+        s3Service.headBucket(bucket);
+        return new AwsException("MethodNotAllowed", "The specified method is not allowed against this resource.", 405,
+                Map.of("Method", "GET", "ResourceType", "TORRENT"));
     }
 
     private static AwsException unservedQueryParameter(String name) {
