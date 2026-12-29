@@ -347,8 +347,8 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
     }
 
     private List<String> filtered(String name, String value) {
-        return service.describeTransitGatewayVpcAttachments(REGION, List.of(), Map.of(name, List.of(value))).stream()
-                .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList();
+        return service.describeTransitGatewayAttachments(REGION, List.of(), List.of(Map.entry(name, List.of(value))))
+                .stream().map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList();
     }
 
     private TransitGateway gateway(TransitGatewayOptions options) {

@@ -2,14 +2,18 @@ package io.floci.aws.services.ram;
 
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
-import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -25,13 +29,7 @@ import static org.hamcrest.Matchers.hasItems;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class RamIntegrationTest {
 
-    private final OrganizationsFixture organizationsFixture = new OrganizationsFixture();
-
-    @AfterEach
-    void deleteOrganizations() {
-        organizationsFixture.cleanup();
-    }
-
+    private static final OrganizationsFixture ORGANIZATIONS = new OrganizationsFixture();
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/ram/aws4_request";
 
@@ -52,14 +50,16 @@ class RamIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    /** Other classes create or join an organization in the same two accounts. */
+    @AfterAll
+    static void deleteTheOrganizations() {
+        ORGANIZATIONS.cleanup();
+    }
+
     @Test
     @Order(1)
     void createOrganizationBeforeEnablingRamIntegration() {
-        given()
-            .contentType("application/x-amz-json-1.1")
-            .header("Authorization", AUTH_HEADER)
-            .header("X-Amz-Target", "AWSOrganizationsV20161128.CreateOrganization")
-            .body("{\"FeatureSet\":\"ALL\"}")
+        ORGANIZATIONS.request("000000000000", "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
         .when()
             .post("/")
         .then()
@@ -246,7 +246,7 @@ class RamIntegrationTest {
     void organizationAndOuSharesOnlyReachMembers() {
         String owner = "444444444444";
         String organizationId =
-            organizations(owner, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+            ORGANIZATIONS.request(owner, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
             .when()
                 .post("/")
             .then()
@@ -346,6 +346,30 @@ class RamIntegrationTest {
 
         assertShareVisibility(ouShareArn, member, true);
         assertShareVisibility(ouShareArn, "666666666666", false);
+
+        String internal = "{\"name\":\"organization-only-share\",\"allowExternalPrincipals\":false,\"principals\":[%s]}";
+        String internalArn = ram(owner, "/createresourceshare", internal.formatted("\"" + member + "\",\"" + ouArn + "\""))
+                .statusCode(200).extract().path("resourceShare.resourceShareArn");
+        assertShareVisibility(internalArn, member, true);
+        String outsider = "\"666666666666\"";
+        assertNotInOrganization(ram(owner, "/createresourceshare", internal.formatted(outsider)));
+        assertNotInOrganization(ram(owner, "/associateresourceshare",
+                "{\"resourceShareArn\":\"" + internalArn + "\",\"principals\":[" + outsider + "]}"));
+        ram(owner, "/associateresourceshare",
+                "{\"resourceShareArn\":\"" + shareArn + "\",\"principals\":[" + outsider + "]}").statusCode(200);
+        assertNotInOrganization(ram(owner, "/updateresourceshare",
+                "{\"resourceShareArn\":\"" + shareArn + "\",\"allowExternalPrincipals\":false}"));
+    }
+
+    private static ValidatableResponse ram(String accountId, String path, String body) {
+        return given().contentType("application/json").header("Authorization", authFor(accountId)).body(body)
+                .when().post(path).then();
+    }
+
+    private static void assertNotInOrganization(ValidatableResponse refused) {
+        refused.statusCode(400).body("__type", equalTo("InvalidParameterException")).body("message", equalTo(
+                "Principal 666666666666 is not in your AWS organization. You do not have permission to add external AWS "
+                        + "accounts to a resource share."));
     }
 
     /**
@@ -355,11 +379,11 @@ class RamIntegrationTest {
      */
     @Test
     void organizationSharingEnabledByTheManagementAccountCoversSharesBetweenMembers() {
-        String management = "555555555555";
-        organizationsFixture.request(management, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+        String management = TestAccounts.randomId();
+        ORGANIZATIONS.request(management, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
             .post("/").then().statusCode(200);
-        String hub = organizationsFixture.createAccount(management, "ram-hub@example.com", "RamHub");
-        String spoke = organizationsFixture.createAccount(management, "ram-spoke@example.com", "RamSpoke");
+        String hub = ORGANIZATIONS.createAccount(management, "ram-hub@example.com", "RamHub");
+        String spoke = ORGANIZATIONS.createAccount(management, "ram-spoke@example.com", "RamSpoke");
 
         given()
             .header("Authorization", authFor(management))
@@ -405,6 +429,67 @@ class RamIntegrationTest {
         .then()
             .statusCode(200)
             .body("resourceShares.size()", equalTo(visible ? 1 : 0));
+    }
+
+    @Test
+    void createResourceShareKeepsTheTagsOfTheRequest() {
+        String shareArn = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                    "name": "http-tagged-share",
+                    "tags": [{"key": "team", "value": "network"}, {"key": "stage", "value": ""}]
+                }
+                """)
+        .when()
+            .post("/createresourceshare")
+        .then()
+            .statusCode(200)
+            .body("resourceShare.tags.size()", equalTo(2))
+            .extract().path("resourceShare.resourceShareArn");
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"resourceOwner\": \"SELF\", \"resourceShareArns\": [\"" + shareArn + "\"]}")
+        .when()
+            .post("/getresourceshares")
+        .then()
+            .statusCode(200)
+            .body("resourceShares[0].tags.size()", equalTo(2))
+            .body("resourceShares[0].tags.find { it.key == 'team' }.value", equalTo("network"))
+            .body("resourceShares[0].tags.find { it.key == 'stage' }.value", equalTo(""));
+    }
+
+    @Test
+    void createResourceShareTakesNoPermissionOfAnAccount() {
+        String permission = "arn:aws:ram:us-east-1:000000000000:permission/read-only";
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                    "name": "http-permission-share",
+                    "permissionArns": ["arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet", "%s"]
+                }
+                """.formatted(permission))
+        .when()
+            .post("/createresourceshare")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("UnknownResourceException"))
+            .body("message", equalTo("The permission " + permission + " does not exist."));
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"resourceOwner\": \"SELF\", \"name\": \"http-permission-share\"}")
+        .when()
+            .post("/getresourceshares")
+        .then()
+            .statusCode(200)
+            .body("resourceShares.size()", equalTo(0));
     }
 
     @Test
@@ -755,6 +840,40 @@ class RamIntegrationTest {
             .body("resources[0].arn", equalTo(tgwArn))
             .body("resources[0].type", equalTo("ec2:TransitGateway"))
             .body("resources[0].resourceShareArn", equalTo(shareArn));
+    }
+
+    /** RAM creates a share that allows external principals unless the request says it does not. */
+    @Test
+    void aShareMadeWithoutAllowExternalPrincipalsAllowsThem() {
+        assertSharesExternalPrincipals("", true);
+        assertSharesExternalPrincipals(", \"allowExternalPrincipals\": null", true);
+        assertSharesExternalPrincipals(", \"allowExternalPrincipals\": true", true);
+        assertSharesExternalPrincipals(", \"allowExternalPrincipals\": false", false);
+    }
+
+    private static void assertSharesExternalPrincipals(String member, boolean expected) {
+        String name = "external-" + UUID.randomUUID();
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{ \"name\": \"" + name + "\", \"resourceArns\": "
+                    + "[\"arn:aws:ec2:us-east-1:000000000000:transit-gateway/tgw-0external\"]" + member + " }")
+        .when()
+            .post("/createresourceshare")
+        .then()
+            .statusCode(200)
+            .body("resourceShare.allowExternalPrincipals", equalTo(expected));
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{ \"resourceOwner\": \"SELF\", \"name\": \"" + name + "\" }")
+        .when()
+            .post("/getresourceshares")
+        .then()
+            .statusCode(200)
+            .body("resourceShares.size()", equalTo(1))
+            .body("resourceShares[0].allowExternalPrincipals", equalTo(expected));
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.floci.aws.services.ram;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -16,6 +17,9 @@ import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
@@ -55,13 +59,35 @@ class RamServiceTest {
     private static final String ACCEPTER = "222222222222";
     private static final String MANAGEMENT = "999999999999";
     private static final String OU_ARN = "arn:aws:organizations::000000000000:ou/o-abc123/ou-root-infra";
+    private static final String ORGANIZATION_ARN = "arn:aws:organizations::000000000000:organization/o-abc123";
     private static final String TGW_ARN = "arn:aws:ec2:us-east-1:111111111111:transit-gateway/tgw-0abc";
+    private static final String OUTSIDER = "333333333333";
 
     private RamService service;
+    /** The organization the accounts are in, with MANAGEMENT its management account and RAM's trusted access on. */
+    private Organization organization;
+    /** The accounts that are in another organization than the rest, or, with an empty id, in none. */
+    private final Map<String, String> elsewhere = new HashMap<>();
 
     @BeforeEach
     void setUp() {
-        OrganizationsService organizations = organizationWithManagementAccount();
+        OrganizationsService organizations = mock(OrganizationsService.class);
+        organization = new Organization();
+        organization.setId("o-abc123");
+        organization.setMasterAccountId(MANAGEMENT);
+        organization.getEnabledServicePrincipals().put(ServicePrincipals.of("ram"), Instant.now());
+        when(organizations.describeOrganization(anyString())).thenAnswer(call -> {
+            String other = elsewhere.get(call.<String>getArgument(0));
+            if (other == null) {
+                return organization;
+            }
+            if (other.isEmpty()) {
+                throw new AwsException("AWSOrganizationsNotInUseException", "The account is in no organization.", 400);
+            }
+            Organization another = new Organization();
+            another.setId(other);
+            return another;
+        });
         when(organizations.organizationPath(anyString(), anyString()))
                 .thenReturn("o-abc123/r-root/ou-root-infra/222222222222/");
         service = ramServiceWith(organizations);
@@ -86,6 +112,424 @@ class RamServiceTest {
         assertEquals(Map.of(), service.storedTags(hidden.getResourceShareArn()));
         assertEquals(Map.of(), service.storedTags(own.getResourceShareArn() + "0"));
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::bucket"));
+    }
+
+    @Test
+    void organizationPrincipalRequiresOwnerOrganizationSharingBeforeResourceUse() {
+        service.createResourceShare("organization", List.of(OU_ARN), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
+        assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertTrue(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+    }
+
+    @Test
+    void resourceUseRequiresAcceptanceAndCurrentOwnerRegionAndAssociation() {
+        ResourceShare share = service.createResourceShare("capacity", List.of(ACCEPTER),
+                List.of(TGW_ARN), true, "us-east-1", OWNER);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        ResourceShareInvitation invitation = service.getResourceShareInvitations(ACCEPTER,
+                List.of(share.getResourceShareArn()), List.of(), "us-east-1").getFirst();
+        service.acceptResourceShareInvitation(invitation.resourceShareInvitationArn(), ACCEPTER, "us-east-1");
+        assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-west-2"));
+        assertFalse(service.canUseResource(TGW_ARN, "333333333333", ACCEPTER, "us-east-1"));
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, "333333333333", "us-east-1"));
+        service.disassociateResourceShare(share.getResourceShareArn(), List.of(TGW_ARN), List.of(),
+                OWNER, "us-east-1");
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.associateResourceShare(share.getResourceShareArn(), List.of(TGW_ARN), List.of(),
+                OWNER, "us-east-1");
+        assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.deleteResourceShare(share.getResourceShareArn(), OWNER, "us-east-1");
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+    }
+
+    @Test
+    void organizationResourceUseRequiresMembershipAndAccountAutoAcceptanceRequiresOptIn() {
+        service.createResourceShare("account", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
+        assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+    }
+
+    // Catches: a member's share with the organization that never works, as sharing is read under the owner and only the
+    // management account can turn it on, or that works with sharing turned on under the member, or after trusted
+    // access for RAM was turned off, which leaves the setting as it was.
+    @Test
+    void anOrganizationSharesAMembersResourceOnceItsManagementAccountEnabledSharingAndTrustedAccessIsOn() {
+        String member = "555555555555";
+        String memberTgw = "arn:aws:ec2:us-east-1:" + member + ":transit-gateway/tgw-0def";
+        service.createResourceShare("member", List.of(OU_ARN), List.of(memberTgw), false, "us-east-1", member);
+        assertFalse(service.canUseResource(memberTgw, member, ACCEPTER, "us-east-1"));
+
+        service.enableSharingWithAwsOrganization(member);
+        assertFalse(service.canUseResource(memberTgw, member, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(memberTgw, ACCEPTER, "us-east-1"));
+
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
+        assertTrue(service.canUseResource(memberTgw, member, ACCEPTER, "us-east-1"));
+        assertTrue(service.isResourceSharedWithAccount(memberTgw, ACCEPTER, "us-east-1"));
+
+        organization.getEnabledServicePrincipals().remove(ServicePrincipals.of("ram"));
+        assertFalse(service.canUseResource(memberTgw, member, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(memberTgw, ACCEPTER, "us-east-1"));
+    }
+
+    // Catches: a member's share that invites nobody once the organization shares, an account outside the organization
+    // among them, which can then never accept it.
+    @Test
+    void anAccountOutsideTheOrganizationIsInvitedWhereItsMembersAreNot() {
+        String member = "555555555555";
+        elsewhere.put(OUTSIDER, "o-other1");
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
+
+        service.createResourceShare("member", List.of(ACCEPTER, OUTSIDER), List.of(TGW_ARN), true, "us-east-1", member);
+
+        assertTrue(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1").isEmpty());
+        ResourceShareInvitation invitation = service.getResourceShareInvitations(OUTSIDER, List.of(), List.of(),
+                "us-east-1").getFirst();
+        assertEquals("PENDING", invitation.status());
+        assertEquals(member, invitation.senderAccountId());
+    }
+
+    // Catches: a subnet shared with an account outside the owner's organization, or with one in none, taken for
+    // shared, where AWS lets only the accounts of the owner's organization use the subnets of a VPC.
+    @Test
+    void aResourceThatIsSharedWithinTheOrganizationOnlyGoesToItsMembers() {
+        String noOrganization = "444444444444";
+        elsewhere.putAll(Map.of(OUTSIDER, "o-other1", noOrganization, ""));
+        ResourceShare share = service.createResourceShare("subnets", List.of(ACCEPTER, OUTSIDER, noOrganization),
+                List.of(TGW_ARN), true, "us-east-1", OWNER);
+        for (String account : List.of(ACCEPTER, OUTSIDER, noOrganization)) {
+            ResourceShareInvitation invitation = service.getResourceShareInvitations(account,
+                    List.of(share.getResourceShareArn()), List.of(), "us-east-1").getFirst();
+            service.acceptResourceShareInvitation(invitation.resourceShareInvitationArn(), account, "us-east-1");
+            assertTrue(service.isResourceSharedWithAccount(TGW_ARN, account, "us-east-1"));
+        }
+
+        assertTrue(service.isResourceSharedWithinOrganization(TGW_ARN, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithinOrganization(TGW_ARN, OUTSIDER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithinOrganization(TGW_ARN, noOrganization, "us-east-1"));
+        assertFalse(service.isResourceSharedWithinOrganization(TGW_ARN, "555555555555", "us-east-1"));
+    }
+
+    // Catches: the list of what is shared within the organization, which EC2 asks once per Region, that differs from
+    // the answer for one resource, or holds a resource of a share that was removed or of another Region.
+    @Test
+    void theResourcesSharedWithinTheOrganizationAreListedAsTheOneLookupAnswersThem() {
+        String noOrganization = "444444444444";
+        elsewhere.putAll(Map.of(OUTSIDER, "o-other1", noOrganization, ""));
+        ResourceShare share = service.createResourceShare("subnets", List.of(ACCEPTER, OUTSIDER, noOrganization),
+                List.of(TGW_ARN), true, "us-east-1", OWNER);
+        for (String account : List.of(ACCEPTER, OUTSIDER, noOrganization)) {
+            ResourceShareInvitation invitation = service.getResourceShareInvitations(account,
+                    List.of(share.getResourceShareArn()), List.of(), "us-east-1").getFirst();
+            service.acceptResourceShareInvitation(invitation.resourceShareInvitationArn(), account, "us-east-1");
+        }
+
+        assertEquals(Set.of(TGW_ARN), service.resourceArnsSharedWithinOrganization(ACCEPTER, "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(OUTSIDER, "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(noOrganization, "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization("555555555555", "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(OWNER, "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(ACCEPTER, "eu-west-1"));
+
+        service.deleteResourceShare(share.getResourceShareArn(), OWNER, "us-east-1");
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(ACCEPTER, "us-east-1"));
+    }
+
+    // Catches: a share for the owner's organization only that takes a principal outside it, or an update that turns
+    // it into one, or renames it, while it holds one.
+    @ParameterizedTest
+    @ValueSource(strings = {OUTSIDER, "arn:aws:iam::" + OUTSIDER + ":role/reader", "444444444444",
+        "arn:aws:organizations::" + OUTSIDER + ":organization/o-other1", "arn:aws:organizations::" + OUTSIDER
+            + ":ou/o-other1/ou-root-infra", "pca-connector-ad.amazonaws.com", "arn:aws:s3:::bucket", ""})
+    void aShareForTheOrganizationRefusesAPrincipalOutsideIt(String outside) {
+        elsewhere.putAll(Map.of(OUTSIDER, "o-other1", "444444444444", ""));
+
+        assertNotInOrganization(outside, () -> service.createResourceShare("internal", List.of(ACCEPTER, outside),
+                List.of(TGW_ARN), false, "us-east-1", OWNER));
+        assertTrue(service.getResourceShares(OWNER, "SELF", "us-east-1").isEmpty());
+
+        String internal = service.createResourceShare("internal", List.of(), List.of(TGW_ARN), false, "us-east-1", OWNER)
+                .getResourceShareArn();
+        assertNotInOrganization(outside, () -> service.associateResourceShare(internal, List.of(TGW_ARN + "2"),
+                List.of(ACCEPTER, outside), OWNER, "us-east-1"));
+        assertEquals(List.of(), held(internal).getPrincipals());
+        assertEquals(List.of(TGW_ARN), held(internal).getResourceArns());
+        assertTrue(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1").isEmpty());
+
+        String open = service.createResourceShare("open", List.of(outside), List.of(TGW_ARN), true, "us-east-1", OWNER)
+                .getResourceShareArn();
+        assertNotInOrganization(outside, () -> service.updateResourceShare(open, "renamed", false, OWNER, "us-east-1"));
+        assertEquals("open", held(open).getName());
+        assertTrue(held(open).isAllowExternalPrincipals());
+        service.disassociateResourceShare(open, List.of(), List.of(outside), OWNER, "us-east-1");
+        assertFalse(service.updateResourceShare(open, null, false, OWNER, "us-east-1").isAllowExternalPrincipals());
+    }
+
+    @Test
+    void aShareForTheOrganizationTakesItsAccountsIdentitiesAndUnits() {
+        List<String> inside = List.of(ACCEPTER, OWNER, "arn:aws:iam::" + ACCEPTER + ":role/reader",
+                "arn:aws:iam::" + OWNER + ":user/ann", "arn:aws:organizations::000000000000:organization/o-abc123", OU_ARN);
+
+        String share = service.createResourceShare("internal", inside, List.of(TGW_ARN), false, "us-east-1", OWNER)
+                .getResourceShareArn();
+        service.associateResourceShare(share, List.of(), inside, OWNER, "us-east-1");
+        service.updateResourceShare(share, null, false, OWNER, "us-east-1");
+
+        assertEquals(inside, held(share).getPrincipals());
+    }
+
+    /** CreateResourceShare: false "only has meaning if your account is a member of an AWS Organization". */
+    @Test
+    void anOwnerInNoOrganizationSharesWithOtherAccountsWhateverTheSetting() {
+        elsewhere.putAll(Map.of(OWNER, "", ACCEPTER, ""));
+
+        service.createResourceShare("internal", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        service.acceptResourceShareInvitation(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(),
+                "us-east-1").getFirst().resourceShareInvitationArn(), ACCEPTER, "us-east-1");
+
+        assertUse(true);
+        elsewhere.remove(OWNER);
+        assertUse(false);
+    }
+
+    // Catches: an account that left the organization and still uses, or sees, what a share for it holds.
+    @Test
+    void aShareForTheOrganizationGivesNothingToAnAccountThatLeftIt() {
+        ResourceShare share = service.createResourceShare("internal", List.of(ACCEPTER), List.of(TGW_ARN), false,
+                "us-east-1", OWNER);
+        service.acceptResourceShareInvitation(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(),
+                "us-east-1").getFirst().resourceShareInvitationArn(), ACCEPTER, "us-east-1");
+        assertUse(true);
+
+        elsewhere.put(ACCEPTER, "o-other1");
+        assertUse(false);
+        elsewhere.put(ACCEPTER, "");
+        assertUse(false);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
+        assertUse(false);
+
+        service.updateResourceShare(share.getResourceShareArn(), null, true, OWNER, "us-east-1");
+        assertUse(true);
+    }
+
+    // Catches: a share that lists the organization or one of its OUs that its members still see, list and read the
+    // contents of after its owner left the organization, where its use already asks the owner's organization too. The
+    // RAM user guide says a share can name only the organization of its owner and that a change of organization
+    // membership dynamically affects access; it does not say what a share is once its owner leaves, so that the share
+    // is no longer shared is Floci's reading.
+    @ParameterizedTest
+    @CsvSource({ORGANIZATION_ARN + ", true", ORGANIZATION_ARN + ", false", OU_ARN + ", true", OU_ARN + ", false"})
+    void aShareForTheOrganizationIsNotSeenOnceItsOwnerLeftIt(String principal, boolean joinedAnother) {
+        String share = service.createResourceShare("organization", List.of(principal), List.of(TGW_ARN), true,
+                "us-east-1", OWNER).getResourceShareArn();
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
+        assertUse(true);
+
+        elsewhere.put(OWNER, joinedAnother ? "o-other1" : "");
+
+        assertUse(false);
+        assertEquals(1, service.getResourceShares(OWNER, "SELF", "us-east-1").size());
+        assertEquals(1, service.listPrincipals(OWNER, "SELF", List.of(), "us-east-1").size());
+        assertEquals(1, associations(OWNER, "us-east-1", "PRINCIPAL", null, List.of(share), null, null, null, null)
+                .items().size());
+
+        elsewhere.remove(OWNER);
+        assertUse(true);
+    }
+
+    // Catches: a share that can't be changed, or put back by a stack, for as long as it lists an account that left the
+    // organization, and one that lets that account in again, or anybody new, by such a change.
+    @Test
+    void aShareWithAnAccountThatLeftTheOrganizationIsStillChangedAndPutBack() {
+        String share = service.createResourceShare("internal", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1",
+                OWNER).getResourceShareArn();
+        service.acceptResourceShareInvitation(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(),
+                "us-east-1").getFirst().resourceShareInvitationArn(), ACCEPTER, "us-east-1");
+        elsewhere.putAll(Map.of(ACCEPTER, "o-other1", OUTSIDER, "o-other1"));
+
+        service.updateResourceShare(share, "renamed", false, OWNER, "us-east-1");
+        service.associateResourceShare(share, List.of(TGW_ARN), List.of(ACCEPTER), OWNER, "us-east-1");
+        assertNotInOrganization(OUTSIDER, () -> service.associateResourceShare(share, List.of(),
+                List.of(ACCEPTER, OUTSIDER), OWNER, "us-east-1"));
+        assertEquals("renamed", held(share).getName());
+        assertUse(false);
+
+        service.updateResourceShare(share, null, true, OWNER, "us-east-1");
+        assertUse(true);
+        assertNotInOrganization(ACCEPTER, () -> service.updateResourceShare(share, null, false, OWNER, "us-east-1"));
+        service.disassociateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+
+        service.restoreResourceShare(share, "internal", false, List.of(ACCEPTER, OUTSIDER), List.of(TGW_ARN), OWNER,
+                "us-east-1");
+
+        assertEquals("internal", held(share).getName());
+        assertFalse(held(share).isAllowExternalPrincipals());
+        assertEquals(List.of(ACCEPTER, OUTSIDER), held(share).getPrincipals());
+        assertEquals(List.of(TGW_ARN), held(share).getResourceArns());
+        assertUse(false);
+        assertTrue(service.getResourceShareInvitations(OUTSIDER, List.of(), List.of(), "us-east-1").isEmpty());
+    }
+
+    @Test
+    void anAccountThatComesBackWithARestoredShareIsInvited() {
+        String share = service.createResourceShare("internal", List.of(), List.of(TGW_ARN), false, "us-east-1", OWNER)
+                .getResourceShareArn();
+
+        service.restoreResourceShare(share, "internal", false, List.of(ACCEPTER), List.of(TGW_ARN), OWNER, "us-east-1");
+
+        assertEquals(1, service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1").size());
+        assertUnknownResource(() -> service.restoreResourceShare(share, "internal", true, List.of(ACCEPTER),
+                List.of(TGW_ARN), ACCEPTER, "us-east-1"));
+    }
+
+    @Test
+    void anAccountAddedAgainUsesTheShareOnlyOnceItAcceptedItsNewInvitation() {
+        String share = service.createResourceShare("direct", List.of(ACCEPTER), List.of(TGW_ARN), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String first = onlyInvitation(ACCEPTER);
+        service.acceptResourceShareInvitation(first, ACCEPTER, "us-east-1");
+        assertUse(true);
+
+        service.disassociateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+        assertUse(false);
+        assertTrue(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1").isEmpty());
+
+        service.associateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+        String second = onlyInvitation(ACCEPTER);
+        assertNotEquals(first, second);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+        assertInvitationNotFound(first, ACCEPTER);
+
+        service.acceptResourceShareInvitation(second, ACCEPTER, "us-east-1");
+        assertUse(true);
+    }
+
+    @Test
+    void anAccountThatStaysOnTheShareKeepsItsInvitation() {
+        String share = service.createResourceShare("direct", List.of(ACCEPTER), List.of(TGW_ARN), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String accepted = onlyInvitation(ACCEPTER);
+        service.acceptResourceShareInvitation(accepted, ACCEPTER, "us-east-1");
+
+        service.associateResourceShare(share, List.of(), List.of(ACCEPTER, OUTSIDER), OWNER, "us-east-1");
+        String open = onlyInvitation(OUTSIDER);
+        service.disassociateResourceShare(share, List.of(TGW_ARN), List.of(), OWNER, "us-east-1");
+        service.associateResourceShare(share, List.of(TGW_ARN), List.of(OUTSIDER), OWNER, "us-east-1");
+        assertEquals(open, onlyInvitation(OUTSIDER));
+        service.disassociateResourceShare(share, List.of(), List.of(OUTSIDER), OWNER, "us-east-1");
+
+        assertEquals(accepted, onlyInvitation(ACCEPTER));
+        assertUse(true);
+    }
+
+    @Test
+    void anOpenInvitationEndsWhenItsAccountIsTakenOffTheShare() {
+        String share = service.createResourceShare("direct", List.of(ACCEPTER), List.of(TGW_ARN), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String another = service.createResourceShare("another", List.of(ACCEPTER), List.of(), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String open = service.getResourceShareInvitations(ACCEPTER, List.of(share), List.of(), "us-east-1").getFirst()
+                .resourceShareInvitationArn();
+
+        service.disassociateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+
+        assertInvitationNotFound(open, ACCEPTER);
+        assertEquals(List.of(another), service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .stream().map(ResourceShareInvitation::resourceShareArn).toList());
+        service.associateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+        assertInvitationNotFound(open, ACCEPTER);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+    }
+
+    @Test
+    void anAcceptedInvitationStoredForAnAccountThatIsNoLongerOnTheShareDoesNotCountWhenItIsAdded() {
+        // As a store written before invitations ended with the principal holds it.
+        SharedStorageFactory storage = new SharedStorageFactory();
+        service = new RamService(storage, mock(OrganizationsService.class));
+        service.initializeStorage();
+        ResourceShare share = service.createResourceShare("direct", List.of(), List.of(TGW_ARN), true, "us-east-1",
+                OWNER);
+        String old = "arn:aws:ram:us-east-1:111111111111:resource-share-invitation/old";
+        AccountAwareStorageBackend<ResourceShareInvitation> invitations = storage.create("ram",
+                "ram-resource-share-invitations.json", new TypeReference<Map<String, ResourceShareInvitation>>() {});
+        ResourceShareInvitation accepted = new ResourceShareInvitation(old, share.getResourceShareArn(), "direct",
+                OWNER, ACCEPTER, Instant.now(), "ACCEPTED");
+        invitations.putForAccount(ACCEPTER, old, accepted);
+
+        service.associateResourceShare(share.getResourceShareArn(), List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertNotEquals(old, onlyInvitation(ACCEPTER));
+
+        service.disassociateResourceShare(share.getResourceShareArn(), List.of(), List.of(ACCEPTER), OWNER,
+                "us-east-1");
+        invitations.putForAccount(ACCEPTER, old, accepted);
+        service.restoreResourceShare(share.getResourceShareArn(), "direct", true, List.of(ACCEPTER), List.of(TGW_ARN),
+                OWNER, "us-east-1");
+
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertNotEquals(old, onlyInvitation(ACCEPTER));
+    }
+
+    @Test
+    void aRestoredShareEndsTheInvitationOfTheAccountTheChangeAddedAndInvitesTheOneItTookOffAnew() {
+        String share = service.createResourceShare("direct", List.of(ACCEPTER), List.of(TGW_ARN), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String first = onlyInvitation(ACCEPTER);
+        service.acceptResourceShareInvitation(first, ACCEPTER, "us-east-1");
+        service.associateResourceShare(share, List.of(), List.of(OUTSIDER), OWNER, "us-east-1");
+        service.disassociateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+        String added = onlyInvitation(OUTSIDER);
+
+        service.restoreResourceShare(share, "direct", true, List.of(ACCEPTER), List.of(TGW_ARN), OWNER, "us-east-1");
+
+        assertInvitationNotFound(added, OUTSIDER);
+        assertTrue(service.getResourceShareInvitations(OUTSIDER, List.of(), List.of(), "us-east-1").isEmpty());
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.acceptResourceShareInvitation(onlyInvitation(ACCEPTER), ACCEPTER, "us-east-1");
+        assertUse(true);
+        // Nothing changed for an account that stays on the share.
+        service.restoreResourceShare(share, "direct", true, List.of(ACCEPTER), List.of(TGW_ARN), OWNER, "us-east-1");
+        assertUse(true);
+    }
+
+    private String onlyInvitation(String receiver) {
+        List<ResourceShareInvitation> invitations =
+                service.getResourceShareInvitations(receiver, List.of(), List.of(), "us-east-1");
+        assertEquals(1, invitations.size());
+        return invitations.getFirst().resourceShareInvitationArn();
+    }
+
+    private void assertInvitationNotFound(String invitation, String receiver) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.acceptResourceShareInvitation(invitation, receiver, "us-east-1"));
+        assertEquals("ResourceShareInvitationArnNotFoundException", error.getErrorCode());
+    }
+
+    private void assertUse(boolean expected) {
+        assertEquals(expected, service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertEquals(expected, service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+        assertEquals(expected ? 1 : 0, service.getResourceShares(ACCEPTER, "OTHER-ACCOUNTS", "us-east-1").size());
+        assertEquals(expected ? 1 : 0, service.listResources(ACCEPTER, "OTHER-ACCOUNTS", List.of(), "us-east-1").size());
+        assertEquals(expected ? 1 : 0, service.listPrincipals(ACCEPTER, "OTHER-ACCOUNTS", List.of(), "us-east-1").size());
+    }
+
+    private ResourceShare held(String arn) {
+        return service.getResourceShares(OWNER, "SELF", null, List.of(arn), null, "us-east-1").getFirst();
+    }
+
+    private static void assertNotInOrganization(String principal, Executable change) {
+        AwsException error = assertThrows(AwsException.class, change);
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("Principal " + principal + " is not in your AWS organization. You do not have permission to add "
+                + "external AWS accounts to a resource share.", error.getMessage());
     }
 
     @Test
@@ -603,6 +1047,26 @@ class RamServiceTest {
     }
 
     @Test
+    void shareAndInvitationTimestampsComeFromTheInjectedClock() {
+        Instant createdAt = Instant.parse("2030-01-01T00:00:00Z");
+        RamService fixedClockService = new RamService(
+                new SharedStorageFactory(), null, Clock.fixed(createdAt, ZoneOffset.UTC));
+        fixedClockService.initializeStorage();
+
+        ResourceShare created = fixedClockService.createResourceShare(
+                "stamped", List.of(ACCEPTER), List.of(), true, "us-east-1", OWNER);
+
+        assertEquals(createdAt, created.getCreationTime());
+        assertEquals(createdAt, created.getLastUpdatedTime());
+        assertEquals(createdAt, fixedClockService.getResourceShareInvitations(
+                ACCEPTER, List.of(), List.of(), "us-east-1").get(0).invitationTimestamp());
+        // A write inside the creation tick moves exactly one millisecond past it.
+        ResourceShare updated = fixedClockService.updateResourceShare(
+                created.getResourceShareArn(), "renamed", null, OWNER, "us-east-1");
+        assertEquals(createdAt.plusMillis(1), updated.getLastUpdatedTime());
+    }
+
+    @Test
     void updateOfLegacyUnprefixedShareAdvancesLastUpdatedTime() {
         TestStorageFactory storage = new TestStorageFactory(false);
         Instant creationTime = Instant.parse("2029-01-01T00:00:00Z");
@@ -747,25 +1211,21 @@ class RamServiceTest {
      */
     @Test
     void organizationSharingEnabledByTheManagementAccountCoversSharesOfMembers() {
-        String outsider = "888888888888";
-        OrganizationsService organizations = organizationWithManagementAccount();
-        when(organizations.describeOrganization(outsider)).thenThrow(new AwsException(
-                "AWSOrganizationsNotInUseException", "Your account is not a member of an organization.", 400));
-        RamService organizationService = ramServiceWith(organizations);
-        organizationService.enableSharingWithAwsOrganization(MANAGEMENT);
+        elsewhere.put(OUTSIDER, "");
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
 
-        ResourceShare share = organizationService.createResourceShare(
-                "member-share", List.of(ACCEPTER, outsider), List.of(TGW_ARN), true, "us-east-1", OWNER);
+        ResourceShare share = service.createResourceShare(
+                "member-share", List.of(ACCEPTER, OUTSIDER), List.of(TGW_ARN), true, "us-east-1", OWNER);
 
-        assertTrue(organizationService.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+        assertTrue(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
                 .isEmpty(), "a member of the owner's organization gets no invitation");
         assertEquals(List.of(share.getResourceShareArn()),
-                organizationService.getResourceShares(ACCEPTER, "OTHER-ACCOUNTS", "us-east-1").stream()
+                service.getResourceShares(ACCEPTER, "OTHER-ACCOUNTS", "us-east-1").stream()
                         .map(ResourceShare::getResourceShareArn).toList());
-        assertEquals(1, organizationService.listResources(ACCEPTER, "OTHER-ACCOUNTS", List.of(), "us-east-1").size(),
+        assertEquals(1, service.listResources(ACCEPTER, "OTHER-ACCOUNTS", List.of(), "us-east-1").size(),
                 "the member reaches the shared resource without accepting anything");
         List<ResourceShareInvitation> outsiderInvitations =
-                organizationService.getResourceShareInvitations(outsider, List.of(), List.of(), "us-east-1");
+                service.getResourceShareInvitations(OUTSIDER, List.of(), List.of(), "us-east-1");
         assertEquals(1, outsiderInvitations.size(), "an account outside the organization is still invited");
         assertEquals("PENDING", outsiderInvitations.getFirst().status());
     }
@@ -779,16 +1239,6 @@ class RamServiceTest {
 
         assertEquals(1, service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
                 .size(), "the organization's setting is the management account's, not the owner's");
-    }
-
-    /** Every account is in organization {@code o-abc123}, whose management account is {@link #MANAGEMENT}. */
-    private static OrganizationsService organizationWithManagementAccount() {
-        OrganizationsService organizations = mock(OrganizationsService.class);
-        Organization organization = new Organization();
-        organization.setId("o-abc123");
-        organization.setMasterAccountId(MANAGEMENT);
-        when(organizations.describeOrganization(anyString())).thenReturn(organization);
-        return organizations;
     }
 
     private static RamService ramServiceWith(OrganizationsService organizations) {

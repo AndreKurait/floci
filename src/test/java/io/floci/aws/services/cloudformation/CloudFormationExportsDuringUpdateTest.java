@@ -84,7 +84,8 @@ class CloudFormationExportsDuringUpdateTest {
 
     private CloudFormationService newService() {
         return CloudFormationServiceFixture.create(new CfnResourceDispatcher(JacksonConfig.jsonMapper(),
-                new CloudFormationResourceRegistry(List.of(new TestProvisioner())), null, null),
+                new CloudFormationResourceRegistry(List.of(new TestProvisioner())), null, null,
+                CfnResourceAccesses.unchecked()),
                 mock(S3Service.class), Clock.systemUTC(), storage);
     }
 
