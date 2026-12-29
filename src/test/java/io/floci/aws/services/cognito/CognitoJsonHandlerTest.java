@@ -537,9 +537,9 @@ class CognitoJsonHandlerTest {
                 + "'Mutable': true, 'Required': false, 'StringAttributeConstraints': {}}"),
                 described.path("SchemaAttributes").path(20));
         for (ObjectNode pool : List.of(created, described)) {
-            // Below are the caller's names and what Floci sets for each pool; the policies have their own case.
+            // Below are the caller's names and what Floci sets for each pool.
             pool.remove(List.of("Id", "Name", "Arn", "Status", "CreationDate", "LastModifiedDate", "SchemaAttributes",
-                    "UserPoolTags", "Policies"));
+                    "UserPoolTags"));
             assertEquals(json("""
                     {'AccountRecoverySetting': {'RecoveryMechanisms': [{'Name': 'verified_email', 'Priority': 1},
                        {'Name': 'verified_phone_number', 'Priority': 2}]},
@@ -550,6 +550,9 @@ class CognitoJsonHandlerTest {
                      'DeletionProtection': 'INACTIVE', 'EmailConfiguration': {'EmailSendingAccount': 'COGNITO_DEFAULT'},
                      'EstimatedNumberOfUsers': 0, 'IssuerConfiguration': {'Type': 'ORIGINAL'},
                      'KeyConfiguration': {'KeyType': 'AWS_OWNED_KEY'}, 'LambdaConfig': {}, 'MfaConfiguration': 'OFF',
+                     'Policies': {'PasswordPolicy': {'MinimumLength': 8, 'RequireLowercase': true,
+                       'RequireNumbers': true, 'RequireSymbols': true, 'RequireUppercase': true,
+                       'TemporaryPasswordValidityDays': 7}, 'SignInPolicy': {'AllowedFirstAuthFactors': ['PASSWORD']}},
                      'UserAttributeUpdateSettings': {'AttributesRequireVerificationBeforeUpdate': []},
                      'UserPoolTier': 'ESSENTIALS',
                      'VerificationMessageTemplate': {'DefaultEmailOption': 'CONFIRM_WITH_CODE'}}"""), pool);

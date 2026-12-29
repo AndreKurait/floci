@@ -221,11 +221,18 @@ suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6
 
 A list or structure with nothing in it (`AliasAttributes`, `UsernameAttributes`, `AutoVerifiedAttributes`,
 `SmsConfiguration`, `UsernameConfiguration`, an app client's lists) is left out, as on AWS. What is stored stays as the
-caller gave it. Two answers differ from AWS's: a user pool made without a `PasswordPolicy` reports none and enforces
-none, where AWS gives it one of eight characters of all four kinds, and an app client made without
-`SupportedIdentityProviders` reports `COGNITO`, the provider its managed login offers. A pool that was never given
+caller gave it. One answer differs from AWS's: an app client made without `SupportedIdentityProviders` reports
+`COGNITO`, the provider its managed login offers. A pool that was never given
 `AccountRecoverySetting` still asks for a second factor by email where MFA is required; once the reported value is sent
 in `UpdateUserPool`, email is the pool's primary recovery and no second factor.
+
+A user pool made without a `PasswordPolicy` gets AWS's, and enforces it: eight characters with an uppercase and a
+lowercase letter, a number and a symbol. `SignUp`, `AdminCreateUser`, `AdminSetUserPassword`, `ChangePassword` and the
+others that set a password answer `InvalidPasswordException` with the first rule it breaks. For weaker passwords, give the
+pool a `PasswordPolicy` of its own, for example `MinimumLength=6` alone. A pool that an earlier Floci stored without a
+policy stays without until `UpdateUserPool` or its stack gives it one. `UpdateUserPool` with `Policies` but no
+`PasswordPolicy` keeps the pool's. A user whom a migration function brings may have a password outside the policy, as on
+AWS.
 
 ### User Pool Clients
 
