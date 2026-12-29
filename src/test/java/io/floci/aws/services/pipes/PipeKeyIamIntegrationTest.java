@@ -115,6 +115,15 @@ class PipeKeyIamIntegrationTest {
         assertRefused(Request.CREATE, role(PIPES, onlyWith(NEEDED, "kms:ViaService", "*")), NEEDED.getFirst());
     }
 
+    // Catches: the request Pipes makes with the role's credentials taken for one a service makes for its caller.
+    @Test
+    void theRequestIsTheRolesOwn() {
+        assertRefused(Request.CREATE, role(PIPES, onlyWith(NEEDED, "aws:CalledVia", "*")), NEEDED.getFirst());
+        assertRefused(Request.CREATE, role(PIPES, onlyWith(NEEDED, "aws:ViaAWSService", "true")), NEEDED.getFirst());
+
+        assertGiven(Request.CREATE, role(PIPES, onlyWith(NEEDED, "aws:ViaAWSService", "false")));
+    }
+
     // Catches: a role that is gone or that Pipes can't assume used for the key.
     @ParameterizedTest
     @EnumSource

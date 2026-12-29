@@ -414,9 +414,13 @@ policy that allows them to that role
 ([Encrypting pipes](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-pipes-cmkey.html)). Pipes has
 to be able to assume the role for the pipe. The last two carry the encryption context of that key policy, `aws:pipe:arn`
 with the pipe's ARN, so a policy may name the pipe. The guide's text writes the context as `aws:pipes:arn`; Floci
-follows its key policy. The guide does not say what a request sends for `kms:ViaService` and the other condition keys of
-AWS KMS, so an `Allow` conditioned on one of them does not give the permission. A role that may not use the key is
-refused with `ValidationException` (400) and the reason, also Floci's choice.
+follows its key policy. Pipes makes the requests with the role's own credentials, so `aws:ViaAWSService` is `false` and
+there is no `aws:CalledVia`: "[This key is not
+present](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-calledvia)
+if the service uses a service role or service-linked role to make a call on the principal's behalf". The guide does not
+say what a request sends for `kms:ViaService` and the other condition keys of AWS KMS, so an `Allow` conditioned on one
+of them does not give the permission. A role that may not use the key is refused with `ValidationException` (400) and the
+reason, also Floci's choice.
 
 The role is checked when a pipe is created with a key, and when an update names a key or gives a pipe that has one
 another role. The guide names no permission of whoever creates or updates the pipe, so Floci asks for none of them. A
