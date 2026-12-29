@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.*;
 
 import static io.restassured.RestAssured.given;
@@ -290,5 +291,26 @@ class EventBridgePermissionIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void aConditionIsStoredAsAConditionBlockAndAnAbsentStatementIsNotFound() {
+        call("CreateEventBus", "{\"Name\":\"perm-condition-bus\"}").statusCode(200);
+        call("PutPermission", """
+                {"EventBusName": "perm-condition-bus", "Action": "events:PutEvents", "Principal": "*",
+                 "StatementId": "org", "Condition": {"Type": "StringEquals", "Key": "aws:PrincipalOrgID",
+                 "Value": "o-0123456789"}}""").statusCode(200);
+
+        call("DescribeEventBus", "{\"Name\":\"perm-condition-bus\"}").statusCode(200)
+                .body("Policy", containsString(
+                        "\"Condition\":{\"StringEquals\":{\"aws:PrincipalOrgID\":\"o-0123456789\"}}"));
+        call("RemovePermission", "{\"EventBusName\":\"perm-condition-bus\",\"StatementId\":\"never\"}").statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("Statement with the provided id does not exist."));
+    }
+
+    private static ValidatableResponse call(String operation, String body) {
+        return given().contentType(EVENT_BRIDGE_CONTENT_TYPE).header("X-Amz-Target", "AWSEvents." + operation)
+                .body(body).when().post("/").then();
     }
 }
