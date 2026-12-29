@@ -1508,7 +1508,12 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             condition.set(type, MAPPER.createObjectNode().put(key, value));
             conditionJson = condition.toString();
         }
-        eventBridgeService.putPermission(busName, action, principal, statementId, conditionJson, null, ctx.region());
+        if (ctx.restoresPrevious()) {
+            eventBridgeService.restorePermission(busName, action, principal, statementId, conditionJson, ctx.region());
+        } else {
+            eventBridgeService.putPermission(busName, action, principal, statementId, conditionJson, null,
+                    ctx.region());
+        }
 
         r.setPhysicalId(physicalId);
     }

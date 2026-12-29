@@ -601,9 +601,15 @@ public class EventBridgeHandler {
         String principal = JsonNodes.asText(request.path("Principal"), null);
         String statementId = JsonNodes.asText(request.path("StatementId"), null);
         String policy = JsonNodes.asText(request.path("Policy"), null);
-        JsonNode conditionNode = request.path("Condition");
-        String conditionJson = conditionNode.isMissingNode() || conditionNode.isNull()
-                ? null : conditionNode.toString();
+        JsonNode condition = request.path("Condition");
+        String conditionJson = null;
+        if (condition.isObject()) {
+            // The statement holds it as IAM does: {"StringEquals": {"aws:PrincipalOrgID": "o-..."}}.
+            ObjectNode block = objectMapper.createObjectNode();
+            block.putObject(JsonNodes.asText(condition.path("Type"), "")).set(
+                    JsonNodes.asText(condition.path("Key"), ""), condition.path("Value"));
+            conditionJson = block.toString();
+        }
         eventBridgeService.putPermission(busName, action, principal, statementId,
                 conditionJson, policy, region);
         return Response.ok(objectMapper.createObjectNode()).build();

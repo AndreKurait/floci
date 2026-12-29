@@ -1548,13 +1548,45 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     // ──────────────────────────── Permissions ────────────────────────────
 
+    /**
+     * Gives the bus the policy {@code policyJson}, or adds the statement that {@code principal} may put events on it.
+     *
+     * @param conditionJson the statement's IAM condition block, or null for none
+     * @throws AwsException {@code ValidationException} for both forms at once, for neither, and for another action
+     *                      than {@code events:PutEvents}, which a policy of its own may allow
+     */
     public void putPermission(String busName, String action, String principal,
                               String statementId, String conditionJson, String policyJson, String region) {
-        changePolicy(busName, statementId, region, bus -> {
-            if (policyJson != null && !policyJson.isBlank()) {
-                parseClientJson(policyJson, "Policy");
-                return policyJson;
+        if (policyJson == null || policyJson.isBlank()) {
+            requireGiven("Action", action);
+            requireGiven("Principal", principal);
+            requireGiven("StatementId", statementId);
+            if (!PUT_EVENTS.equals(action)) {
+                throw EventBridgeErrors.validation("Provided value in parameter 'action' is not supported.");
             }
+            restorePermission(busName, action, principal, statementId, conditionJson, region);
+            return;
+        }
+        if (Stream.of(action, principal, statementId, conditionJson).anyMatch(Objects::nonNull)) {
+            throw EventBridgeErrors.validation("Action, Principal, StatementId and Condition could not be combined "
+                    + "with Policy parameter.");
+        }
+        changePolicy(busName, statementId, region, bus -> {
+            parseClientJson(policyJson, "Policy");
+            return policyJson;
+        });
+    }
+
+    private static void requireGiven(String parameter, String value) {
+        if (value == null || value.isBlank()) {
+            throw EventBridgeErrors.validation("Parameter(s) " + parameter + " must be specified.");
+        }
+    }
+
+    /** {@link #putPermission} for a statement a bus had before, which a rollback puts back whatever it says. */
+    public void restorePermission(String busName, String action, String principal, String statementId,
+                                  String conditionJson, String region) {
+        changePolicy(busName, statementId, region, bus -> {
             ObjectNode statement = objectMapper.createObjectNode();
             statement.put("Sid", statementId);
             statement.put("Effect", "Allow");
@@ -1676,6 +1708,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public void removePermission(String busName, String statementId, boolean removeAll, String region) {
+        if (!removeAll) {
+            requireGiven("StatementId", statementId);
+        } else if (statementId != null) {
+            throw EventBridgeErrors.validation("StatementId could not be combined with All parameter.");
+        }
         String effectiveBus = nonPartnerBusName(busName);
         String key = busKey(region, effectiveBus);
         synchronized (busLock(region, effectiveBus)) {
@@ -1689,14 +1726,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (removeAll) {
                 newPolicy = null;
             } else {
-                if (statementId == null || statementId.isBlank()) {
-                    throw new AwsException("ValidationException", "StatementId is required.", 400);
-                }
                 try {
                     String currentPolicy = bus.getPolicy();
                     if (currentPolicy == null || currentPolicy.isBlank()) {
-                        throw new AwsException("ResourceNotFoundException",
-                                "Statement not found: " + statementId, 400);
+                        throw statementNotFound();
                     }
                     ObjectNode policy = (ObjectNode) objectMapper.readTree(currentPolicy);
                     ArrayNode statements = (ArrayNode) policy.get("Statement");
@@ -1709,8 +1742,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         }
                     }
                     if (!found) {
-                        throw new AwsException("ResourceNotFoundException",
-                                "Statement not found: " + statementId, 400);
+                        throw statementNotFound();
                     }
                     newPolicy = statements.isEmpty() ? null : objectMapper.writeValueAsString(policy);
                 } catch (AwsException e) {
@@ -1723,6 +1755,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             storePolicy(key, bus, newPolicy);
         }
         LOG.infov("Removed permission from bus {0}, statement {1}, removeAll {2}", effectiveBus, statementId, removeAll);
+    }
+
+    private static AwsException statementNotFound() {
+        return new AwsException("ResourceNotFoundException", "Statement with the provided id does not exist.", 400);
     }
 
     // ──────────────────────────── PutEvents ────────────────────────────

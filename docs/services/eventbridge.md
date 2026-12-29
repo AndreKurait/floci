@@ -739,6 +739,10 @@ account a statement naming the caller's role or user, or `*`, can allow a call o
 naming only the account leaves it to the caller's identity policies, and an explicit `Deny` in either
 refuses it. Across accounts the bus policy and the caller's identity policies both have to allow it.
 
+`PutPermission` takes either a whole `Policy` or one statement: the `Action` `events:PutEvents`, a `Principal` and a
+`StatementId`, with a `Condition` if the grant has one. A policy may allow other actions. A stack's
+`AWS::Events::EventBusPolicy` with `Action` and `Principal` is held to the same.
+
 `PutPermission` writes over a statement with the same `StatementId`. A stack does not: an
 `AWS::Events::EventBusPolicy` whose `StatementId` the bus's policy has already, set outside the stack or by
 another resource, fails with `AlreadyExists` and the statement stays as it is, since
