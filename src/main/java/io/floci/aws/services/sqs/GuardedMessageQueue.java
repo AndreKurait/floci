@@ -11,8 +11,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -207,9 +210,9 @@ class GuardedMessageQueue {
         // Cross-call group locking: a group that already has an in-flight
         // message from a previous ReceiveMessage call is blocked until that
         // message is deleted or its visibility expires. Within a single call
-        // we may return multiple messages from the same group (preserving
-        // insertion order), up to MaxNumberOfMessages. A not-visible message
-        // that was never claimed — no receipt handle — is only waiting out its
+        // a group's messages are returned in one run (preserving insertion
+        // order), up to MaxNumberOfMessages. A not-visible message that was
+        // never claimed — no receipt handle — is only waiting out its
         // DelaySeconds and must not lock its group.
         Set<String> groupsWithInFlight =
                 messages.stream()
@@ -217,21 +220,40 @@ class GuardedMessageQueue {
                                 && msg.getMessageGroupId() != null)
                         .map(Message::getMessageGroupId).collect(Collectors.toSet());
 
-        for (Message msg : messages) {
-            if (claimed.size() >= maxMessages) {
-                break;
+        for (List<Message> group : waitingGroups(now, groupsWithInFlight)) {
+            for (Message msg : group) {
+                if (claimed.size() >= maxMessages) {
+                    return;
+                }
+                tryClaim(now, msg, effectiveTimeout, maxReceiveCount, deadLetterTargetArn, claimed, dlqCandidates,
+                        previous);
             }
-            if (!msg.isVisible(now)) {
-                continue;
-            }
-
-            String groupId = msg.getMessageGroupId();
-            if (groupId != null && groupsWithInFlight.contains(groupId)) {
-                continue;
-            }
-
-            tryClaim(now, msg, effectiveTimeout, maxReceiveCount, deadLetterTargetArn, claimed, dlqCandidates, previous);
         }
+    }
+
+    /**
+     * The visible messages of each group that has none in flight. As on AWS, the group comes first whose first message
+     * became available first: one that was received and released stands behind those that have waited meanwhile.
+     */
+    private List<List<Message>> waitingGroups(Instant now, Set<String> groupsWithInFlight) {
+        Map<Object, List<Message>> groups = new LinkedHashMap<>();
+        for (Message msg : messages) {
+            String groupId = msg.getMessageGroupId();
+            if (msg.isVisible(now) && (groupId == null || !groupsWithInFlight.contains(groupId))) {
+                groups.computeIfAbsent(groupId == null ? new Object() : groupId, key -> new ArrayList<>()).add(msg);
+            }
+        }
+        return groups.values().stream()
+                .sorted(Comparator.comparing(group -> availableSince(group.getFirst()))).toList();
+    }
+
+    private static Instant availableSince(Message msg) {
+        Instant since = msg.getVisibleAt() != null ? msg.getVisibleAt() : enqueuedAt(msg);
+        return since != null ? since : Instant.MIN;
+    }
+
+    private static Instant enqueuedAt(Message msg) {
+        return msg.getRetentionStartTimestamp() != null ? msg.getRetentionStartTimestamp() : msg.getSentTimestamp();
     }
 
     enum HandleResult { APPLIED, MESSAGE_GONE, HANDLE_EXPIRED, VISIBILITY_CHANGED }
@@ -464,8 +486,7 @@ class GuardedMessageQueue {
                     groupsInFlight.add(m.getMessageGroupId());
                 }
                 // ponytail: AWS also leaves out a standard-queue message received 3+ times in this queue.
-                Instant enqueued = m.getRetentionStartTimestamp() != null
-                        ? m.getRetentionStartTimestamp() : m.getSentTimestamp();
+                Instant enqueued = enqueuedAt(m);
                 if (enqueued != null && (oldest == null || enqueued.isBefore(oldest))) {
                     oldest = enqueued;
                 }
