@@ -41,8 +41,8 @@ public final class StoredResourceKeys {
         when(spellings.iterator()).thenAnswer(call -> List.<RequestConditionSpelling>of().iterator());
         // No DynamoDB either: a table's keys are those a store names.
         Instance<DynamoDbFacade> tables = mock(Instance.class);
-        return new IamConditionContextResolver(tables, null, null, null, null, spellings, stored, requestContext,
-                new RegionResolver(region, account), config, null, mock(ResolvedServiceCatalog.class));
+        return new IamConditionContextResolver(tables, null, null, null, null, spellings, stored, null,
+                requestContext, new RegionResolver(region, account), config, null, mock(ResolvedServiceCatalog.class));
     }
 
     /** What {@code namespace}'s service holds: {@code tags} on {@code resource}, and no other resource. */

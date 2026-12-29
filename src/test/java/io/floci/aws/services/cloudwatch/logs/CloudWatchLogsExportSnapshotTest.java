@@ -60,8 +60,8 @@ class CloudWatchLogsExportSnapshotTest {
         LogGroup group = group();
         group.setTags(Map.of("team", "", "owner", "blue"));
         rawGroups.put(REGION + "::group", group);
-        assertEquals(group.getTags(), service.readLogExportTags(ACCOUNT, REGION, "group"));
-        assertTrue(service.readLogExportTags("999999999999", REGION, "group").isEmpty());
+        assertEquals(group.getTags(), service.groupTagsInAccount(ACCOUNT, REGION, "group"));
+        assertTrue(service.groupTagsInAccount("999999999999", REGION, "group").isEmpty());
         assertThrows(AwsException.class, () -> service.captureExport(ACCOUNT, REGION, "group", null, 0, 200));
         assertEquals(Set.of(REGION + "::group"), rawGroups.keys());
     }

@@ -855,7 +855,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      * the read is of one whole set.
      */
     Map<String, String> groupTagsInAccount(String accountId, String region, String name) {
-        return getForAccount(groupStore, accountId, groupKey(region, name))
+        return AccountAwareStorageBackend.readInAccount(groupStore, accountId, groupKey(region, name))
                 .filter(stored -> name.equals(stored.getLogGroupName()))
                 .map(LogGroup::getTags)
                 .orElse(Map.of());
@@ -1031,22 +1031,6 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
 
     static AwsException invalidNextToken() {
         return new AwsException("InvalidParameterException", "The specified nextToken is invalid.", 400);
-    }
-
-
-    /** Reads IAM tags without migrating a default-account legacy group or creating export state. */
-    public Map<String, String> readLogExportTags(String account, String region, String name) {
-        synchronized (metricFilterStore) {
-            Optional<LogGroup> found = getForAccount(groupStore, account, groupKey(region, name));
-            if (found.isEmpty() && groupStore instanceof AccountAwareStorageBackend<?> raw) {
-                @SuppressWarnings("unchecked")
-                AccountAwareStorageBackend<LogGroup> aware = (AccountAwareStorageBackend<LogGroup>) raw;
-                found = aware.getLegacyForAccount(account, groupKey(region, name));
-            }
-            return found.filter(group -> name.equals(group.getLogGroupName()))
-                    .map(group -> group.getTags() == null ? Map.<String, String>of()
-                            : new LinkedHashMap<>(group.getTags())).orElseGet(Map::of);
-        }
     }
 
     /** Captures every matching native event under the existing source writer monitors, with no query cap. */
