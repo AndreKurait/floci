@@ -2746,8 +2746,36 @@ class EventBridgeServiceTest {
         assertTrue(service.matchesPattern(objectCreated("dir/a.png"), pattern));
     }
 
+    @ParameterizedTest(name = "anything-but {0} on {1}: {2}")
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"7\"                                  | null                 | true",
+            "\"7\"                                  | 7                    | true",
+            "\"7\"                                  | true                 | true",
+            "\"7\"                                  | {\"n\":\"8\"}        | false",
+            "7                                      | null                 | true",
+            "7                                      | \"7\"                | true",
+            "7                                      | 7.0                  | false",
+            "[\"a\",\"b\"]                          | null                 | true",
+            "[\"a\",\"b\"]                          | [\"a\",\"b\"]        | false",
+            "{\"prefix\":\"init\"}                  | 5                    | true",
+            "{\"prefix\":\"init\"}                  | null                 | true",
+            "{\"prefix\":\"init\"}                  | true                 | true",
+            "{\"suffix\":\".tmp\"}                  | [5,null]             | true",
+            "{\"suffix\":\".tmp\"}                  | [\"x.tmp\"]          | false",
+            "{\"suffix\":\".tmp\"}                  | []                   | false",
+            "{\"suffix\":\".tmp\"}                  | {\"name\":\"x.txt\"} | false",
+            "{\"wildcard\":[\"*/lib/*\",\"*.tmp\"]} | 7                    | true"
+    })
+    void anythingButMatchesEveryLeafValueItDoesNotName(String operand, String value, boolean matches) {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "Reading",
+                "Detail", "{\"level\":" + value + "}");
+
+        assertEquals(matches, service.matchesPattern(event,
+                "{\"detail\":{\"level\":[{\"anything-but\":" + operand + "}]}}"));
+    }
+
     @Test
-    void matchesPatternByAnythingButObjectForms_requireAStringField() {
+    void matchesPatternByAnythingButObjectForms_requireTheField() {
         Map<String, Object> noKey = Map.of("Source", "aws.s3", "DetailType", "Object Created", "Detail", "{}");
         for (String form : List.of(
                 "{\"prefix\":\"a\"}", "{\"suffix\":\"a\"}", "{\"equals-ignore-case\":\"a\"}", "{\"wildcard\":\"*a*\"}")) {
