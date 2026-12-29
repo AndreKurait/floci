@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -37,6 +38,9 @@ public class LoginProfile {
      * profile persisted before this field existed.
      */
     private List<String> previousPasswords = new ArrayList<>();
+    /** How long, in seconds, a sign-in session that uses the profile lasts at most; null where nothing sets it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer maxSigninSessionDuration;
 
     public LoginProfile() {}
 
@@ -75,5 +79,10 @@ public class LoginProfile {
     public void setPreviousPasswords(List<String> previousPasswords) {
         this.previousPasswords =
                 previousPasswords != null ? new ArrayList<>(previousPasswords) : new ArrayList<>();
+    }
+
+    public Integer getMaxSigninSessionDuration() { return maxSigninSessionDuration; }
+    public void setMaxSigninSessionDuration(Integer maxSigninSessionDuration) {
+        this.maxSigninSessionDuration = maxSigninSessionDuration;
     }
 }

@@ -1177,7 +1177,7 @@ validation.
 |--------|-------------|
 | CreateLoginProfile | Creates a console password login profile for a user. |
 | GetLoginProfile | Returns a user's login profile. |
-| UpdateLoginProfile | Updates a user's login profile password and/or reset-required flag. |
+| UpdateLoginProfile | Updates a user's login profile password, reset-required flag and sign-in session limit. |
 | DeleteLoginProfile | Deletes a user's login profile. |
 | ChangePassword | Changes the console password of the user who is calling. |
 
@@ -1188,9 +1188,11 @@ required on `UpdateLoginProfile`, matching the AWS API.
 A user holds at most one login profile: `CreateLoginProfile` on a user that already has one
 returns `EntityAlreadyExists`; `Get`/`Update`/`DeleteLoginProfile` on a user with none return
 `NoSuchEntity`. `Password` is required on `CreateLoginProfile` and optional on
-`UpdateLoginProfile`; an omitted field on `UpdateLoginProfile` (`Password` or
-`PasswordResetRequired`) leaves that field unchanged, unlike `UpdateAccountPasswordPolicy`'s
-wholesale replace. A password must be 1–128 characters from AWS's documented password character
+`UpdateLoginProfile`; an omitted field on `UpdateLoginProfile` (`Password`,
+`PasswordResetRequired` or `MaxSigninSessionDuration`) leaves that field unchanged, unlike `UpdateAccountPasswordPolicy`'s
+wholesale replace. `MaxSigninSessionDuration`, 3,600 to 7,776,000 seconds, is stored and answered by `GetLoginProfile`,
+and `ResetMaxSigninSessionDuration` takes it off; it limits sessions of `signin:CreateOAuth2Token`, which Floci does not
+have. A password must be 1–128 characters from AWS's documented password character
 class, and when the account has an [account password policy](#account-password-policy) set, it is
 also checked against that policy's length and character-class requirements, with
 `PasswordPolicyViolation` returned on either action if it doesn't comply, naming the one rule the

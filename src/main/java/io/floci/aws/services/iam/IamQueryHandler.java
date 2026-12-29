@@ -636,7 +636,8 @@ public class IamQueryHandler {
             throw new AwsException("ValidationError", "The request must contain the parameter Password.", 400);
         }
         boolean passwordResetRequired = getBooleanParam(params, "PasswordResetRequired", false);
-        LoginProfile profile = iamService.createLoginProfile(userName, password, passwordResetRequired);
+        LoginProfile profile = iamService.createLoginProfile(userName, password, passwordResetRequired,
+                getOptionalIntParam(params, "MaxSigninSessionDuration"));
         String result = new XmlBuilder().start("LoginProfile").raw(loginProfileXml(profile)).end("LoginProfile").build();
         return Response.ok(AwsQueryResponse.envelope("CreateLoginProfile", AwsNamespaces.IAM, result)).build();
     }
@@ -655,7 +656,9 @@ public class IamQueryHandler {
         }
         String password = getParam(params, "Password");
         Boolean passwordResetRequired = getOptionalBooleanParam(params, "PasswordResetRequired");
-        iamService.updateLoginProfile(userName, password, passwordResetRequired);
+        iamService.updateLoginProfile(userName, password, passwordResetRequired,
+                getOptionalIntParam(params, "MaxSigninSessionDuration"),
+                getBooleanParam(params, "ResetMaxSigninSessionDuration", false));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UpdateLoginProfile", AwsNamespaces.IAM)).build();
     }
 
@@ -737,11 +740,14 @@ public class IamQueryHandler {
     }
 
     private String loginProfileXml(LoginProfile profile) {
-        return new XmlBuilder()
+        XmlBuilder xml = new XmlBuilder()
                 .elem("PasswordResetRequired", profile.isPasswordResetRequired())
                 .elem("UserName", profile.getUserName())
-                .elem("CreateDate", isoDate(profile.getCreateDate()))
-                .build();
+                .elem("CreateDate", isoDate(profile.getCreateDate()));
+        if (profile.getMaxSigninSessionDuration() != null) {
+            xml.elem("MaxSigninSessionDuration", (long) profile.getMaxSigninSessionDuration());
+        }
+        return xml.build();
     }
 
     private Response handleListSAMLProviders(String authorization) {
