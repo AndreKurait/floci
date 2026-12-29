@@ -228,7 +228,7 @@ checked:
 |---|---|---|
 | `CreateVectorBucket` | The key it names | The caller's `kms:GenerateDataKey` |
 | `CreateIndex` | The key it names | The caller's `kms:GenerateDataKey` and `kms:Decrypt` |
-| `CreateIndex` | The key of the index, its own or the bucket's | `kms:Decrypt` for `indexing.s3vectors.amazonaws.com` in the key's policy |
+| `CreateIndex` | The key of the index, its own or the bucket's | `kms:Decrypt` for `indexing.s3vectors.amazonaws.com` in the key's policy, or by a grant on the key |
 | `PutVectors`, `GetVectors`, `ListVectors`, `QueryVectors`, `DeleteVectors` | The key of the index | The caller's `kms:Decrypt` |
 
 The guide names `kms:GenerateDataKey` for a vector bucket alone. What an index needs is what AWS's own create handler of
