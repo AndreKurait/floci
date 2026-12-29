@@ -10378,6 +10378,100 @@ def test_a_backup_guide_the_generator_cannot_read_fails_rather_than_dropping_a_c
         backup_forwarded(**changed)
 
 
+# The S3 user guide on the key of a vector bucket or index, as tools/aws/fetch_s3vectors_kms_permissions.py copies it.
+VECTORS_CONTEXT = ["aws:s3vectors:arn", "aws:s3vectors:resource-id"]
+VECTORS_PRINCIPAL = "indexing.s3vectors.amazonaws.com"
+VECTORS_KEY_SOURCE = {
+    "indexing": {"action": "kms:Decrypt", "principal": VECTORS_PRINCIPAL},
+    "vectors": {"action": "kms:Decrypt", "operations": ["PutVectors", "ListVectors"]},
+    "bucket": {"action": "kms:GenerateDataKey"},
+    "service": {"principal": VECTORS_PRINCIPAL, "actions": ["kms:Decrypt"], "contextKeys": VECTORS_CONTEXT},
+    "application": {"actions": ["kms:Decrypt", "kms:GenerateDataKey"], "contextKeys": VECTORS_CONTEXT,
+                    "viaService": "s3vectors.aws-region.amazonaws.com"}}
+VECTORS_KEY_REFERENCE = [
+    service("s3vectors", {name: [f"s3vectors:{name}"] for name in (
+        "CreateIndex", "CreateVectorBucket", "GetIndex", "ListVectors", "PutVectors")}),
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionAlgorithm",
+                                 "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys",
+                                 "kms:ViaService"]} for name in ("Decrypt", "GenerateDataKey")]}]
+VECTORS_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "s3vectors"},
+    "operations": {name: {"input": {"shape": name}} for name in (
+        "CreateIndex", "CreateVectorBucket", "GetIndex", "ListVectors", "PutVectors")},
+    "shapes": {**{name: {"type": "structure", "members": {"encryptionConfiguration": {"shape": "Encryption"}}}
+                  for name in ("CreateIndex", "CreateVectorBucket")},
+               **{name: {"type": "structure", "members": {"indexName": {"shape": "Key"}}}
+                  for name in ("GetIndex", "ListVectors", "PutVectors")},
+               "Encryption": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
+               "Key": {"type": "string"}}}
+VECTORS_HANDLERS = {
+    "AWS::S3Vectors::Index": {"handlers": {"create": [
+        "s3vectors:CreateIndex", "s3vectors:GetIndex", "kms:GenerateDataKey", "kms:Decrypt"]}},
+    "AWS::S3Vectors::VectorBucket": {"handlers": {"create": ["s3vectors:CreateVectorBucket", "kms:GenerateDataKey"]}},
+    "AWS::S3Vectors::VectorBucketPolicy": {"handlers": {"create": ["s3vectors:PutVectorBucketPolicy"]}},
+    "AWS::S3::Bucket": {"handlers": {"create": ["s3:CreateBucket", "kms:Encrypt"]}}}
+
+
+def s3vectors_forwarded(documents=VECTORS_KEY_REFERENCE, source=VECTORS_KEY_SOURCE, model=None, handlers=None):
+    return r.s3vectors_forwarded(documents, source, model or VECTORS_KEY_MODEL, handlers or VECTORS_HANDLERS)
+
+
+def test_vectors_and_what_makes_a_bucket_or_an_index_need_what_the_s3_guide_and_the_create_handlers_give():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "s3vectors",
+           "context": {"member": "EncryptionContext", "pairs": dict.fromkeys(VECTORS_CONTEXT, "undocumented")},
+           "undocumented": ["kms:EncryptionAlgorithm", "kms:EncryptionContext:*"]}
+    decrypt, generate = {"action": "kms:Decrypt", **use}, {"action": "kms:GenerateDataKey", **use}
+    found = s3vectors_forwarded()
+    # Not an operation the guide's list doesn't name that names no key either.
+    assert found == {"s3vectors": {"CreateIndex": [generate, decrypt], "CreateVectorBucket": [generate],
+                                   "ListVectors": [decrypt], "PutVectors": [decrypt]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert s3vectors_forwarded(VECTORS_KEY_REFERENCE[1:]) == s3vectors_forwarded(VECTORS_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_s3_vectors_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["s3vectors"]
+    keys = {use["action"]: use.get("undocumented", []) for uses in vendored.values() for use in uses}
+    kms = {"Name": "kms", "Actions": [
+        {"Name": action.split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", "kms:EncryptionContextKeys",
+                                 *(key.replace("*", "${Key}") for key in named)]} for action, named in keys.items()]}
+    reference = [service("s3vectors", {name: [f"s3vectors:{name}"] for name in vendored}), kms]
+    assert r.s3vectors_forwarded(reference, r.load_s3vectors_kms_permissions())["s3vectors"] == vendored
+
+
+def test_the_vendored_s3_vectors_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_s3vectors_kms_permissions(tmp_path / "s3vectors-kms-permissions.json")
+
+
+def vectors_source(name, **changed):
+    return {"source": {**VECTORS_KEY_SOURCE, name: {**VECTORS_KEY_SOURCE[name], **changed}}}
+
+
+@pytest.mark.parametrize("changed, message", [
+    (vectors_source("application", viaService="s3.aws-region.amazonaws.com"), "not its endpoint in the Region"),
+    (vectors_source("application", contextKeys=["aws:s3:arn"]), "does not allow"),
+    (vectors_source("application", actions=["kms:Decrypt"]), "does not allow"),
+    (vectors_source("service", principal="s3vectors.amazonaws.com"), "does not allow"),
+    (vectors_source("service", actions=["kms:DescribeKey"]), "does not allow"),
+    (vectors_source("vectors", operations=["PutVectors", "ExportVectors"]), "not listed"),
+    ({"documents": [service("s3vectors", {"PutVectors": [], "ListVectors": []}), VECTORS_KEY_REFERENCE[1]]},
+     "one is not made by a handler"),
+    ({"documents": [VECTORS_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
+    ({"handlers": {**VECTORS_HANDLERS, "AWS::S3Vectors::Index": {"handlers": {"create": ["s3vectors:CreateIndex"]}}}},
+     "AWS::S3Vectors::Index does not need kms:GenerateDataKey"),
+    ({"handlers": {"AWS::S3Vectors::Index": VECTORS_HANDLERS["AWS::S3Vectors::Index"]}}, "not made by a handler"),
+])
+def test_an_s3_guide_on_vectors_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        s3vectors_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

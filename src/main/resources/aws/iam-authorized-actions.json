@@ -11576,6 +11576,182 @@
         }
       ]
     },
+    "s3vectors": {
+      "CreateIndex": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3vectors",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3vectors:arn": "undocumented",
+              "aws:s3vectors:resource-id": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3vectors",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3vectors:arn": "undocumented",
+              "aws:s3vectors:resource-id": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreateVectorBucket": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3vectors",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3vectors:arn": "undocumented",
+              "aws:s3vectors:resource-id": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "DeleteVectors": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3vectors",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3vectors:arn": "undocumented",
+              "aws:s3vectors:resource-id": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "GetVectors": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3vectors",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3vectors:arn": "undocumented",
+              "aws:s3vectors:resource-id": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "ListVectors": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3vectors",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3vectors:arn": "undocumented",
+              "aws:s3vectors:resource-id": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "PutVectors": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3vectors",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3vectors:arn": "undocumented",
+              "aws:s3vectors:resource-id": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "QueryVectors": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3vectors",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:s3vectors:arn": "undocumented",
+              "aws:s3vectors:resource-id": "undocumented"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {
@@ -12708,6 +12884,11 @@
     "iam": {
       "sns": [
         "sns:Publish"
+      ]
+    },
+    "indexing.s3vectors": {
+      "kms": [
+        "kms:Decrypt"
       ]
     },
     "logs": {

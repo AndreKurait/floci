@@ -24,6 +24,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
 
 class S3VectorsPersistenceTest {
     private static final String REGION = "us-east-1";
@@ -44,9 +45,10 @@ class S3VectorsPersistenceTest {
         StorageBackend<String, VectorBucket> first = open(mode, snapshot);
         try {
             S3VectorsService service = service(first, Clock.fixed(KNOWN_TIME, ZoneOffset.UTC));
-            bucketArn = service.createVectorBucket("bucket", null, Map.of("remove", "old"), REGION).getVectorBucketArn();
+            bucketArn = service.createVectorBucket("bucket", null, Map.of("remove", "old"), REGION, null)
+                    .getVectorBucketArn();
             indexArn = service.createIndex("bucket", "index", 2, "float32", "euclidean", List.of(), List.of(),
-                    null, Map.of("remove", "old"), REGION).getIndexArn();
+                    null, Map.of("remove", "old"), REGION, null).getIndexArn();
             for (String arn : List.of(bucketArn, indexArn)) {
                 service.tagResource(arn, Map.of("persisted", "value"), REGION);
                 service.untagResource(arn, List.of("remove"), REGION);
@@ -140,7 +142,8 @@ class S3VectorsPersistenceTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<VectorBucket>create(anyString(), anyString(), any()))
                 .thenReturn(new AccountAwareStorageBackend<>(backend, null, ACCOUNT));
-        return new S3VectorsService(factory, new RegionResolver(REGION, ACCOUNT), clock);
+        return new S3VectorsService(factory, new RegionResolver(REGION, ACCOUNT),
+                mock(S3VectorsKeyAuthorizer.class), clock);
     }
 
     private static StorageBackend<String, VectorBucket> open(String mode, Path snapshot) {

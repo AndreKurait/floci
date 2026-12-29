@@ -38,21 +38,27 @@ final class S3VectorsRequestShapes {
     }
 
     /**
-     * Checks a CreateVectorBucket request's {@code encryptionConfiguration}, one left out passing. Its key goes with
-     * {@code aws:kms} and only with it: the CloudFormation reference requires a bucket's key "if and only if SseType
-     * is set to aws:kms".
+     * Checks the {@code encryptionConfiguration} of a CreateVectorBucket or CreateIndex request, {@code operation}, one
+     * left out passing. Its key goes with {@code aws:kms} and only with it: the CloudFormation reference requires a
+     * bucket's key "if and only if SseType is set to aws:kms", and S3 Vectors refuses an index's {@code aws:kms}
+     * without one, with the message given here (recorded by AWS's evaluation suite,
+     * behavioral/s3vectors/check_s3v_vbi_kms_encryption_without_a_key_arn_rejected.py).
      */
-    static void checkBucketEncryption(Object encryptionConfiguration) {
-        checkEncryption("CreateVectorBucket", encryptionConfiguration, true);
-    }
-
-    /**
-     * Checks a CreateIndex request's {@code encryptionConfiguration}, one left out passing. A key goes only with
-     * {@code aws:kms}, the API reference allowing it "if and only if sseType is set to aws:kms"; no reference
-     * requires an index's key with {@code aws:kms}, so one left out there passes.
-     */
-    static void checkIndexEncryption(Object encryptionConfiguration) {
-        checkEncryption("CreateIndex", encryptionConfiguration, false);
+    static void checkEncryption(String operation, Object encryptionConfiguration) {
+        if (encryptionConfiguration == null) {
+            return;
+        }
+        JsonNode configuration = JacksonConfig.jsonMapper().valueToTree(encryptionConfiguration);
+        CHECK.checkMember(operation, "encryptionConfiguration", configuration);
+        boolean kms = "aws:kms".equals(configuration.path("sseType").stringValue(null));
+        boolean key = configuration.hasNonNull("kmsKeyArn");
+        if (key && !kms) {
+            throw new AwsException("ValidationException", "kmsKeyArn is allowed only when sseType is aws:kms", 400);
+        }
+        if (kms && !key) {
+            throw new AwsException("ValidationException", "kmsKeyArn must be specified when sseType is set to aws:kms",
+                    400);
+        }
     }
 
     /** Checks the value a request gives in {@code member}, one left out passing. */
@@ -86,22 +92,6 @@ final class S3VectorsRequestShapes {
         }
         CHECK.checkMember("PutVectorBucketLogging", "vectorBucketLoggingStatus",
                 JacksonConfig.jsonMapper().valueToTree(loggingStatus));
-    }
-
-    private static void checkEncryption(String operation, Object encryptionConfiguration, boolean keyWithKms) {
-        if (encryptionConfiguration == null) {
-            return;
-        }
-        JsonNode configuration = JacksonConfig.jsonMapper().valueToTree(encryptionConfiguration);
-        CHECK.checkMember(operation, "encryptionConfiguration", configuration);
-        boolean kms = "aws:kms".equals(configuration.path("sseType").stringValue(null));
-        boolean key = configuration.hasNonNull("kmsKeyArn");
-        if (key && !kms) {
-            throw new AwsException("ValidationException", "kmsKeyArn is allowed only when sseType is aws:kms", 400);
-        }
-        if (keyWithKms && kms && !key) {
-            throw new AwsException("ValidationException", "kmsKeyArn is required when sseType is aws:kms", 400);
-        }
     }
 
     /**

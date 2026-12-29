@@ -3939,6 +3939,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   condition keys on it are undecided: see [KMS keys](efs.md#kms-keys).
   AWS Backup's come from its developer guide, for the two operations that make a vault. What it doesn't say of a request
   is `undocumented`: see [KMS keys](backup.md#kms-keys).
+  S3 Vectors' come from the S3 user guide's list of required permissions, for the operations on vectors, and from AWS's
+  create handlers of its two resource types: see [KMS keys](s3vectors.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

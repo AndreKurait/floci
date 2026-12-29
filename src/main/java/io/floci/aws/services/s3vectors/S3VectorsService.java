@@ -13,6 +13,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
@@ -78,20 +79,24 @@ public class S3VectorsService implements StoredResourceArns {
 
     private final AccountAwareStorageBackend<VectorBucket> store;
     private final RegionResolver regionResolver;
+    private final S3VectorsKeyAuthorizer keyAuthorizer;
     private final Clock clock;
     private final SignedMarkers queryMarkers = new SignedMarkers(MAX_QUERY_TOKEN);
     // Bounded, stable monitors also serialize deletion and recreation of the same bucket.
     private final Object[] bucketLocks = new Object[256];
 
     @Inject
-    public S3VectorsService(StorageFactory factory, RegionResolver regionResolver) {
-        this(factory, regionResolver, Clock.systemUTC());
+    public S3VectorsService(StorageFactory factory, RegionResolver regionResolver,
+                            S3VectorsKeyAuthorizer keyAuthorizer) {
+        this(factory, regionResolver, keyAuthorizer, Clock.systemUTC());
     }
 
-    S3VectorsService(StorageFactory factory, RegionResolver regionResolver, Clock clock) {
+    S3VectorsService(StorageFactory factory, RegionResolver regionResolver, S3VectorsKeyAuthorizer keyAuthorizer,
+                     Clock clock) {
         this.store = factory.create("s3vectors", "s3vectors.json",
                 new TypeReference<Map<String, VectorBucket>>() {});
         this.regionResolver = regionResolver;
+        this.keyAuthorizer = keyAuthorizer;
         this.clock = clock;
         for (int i = 0; i < bucketLocks.length; i++) {
             bucketLocks[i] = new Object();
@@ -116,11 +121,12 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     public VectorBucket createVectorBucket(String bucketName, Object encryptionConfiguration, String region) {
-        return createVectorBucket(bucketName, encryptionConfiguration, Map.of(), region);
+        return createVectorBucket(bucketName, encryptionConfiguration, Map.of(), region, null);
     }
 
+    /** @param caller who encrypts with the key the configuration names, checked for the permission on it */
     public VectorBucket createVectorBucket(String bucketName, Object encryptionConfiguration,
-                                          Map<String, String> tags, String region) {
+                                           Map<String, String> tags, String region, Caller caller) {
         requireValidName(bucketName, "CreateVectorBucket", "vectorBucketName", "Invalid vector bucket name");
         validateTags(tags);
         synchronized (lockFor(bucketName, region)) {
@@ -129,6 +135,8 @@ public class S3VectorsService implements StoredResourceArns {
                 throw new AwsException("ConflictException", BUCKET_EXISTS, 409);
             }
             String arn = buildBucketArn(region, bucketName);
+            S3VectorsKeyAuthorizer.keyOf(encryptionConfiguration).ifPresent(kmsKey ->
+                    keyAuthorizer.requireNamed("CreateVectorBucket", caller, kmsKey, arn));
             VectorBucket bucket = new VectorBucket(bucketName, arn,
                     encryptionConfiguration != null ? encryptionConfiguration : Map.of("sseType", "AES256"));
             bucket.setCreationTime(clock.instant());
@@ -533,13 +541,15 @@ public class S3VectorsService implements StoredResourceArns {
     public VectorIndex createIndex(String bucketName, String indexName, int dimension, String dataType,
                                    String distanceMetric, List<String> nonFilterableMetadataKeys, String region) {
         return createIndex(bucketName, indexName, dimension, dataType, distanceMetric,
-                nonFilterableMetadataKeys, List.of(), null, Map.of(), region);
+                nonFilterableMetadataKeys, List.of(), null, Map.of(), region, null);
     }
 
+    /** @param caller who encrypts with the key the configuration names, checked for the permissions on it */
     public VectorIndex createIndex(String bucketName, String indexName, int dimension, String dataType,
                                    String distanceMetric, List<String> nonFilterableMetadataKeys,
                                    List<TextSearchConfiguration> textSearchConfigurations,
-                                   Object encryptionConfiguration, Map<String, String> tags, String region) {
+                                   Object encryptionConfiguration, Map<String, String> tags, String region,
+                                   Caller caller) {
         requireValidName(indexName, "CreateIndex", "indexName", "Invalid index name");
         validateTags(tags);
         if (dimension < 1 || dimension > 4096) {
@@ -566,11 +576,15 @@ public class S3VectorsService implements StoredResourceArns {
             }
 
             String arn = buildIndexArn(region, bucketName, indexName);
+            Object encryption = encryptionConfiguration != null ? encryptionConfiguration
+                    : bucket.getEncryptionConfiguration();
+            S3VectorsKeyAuthorizer.keyOf(encryptionConfiguration).ifPresent(key ->
+                    keyAuthorizer.requireNamed("CreateIndex", caller, key, arn));
+            S3VectorsKeyAuthorizer.keyOf(encryption).ifPresent(key -> keyAuthorizer.requireIndexable(key, arn));
             VectorIndex index = new VectorIndex(indexName, arn, bucketName, dimension, dataType, distanceMetric);
             index.setCreationTime(clock.instant());
             index.setNonFilterableMetadataKeys(List.copyOf(nonFilterableMetadataKeys));
-            index.setEncryptionConfiguration(encryptionConfiguration != null
-                    ? encryptionConfiguration : bucket.getEncryptionConfiguration());
+            index.setEncryptionConfiguration(encryption);
             index.setIndexMode(bucket.getDefaultIndexMode());
             if (!textSearchConfigurations.isEmpty()) {
                 requireTextSearchMode(index);
@@ -582,6 +596,11 @@ public class S3VectorsService implements StoredResourceArns {
             LOG.infov("Created Index: {0} in bucket {1}", indexName, bucketName);
             return index;
         }
+    }
+
+    /** Checks {@code caller} for {@code operation}, one on the vectors of {@code index}, on the index's key. */
+    private void requireKey(String operation, Caller caller, VectorIndex index) {
+        keyAuthorizer.requireUsable(operation, caller, index.getEncryptionConfiguration(), index.getIndexArn());
     }
 
     public VectorIndex getIndex(String bucketName, String indexName, String region) {
@@ -813,10 +832,12 @@ public class S3VectorsService implements StoredResourceArns {
 
     private record TaggedResource(String region, String bucketName, String indexName) {}
 
-    public void putVectors(String bucketName, String indexName, List<VectorData> vectors, String region) {
+    public void putVectors(String bucketName, String indexName, List<VectorData> vectors, String region,
+                           Caller caller) {
         synchronized (lockFor(bucketName, region)) {
             VectorBucket bucket = getVectorBucket(bucketName, region);
             VectorIndex index = getIndex(bucket, indexName);
+            requireKey("PutVectors", caller, index);
             boolean large = index.isLargeFilterableMetadata();
 
             for (VectorData v : vectors) {
@@ -877,8 +898,10 @@ public class S3VectorsService implements StoredResourceArns {
                         && text.getBytes(StandardCharsets.UTF_8).length > FILTERABLE_STRING_BYTES;
     }
 
-    public List<VectorData> getVectors(String bucketName, String indexName, List<String> keys, String region) {
+    public List<VectorData> getVectors(String bucketName, String indexName, List<String> keys, String region,
+                                       Caller caller) {
         VectorIndex index = getIndex(bucketName, indexName, region);
+        requireKey("GetVectors", caller, index);
         List<VectorData> result = new ArrayList<>();
         for (String key : keys) {
             VectorData v = index.getVectors().get(key);
@@ -895,9 +918,10 @@ public class S3VectorsService implements StoredResourceArns {
      * matching the ListVectors input contract.
      */
     public ListVectorsResult listVectors(String bucketName, String indexName, String indexArn,
-                                          Integer maxResults, String nextToken, String region) {
+                                         Integer maxResults, String nextToken, String region, Caller caller) {
         int limit = Pagination.validatePageSize(maxResults, 500, 1000, "ValidationException");
         VectorIndex index = resolveIndex(bucketName, indexName, indexArn, region);
+        requireKey("ListVectors", caller, index);
         String lastKey = decodeToken(nextToken);
 
         List<VectorData> allVectors = index.getVectors().values().stream()
@@ -987,10 +1011,12 @@ public class S3VectorsService implements StoredResourceArns {
 
     public record ListVectorsResult(List<VectorData> vectors, String nextToken) {}
 
-    public void deleteVectors(String bucketName, String indexName, List<String> keys, String region) {
+    public void deleteVectors(String bucketName, String indexName, List<String> keys, String region,
+                              Caller caller) {
         synchronized (lockFor(bucketName, region)) {
             VectorBucket bucket = getVectorBucket(bucketName, region);
             VectorIndex index = getIndex(bucket, indexName);
+            requireKey("DeleteVectors", caller, index);
             for (String key : keys) {
                 index.getVectors().remove(key);
             }
@@ -1001,7 +1027,9 @@ public class S3VectorsService implements StoredResourceArns {
 
     /** The page of {@code query}'s results on the index that {@code nextToken} goes on with, or the first. */
     S3VectorsQuery.Page queryVectors(String bucketName, String indexName, VectorQuery query, String nextToken,
-                                     String region) {
-        return S3VectorsQuery.run(getIndex(bucketName, indexName, region), query, nextToken, queryMarkers);
+                                     String region, Caller caller) {
+        VectorIndex index = getIndex(bucketName, indexName, region);
+        requireKey("QueryVectors", caller, index);
+        return S3VectorsQuery.run(index, query, nextToken, queryMarkers);
     }
 }

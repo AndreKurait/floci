@@ -241,6 +241,26 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The S3 user guide requires kms:Decrypt for every operation on vectors and gives S3 Vectors' own service principal
+     * that action; what makes a vector bucket or an index needs what AWS's create handler of its type does.
+     */
+    @Test
+    void theOperationsOfS3VectorsNeedTheKeyActionsOfTheirGuideAndHandlers() {
+        for (String operation : List.of("PutVectors", "GetVectors", "ListVectors", "DeleteVectors", "QueryVectors")) {
+            assertEquals(List.of("kms:Decrypt"), keyActions(operation));
+        }
+        assertEquals(List.of("kms:GenerateDataKey"), keyActions("CreateVectorBucket"));
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"), keyActions("CreateIndex"));
+        assertEquals(List.of(), keyActions("GetIndex"));
+        assertEquals(List.of("kms:Decrypt"), IamAuthorizedActions.grantedTo("indexing.s3vectors", "kms"));
+    }
+
+    private static List<String> keyActions(String operation) {
+        return IamAuthorizedActions.forwarded("s3vectors:" + operation).stream()
+                .map(IamAuthorizedActions.Forwarded::action).toList();
+    }
+
+    /**
      * The Data Exports user guide says "To create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD
      * table resources in Data Exports, IAM users must also have permissions for the respective cur action in IAM", and
      * its table gives CreateExport alone cur:PutReportDefinition. An UpdateExport needs it by the sentence after that

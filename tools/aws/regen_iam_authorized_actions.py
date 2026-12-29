@@ -601,6 +601,9 @@ EFS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/efs-kms-permissions.json"
 # What who creates an AWS Backup vault under a KMS key needs on it: the developer guide's permissions table and key
 # policies, as tools/aws/fetch_backup_kms_permissions.py copies them.
 BACKUP_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/backup-kms-permissions.json"
+# What an S3 vector bucket or index encrypted with a KMS key needs of AWS KMS, S3 Vectors' own and the caller's: the S3
+# user guide's page, as tools/aws/fetch_s3vectors_kms_permissions.py copies it.
+S3VECTORS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3vectors-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2614,6 +2617,13 @@ def load_backup_kms_permissions(source: Path = BACKUP_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_s3vectors_kms_permissions(source: Path = S3VECTORS_KMS_PERMISSIONS) -> dict:
+    """The vendored S3 user guide's list of the AWS KMS permissions a vector bucket or index encrypted with a customer
+    managed key needs, with its example key policy's two statements. The file is required: without it a caller could
+    store and read vectors under a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3158,6 +3168,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **efs_forwarded(documents, load_efs_kms_permissions(), via_services),
             **backup_forwarded(documents, load_backup_kms_permissions(), via_services,
                                load_managed_policy_documents()),
+            **s3vectors_forwarded(documents, load_s3vectors_kms_permissions()),
             **route53_forwarded(documents)}
 
 
@@ -8914,6 +8925,80 @@ def backup_vault_companions(documents: list[dict], source: dict | None) -> dict[
     return {"backup": {operation: needed}}
 
 
+# What the CloudFormation types that make a vector bucket or an index start with, and botocore's name of the key either
+# names in its encryption configuration.
+S3VECTORS_TYPES = "AWS::S3Vectors::"
+S3VECTORS_KEY_MEMBER = "kmsKeyArn"
+# What stands for the Region in the kms:ViaService of the S3 user guide's example key policy.
+S3VECTORS_VIA_REGION = "aws-region"
+
+
+def s3vectors_forwarded(documents: list[dict], source: dict, model: dict | None = None, handlers: dict | None = None
+                        ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an S3 Vectors operation has S3 Vectors make as the caller on the customer managed key of a
+    vector bucket or an index, from the S3 user guide (`source`, `load_s3vectors_kms_permissions`).
+
+    Each vector operation the guide's list names needs the one action it gives them all, kms:Decrypt, on the key of the
+    index. Of making something under a key the list says no more than that a vector bucket needs kms:GenerateDataKey.
+    AWS's create handlers of the two types do (`handlers`, the vendored CloudFormation handler permissions), which call
+    S3 Vectors as whom the stack acts as: a vector bucket's needs kms:GenerateDataKey, and an index's, which may name a
+    key of its own, kms:GenerateDataKey and kms:Decrypt. The operation of each is the one its handler calls whose
+    request holds a `kmsKeyArn` in botocore's `model` of S3 Vectors. An index that names no key takes its bucket's, for
+    which these requests are not made: with that key disabled AWS answers with what its own service principal lacks,
+    where it answers a named key that is disabled with AWS KMS's own message (recorded in its evaluation suite,
+    behavioral/kms__s3vectors).
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    S3 Vectors' endpoint, which the statement for an application in the guide's example key policy has. Its encryption
+    context has the keys both statements hold the requests to. What either holds is not said, so its value is
+    `undocumented`, as are the other condition keys the reference gives the action (`_undocumented`). None carries
+    `calledVia`.
+
+    Another endpoint than S3 Vectors', a statement that does not allow what the list requires, statements with other
+    context keys than each other's, an operation the reference does not list, one naming a key that no handler makes,
+    or an action the reference does not give a key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    vectors = by_name.get("s3vectors")
+    if vectors is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("s3vectors")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint = model["metadata"]["endpointPrefix"]
+    application, service, indexing = source["application"], source["service"], source["indexing"]
+    if application["viaService"] != f"{endpoint}.{S3VECTORS_VIA_REGION}.amazonaws.com":
+        raise ValueError(f"the S3 guide gives S3 Vectors the ViaService value {application['viaService']}, not its "
+                         f"endpoint in the Region, {endpoint}")
+    if (service["principal"], service["contextKeys"]) != (indexing["principal"], application["contextKeys"]) \
+            or indexing["action"] not in service["actions"] \
+            or not {source["vectors"]["action"], source["bucket"]["action"]} <= set(application["actions"]):
+        raise ValueError(f"the S3 guide's example key policy does not allow {indexing['principal']} or an application "
+                         f"what the guide requires for each: {service}, {application}")
+    listed_operations = {operation.get("Name") for operation in vectors.get("Operations") or []}
+    naming = {name for name in listed_operations if S3VECTORS_KEY_MEMBER in _members_at_any_depth(model, name)}
+    needed = {name: [source["vectors"]["action"]] for name in source["vectors"]["operations"]}
+    for kind in sorted(kind for kind in handlers if kind.startswith(S3VECTORS_TYPES)):
+        calls = handlers[kind]["handlers"].get("create") or []
+        for name in sorted(naming.intersection(call.removeprefix("s3vectors:") for call in calls)):
+            needed[name] = [action for action in calls if action.startswith("kms:")]
+            if source["bucket"]["action"] not in needed[name]:
+                raise ValueError(f"the create handler of {kind} does not need {source['bucket']['action']}, which the "
+                                 f"S3 guide requires to use a key")
+    if not naming or not naming <= needed.keys() <= listed_operations:
+        raise ValueError(f"{sorted(naming)} name a {S3VECTORS_KEY_MEMBER}, and the S3 guide and the create handlers "
+                         f"give {sorted(needed)} what a key needs: one is not made by a handler or not listed")
+    context = {"member": "EncryptionContext", "pairs": dict.fromkeys(application["contextKeys"], "undocumented")}
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"S3 Vectors needs {action}, an action the Service Reference does not give a key alone")
+        made = _forwarded_use(action, listed, kinds[0], endpoint)
+        return {**made, "context": context, **_undocumented(made, listed, KMS_CONTEXT_KEYS[1:])}
+
+    return {"s3vectors": {name: [use(action) for action in needed[name]] for name in sorted(needed)}}
+
+
 def _members_at_any_depth(model: dict, operation: str) -> set[str]:
     """The members of `operation`'s request in botocore's `model`, those its structures, lists and maps hold too."""
     names, seen = set(), set()
@@ -13468,6 +13553,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_s3_post_object_permissions
                 import fetch_s3express_permissions
                 import fetch_s3tables_required_permissions
+                import fetch_s3vectors_kms_permissions
                 import fetch_service_principal_grants
                 import fetch_stepfunctions_version_permissions
 
@@ -13517,6 +13603,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_efs_kms_permissions.fetch_all, "Amazon EFS user guide"),
                     (BACKUP_KMS_PERMISSIONS, load_backup_kms_permissions(), fetch_backup_kms_permissions,
                      fetch_backup_kms_permissions.fetch_all, "AWS Backup developer guide"),
+                    (S3VECTORS_KMS_PERMISSIONS, load_s3vectors_kms_permissions(), fetch_s3vectors_kms_permissions,
+                     fetch_s3vectors_kms_permissions.fetch_all, "Amazon S3 user guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),
