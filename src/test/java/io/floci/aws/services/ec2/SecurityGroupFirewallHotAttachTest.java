@@ -185,6 +185,23 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
         assertEquals(Optional.empty(), manager.attachedDevice("eni-0primary", "eni-0attached"));
     }
 
+    @Test
+    void aRuleChangeReachesTheNamespaceThatHoldsTheGroupOnlyOnAnAttachedDevice() {
+        EmulatorConfig config = config(true);
+        SecurityGroupFirewallManager manager = manager(config);
+        register(manager, config, primary(), "helper-0");
+        manager.attachDevice("eni-0primary", attached("vpc-0customer"), "eth2", Map.of());
+        IpPermission added = new IpPermission();
+        added.setIpProtocol("-1");
+        added.setIpRanges(List.of(new IpRange("203.0.113.0/24")));
+        customerGroup.setIpPermissions(List.of(added));
+
+        manager.refreshRules(CUSTOMER, REGION, Set.of("sg-0customer"), () -> new SecurityGroupFirewallManager.Rules(
+                Map.of("sg-0customer", customerGroup), Map.of()));
+
+        assertTrue(installed.get("helper-0").contains("203.0.113.0/24"), installed.get("helper-0"));
+    }
+
     /** Catches: a deleted group of an attached interface that keeps the change from every other namespace. */
     @Test
     void aDeletedGroupOfAnAttachedInterfaceClosesOnlyTheNamespaceThatHoldsItsDevice() {

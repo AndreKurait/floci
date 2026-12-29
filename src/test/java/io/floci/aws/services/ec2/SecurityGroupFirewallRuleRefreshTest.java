@@ -10,12 +10,23 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -170,6 +181,303 @@ class SecurityGroupFirewallRuleRefreshTest extends SecurityGroupFirewallPeerFixt
         assertEquals(Set.of(helper(0), helper(1)), Set.copyOf(touched()));
         assertPolicies(List.of(first, other), Map.of());
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    /**
+     * Catches: a rule change that first tells every namespace of those that just started, and so takes as long as all
+     * of their launches. A launch leaves that to a pass of its own, which waits here for the monitor.
+     */
+    @Test
+    void aRuleChangeWritesOnlyTheNamespacesThatHoldItsGroup() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint first = endpoint(0);
+        SecurityGroupNftCompiler.Endpoint other = peer(1, first.accountId(), first.region(), "sg-b");
+        SecurityGroupNftCompiler.Endpoint coming = peer(2, first.accountId(), first.region(), "sg-c");
+        manager.register(first, helper(0), Map.of());
+        manager.register(other, helper(1), Map.of());
+        SecurityGroup group = first.groups().getFirst();
+        IpPermission added = tcp();
+        added.setIpRanges(List.of(new IpRange("203.0.113.0/24")));
+        synchronized (manager) {
+            manager.register(coming, helper(2), Map.of(), false);
+            installs.clear();
+            group.setIpPermissions(Stream.concat(group.getIpPermissions().stream(), Stream.of(added)).toList());
+
+            manager.refreshRulesAlone(first.accountId(), first.region(), Set.of("sg-a"),
+                    () -> rules(first, other, coming));
+
+            assertEquals(List.of(helper(0)), touched());
+            assertTrue(installed.get(helper(0)).contains("203.0.113.0/24"), "The rule is in force with the answer");
+        }
+        manager.awaitPeers(coming.eniId());
+        assertPolicies(List.of(first, other, coming), Map.of());
+        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    @Test
+    void aRuleChangeThatCannotBeInstalledAloneIsInstalledByAWholePass() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint first = endpoint(0);
+        SecurityGroupNftCompiler.Endpoint other = peer(1, first.accountId(), first.region(), "sg-b");
+        SecurityGroupNftCompiler.Endpoint second = endpoint(2);
+        manager.register(first, helper(0), Map.of());
+        manager.register(other, helper(1), Map.of());
+        manager.register(second, helper(2), Map.of());
+        SecurityGroup group = first.groups().getFirst();
+        group.setIpPermissions(List.of());
+        stoppedHelpers.add(helper(2));
+        missingHelpers.add(helper(2));
+
+        manager.refreshRules(first.accountId(), first.region(), Set.of("sg-a"), () -> rules(first, other));
+
+        assertPolicies(List.of(first, other), Map.of());
+        assertFalse(manager.enforcesAny(first.accountId(), first.region(), Set.of("sg-none")), "Every policy is settled");
+    }
+
+    @Test
+    void theNextRuleChangeOpensWhatAFailedPassClosed() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint first = endpoint(0);
+        SecurityGroupNftCompiler.Endpoint other = peer(1, first.accountId(), first.region(), "sg-b");
+        manager.register(first, helper(0), Map.of());
+        manager.register(other, helper(1), Map.of());
+        first.groups().getFirst().setIpPermissions(List.of());
+        failNextInstall.add(helper(0));
+        assertThrows(IllegalStateException.class, () -> manager.refreshPolicies(first.accountId(), first.region(),
+                () -> rules(first, other)));
+        assertEquals(SecurityGroupNftCompiler.quarantineRuleset(), installed.get(helper(1)));
+
+        manager.refreshRules(first.accountId(), first.region(), Set.of("sg-a"), () -> rules(first, other));
+
+        assertPolicies(List.of(first, other), Map.of());
+    }
+
+    /**
+     * Catches: a rule change that waits until a pass has written every namespace, and a pass that puts the rules of
+     * before the change back into a namespace it had planned already.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 4})
+    void aRuleChangeGetsInBetweenTheWritesOfAPass(int holder) throws Exception {
+        policyWriteConcurrency = 1;
+        SecurityGroupFirewallManager manager = manager();
+        List<SecurityGroupNftCompiler.Endpoint> all = new ArrayList<>();
+        for (int index = 0; index < 6; index++) {
+            all.add(peer(index, "111111111111", "us-east-1", "sg-" + index));
+        }
+        SecurityGroupNftCompiler.Endpoint[] each = all.toArray(SecurityGroupNftCompiler.Endpoint[]::new);
+        for (int index = 0; index < 5; index++) {
+            manager.register(each[index], helper(index), Map.of());
+        }
+        SecurityGroup group = each[holder].groups().getFirst();
+        IpPermission added = tcp();
+        added.setIpRanges(List.of(new IpRange("203.0.113.0/24")));
+        Thread change = Thread.ofPlatform().unstarted(() -> manager.refreshRules("111111111111", "us-east-1",
+                Set.of(group.getGroupId()), () -> rules(each)));
+        AtomicBoolean first = new AtomicBoolean(true);
+        AtomicReference<String> answered = new AtomicReference<>();
+        beforeInstall = (helper, script) -> {
+            if (helper.equals(helper(1)) && first.getAndSet(false)) {
+                // The pass that tells the others of the last one has begun.
+                group.setIpPermissions(List.of(added));
+                change.start();
+                await().atMost(10, TimeUnit.SECONDS).until(() -> change.getState() == Thread.State.WAITING);
+            } else if (helper.equals(helper(2)) && change.getState() != Thread.State.NEW) {
+                await().atMost(10, TimeUnit.SECONDS).until(() -> !change.isAlive());
+                answered.compareAndSet(null, installed.get(helper(holder)));
+            }
+        };
+
+        manager.register(each[5], helper(5), Map.of());
+
+        assertTrue(answered.get().contains("203.0.113.0/24"), "The rule is in force with the answer");
+        int since = installs.stream().map(install -> install[1]).toList().indexOf(answered.get());
+        assertTrue(installs.subList(since, installs.size()).stream().filter(install -> install[0].equals(helper(holder)))
+                .allMatch(install -> install[1].contains("203.0.113.0/24")), "No later write takes it back");
+        assertPolicies(all, Map.of());
+        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    /**
+     * Catches: a pass that starts over for each rule change it lets in, and so never ends, nor lets the newest
+     * namespace in, while callers change rules without a pause.
+     */
+    @Test
+    void aPassEndsAlthoughARuleChangeWaitsAtEachOfItsWrites() throws Exception {
+        policyWriteConcurrency = 1;
+        SecurityGroupFirewallManager manager = manager();
+        List<SecurityGroupNftCompiler.Endpoint> all = IntStream.range(0, 12)
+                .mapToObj(index -> peer(index, "111111111111", "us-east-1", "sg-" + index)).toList();
+        SecurityGroupNftCompiler.Endpoint[] each = all.toArray(SecurityGroupNftCompiler.Endpoint[]::new);
+        for (int index = 0; index < 11; index++) {
+            manager.register(each[index], helper(index), Map.of());
+        }
+        SecurityGroup group = each[0].groups().getFirst();
+        List<Thread> changes = new ArrayList<>();
+        beforeInstall = (helper, script) -> {
+            // The changes themselves write the first one's namespace only.
+            if (!helper.equals(helper(0)) && changes.size() < 200) {
+                IpPermission added = tcp();
+                added.setIpRanges(List.of(new IpRange("203.0.113." + changes.size() + "/32")));
+                group.setIpPermissions(List.of(added));
+                Thread change = Thread.ofPlatform().start(() -> manager.refreshRules("111111111111", "us-east-1",
+                        Set.of(group.getGroupId()), () -> rules(each)));
+                changes.add(change);
+                await().atMost(10, TimeUnit.SECONDS).until(() -> change.getState() == Thread.State.WAITING);
+            }
+        };
+        installs.clear();
+
+        manager.register(each[11], helper(11), Map.of());
+
+        for (Thread change : changes) {
+            assertTrue(change.join(Duration.ofSeconds(10)), "Each change is answered");
+        }
+        for (int index = 1; index < 11; index++) {
+            String helper = helper(index);
+            assertEquals(1, installs.stream().filter(install -> install[0].equals(helper)).count(),
+                    "The pass writes each namespace once, whatever comes in between");
+        }
+        assertTrue(changes.size() >= 10, "A change waited at each write");
+        assertPolicies(all, Map.of());
+        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    /**
+     * Catches: a launch that fails because its pass never finds the rules as it left them. The callers it answers in
+     * between change their groups again at once, and each of its rounds finds those changes.
+     */
+    @Test
+    void aLaunchSucceedsWhileCallersChangeRulesWithoutAPause() throws Exception {
+        policyWriteConcurrency = 1;
+        SecurityGroupFirewallManager manager = manager();
+        List<SecurityGroupNftCompiler.Endpoint> all = IntStream.range(0, 9)
+                .mapToObj(index -> peer(index, "111111111111", "us-east-1", "sg-" + index)).toList();
+        SecurityGroupNftCompiler.Endpoint[] each = all.toArray(SecurityGroupNftCompiler.Endpoint[]::new);
+        for (int index = 0; index < 8; index++) {
+            manager.register(each[index], helper(index), Map.of());
+        }
+        AtomicBoolean over = new AtomicBoolean();
+        List<Thread> callers = IntStream.range(0, 6).mapToObj(index -> Thread.ofPlatform().unstarted(() -> {
+            SecurityGroup group = each[index].groups().getFirst();
+            for (int made = 0; !over.get(); made++) {
+                IpPermission added = tcp();
+                added.setIpRanges(List.of(new IpRange("203.0." + index + "." + made % 250 + "/32")));
+                group.setIpPermissions(List.of(added));
+                manager.refreshRules("111111111111", "us-east-1", Set.of(group.getGroupId()), () -> rules(each));
+            }
+        })).toList();
+        AtomicBoolean begun = new AtomicBoolean();
+        beforeInstall = (helper, script) -> {
+            if (helper.equals(helper(7)) && !begun.getAndSet(true)) {
+                callers.forEach(Thread::start);
+            }
+            if (begun.get()) {
+                // Each has changed its group again, and waits for the answer.
+                await().atMost(10, TimeUnit.SECONDS).until(() -> callers.stream().allMatch(caller ->
+                        caller.getState() == Thread.State.WAITING || caller.getState() == Thread.State.TERMINATED));
+            }
+        };
+        try {
+            manager.register(each[8], helper(8), Map.of());
+            manager.awaitPeers(each[8].eniId());
+        } finally {
+            over.set(true);
+        }
+        for (Thread caller : callers) {
+            assertTrue(caller.join(Duration.ofSeconds(10)), "Each change is answered");
+        }
+        assertTrue(begun.get(), "Callers changed rules during the launch");
+        assertPolicies(all, Map.of());
+        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    /** Catches: a namespace that stays open when its group was deleted and a rule change got in between a pass. */
+    @Test
+    void aRuleChangeInBetweenClosesTheNamespaceWhoseGroupIsGone() throws Exception {
+        policyWriteConcurrency = 1;
+        SecurityGroupFirewallManager manager = manager();
+        List<SecurityGroupNftCompiler.Endpoint> all = IntStream.range(0, 5)
+                .mapToObj(index -> peer(index, "111111111111", "us-east-1", "sg-" + index)).toList();
+        for (int index = 0; index < 4; index++) {
+            manager.register(all.get(index), helper(index), Map.of());
+        }
+        Thread change = Thread.ofPlatform().unstarted(() -> manager.refreshRules("111111111111", "us-east-1",
+                Set.of("sg-1"), () -> rules(all.get(1), all.get(2), all.get(3), all.get(4))));
+        AtomicReference<String> answered = new AtomicReference<>();
+        beforeInstall = (helper, script) -> {
+            if (helper.equals(helper(1)) && change.getState() == Thread.State.NEW) {
+                change.start();
+                await().atMost(10, TimeUnit.SECONDS).until(() -> change.getState() == Thread.State.WAITING);
+            } else if (helper.equals(helper(3)) && change.getState() != Thread.State.NEW) {
+                await().atMost(10, TimeUnit.SECONDS).until(() -> !change.isAlive());
+                answered.compareAndSet(null, installed.get(helper(0)));
+            }
+        };
+
+        manager.register(all.get(4), helper(4), Map.of());
+
+        assertEquals(SecurityGroupNftCompiler.quarantineRuleset(), answered.get());
+        assertEquals(SecurityGroupNftCompiler.quarantineRuleset(), installed.get(helper(0)));
+    }
+
+    /** Rules come and go while namespaces start and leave: each answer finds its own change in force. */
+    @Test
+    void whatARuleChangeAnsweredHoldsWhileNamespacesStartAndLeave() throws Exception {
+        policyWriteConcurrency = 4;
+        SecurityGroupFirewallManager manager = manager();
+        List<SecurityGroupNftCompiler.Endpoint> all = new ArrayList<>();
+        for (int index = 0; index < 40; index++) {
+            all.add(peer(index, "111111111111", "us-east-1", "sg-" + index));
+        }
+        SecurityGroupNftCompiler.Endpoint[] each = all.toArray(SecurityGroupNftCompiler.Endpoint[]::new);
+        for (int index = 0; index < 10; index++) {
+            manager.register(each[index], helper(index), Map.of());
+        }
+        AtomicBoolean over = new AtomicBoolean();
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<Integer>> changes = IntStream.range(0, 6).mapToObj(index -> workers.submit(() -> {
+                SecurityGroup group = each[index].groups().getFirst();
+                List<IpPermission> without = group.getIpPermissions();
+                int made = 0;
+                for (; !over.get() || made < 10; made++) {
+                    IpPermission added = tcp();
+                    String range = "203.0." + index + "." + made % 250 + "/32";
+                    added.setIpRanges(List.of(new IpRange(range)));
+                    group.setIpPermissions(List.of(added));
+                    manager.refreshRules("111111111111", "us-east-1", Set.of(group.getGroupId()), () -> rules(each));
+                    assertTrue(installed.get(helper(index)).contains(range), "An added rule is in force");
+                    group.setIpPermissions(without);
+                    manager.refreshRules("111111111111", "us-east-1", Set.of(group.getGroupId()), () -> rules(each));
+                    assertFalse(installed.get(helper(index)).contains(range), "A removed rule is gone");
+                }
+                return made;
+            })).toList();
+            List<Future<?>> starts = IntStream.range(10, 40).<Future<?>>mapToObj(index -> workers.submit(() -> {
+                manager.register(each[index], helper(index), Map.of());
+                if (index >= 30) {
+                    manager.unregister(each[index].eniId());
+                }
+            })).toList();
+            try {
+                for (Future<?> start : starts) {
+                    start.get(60, TimeUnit.SECONDS);
+                }
+            } finally {
+                over.set(true);
+            }
+            for (Future<Integer> change : changes) {
+                change.get(60, TimeUnit.SECONDS);
+            }
+        }
+        manager.reconcileAll();
+        assertPolicies(all.subList(0, 30), Map.of());
+        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    private static SecurityGroupFirewallManager.Rules rules(SecurityGroupNftCompiler.Endpoint... endpoints) {
+        return new SecurityGroupFirewallManager.Rules(Stream.of(endpoints).flatMap(each -> each.groups().stream())
+                .collect(Collectors.toMap(SecurityGroup::getGroupId, group -> group)), Map.of());
     }
 
     /** Each change is one of another caller, whose own pass waits for this one: this pass sees the edited group. */

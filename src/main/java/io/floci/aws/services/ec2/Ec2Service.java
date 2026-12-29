@@ -8940,27 +8940,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!securityGroupEnforcementEnabled() || config.services().ec2().mock()) {
             return;
         }
-        containerManager.refreshSecurityGroups(callerAccountId(), region, () -> {
-            List<SecurityGroup> current = securityGroups.scan(k -> k.startsWith(region + "::"));
-            return new SecurityGroupFirewallManager.Rules(current.stream()
-                    .collect(Collectors.toMap(SecurityGroup::getGroupId, Function.identity())),
-                    policyPrefixLists(region, current));
-        });
+        containerManager.refreshSecurityGroups(callerAccountId(), region, () -> currentRules(region));
+    }
+
+    private SecurityGroupFirewallManager.Rules currentRules(String region) {
+        List<SecurityGroup> current = securityGroups.scan(k -> k.startsWith(region + "::"));
+        return new SecurityGroupFirewallManager.Rules(current.stream()
+                .collect(Collectors.toMap(SecurityGroup::getGroupId, Function.identity())),
+                policyPrefixLists(region, current));
     }
 
     /**
-     * {@link #reconcileFirewallPolicies(String)} once rules of {@code groupIds} changed. A group no protected interface
-     * holds, as every group is until something launches into it, changes no policy, and is answered without waiting for
-     * a policy pass, which writes every protected namespace of the emulator. A group of an Interface endpoint for an
-     * AWS service is in the policies of its VPC.
+     * {@link #reconcileFirewallPolicies(String)} once rules of {@code groupIds} changed, which only the policies of the
+     * interfaces that hold such a group name. A group no protected interface holds, as every group is until something
+     * launches into it, changes no policy, and is answered without waiting for a policy pass. A group of an Interface
+     * endpoint for an AWS service is in the policies of its VPC.
      */
     private void reconcileFirewallPolicies(String region, Set<String> groupIds) {
         if (!securityGroupEnforcementEnabled() || config.services().ec2().mock()) {
             return;
         }
         if (containerManager.enforcesSecurityGroups(callerAccountId(), region, groupIds)) {
-            reconcileFirewallPolicies(region);
-            return;
+            containerManager.refreshSecurityGroupRules(callerAccountId(), region, groupIds, () -> currentRules(region));
         }
         vpcEndpoints.scan(key -> key.startsWith(region + "::")).stream()
                 .filter(endpoint -> endpointPrivateDnsName(endpoint) != null)
