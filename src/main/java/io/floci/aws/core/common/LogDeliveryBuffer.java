@@ -104,14 +104,14 @@ public final class LogDeliveryBuffer<K, R> {
         worker.pause();
     }
 
-    /** Drops the records that wait for a delivery of the logs that {@code logs} accepts. */
-    public void discard(Predicate<K> logs) {
-        pending.keySet().removeIf(logs);
-    }
-
     /** Drops every record waiting for a delivery. */
     public void clear() {
         pending.clear();
+    }
+
+    /** Drops the records of the {@code unwanted} logs, once a running delivery is done with those it took. */
+    public void clear(Predicate<K> unwanted) {
+        worker.betweenSweeps(() -> pending.keySet().removeIf(unwanted));
     }
 
     /** After a reset: deliveries run again. */

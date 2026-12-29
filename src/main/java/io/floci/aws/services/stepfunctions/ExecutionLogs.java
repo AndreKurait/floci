@@ -282,7 +282,7 @@ public class ExecutionLogs implements Resettable, ShutdownHook, AccountPurgeable
     /** Drops the account's events that wait for a delivery. */
     @Override
     public void purgeAccount(String accountId) {
-        buffer.discard(log -> accountId.equals(log.accountId()));
+        buffer.clear(log -> accountId.equals(log.accountId()));
     }
 
     @Override
