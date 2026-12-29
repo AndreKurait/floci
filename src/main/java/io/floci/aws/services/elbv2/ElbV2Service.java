@@ -95,7 +95,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static final Pattern CONDITION_METHOD = Pattern.compile("[A-Z_-]+");
     private static final Logger LOG = Logger.getLogger(ElbV2Service.class);
     private static final String ONE_CERTIFICATE_REQUIRED = "You must provide exactly one certificate.";
-    private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
+    static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
+    /** The protocol of a listener created without one, on any load balancer but a Gateway Load Balancer. */
+    static final String DEFAULT_PROTOCOL = "HTTP";
     private static final String DEFAULT_GRPC_MATCHER = "12";
     private static final Pattern GRPC_MATCHER = Pattern.compile("[0-9]{1,2}(?:-[0-9]{1,2})?(?:,[0-9]{1,2}(?:-[0-9]{1,2})?)*");
     private static final Pattern SECURITY_GROUP_ID = Pattern.compile("sg-(?:[0-9a-f]{8}|[0-9a-f]{17})");
@@ -2483,7 +2485,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         listener.setListenerArn(listenerArn);
         listener.setLoadBalancerArn(lbArn);
         listener.setPort(port);
-        listener.setProtocol(protocol != null ? protocol : ("gateway".equals(lbType) ? "GENEVE" : "HTTP"));
+        listener.setProtocol(protocol != null ? protocol
+                : ("gateway".equals(lbType) ? "GENEVE" : DEFAULT_PROTOCOL));
         listener.setSslPolicy(sslPolicy == null && servesCertificates(listener.getProtocol())
                 ? DEFAULT_SSL_POLICY : sslPolicy);
         listener.setDefaultCertificate(defaultCertificateOf(certificates));

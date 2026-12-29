@@ -309,6 +309,7 @@ import fetch_bedrock_inline_agent_conditions
 import fetch_ec2_attribute_key
 import fetch_ecs_conditions
 import fetch_elasticbeanstalk_conditions
+import fetch_elasticloadbalancing_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_elasticache_conditions
@@ -544,6 +545,8 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "acm": [{"model": "acm", "source": fetch_acm_conditions.OUTPUT, "fetcher": fetch_acm_conditions}],
+    "elasticloadbalancing": [{"model": "elbv2", "source": fetch_elasticloadbalancing_conditions.OUTPUT,
+                              "fetcher": fetch_elasticloadbalancing_conditions}],
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
              "fetcher": fetch_eks_conditions}],
     "events": [{"model": "events", "source": REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json",
@@ -4576,7 +4579,8 @@ def referred_values(key: str, named: re.Match[str], models: dict[str, dict]) -> 
 def key_values(actions: dict[str, list[str]], data: Path) -> dict[str, list[str]]:
     """The values each key supports, where the vendored source of its operation's parameters (`PARAMETER_SOURCES`)
     lists them, as it gives them: the MWAA user guide's `DAG`, `Connection` and on for `airflow:ResourceType`. And
-    those of the member of a request its vendored row names (`referred_values`)."""
+    those of the member of a request its vendored row names (`referred_values`), or its vendored entry lists
+    (`spelledAs`): the protocols of a load balancer's listener, which the Classic API reads in any letter case."""
     taken = {key for keys in actions.values() for key in keys}
     found = {}
     for granted in PARAMETER_SOURCES.values():
@@ -4588,6 +4592,8 @@ def key_values(actions: dict[str, list[str]], data: Path) -> dict[str, list[str]
     for namespace, grants in CONDITION_SOURCES.items():
         for granted in grants:
             for entry in json.loads(granted["source"].read_text(encoding="utf-8")).get("keys", []):
+                if "spelledAs" in entry and entry["key"] in taken:
+                    found[entry["key"]] = entry["spelledAs"]
                 named = REFERRED_VALUES_RE.search(entry.get("row") or "")
                 if named is not None and entry["key"] in taken:
                     found[entry["key"]] = referred_values(entry["key"], named, _models(data, namespace))

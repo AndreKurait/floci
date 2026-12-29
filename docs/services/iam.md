@@ -6848,6 +6848,17 @@ floci populates:
   reference lists `acm:DomainNames` on `ExportCertificate` and `RevokeCertificate` too, whose requests name no domain.
   No AWS page says what the key holds there, so it has no value on them. `tools/aws/fetch_acm_conditions.py` vendors
   the rows and sentences into `tools/aws/sources/acm-condition-keys.json`.
+- The Elastic Load Balancing keys of a listener, as the
+  [Elastic Load Balancing user guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/security_iam_service-with-iam.html)
+  gives them. `elasticloadbalancing:ListenerProtocol` is the `Protocol` of a `CreateListener` and a `ModifyListener`,
+  and that of each of the `Listeners` of a Classic `CreateLoadBalancer` and `CreateLoadBalancerListeners`, in capital
+  letters however the request writes it. `elasticloadbalancing:SecurityPolicy` is the `SslPolicy` of a `CreateListener`
+  and a `ModifyListener`. A `CreateListener` that names no protocol, or no policy for an HTTPS or a TLS listener, is
+  checked with what the listener is made with, `HTTP` and `ELBSecurityPolicy-2016-08`. The guide lists
+  `elasticloadbalancing:SecurityPolicy` on the Classic `CreateLoadBalancerPolicy` and
+  `SetLoadBalancerPoliciesOfListener` too. No AWS page says which attribute or policy name of theirs it holds, so it has
+  no value on them. `tools/aws/fetch_elasticloadbalancing_conditions.py` vendors the rows and sentences into
+  `tools/aws/sources/elasticloadbalancing-condition-keys.json`.
 - The ElastiCache keys, each read from the parameters its row in the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticache.html)
   names: `elasticache:CacheNodeType`, `elasticache:EngineVersion`, `elasticache:SnapshotRetentionLimit` and the others
