@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.testing.LocalOidcIssuer;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
@@ -58,16 +59,7 @@ class SsoOidcJwtBearerIntegrationTest {
         issuer = LocalOidcIssuer.start();
         String suffix = UUID.randomUUID().toString().substring(0, 8);
 
-        ObjectNode trusted = mapper.createObjectNode();
-        trusted.put("InstanceArn", ssoAdminService.getInstanceArn());
-        trusted.put("Name", "issuer-" + suffix);
-        trusted.put("TrustedTokenIssuerType", "OIDC_JWT");
-        trusted.putObject("TrustedTokenIssuerConfiguration").putObject("OidcJwtConfiguration")
-                .put("IssuerUrl", issuer.url())
-                .put("ClaimAttributePath", "sub")
-                .put("IdentityStoreAttributePath", "userName")
-                .put("JwksRetrievalOption", "OPEN_ID_DISCOVERY");
-        trustedIssuerArn = ssoAdminService.createTrustedTokenIssuer(trusted, "000000000000").trustedTokenIssuerArn();
+        trustedIssuerArn = trustedIssuer(ssoAdminService.getInstanceArn(), "000000000000", "issuer-" + suffix);
 
         ObjectNode application = mapper.createObjectNode();
         application.put("InstanceArn", ssoAdminService.getInstanceArn());
@@ -84,18 +76,35 @@ class SsoOidcJwtBearerIntegrationTest {
                 .put("Action", "sso-oauth:CreateTokenWithIAM").put("Resource", "*");
         ssoAdminService.putApplicationAuthenticationMethod(authentication);
 
+        grantTo(trustedIssuerArn);
+
+        subject = "jane-" + suffix;
+        userId = identityStore.createUser(inStore().put("UserName", subject)).userId();
+        ssoAdminService.createApplicationAssignment(assignment(userId, "USER"));
+    }
+
+    private String trustedIssuer(String instanceArn, String account, String name) {
+        ObjectNode trusted = mapper.createObjectNode();
+        trusted.put("InstanceArn", instanceArn);
+        trusted.put("Name", name);
+        trusted.put("TrustedTokenIssuerType", "OIDC_JWT");
+        trusted.putObject("TrustedTokenIssuerConfiguration").putObject("OidcJwtConfiguration")
+                .put("IssuerUrl", issuer.url())
+                .put("ClaimAttributePath", "sub")
+                .put("IdentityStoreAttributePath", "userName")
+                .put("JwksRetrievalOption", "OPEN_ID_DISCOVERY");
+        return ssoAdminService.createTrustedTokenIssuer(trusted, account).trustedTokenIssuerArn();
+    }
+
+    private void grantTo(String issuerArn) {
         ObjectNode grant = mapper.createObjectNode();
         grant.put("ApplicationArn", applicationArn);
         grant.put("GrantType", GRANT_TYPE);
         ObjectNode authorized = grant.putObject("Grant").putObject("JwtBearer").putArray("AuthorizedTokenIssuers")
                 .addObject();
-        authorized.put("TrustedTokenIssuerArn", trustedIssuerArn);
+        authorized.put("TrustedTokenIssuerArn", issuerArn);
         authorized.putArray("AuthorizedAudiences").add(AUDIENCE);
         ssoAdminService.putApplicationGrant(grant);
-
-        subject = "jane-" + suffix;
-        userId = identityStore.createUser(inStore().put("UserName", subject)).userId();
-        ssoAdminService.createApplicationAssignment(assignment(userId, "USER"));
     }
 
     @AfterEach
@@ -142,6 +151,54 @@ class SsoOidcJwtBearerIntegrationTest {
         refused(exchange(issuer.sign(claims().put("jti", "first").put("exp", Instant.now().getEpochSecond() + 900)
                 .toString())), "assertion has already been exchanged");
         exchange(issuer.sign(claims().put("jti", "second").toString())).statusCode(200);
+    }
+
+    @Test
+    void aDisabledApplicationGivesNoTokenAndNoCode() throws Exception {
+        String callback = "http://127.0.0.1:8400/callback";
+        ObjectNode code = mapper.createObjectNode().put("ApplicationArn", applicationArn)
+                .put("GrantType", "authorization_code");
+        code.putObject("Grant").putObject("AuthorizationCode").putArray("RedirectUris").add(callback);
+        ssoAdminService.putApplicationGrant(code);
+
+        status("DISABLED");
+        disabled(exchange(issuer.sign(claims().toString())));
+        disabled(authorize(callback));
+
+        status("ENABLED");
+        exchange(issuer.sign(claims().toString())).statusCode(200);
+        authorize(callback).statusCode(303);
+    }
+
+    private void status(String status) {
+        ssoAdminService.updateApplication(mapper.createObjectNode().put("ApplicationArn", applicationArn)
+                .put("Status", status));
+    }
+
+    private ValidatableResponse authorize(String callback) {
+        return given().redirects().follow(false).queryParam("response_type", "code")
+                .queryParam("client_id", applicationArn).queryParam("redirect_uri", callback)
+                .queryParam("code_challenge", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+                .queryParam("code_challenge_method", "S256").when().get("/authorize").then();
+    }
+
+    private static void disabled(ValidatableResponse response) {
+        response.statusCode(400).header("x-amzn-ErrorType", "UnauthorizedClientException")
+                .body("error", equalTo("unauthorized_client"))
+                .body("error_description", equalTo("The application is disabled"));
+    }
+
+    @Test
+    void anIssuerOfAnotherInstanceIsNotTrusted() throws Exception {
+        String account = TestAccounts.randomId();
+        String instance = ssoAdminService.createInstance(mapper.createObjectNode(), account, "us-east-1").instanceArn();
+        try {
+            grantTo(trustedIssuer(instance, account, "issuer-of-another-instance"));
+
+            refused(exchange(issuer.sign(claims().toString())), NOT_AUTHORIZED);
+        } finally {
+            ssoAdminService.deleteInstance(mapper.createObjectNode().put("InstanceArn", instance), account);
+        }
     }
 
     @Test
