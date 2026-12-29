@@ -1,22 +1,19 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The DescribeVpcPeeringConnections filters whose names the service accepts, each answered from what the connection
@@ -25,11 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeVpcPeeringConnections.html">DescribeVpcPeeringConnections</a>
  * API reference page.
  */
-class Ec2DescribeVpcPeeringConnectionsFilterServiceTest {
+class Ec2DescribeVpcPeeringConnectionsFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that no connection has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
     private static final String OTHER_ACCOUNT = "111122223333";
     private static final String OTHER_VPC = "vpc-0fedcba9876543210";
 
@@ -53,6 +48,13 @@ class Ec2DescribeVpcPeeringConnectionsFilterServiceTest {
         service.acceptVpcPeeringConnection(REGION, accepted.getVpcPeeringConnectionId());
         remote = service.createVpcPeeringConnection(REGION, first.getVpcId(), OTHER_VPC, OTHER_ACCOUNT, "us-west-2",
                 List.of());
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() throws Exception {
+        createConnections();
+        return List.of(
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_VPC_PEERING_CONNECTIONS_FILTER_NAMES), this::described));
     }
 
     @Test
@@ -136,58 +138,13 @@ class Ec2DescribeVpcPeeringConnectionsFilterServiceTest {
         assertEquals(Set.of(requested.getVpcPeeringConnectionId()), described("tag-value", "requested"));
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesEveryConnectionForAValueNoConnectionHas() throws Exception {
-        createConnections();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_VPC_PEERING_CONNECTIONS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == all().size()) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoConnectionWhateverItsName() throws Exception {
-        createConnections();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_VPC_PEERING_CONNECTIONS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameNoPeeringConnectionFilterTakesIsRefused() throws Exception {
-        createConnections();
-
-        AwsException refused = assertThrows(AwsException.class, () -> described("not-a-filter", "anything"));
-
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-    }
-
     private Set<String> all() {
         return Set.of(requested.getVpcPeeringConnectionId(), accepted.getVpcPeeringConnectionId(),
                 remote.getVpcPeeringConnectionId());
     }
 
-    private Set<String> described(String filterName, String value) {
-        return describedWithValues(filterName, List.of(value));
-    }
-
-    private Set<String> describedWithValues(String filterName, List<String> values) {
-        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, values));
+    private Set<String> described(String filterName, String... values) {
+        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, List.of(values)));
         return service.describeVpcPeeringConnections(REGION, List.of(), filters).stream()
                 .map(VpcPeeringConnection::getVpcPeeringConnectionId).collect(Collectors.toSet());
     }

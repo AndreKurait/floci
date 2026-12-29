@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
 import io.floci.aws.services.ec2.model.Image;
@@ -17,13 +16,12 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeConfig;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -31,11 +29,9 @@ import static org.mockito.Mockito.mock;
  * that does not match an image must leave it out, not return every image. The names are those of the Filter.N list on
  * the DescribeImages page of the EC2 API reference.
  */
-class Ec2DescribeImagesFilterServiceTest {
+class Ec2DescribeImagesFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that no image has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
     private static final String CATALOG_AMAZON_LINUX_2 = "ami-0abcdef1234567890";
     private static final String CATALOG_AMAZON_LINUX_2023 = "ami-0abcdef1234567891";
 
@@ -63,6 +59,14 @@ class Ec2DescribeImagesFilterServiceTest {
                 mapping("/dev/sda1", null, 20, "gp2", false, true)));
         bare = service.registerImage(REGION, "bare", "bare image", "x86_64", null, null);
         service.createTags(REGION, List.of(alpha.getImageId()), List.of(new Tag("Team", "blue")));
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        registerImages();
+        return List.of(
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_IMAGES_FILTER_NAMES), this::everyImageFor,
+                        "state-reason", "tags", "block-device-mapping.nothing", "image-watermark", "scan-result"));
     }
 
     @Test
@@ -205,51 +209,6 @@ class Ec2DescribeImagesFilterServiceTest {
                 entry("image-id", CATALOG_AMAZON_LINUX_2023)));
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesAnImageForAValueNoImageHas() {
-        registerImages();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_IMAGES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!everyImageFor(name, List.of(NO_SUCH_VALUE)).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoImageWhateverItsName() {
-        registerImages();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_IMAGES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!everyImageFor(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameDescribeImagesDoesNotTakeIsRefused() {
-        registerImages();
-
-        for (String name : List.of("not-a-filter", "state-reason", "tags", "block-device-mapping.nothing",
-                "image-watermark", "scan-result")) {
-            AwsException refused = assertThrows(AwsException.class, () -> described(name, "anything"), name);
-
-            assertEquals("InvalidParameterValue", refused.getErrorCode(), name);
-            assertTrue(refused.getMessage().contains(name), name);
-        }
-    }
-
     private static BlockDeviceMapping mapping(String deviceName, String snapshotId, Integer volumeSize,
                                               String volumeType, Boolean deleteOnTermination, Boolean encrypted) {
         EbsBlockDevice ebs = new EbsBlockDevice();
@@ -292,9 +251,9 @@ class Ec2DescribeImagesFilterServiceTest {
     }
 
     /** Every image, the catalog's and the registered ones, that the one filter lets through. */
-    private List<String> everyImageFor(String filterName, List<String> values) {
-        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, values));
-        List<String> imageIds = new ArrayList<>();
+    private Set<String> everyImageFor(String filterName, String... values) {
+        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, List.of(values)));
+        Set<String> imageIds = new TreeSet<>();
         for (Ec2Service holder : List.of(service, catalogService)) {
             holder.describeImages(REGION, List.of(), List.of(), filters)
                     .forEach(image -> imageIds.add(image.getImageId()));

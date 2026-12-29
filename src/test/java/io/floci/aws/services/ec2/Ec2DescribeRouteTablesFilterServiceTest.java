@@ -1,22 +1,19 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The DescribeRouteTables filters whose names the service accepts, each answered from what the table and its routes
@@ -25,11 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeRouteTables.html">DescribeRouteTables</a>
  * API reference page.
  */
-class Ec2DescribeRouteTablesFilterServiceTest {
+class Ec2DescribeRouteTablesFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that no route table has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
     private static final String PEERING_ID = "pcx-0123456789abcdef0";
     private static final String EGRESS_ONLY_GATEWAY_ID = "eigw-0123456789abcdef0";
 
@@ -62,6 +57,12 @@ class Ec2DescribeRouteTablesFilterServiceTest {
                 PEERING_ID);
         service.createRoute(REGION, viaOthers.getRouteTableId(), "10.64.0.0/16", null, null, null, null,
                 EGRESS_ONLY_GATEWAY_ID, null);
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() throws Exception {
+        createTables();
+        return List.of(new FilteredCall(withTag(Ec2Service.DESCRIBE_ROUTE_TABLES_FILTER_NAMES), this::described));
     }
 
     @Test
@@ -128,47 +129,6 @@ class Ec2DescribeRouteTablesFilterServiceTest {
         assertEquals(Set.of(), described("association.route-table-id", viaGateway.getRouteTableId()));
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesEveryTableForAValueNoTableHas() throws Exception {
-        createTables();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_ROUTE_TABLES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == allOfTheVpc().size()) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoTableWhateverItsName() throws Exception {
-        createTables();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_ROUTE_TABLES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameNoRouteTableFilterTakesIsRefused() throws Exception {
-        createTables();
-
-        AwsException refused = assertThrows(AwsException.class, () -> described("not-a-filter", "anything"));
-
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-    }
-
     private Set<String> allOfTheVpc() {
         return Set.of(main.getRouteTableId(), viaGateway.getRouteTableId(), viaOthers.getRouteTableId());
     }
@@ -177,13 +137,9 @@ class Ec2DescribeRouteTablesFilterServiceTest {
         return new SimpleEntry<>(name, List.of(value));
     }
 
-    private Set<String> described(String filterName, String value) {
-        return describedWithValues(filterName, List.of(value));
-    }
-
-    private Set<String> describedWithValues(String filterName, List<String> values) {
+    private Set<String> described(String filterName, String... values) {
         List<Map.Entry<String, List<String>>> filters = List.of(
-                entry("vpc-id", vpc.getVpcId()), new SimpleEntry<>(filterName, values));
+                entry("vpc-id", vpc.getVpcId()), new SimpleEntry<>(filterName, List.of(values)));
         return service.describeRouteTables(REGION, List.of(), filters).stream()
                 .map(RouteTable::getRouteTableId).collect(Collectors.toSet());
     }

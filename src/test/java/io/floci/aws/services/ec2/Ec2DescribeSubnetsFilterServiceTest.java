@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
@@ -8,16 +7,14 @@ import io.floci.aws.testing.Ec2Ipv6Fixtures;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The DescribeSubnets filters whose names the service accepts, each answered from what the subnet stores or, where
@@ -26,11 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSubnets.html">DescribeSubnets</a>
  * API reference page.
  */
-class Ec2DescribeSubnetsFilterServiceTest {
+class Ec2DescribeSubnetsFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that no subnet has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = mockModeService();
 
@@ -48,6 +43,12 @@ class Ec2DescribeSubnetsFilterServiceTest {
                 Ec2Ipv6Fixtures.subnetPrefix(vpcCidr) + "::/64");
         inZoneB = service.createSubnet(REGION, vpc.getVpcId(), "10.50.2.0/24", "us-east-1b");
         small = service.createSubnet(REGION, vpc.getVpcId(), "10.50.3.0/28", "us-east-1a");
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() throws Exception {
+        createSubnets();
+        return List.of(new FilteredCall(withTag(Ec2Service.DESCRIBE_SUBNETS_FILTER_NAMES), this::described));
     }
 
     @Test
@@ -174,58 +175,13 @@ class Ec2DescribeSubnetsFilterServiceTest {
         }
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesEverySubnetForAValueNoSubnetHas() throws Exception {
-        createSubnets();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_SUBNETS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == allOfTheVpc().size()) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoSubnetWhateverItsName() throws Exception {
-        createSubnets();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_SUBNETS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameNoSubnetFilterTakesIsRefused() throws Exception {
-        createSubnets();
-
-        AwsException refused = assertThrows(AwsException.class, () -> described("not-a-filter", "anything"));
-
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-    }
-
     private Set<String> allOfTheVpc() {
         return Set.of(inZoneA.getSubnetId(), inZoneB.getSubnetId(), small.getSubnetId());
     }
 
-    private Set<String> described(String filterName, String value) {
-        return describedWithValues(filterName, List.of(value));
-    }
-
-    private Set<String> describedWithValues(String filterName, List<String> values) {
+    private Set<String> described(String filterName, String... values) {
         List<Map.Entry<String, List<String>>> filters = List.of(
-                new SimpleEntry<>("vpc-id", List.of(vpc.getVpcId())), new SimpleEntry<>(filterName, values));
+                new SimpleEntry<>("vpc-id", List.of(vpc.getVpcId())), new SimpleEntry<>(filterName, List.of(values)));
         return service.describeSubnets(REGION, List.of(), filters).stream()
                 .map(Subnet::getSubnetId).collect(Collectors.toSet());
     }

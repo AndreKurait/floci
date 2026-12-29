@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.ec2.model.Host;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -15,12 +14,11 @@ import java.util.AbstractMap.SimpleEntry;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -29,11 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * one. The names are those of the Filter.N lists in the API reference of DescribeSpotInstanceRequests,
  * DescribeCapacityReservations and DescribeHosts.
  */
-class Ec2DescribeSpotCapacityHostsFilterServiceTest {
+class Ec2DescribeSpotCapacityHostsFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that nothing has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = Ec2ServiceFixtures.mockModeService();
 
@@ -72,6 +68,14 @@ class Ec2DescribeSpotCapacityHostsFilterServiceTest {
         service.releaseHost(REGION, autoPlaced.getHostId());
     }
 
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        return List.of(
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_SPOT_INSTANCE_REQUESTS_FILTER_NAMES), this::spots),
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_CAPACITY_RESERVATIONS_FILTER_NAMES), this::reservations),
+                new FilteredCall(withTag(Ec2Service.DESCRIBE_HOSTS_FILTER_NAMES), this::hosts));
+    }
+
     @Test
     void spotRequestFiltersAreAnsweredFromWhatTheRequestStores() {
         String cheapId = cheap.getSpotInstanceRequestId();
@@ -108,27 +112,6 @@ class Ec2DescribeSpotCapacityHostsFilterServiceTest {
     }
 
     @Test
-    void aFilterWithAValueNothingHasMatchesNoSpotRequestWhateverItsName() {
-        for (String name : withTagName(Ec2Service.DESCRIBE_SPOT_INSTANCE_REQUESTS_FILTER_NAMES)) {
-            assertEquals(Set.of(), spots(name, NO_SUCH_VALUE), name);
-        }
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoSpotRequestWhateverItsName() {
-        for (String name : withTagName(Ec2Service.DESCRIBE_SPOT_INSTANCE_REQUESTS_FILTER_NAMES)) {
-            assertEquals(Set.of(), spots(name), name);
-        }
-    }
-
-    @Test
-    void aSpotFilterNameAwsDoesNotDocumentIsRefused() {
-        AwsException refused = assertThrows(AwsException.class, () -> spots("not-a-filter", "x"));
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-    }
-
-    @Test
     void capacityReservationFiltersAreAnsweredFromWhatTheReservationStores() {
         String openId = open.getCapacityReservationId();
         String targetedId = targeted.getCapacityReservationId();
@@ -154,27 +137,6 @@ class Ec2DescribeSpotCapacityHostsFilterServiceTest {
     }
 
     @Test
-    void aFilterWithAValueNothingHasMatchesNoReservationWhateverItsName() {
-        for (String name : withTagName(Ec2Service.DESCRIBE_CAPACITY_RESERVATIONS_FILTER_NAMES)) {
-            assertEquals(Set.of(), reservations(name, NO_SUCH_VALUE), name);
-        }
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoReservationWhateverItsName() {
-        for (String name : withTagName(Ec2Service.DESCRIBE_CAPACITY_RESERVATIONS_FILTER_NAMES)) {
-            assertEquals(Set.of(), reservations(name), name);
-        }
-    }
-
-    @Test
-    void aReservationFilterNameAwsDoesNotDocumentIsRefused() {
-        AwsException refused = assertThrows(AwsException.class, () -> reservations("not-a-filter", "x"));
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-    }
-
-    @Test
     void hostFiltersAreAnsweredFromWhatTheHostStores() {
         String plainId = plain.getHostId();
         String autoPlacedId = autoPlaced.getHostId();
@@ -190,33 +152,6 @@ class Ec2DescribeSpotCapacityHostsFilterServiceTest {
     void hostNamesTheHostDoesNotStoreMatchNoHost() {
         assertEquals(Set.of(), hosts("client-token", "*"));
         assertEquals(Set.of(), hosts("host-reservation-id", "*"));
-    }
-
-    @Test
-    void aFilterWithAValueNothingHasMatchesNoHostWhateverItsName() {
-        for (String name : withTagName(Ec2Service.DESCRIBE_HOSTS_FILTER_NAMES)) {
-            assertEquals(Set.of(), hosts(name, NO_SUCH_VALUE), name);
-        }
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoHostWhateverItsName() {
-        for (String name : withTagName(Ec2Service.DESCRIBE_HOSTS_FILTER_NAMES)) {
-            assertEquals(Set.of(), hosts(name), name);
-        }
-    }
-
-    @Test
-    void aHostFilterNameAwsDoesNotDocumentIsRefused() {
-        AwsException refused = assertThrows(AwsException.class, () -> hosts("not-a-filter", "x"));
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-    }
-
-    private static Set<String> withTagName(Set<String> names) {
-        Set<String> all = new TreeSet<>(names);
-        all.add("tag:Name");
-        return all;
     }
 
     private static List<Map.Entry<String, List<String>>> filter(String name, String... values) {

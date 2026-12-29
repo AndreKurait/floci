@@ -11,13 +11,12 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -28,18 +27,33 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSnapshots.html">DescribeSnapshots</a>
  * API reference page.
  */
-class Ec2DescribeSnapshotsFilterServiceTest {
+class Ec2DescribeSnapshotsFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
     private static final String ZONE = "us-east-1a";
-    // A value that no snapshot has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
     // The shape the responses write a timestamp in, which a filter value is compared with.
     private static final DateTimeFormatter RESPONSE_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private final MutableClock clock = new MutableClock();
     private final Ec2Service service = mockModeService(clock);
+
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        Volume volume = volume(true);
+        service.createSnapshot(REGION, volume.getVolumeId(), "first", List.of(new Tag("Name", "nightly")), false);
+        snapshotOf(volume);
+        return List.of(new FilteredCall(withTag(Ec2Service.DESCRIBE_SNAPSHOTS_FILTER_NAMES), this::described));
+    }
+
+    @Test
+    void aFilterWithoutAListOfValuesFindsNothing() {
+        snapshotOf(volume(true));
+        for (String name : withTag(Ec2Service.DESCRIBE_SNAPSHOTS_FILTER_NAMES)) {
+            assertEquals(List.of(), service.describeSnapshots(REGION, List.of(), List.of(),
+                    List.of(new SimpleEntry<>(name, null))), name);
+        }
+    }
 
     @Test
     void encryptedFilterSeparatesEncryptedSnapshotsFromTheRest() {
@@ -106,42 +120,6 @@ class Ec2DescribeSnapshotsFilterServiceTest {
         assertEquals(Set.of(), described("tag-value", "weekly"));
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesEverySnapshot() {
-        Volume volume = volume(true);
-        service.createSnapshot(REGION, volume.getVolumeId(), "first", List.of(new Tag("Name", "nightly")), false);
-        snapshotOf(volume);
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_SNAPSHOTS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == 2) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoSnapshotWhateverItsName() {
-        Volume volume = volume(true);
-        service.createSnapshot(REGION, volume.getVolumeId(), "first", List.of(new Tag("Name", "nightly")), false);
-        snapshotOf(volume);
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_SNAPSHOTS_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty() || !describedWithValues(name, null).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
     private Volume volume(boolean encrypted) {
         return service.createVolume(REGION, ZONE, "gp3", 8, encrypted, 0, null, null, List.of());
     }
@@ -150,12 +128,8 @@ class Ec2DescribeSnapshotsFilterServiceTest {
         return service.createSnapshot(REGION, volume.getVolumeId(), "backup", List.of(), false);
     }
 
-    private Set<String> described(String filterName, String value) {
-        return describedWithValues(filterName, List.of(value));
-    }
-
-    private Set<String> describedWithValues(String filterName, List<String> values) {
-        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, values));
+    private Set<String> described(String filterName, String... values) {
+        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, List.of(values)));
         return service.describeSnapshots(REGION, List.of(), List.of(), filters).stream()
                 .map(Snapshot::getSnapshotId).collect(Collectors.toSet());
     }

@@ -1,22 +1,19 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -26,11 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeLaunchTemplates.html">API
  * reference</a>.
  */
-class Ec2DescribeLaunchTemplatesFilterServiceTest {
+class Ec2DescribeLaunchTemplatesFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that no launch template has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = mockModeService();
 
@@ -42,6 +37,12 @@ class Ec2DescribeLaunchTemplatesFilterServiceTest {
         data.setImageId("ami-1234567890abcdef0");
         web = service.createLaunchTemplate(REGION, "web-template", data, List.of(new Tag("Name", "web")));
         batch = service.createLaunchTemplate(REGION, "batch-template", data, List.of());
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        createTemplates();
+        return List.of(new FilteredCall(withTag(Ec2Service.DESCRIBE_LAUNCH_TEMPLATES_FILTER_NAMES), this::described));
     }
 
     @Test
@@ -76,57 +77,12 @@ class Ec2DescribeLaunchTemplatesFilterServiceTest {
         assertEquals(ids(web), described("tag-value", "web"));
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesEveryTemplateForAValueNoTemplateHas() {
-        createTemplates();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_LAUNCH_TEMPLATES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == 2) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoTemplateWhateverItsName() {
-        createTemplates();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_LAUNCH_TEMPLATES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameNoLaunchTemplateFilterTakesIsRefused() {
-        createTemplates();
-
-        AwsException refused = assertThrows(AwsException.class, () -> described("not-a-filter", "anything"));
-
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-    }
-
     private Set<String> ids(LaunchTemplate... templates) {
         return List.of(templates).stream().map(LaunchTemplate::getLaunchTemplateId).collect(Collectors.toSet());
     }
 
     private Set<String> described(String filterName, String... values) {
-        return describedWithValues(filterName, List.of(values));
-    }
-
-    private Set<String> describedWithValues(String filterName, List<String> values) {
-        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, values));
+        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, List.of(values)));
         return service.describeLaunchTemplates(REGION, List.of(), List.of(), filters).stream()
                 .map(LaunchTemplate::getLaunchTemplateId).collect(Collectors.toSet());
     }

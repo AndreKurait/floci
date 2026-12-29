@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Tag;
@@ -8,16 +7,14 @@ import io.floci.aws.services.ec2.model.Vpc;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractMap.SimpleEntry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The DescribeAddresses filters whose names the service accepts, each answered from what the address stores: a filter
@@ -26,12 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeAddresses.html">DescribeAddresses</a>
  * API reference page.
  */
-class Ec2DescribeAddressesFilterServiceTest {
+class Ec2DescribeAddressesFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
     private static final String IMAGE = "ami-1234567890abcdef0";
-    // A value that no address has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = mockModeService();
 
@@ -57,6 +52,12 @@ class Ec2DescribeAddressesFilterServiceTest {
         service.describeInstances(REGION, List.of(instanceId), Map.of());
         held = service.associateAddress(REGION, service.allocateAddress(REGION).getAllocationId(), instanceId);
         loose = service.allocateAddress(REGION);
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        createAddresses();
+        return List.of(new FilteredCall(withTag(Ec2Service.DESCRIBE_ADDRESSES_FILTER_NAMES), this::described));
     }
 
     @Test
@@ -112,47 +113,6 @@ class Ec2DescribeAddressesFilterServiceTest {
         assertEquals(ids(bound), described("tag-value", "bound"));
     }
 
-    @Test
-    void noAcceptedFilterNameMatchesEveryAddressForAValueNoAddressHas() {
-        createAddresses();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_ADDRESSES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingEverything = new ArrayList<>();
-        for (String name : names) {
-            if (described(name, NO_SUCH_VALUE).size() == allOfThem().size()) {
-                matchingEverything.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingEverything);
-    }
-
-    @Test
-    void aFilterWithoutValuesMatchesNoAddressWhateverItsName() {
-        createAddresses();
-        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_ADDRESSES_FILTER_NAMES);
-        names.add("tag:Name");
-
-        List<String> matchingSome = new ArrayList<>();
-        for (String name : names) {
-            if (!describedWithValues(name, List.of()).isEmpty()) {
-                matchingSome.add(name);
-            }
-        }
-
-        assertEquals(List.of(), matchingSome);
-    }
-
-    @Test
-    void aFilterNameNoAddressFilterTakesIsRefused() {
-        createAddresses();
-
-        AwsException refused = assertThrows(AwsException.class, () -> described("not-a-filter", "anything"));
-
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-    }
-
     private Set<String> ids(Address... addresses) {
         return List.of(addresses).stream().map(Address::getAllocationId).collect(Collectors.toSet());
     }
@@ -162,11 +122,7 @@ class Ec2DescribeAddressesFilterServiceTest {
     }
 
     private Set<String> described(String filterName, String... values) {
-        return describedWithValues(filterName, List.of(values));
-    }
-
-    private Set<String> describedWithValues(String filterName, List<String> values) {
-        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, values));
+        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, List.of(values)));
         return service.describeAddresses(REGION, List.of(), filters).stream()
                 .map(Address::getAllocationId).collect(Collectors.toSet());
     }

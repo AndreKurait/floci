@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
@@ -14,11 +13,10 @@ import java.util.AbstractMap.SimpleEntry;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2FilterContract.withTag;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -26,11 +24,9 @@ import static org.mockito.Mockito.mock;
  * resource stores: a filter that does not match must leave the resource out, not return every one. The names are those
  * of the Filter.N lists in the API reference of DescribeFlowLogs and DescribeVolumesModifications.
  */
-class Ec2DescribeFlowLogsVolumeModificationsFilterServiceTest {
+class Ec2DescribeFlowLogsVolumeModificationsFilterServiceTest implements Ec2FilterContract {
 
     private static final String REGION = "us-east-1";
-    // A value that nothing has for any filter.
-    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = Ec2ServiceFixtures.mockModeService();
     private final FlowLogService flowLogs = new FlowLogService(service, mock(FlowLogBucketAccess.class),
@@ -52,6 +48,14 @@ class Ec2DescribeFlowLogsVolumeModificationsFilterServiceTest {
         Volume volume = service.createVolume(REGION, REGION + "a", "gp3", 8, false, 0, null, null, List.of());
         service.modifyVolume(REGION, volume.getVolumeId(), 16, null, null, null, null, false);
         modifiedVolume = volume.getVolumeId();
+    }
+
+    @Override
+    public List<FilteredCall> filteredCalls() {
+        return List.of(
+                new FilteredCall(withTag(FlowLogService.DESCRIBE_FLOW_LOGS_FILTER_NAMES), this::logs),
+                new FilteredCall(Ec2Service.DESCRIBE_VOLUMES_MODIFICATIONS_FILTER_NAMES, this::modified, "tag:Name",
+                        "tag-key"));
     }
 
     @Test
@@ -86,57 +90,6 @@ class Ec2DescribeFlowLogsVolumeModificationsFilterServiceTest {
                 filter("traffic-type", "REJECT"))));
         assertEquals(Set.of(), ids(flowLogs.describeFlowLogs(REGION, List.of(vpcLogId),
                 filter("traffic-type", "REJECT"))));
-    }
-
-    @Test
-    void aFlowLogFilterWithAValueNothingHasMatchesNoFlowLogWhateverItsName() {
-        for (String name : withTagName(FlowLogService.DESCRIBE_FLOW_LOGS_FILTER_NAMES)) {
-            assertEquals(Set.of(), logs(name, NO_SUCH_VALUE), name);
-        }
-    }
-
-    @Test
-    void aFlowLogFilterWithoutValuesMatchesNoFlowLogWhateverItsName() {
-        for (String name : withTagName(FlowLogService.DESCRIBE_FLOW_LOGS_FILTER_NAMES)) {
-            assertEquals(Set.of(), logs(name), name);
-        }
-    }
-
-    @Test
-    void aFlowLogFilterNameAwsDoesNotDocumentIsRefused() {
-        AwsException refused = assertThrows(AwsException.class, () -> logs("not-a-filter", "x"));
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-    }
-
-    @Test
-    void aVolumeModificationFilterWithAValueNothingHasMatchesNoModificationWhateverItsName() {
-        assertEquals(Set.of(modifiedVolume), modified("volume-id", modifiedVolume));
-        for (String name : Ec2Service.DESCRIBE_VOLUMES_MODIFICATIONS_FILTER_NAMES) {
-            assertEquals(Set.of(), modified(name, NO_SUCH_VALUE), name);
-        }
-    }
-
-    @Test
-    void aVolumeModificationFilterWithoutValuesMatchesNoModificationWhateverItsName() {
-        for (String name : Ec2Service.DESCRIBE_VOLUMES_MODIFICATIONS_FILTER_NAMES) {
-            assertEquals(Set.of(), modified(name), name);
-        }
-    }
-
-    @Test
-    void aVolumeModificationFilterNameAwsDoesNotDocumentIsRefused() {
-        for (String name : List.of("not-a-filter", "tag:Name", "tag-key")) {
-            AwsException refused = assertThrows(AwsException.class, () -> modified(name, "x"), name);
-            assertEquals("InvalidParameterValue", refused.getErrorCode(), name);
-            assertEquals(400, refused.getHttpStatus(), name);
-        }
-    }
-
-    private static Set<String> withTagName(Set<String> names) {
-        Set<String> all = new TreeSet<>(names);
-        all.add("tag:Name");
-        return all;
     }
 
     private static List<Map.Entry<String, List<String>>> filter(String name, String... values) {
