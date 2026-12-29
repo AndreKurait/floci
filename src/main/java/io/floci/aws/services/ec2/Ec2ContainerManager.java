@@ -5204,13 +5204,7 @@ public class Ec2ContainerManager {
         // As for start: the lifecycle worker has no request context, and native VPC address
         // spaces are keyed by account, so the default account would find no subnet at all.
         String accountId = instance.getOwnerId() != null ? instance.getOwnerId() : regionResolver.getAccountId();
-        apiReboots.merge(containerId, 1, Integer::sum);
-        AtomicBoolean counted = new AtomicBoolean(true);
-        Runnable uncount = () -> {
-            if (counted.compareAndSet(true, false)) {
-                apiReboots.computeIfPresent(containerId, (id, count) -> count > 1 ? count - 1 : null);
-            }
-        };
+        Runnable uncount = countRestart(containerId);
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
             if (instance.getState() != expected || expected == null || !"running".equals(expected.getName())
                     || !containerId.equals(instance.getDockerContainerId())) {
@@ -5258,18 +5252,37 @@ public class Ec2ContainerManager {
                         setUpGuestWhileRunning(instance, containerId, expected, restarted && !protectedWorkload);
                     }
                 } finally {
-                    // Expected before the reboot stops counting, so that no moment is left in which the guest's end
-                    // looks like that of an instance that has failed.
-                    Ec2GuestExits.Watch watch = guestExits.expect(containerId, guest == ContainerLiveness.RUNNING);
-                    uncount.run();
                     if (guest == ContainerLiveness.NOT_RUNNING && !systemdV1.hasGuest(instance)) {
+                        Ec2GuestExits.Watch watch = guestExits.expect(containerId, false);
+                        uncount.run();
                         restartGuest(instance, containerId, expected, watch);
                     } else {
-                        watchForGuestShutdown(instance, containerId, watch);
+                        watchAfterRestart(instance, containerId, guest == ContainerLiveness.RUNNING, uncount);
                     }
                 }
             }
         }), callbackCompleted).whenComplete((ignored, failure) -> uncount.run());
+    }
+
+    /** Counts the container as being restarted by Floci. Running the answer ends that, once. */
+    private Runnable countRestart(String containerId) {
+        apiReboots.merge(containerId, 1, Integer::sum);
+        AtomicBoolean counted = new AtomicBoolean(true);
+        return () -> {
+            if (counted.compareAndSet(true, false)) {
+                apiReboots.computeIfPresent(containerId, (id, count) -> count > 1 ? count - 1 : null);
+            }
+        };
+    }
+
+    /**
+     * Watches the guest of a container Floci is through restarting. The watch is expected before the restart stops
+     * counting, so that no moment is left in which the guest's end looks like that of an instance that has failed.
+     */
+    private void watchAfterRestart(Instance instance, String containerId, boolean started, Runnable uncount) {
+        Ec2GuestExits.Watch watch = guestExits.expect(containerId, started);
+        uncount.run();
+        watchForGuestShutdown(instance, containerId, watch);
     }
 
     /**
@@ -5330,7 +5343,7 @@ public class Ec2ContainerManager {
         }
         InstanceState expected = instance.getState();
         String accountId = instance.getOwnerId() != null ? instance.getOwnerId() : regionResolver.getAccountId();
-        apiReboots.merge(oldId, 1, Integer::sum);
+        Runnable uncount = countRestart(oldId);
         submitLifecycleOperation(oldId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
             if (instance.getState() != expected || expected == null || !"running".equals(expected.getName())
                     || !oldId.equals(instance.getDockerContainerId())) {
@@ -5338,13 +5351,14 @@ public class Ec2ContainerManager {
                 return;
             }
             inProgress.run();
-            String reason = recreateGuest(instance, oldId, image, publicKey, accountId, prepareMounts, replaced);
+            String reason = recreateGuest(instance, oldId, image, publicKey, accountId, prepareMounts, replaced,
+                    uncount);
             if (reason != null) {
                 failed.accept(reason);
                 return;
             }
         }), callbackCompleted).whenComplete((ignored, failure) -> {
-            apiReboots.computeIfPresent(oldId, (id, count) -> count > 1 ? count - 1 : null);
+            uncount.run();
             if (failure != null) {
                 failed.accept("The root volume replacement could not run: " + failure.getMessage());
             }
@@ -5353,7 +5367,8 @@ public class Ec2ContainerManager {
 
     /** Swaps the workload container; returns null on success, or the reason the old guest was kept. */
     private String recreateGuest(Instance instance, String oldId, ResolvedAmiImage image, String publicKey,
-                                 String accountId, Supplier<List<PreparedMount>> prepareMounts, Runnable replaced) {
+                                 String accountId, Supplier<List<PreparedMount>> prepareMounts, Runnable replaced,
+                                 Runnable uncountOld) {
         String instanceId = instance.getInstanceId();
         String region = instance.getRegion();
         String oldImageId = instance.getImageId();
@@ -5381,6 +5396,7 @@ public class Ec2ContainerManager {
         String name = ContainerStorageHelper.resourceName(config, "ec2", null, instanceId);
         String parkedName = name + "-replaced-" + oldId.substring(0, Math.min(12, oldId.length()));
         String newId = null;
+        Runnable uncountNew = () -> { };
         boolean parked = false;
         boolean oldStopped = false;
         boolean swapped = false;
@@ -5413,7 +5429,8 @@ public class Ec2ContainerManager {
                     .withTimeout("true".equals(labels.get(GUEST_VM_LABEL)) ? guestVmStopSeconds() : 30).exec();
             oldStopped = true;
             guestReboots.forget(instance);
-            apiReboots.merge(newId, 1, Integer::sum);
+            guestExits.forgetRestarts(instance);
+            uncountNew = countRestart(newId);
             synchronized (instance) {
                 instance.setDockerContainerId(newId);
             }
@@ -5447,18 +5464,17 @@ public class Ec2ContainerManager {
                 LOG.warnv("Could not bootstrap the replaced guest of EC2 instance {0}: {1}", instanceId, e.getMessage());
             }
             replaced.run();
+            watchAfterRestart(instance, newId, true, uncountNew);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            restoreOldGuest(instance, oldId, newId, name, parked, oldStopped, swapped, oldImageId);
+            restoreOldGuest(instance, oldId, newId, name, parked, oldStopped, swapped, oldImageId, uncountOld);
             return "The root volume replacement was interrupted.";
         } catch (Exception e) {
             LOG.warnv("Could not replace the root volume of EC2 instance {0}: {1}", instanceId, e.getMessage());
-            restoreOldGuest(instance, oldId, newId, name, parked, oldStopped, swapped, oldImageId);
+            restoreOldGuest(instance, oldId, newId, name, parked, oldStopped, swapped, oldImageId, uncountOld);
             return "The root volume could not be replaced: " + e.getMessage();
         } finally {
-            if (newId != null) {
-                apiReboots.computeIfPresent(newId, (id, count) -> count > 1 ? count - 1 : null);
-            }
+            uncountNew.run();
         }
         try {
             lifecycleManager.removeIfExists(oldId);
@@ -5497,7 +5513,8 @@ public class Ec2ContainerManager {
 
     /** Undoes a partial swap so the instance keeps running on its old root, as AWS leaves it after a failed task. */
     private void restoreOldGuest(Instance instance, String oldId, String newId, String name,
-                                 boolean parked, boolean oldStopped, boolean swapped, String oldImageId) {
+                                 boolean parked, boolean oldStopped, boolean swapped, String oldImageId,
+                                 Runnable uncountOld) {
         if (swapped) {
             synchronized (instance) {
                 if (Objects.equals(newId, instance.getDockerContainerId())) {
@@ -5521,9 +5538,11 @@ public class Ec2ContainerManager {
             }
         }
         followUsage(instance, oldId);
-        if (oldStopped && !lifecycleManager.isContainerRunning(oldId)) {
+        boolean started = lifecycleManager.isContainerRunning(oldId);
+        if (oldStopped && !started) {
             try {
                 dockerClient.startContainerCmd(oldId).exec();
+                started = true;
                 releaseNativeGuest(instance, oldId);
                 refreshStartedContainerAddresses(instance, oldId, protectedNamespace(instance));
             } catch (InterruptedException e) {
@@ -5534,6 +5553,9 @@ public class Ec2ContainerManager {
             }
         }
         persist(instance);
+        if (oldStopped) {
+            watchAfterRestart(instance, oldId, started, uncountOld);
+        }
     }
 
     public boolean isContainerRunning(Instance instance) {

@@ -6709,6 +6709,44 @@ class Ec2ContainerManagerTest {
         }
     }
 
+    /** Whichever guest a replacement leaves, the new one or the old one again, has its end seen like any other. */
+    @ParameterizedTest
+    @CsvSource({"true, true", "false, true", "false, false"})
+    void theGuestLeftByARootVolumeReplacementIsWatched(boolean replaced, boolean oldGuestStartsAgain) {
+        List<Runnable> tasks = new ArrayList<>();
+        ExecutorService executor = mock(ExecutorService.class);
+        doAnswer(call -> { tasks.add(call.getArgument(0)); return null; }).when(executor).execute(any(Runnable.class));
+        try (LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(1))) {
+            stubReplaceableGuest(harness, "i-replace-watched", null);
+            if (!replaced) {
+                doThrow(new IllegalStateException("start refused"))
+                        .when(harness.lifecycleManager).startCreated(eq(TEST_CONTAINER_ID), any(ContainerSpec.class));
+            }
+            StartContainerCmd startOld = mock(StartContainerCmd.class);
+            when(harness.dockerClient.startContainerCmd(REPLACED_CONTAINER_ID)).thenReturn(startOld);
+            if (!oldGuestStartsAgain) {
+                doThrow(new IllegalStateException("start refused")).when(startOld).exec();
+            }
+            String left = replaced ? TEST_CONTAINER_ID : REPLACED_CONTAINER_ID;
+            List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness, left);
+            List<Instance> shutDown = new ArrayList<>();
+            List<Instance> givenUp = new ArrayList<>();
+            harness.manager.setGuestShutdownHandler(shutDown::add);
+            harness.manager.setGuestGivenUpHandler(givenUp::add);
+            Instance guest = replaceableInstance("i-replace-watched");
+            harness.manager.replaceRoot(guest, ResolvedAmiImage.minimal("ubuntu:26.04"), null,
+                    () -> { }, () -> { }, reason -> { });
+            tasks.removeFirst().run();
+            assertEquals(left, guest.getDockerContainerId());
+
+            doReturn(ContainerLiveness.NOT_RUNNING).when(harness.lifecycleManager).probeContainer(left);
+            exitWatches.getFirst().onNext(exitStatus(130));
+
+            assertEquals(oldGuestStartsAgain ? List.of(guest) : List.of(), shutDown);
+            assertEquals(oldGuestStartsAgain ? List.of() : List.of(guest), givenUp);
+        }
+    }
+
     @Test
     void replaceRootRefusesAGuestThisEmulatorDoesNotOwn() {
         List<Runnable> tasks = new ArrayList<>();
@@ -6808,9 +6846,13 @@ class Ec2ContainerManagerTest {
     }
 
     private static List<ResultCallback<WaitResponse>> stubExitWatches(LaunchHarness harness) {
+        return stubExitWatches(harness, TEST_CONTAINER_ID);
+    }
+
+    private static List<ResultCallback<WaitResponse>> stubExitWatches(LaunchHarness harness, String containerId) {
         List<ResultCallback<WaitResponse>> watches = new CopyOnWriteArrayList<>();
         WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
-        when(harness.streamingDockerClient.waitContainerCmd(TEST_CONTAINER_ID)).thenReturn(wait);
+        when(harness.streamingDockerClient.waitContainerCmd(containerId)).thenReturn(wait);
         when(wait.exec(any())).thenAnswer(invocation -> {
             ResultCallback<WaitResponse> callback = invocation.getArgument(0);
             watches.add(callback);
