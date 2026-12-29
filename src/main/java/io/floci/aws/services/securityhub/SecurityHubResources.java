@@ -1,6 +1,5 @@
 package io.floci.aws.services.securityhub;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -19,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** The insights, custom actions and automation rules an account makes in a Region, by their ARNs. */
 @ApplicationScoped
@@ -53,23 +53,22 @@ public class SecurityHubResources implements Resettable {
         return resources.scanForAccount(account, key -> key.startsWith(prefix));
     }
 
+    /** The caller's resource: the ARN of another account's, Region's or type's names none. */
     Optional<ObjectNode> find(String region, SecurityHubResourceType type, String arn) {
         return Optional.of(arn).filter(key -> key.startsWith(arn(region, type, ""))).flatMap(resources::get)
                 .map(ObjectNode::deepCopy);
     }
 
-    /** Refuses the ARN of another account's, another Region's or another type's resource like that of none. */
-    ObjectNode require(String region, SecurityHubResourceType type, String arn) {
-        return find(region, type, arn)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", arn + " was not found.", 404));
-    }
-
-    /** A page of the resources the request's member {@code arns} names, or of all when it names none. */
+    /**
+     * A page of the resources the request's member {@code arns} names, or of all when it names none.
+     *
+     * @param read gives the resource of an ARN the request names, none to leave it out
+     */
     PaginatedResult<ObjectNode> page(String region, SecurityHubResourceType type, String arn, JsonNode request,
-                                     String arns) {
-        List<ObjectNode> named = request.path(arns).valueStream().map(JsonNodes::asText).distinct().sorted()
-                .map(each -> require(region, type, each)).toList();
-        return page(named.isEmpty() ? list(region, type, arn) : named, arn,
+                                     String arns, Function<String, Optional<ObjectNode>> read) {
+        List<String> named = request.path(arns).valueStream().map(JsonNodes::asText).distinct().sorted().toList();
+        return page(named.isEmpty() ? list(region, type, arn)
+                        : named.stream().map(read).flatMap(Optional::stream).toList(), arn,
                 Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException"),
                 Pagination.parseNextToken(request, "NextToken", "InvalidInputException"));
     }

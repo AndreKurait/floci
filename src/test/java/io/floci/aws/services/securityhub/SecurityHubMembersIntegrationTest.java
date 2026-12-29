@@ -333,8 +333,8 @@ class SecurityHubMembersIntegrationTest {
         given().contentType("application/json").header("Authorization", auth(administrator)).body(rule)
                 .post("/automationrules/create").then().statusCode(200);
         given().contentType("application/json").header("Authorization", auth(member)).body(rule)
-                .post("/automationrules/create").then().statusCode(401)
-                .body("__type", equalTo("InvalidAccessException"));
+                .post("/automationrules/create").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"));
         for (String account : List.of(administrator, member, other)) {
             importFinding(account);
             // The administrator's rule updates its members' findings, and those of no other account.
