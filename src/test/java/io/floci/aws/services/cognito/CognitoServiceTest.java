@@ -5730,6 +5730,35 @@ class CognitoServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void aRevokedRefreshTokenStaysRevokedForAsLongAsItLives() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        Map<String, Object> signedIn = (Map<String, Object>) service.initiateAuth(client.getClientId(),
+                "USER_PASSWORD_AUTH", Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"))
+                .get("AuthenticationResult");
+        String refreshToken = (String) signedIn.get("RefreshToken");
+
+        service.revokeToken(client.getClientId(), refreshToken, null);
+
+        String key = revokedTokenStore.keys().stream().findFirst().orElseThrow();
+        RevokedTokenInfo record = revokedTokenStore.get(key).orElseThrow();
+        assertEquals(Long.MAX_VALUE, record.getExpiresAt());
+        // A record that an earlier release stored has an end, which may be over.
+        long revoked = System.currentTimeMillis() - Duration.ofDays(366).toMillis();
+        revokedTokenStore.put(key, new RevokedTokenInfo(record.getJti(), "refresh", "alice", pool.getId(), revoked,
+                revoked / 1000L + Duration.ofDays(365).toSeconds()));
+        for (int i = 0; i < 2; i++) {
+            AwsRefusals.assertRefused("NotAuthorizedException", 400, "Refresh Token has been revoked",
+                    () -> service.getTokensFromRefreshToken(client.getClientId(), refreshToken));
+            AwsRefusals.assertRefused("NotAuthorizedException", 400, "Refresh Token has been revoked",
+                    () -> service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH",
+                            Map.of("REFRESH_TOKEN", refreshToken)));
+            assertInvalidAccessToken((String) signedIn.get("AccessToken"), "issued with the revoked refresh token");
+        }
+    }
+
+    @Test
     void getTokensFromRefreshTokenInvalidTokenThrows() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
         UserPoolClient client = service.createUserPoolClient(pool.getId(), "c", false, false, List.of(), List.of());

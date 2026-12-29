@@ -6659,9 +6659,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     username, poolId, e.getErrorCode());
         }
 
-        long nowMs = System.currentTimeMillis();
-        long expiresAtSeconds = nowMs / 1000L + (365L * 24L * 60L * 60L);
-        RevokedTokenInfo info = new RevokedTokenInfo(familyId, "refresh", username, poolId, nowMs, expiresAtSeconds);
+        // Never expires: a refresh token may live for years, and the revocation has to outlast it.
+        RevokedTokenInfo info = new RevokedTokenInfo(familyId, "refresh", username, poolId,
+                System.currentTimeMillis(), Long.MAX_VALUE);
         revokedTokenStore.put(revokedTokenKey(poolId, familyId), info);
         LOG.infov("RevokeToken: revoked refresh token family {0} for user {1} in pool {2}", familyId, username, poolId);
     }
@@ -8252,19 +8252,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return; // Skip validation for tokens without jti (legacy tokens)
         }
 
-        // Check for specific token revocation
-        String revokedKey = revokedTokenKey(poolId, jti);
-        Optional<RevokedTokenInfo> revoked = revokedTokenStore.get(revokedKey);
-
-        if (revoked.isPresent()) {
-            RevokedTokenInfo revokedInfo = revoked.get();
-
-            // Clean up expired revocation records
-            if (revokedInfo.isExpired()) {
-                revokedTokenStore.delete(revokedKey);
-                return;
-            }
-
+        // The record's own end isn't read: RevokeToken once stored one a year ahead, which a refresh token can outlive.
+        if (revokedTokenStore.get(revokedTokenKey(poolId, jti)).isPresent()) {
             // Token has been revoked
             String errorMessage = switch (tokenType) {
                 case "access" -> "Access Token has been revoked";
