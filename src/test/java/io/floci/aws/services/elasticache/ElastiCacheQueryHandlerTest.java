@@ -15,12 +15,14 @@ import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -44,6 +46,8 @@ class ElastiCacheQueryHandlerTest {
     private ElastiCacheQueryHandler handler;
     private ElastiCacheService service;
     private ElastiCacheMemcachedService memcachedService;
+    private final ElastiCacheServerlessService serverless = mock(ElastiCacheServerlessService.class);
+    private final ElastiCacheKeyAccess keyAccess = mock(ElastiCacheKeyAccess.class);
 
     @BeforeEach
     void setUp() {
@@ -57,7 +61,7 @@ class ElastiCacheQueryHandlerTest {
         when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         handler = new ElastiCacheQueryHandler(sigV4Validator, service, memcachedService, regionResolver,
-                mock(ElastiCacheServerlessQueryHandler.class));
+                new ElastiCacheServerlessQueryHandler(serverless, keyAccess), keyAccess);
     }
 
     @Test
@@ -300,6 +304,26 @@ class ElastiCacheQueryHandlerTest {
         assertEquals("us-east-1", request.region());
         assertEquals(new ReplicationGroupSettings(true, "alias/cache", 7, "06:30-07:30"), request.settings());
         assertEquals(Map.of("Name", "g1"), request.tags());
+    }
+
+    // Catches: a cache or a backup made before its key is asked for, or its key asked for under another name.
+    @ParameterizedTest
+    @CsvSource({"CreateReplicationGroup, ReplicationGroupId, REPLICATION_GROUP",
+            "CreateSnapshot, SnapshotName, SNAPSHOT",
+            "CreateServerlessCache, ServerlessCacheName, SERVERLESS_CACHE",
+            "CreateServerlessCacheSnapshot, ServerlessCacheSnapshotName, SERVERLESS_CACHE_SNAPSHOT"})
+    void whatIsUnderAKeyItsCallerMayNotUseIsNotMade(String action, String named, ElastiCacheResourceType type) {
+        Caller caller = Caller.signer("a caller");
+        doThrow(new AwsException("AccessDenied", "not authorized", 403)).when(keyAccess)
+                .require(action, caller, "a-key", type, "one", "us-east-1");
+        MultivaluedMap<String, String> p = params();
+        p.add(named, "one");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("KmsKeyId", "a-key");
+
+        assertEquals(403, handler.handle(action, p, p, "us-east-1", caller).getStatus());
+
+        verifyNoInteractions(service, serverless);
     }
 
     @Test
@@ -1314,7 +1338,7 @@ class ElastiCacheQueryHandlerTest {
         MultivaluedMap<String, String> sent = params();
         sent.add("CacheClusterId", "Absent");
 
-        Response response = handler.handle(action, stored, sent, "us-east-1");
+        Response response = handler.handle(action, stored, sent, "us-east-1", null);
 
         assertEquals(404, response.getStatus());
         String body = (String) response.getEntity();

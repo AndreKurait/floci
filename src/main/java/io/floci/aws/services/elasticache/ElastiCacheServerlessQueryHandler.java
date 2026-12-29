@@ -10,6 +10,7 @@ import io.floci.aws.services.elasticache.model.ServerlessCache.CacheUsageLimits;
 import io.floci.aws.services.elasticache.model.ServerlessCache.DataStorage;
 import io.floci.aws.services.elasticache.model.ServerlessCache.EcpuPerSecond;
 import io.floci.aws.services.elasticache.model.ServerlessCacheSnapshot;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -26,21 +27,35 @@ public class ElastiCacheServerlessQueryHandler {
     private static final int MAX_SNAPSHOT_RESULTS = 50;
 
     private final ElastiCacheServerlessService service;
+    private final ElastiCacheKeyAccess keyAccess;
 
     @Inject
-    public ElastiCacheServerlessQueryHandler(ElastiCacheServerlessService service) {
+    public ElastiCacheServerlessQueryHandler(ElastiCacheServerlessService service, ElastiCacheKeyAccess keyAccess) {
         this.service = service;
+        this.keyAccess = keyAccess;
     }
 
-    public Response handle(String action, MultivaluedMap<String, String> params) {
+    /**
+     * @param caller who sent it, asked for the permissions on an AWS KMS key it names ({@link ElastiCacheKeyAccess})
+     */
+    public Response handle(String action, MultivaluedMap<String, String> params, String region, Caller caller) {
         try {
             String name = params.getFirst("ServerlessCacheName");
+            String key = params.getFirst("KmsKeyId");
+            switch (action) {
+                case "CreateServerlessCache" -> keyAccess.require(action, caller, key,
+                        ElastiCacheResourceType.SERVERLESS_CACHE, name, region);
+                case "CreateServerlessCacheSnapshot" -> keyAccess.require(action, caller, key,
+                        ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT,
+                        params.getFirst("ServerlessCacheSnapshotName"), region);
+                default -> { }
+            }
             String body = switch (action) {
                 case "CreateServerlessCache" -> cacheXml(service.createServerlessCache(
                         new ElastiCacheServerlessService.CreateServerlessCacheRequest(name, params.getFirst("Engine"),
                                 params.getFirst("MajorEngineVersion"), params.getFirst("Description"),
                                 members(params, "SubnetIds"), members(params, "SecurityGroupIds"), params.getFirst("UserGroupId"),
-                                params.getFirst("KmsKeyId"), usageLimits(params), integer(params, "SnapshotRetentionLimit"),
+                                key, usageLimits(params), integer(params, "SnapshotRetentionLimit"),
                                 params.getFirst("DailySnapshotTime"), members(params, "SnapshotArnsToRestore"), tags(params))));
                 case "ModifyServerlessCache" -> cacheXml(service.modifyServerlessCache(
                         new ElastiCacheServerlessService.ModifyServerlessCacheRequest(name, params.getFirst("Description"),
@@ -57,7 +72,7 @@ public class ElastiCacheServerlessQueryHandler {
                     yield xml.end("ServerlessCaches").build();
                 }
                 case "CreateServerlessCacheSnapshot" -> snapshotXml(service.createServerlessCacheSnapshot(name,
-                        params.getFirst("ServerlessCacheSnapshotName"), params.getFirst("KmsKeyId"), tags(params)));
+                        params.getFirst("ServerlessCacheSnapshotName"), key, tags(params)));
                 case "DeleteServerlessCacheSnapshot" -> snapshotXml(
                         service.deleteServerlessCacheSnapshot(params.getFirst("ServerlessCacheSnapshotName")));
                 case "DescribeServerlessCacheSnapshots" -> describeSnapshots(name, params);

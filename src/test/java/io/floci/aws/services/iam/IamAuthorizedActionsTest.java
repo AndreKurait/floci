@@ -320,6 +320,21 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("kafka:UpdateMonitoring"));
     }
 
+    /**
+     * AWS's create handlers of ElastiCache's caches and backups all need these two, through each of the two services
+     * its user guide says a kms:ViaService condition has to name.
+     */
+    @Test
+    void theOperationsThatEncryptACacheOrABackupNeedTheKeyActionsOfElastiCachesHandlers() {
+        for (String operation : List.of("CreateReplicationGroup", "CreateServerlessCache", "CreateSnapshot",
+                "CopySnapshot", "CreateServerlessCacheSnapshot", "CopyServerlessCacheSnapshot")) {
+            List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("elasticache:" + operation);
+            assertEquals(List.of("elasticache kms:CreateGrant", "elasticache kms:DescribeKey", "dax kms:CreateGrant",
+                    "dax kms:DescribeKey"), uses.stream().map(use -> use.endpoint() + " " + use.action()).toList());
+        }
+        assertEquals(List.of(), keyActions("elasticache:ModifyReplicationGroup"));
+    }
+
     /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
     @Test
     void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {

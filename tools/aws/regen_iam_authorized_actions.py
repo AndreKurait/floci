@@ -619,6 +619,9 @@ DSQL_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dsql-kms-permissions.json"
 # What whoever encrypts an OpenSearch Service domain with a customer managed key needs of AWS KMS: the developer guide's
 # page, as tools/aws/fetch_opensearch_kms_permissions.py copies it.
 OPENSEARCH_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/opensearch-kms-permissions.json"
+# What a cache or a backup of ElastiCache encrypted with a customer managed key takes of AWS KMS: the user guide's page,
+# as tools/aws/fetch_elasticache_kms_permissions.py copies it.
+ELASTICACHE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/elasticache-kms-permissions.json"
 # What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
 # the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
@@ -2673,6 +2676,13 @@ def load_dsql_kms_permissions(source: Path = DSQL_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_elasticache_kms_permissions(source: Path = ELASTICACHE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon ElastiCache user guide's sentences on the grants that a cache and a backup encrypted with a
+    customer managed key take, and on the names of `kms:ViaService` for it. The file is required: without it a caller
+    could have a cache encrypted with a key that caller may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_opensearch_kms_permissions(source: Path = OPENSEARCH_KMS_PERMISSIONS) -> dict:
     """The vendored Amazon OpenSearch Service developer guide's sentence on the AWS KMS permission of whoever encrypts a
     domain with a key other than the AWS owned key, with the condition it gives a key policy. The file is required:
@@ -3237,7 +3247,8 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **dsql_forwarded(documents, load_dsql_kms_permissions(), load_managed_policy_documents()),
             **opensearch_forwarded(documents, load_opensearch_kms_permissions(), load_via_services()),
             **agentcore_forwarded(documents, load_agentcore_kms_permissions()),
-            **handler_keys_forwarded(documents, via_services, load_managed_policy_documents()),
+            **handler_keys_forwarded(documents, via_services, load_managed_policy_documents(),
+                                     {"elasticache": load_elasticache_kms_permissions()}),
             **route53_forwarded(documents)}
 
 
@@ -9417,34 +9428,45 @@ def agentcore_role_keys(documents: list[dict], source: dict, model: dict | None 
     return {AGENTCORE: {of: sorted(uses, key=lambda use: use["action"] != AGENTCORE_GATEWAY_FIRST)}}
 
 
-# The services whose guide names a customer managed key and not what the caller needs on it, by their IAM namespace,
-# which is botocore's name of them too: how the AWS KMS guide's table of `kms:ViaService` values names the service, the
-# CloudFormation type whose handlers say what a request that names a key needs, botocore's name of the key, and the
+# The services whose guide does not list what a caller who names a customer managed key needs on it, by their IAM
+# namespace, which is botocore's name of them too: how the AWS KMS guide's table of `kms:ViaService` values names the
+# service, the CloudFormation types whose create handlers name a key in a request, botocore's name of the key, and the
 # managed policy for those who manage the service.
 HANDLER_KEYS = {
-    "kafka": {"viaServiceName": "Amazon Managed Streaming for Apache Kafka (Amazon MSK)", "type": "AWS::MSK::Cluster",
-              "member": "DataVolumeKMSKeyId", "policy": "AmazonMSKFullAccess"},
+    "kafka": {"viaServiceName": "Amazon Managed Streaming for Apache Kafka (Amazon MSK)",
+              "types": ("AWS::MSK::Cluster",), "member": "DataVolumeKMSKeyId", "policy": "AmazonMSKFullAccess"},
+    "elasticache": {"viaServiceName": "Amazon ElastiCache",
+                    "types": ("AWS::ElastiCache::ReplicationGroup", "AWS::ElastiCache::ServerlessCache",
+                              "AWS::ElastiCache::ServerlessCacheSnapshot", "AWS::ElastiCache::Snapshot"),
+                    "member": "KmsKeyId", "policy": "AmazonElastiCacheFullAccess"},
 }
+# How the AWS KMS guide's table gives a service whose requests come through either of two endpoints.
+BOTH_VIA_SERVICES = "Include both ViaService names in the condition key value: "
 
 
 def handler_keys_forwarded(documents: list[dict], via_services: dict[str, str], policies: dict,
-                           handlers: dict | None = None, models=None) -> dict[str, dict[str, list[dict]]]:
+                           guides: dict[str, dict], handlers: dict | None = None, models=None
+                           ) -> dict[str, dict[str, list[dict]]]:
     """The AWS KMS requests a service of `HANDLER_KEYS` makes as the caller on the customer managed key a request names,
     for each operation the Service Reference lists whose request holds the key at any depth in botocore's model
     (`models` reads one by its name, `_botocore_model` unless given).
 
-    AWS's handlers of the service's CloudFormation type say which (`handlers`, the vendored CloudFormation handler
-    permissions): they call the service as whom the stack acts as, with these permissions of AWS KMS for a create and an
-    update alike. The managed policy for those who manage the service has to allow each on any key under no condition
-    (`policies`, `load_managed_policy_documents`).
+    AWS's create handlers of the service's CloudFormation types say which (`handlers`, the vendored CloudFormation
+    handler permissions): they call the service as whom the stack acts as, and all of them need these permissions of AWS
+    KMS. A permission that only some of them need is not taken for the service's. The managed policy for those who
+    manage the service has to allow each on any key under no condition (`policies`, `load_managed_policy_documents`),
+    but for kms:CreateGrant where the service's guide says that what is encrypted takes a grant (`guides`, by the
+    namespace).
 
     Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
-    the endpoint of the service's row in the AWS KMS guide (`via_services`, `load_via_services`). No page says anything
-    else of the requests, so the rest is undecided (`_undocumented_uses`). None carries `calledVia`.
+    the endpoint of the service's row in the AWS KMS guide (`via_services`, `load_via_services`), which the service's
+    guide has to agree with where it gives one. A row of two endpoints says that a condition has to include both, and
+    not which request comes through which, so each request is there for either. No page says anything else of the
+    requests, so the rest is undecided (`_undocumented_uses`). None carries `calledVia`.
 
-    Another endpoint than botocore's, handlers that differ or need nothing of AWS KMS, a policy that doesn't allow what
+    A row without botocore's endpoint, create handlers that share nothing of AWS KMS, a policy that doesn't allow what
     they need, no such operation, or an action the reference doesn't give a key alone, fails rather than dropping a
-    check."""
+    check, as does an update handler that needs some of it and not all."""
     by_name = {document.get("Name"): document for document in documents}
     if "kms" not in by_name:
         return {}
@@ -9454,30 +9476,43 @@ def handler_keys_forwarded(documents: list[dict], via_services: dict[str, str], 
     for namespace, named in HANDLER_KEYS.items():
         if namespace not in by_name:
             continue
-        model = (models or _botocore_model)(namespace)
-        via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(named["viaServiceName"], ""))
-        if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        model, guide = (models or _botocore_model)(namespace), guides.get(namespace, {})
+        endpoints = _via_endpoints(via_services.get(named["viaServiceName"], ""))
+        if (model["metadata"]["endpointPrefix"] not in endpoints
+                or guide.get("viaService", {}).get("endpoints", endpoints) != endpoints):
             raise ValueError(f"the AWS KMS guide gives {named['viaServiceName']} the ViaService value "
                              f"{via_services.get(named['viaServiceName'])}, not the endpoint of its operations in the "
-                             f"Region, {model['metadata']['endpointPrefix']}")
-        needed, updated = ([action for action in handlers[named["type"]]["handlers"][handler]
-                            if action.startswith("kms:")] for handler in ("create", "update"))
-        if not needed or sorted(needed) != sorted(updated):
-            raise ValueError(f"the create handler of {named['type']} needs {needed} of AWS KMS and its update handler "
-                             f"{updated}, not the same")
+                             f"Region, {model['metadata']['endpointPrefix']}, or its own guide another")
+        what = " and ".join(named["types"])
+        creates, updates = ([[action for action in handlers[each]["handlers"].get(handler, [])
+                              if action.startswith("kms:")] for each in named["types"]]
+                            for handler in ("create", "update"))
+        needed = [action for action in creates[0] if all(action in create for create in creates)]
+        if not needed or any(update and not set(needed) <= set(update) for update in updates):
+            raise ValueError(f"the create handlers of {what} need {creates} of AWS KMS and their update handlers "
+                             f"{updates}, which don't share what a key needs")
         allowed = {action for statement in policies.get(named["policy"], {}).get("Statement", [])
                    if statement["Effect"] == "Allow" and statement.get("Resource") == "*"
                    and not statement.get("Condition") for action in statement.get("Action", [])}
+        allowed |= {CREATE_GRANT} if guide.get("grants") else set()
         if not set(needed) <= allowed:
-            raise ValueError(f"the handlers of {named['type']} need {sorted(set(needed) - allowed)}, which "
-                             f"{named['policy']} does not allow on any key")
+            raise ValueError(f"the handlers of {what} need {sorted(set(needed) - allowed)}, which {named['policy']} "
+                             f"does not allow on any key")
         listed = {operation.get("Name") for operation in by_name[namespace].get("Operations") or []}
         names = sorted(name for name in listed if named["member"] in _members_at_any_depth(model, name))
         if not names:
             raise ValueError(f"no operation of {namespace} names a {named['member']} any more")
-        found[namespace] = {name: _undocumented_uses(by_name, needed, via.group("endpoint"), named["type"])
-                            for name in names}
+        found[namespace] = {name: [use for endpoint in endpoints
+                                   for use in _undocumented_uses(by_name, needed, endpoint, what)] for name in names}
     return found
+
+
+def _via_endpoints(value: str) -> list[str]:
+    """The endpoints of a row of the AWS KMS guide's table of `kms:ViaService` values that gives one name, or two that a
+    condition has to include both; none of any other row."""
+    names = value.removeprefix(BOTH_VIA_SERVICES).split(" ") if value.startswith(BOTH_VIA_SERVICES) else [value]
+    found = [XRAY_VIA_SERVICE_RE.fullmatch(name) for name in names]
+    return [match.group("endpoint") for match in found] if all(found) else []
 
 
 # The CloudFormation type whose handlers make and change a cluster, botocore's name of the key a request names, and the
@@ -14118,6 +14153,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dynamodb_required_permissions
                 import fetch_ecr_kms_permissions
                 import fetch_efs_kms_permissions
+                import fetch_elasticache_kms_permissions
                 import fetch_firehose_kms_permissions
                 import fetch_lambda_web_kms_permissions
                 import fetch_agentcore_kms_permissions
@@ -14189,6 +14225,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_agentcore_kms_permissions.fetch_all, "Bedrock AgentCore developer guide"),
                     (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
+                    (ELASTICACHE_KMS_PERMISSIONS, load_elasticache_kms_permissions(), fetch_elasticache_kms_permissions,
+                     fetch_elasticache_kms_permissions.fetch_all, "Amazon ElastiCache user guide"),
                     (OPENSEARCH_KMS_PERMISSIONS, load_opensearch_kms_permissions(), fetch_opensearch_kms_permissions,
                      fetch_opensearch_kms_permissions.fetch_all, "Amazon OpenSearch Service developer guide"),
                     (PIPES_KMS_PERMISSIONS, load_pipes_kms_permissions(), fetch_pipes_kms_permissions,
