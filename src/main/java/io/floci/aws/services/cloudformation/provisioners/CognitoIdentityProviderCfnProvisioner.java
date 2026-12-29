@@ -50,6 +50,11 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
     }
 
     @Override
+    public String publicPhysicalId(String physicalId) {
+        return CognitoPoolScopedLifecycle.name(physicalId);
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         String poolId = ctx.resolveRequired(properties, "UserPoolId", TYPE);
         String providerName = ctx.resolveRequired(properties, "ProviderName", TYPE);
@@ -74,6 +79,7 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
                 && (!current.poolId().equals(poolId) || !current.name().equals(providerName));
         Identity target = current;
         if (current == null || replacement) {
+            ctx.requireCreate(resource, properties);
             cognitoService.createIdentityProvider(poolId, providerName, providerType, providerDetails,
                     attributeMapping, idpIdentifiers);
             target = new Identity(poolId, providerName);

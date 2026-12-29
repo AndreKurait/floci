@@ -76,8 +76,7 @@
     "ClientIdType": {
       "type": "string",
       "min": 1,
-      "max": 128,
-      "pattern": "[\\w+]+"
+      "max": 128
     },
     "CompromisedCredentialsActionsType": {
       "type": "structure",
@@ -345,8 +344,7 @@
     "UserPoolIdType": {
       "type": "string",
       "min": 1,
-      "max": 55,
-      "pattern": "[\\w-]+_[0-9a-zA-Z]+"
+      "max": 55
     }
   }
 }

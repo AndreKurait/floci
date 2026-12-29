@@ -7,6 +7,7 @@
     "CreateCostCategoryDefinition": "CreateCostCategoryDefinitionRequest",
     "DeleteCostCategoryDefinition": "DeleteCostCategoryDefinitionRequest",
     "DescribeCostCategoryDefinition": "DescribeCostCategoryDefinitionRequest",
+    "GetCostCategories": "GetCostCategoriesRequest",
     "ListCostAllocationTags": "ListCostAllocationTagsRequest",
     "ListCostCategoryDefinitions": "ListCostCategoryDefinitionsRequest",
     "ListCostCategoryResourceAssociations": "ListCostCategoryResourceAssociationsRequest",
@@ -19,6 +20,12 @@
       "min": 20,
       "max": 2048,
       "pattern": "arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+"
+    },
+    "BillingViewArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "^arn:aws[a-z-]*:(billing)::[0-9]{12}:billingview/[-a-zA-Z0-9/:_+=.-@]{1,43}$"
     },
     "CostAllocationTagKeyList": {
       "type": "list",
@@ -209,6 +216,17 @@
         "ResourceTags": "ResourceTagList"
       }
     },
+    "DateInterval": {
+      "type": "structure",
+      "required": [
+        "Start",
+        "End"
+      ],
+      "members": {
+        "Start": "YearMonthDay",
+        "End": "YearMonthDay"
+      }
+    },
     "DeleteCostCategoryDefinitionRequest": {
       "type": "structure",
       "required": [
@@ -302,6 +320,22 @@
       "max": 1024,
       "pattern": "[\\S\\s]*"
     },
+    "GetCostCategoriesRequest": {
+      "type": "structure",
+      "required": [
+        "TimePeriod"
+      ],
+      "members": {
+        "SearchString": "SearchString",
+        "TimePeriod": "DateInterval",
+        "CostCategoryName": "CostCategoryName",
+        "Filter": "Expression",
+        "SortBy": "SortDefinitions",
+        "BillingViewArn": "BillingViewArn",
+        "MaxResults": "MaxResults",
+        "NextPageToken": "NextPageToken"
+      }
+    },
     "ListCostAllocationTagsRequest": {
       "type": "structure",
       "members": {
@@ -345,6 +379,10 @@
     "MatchOptions": {
       "type": "list",
       "member": "MatchOption"
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1
     },
     "NextPageToken": {
       "type": "string",
@@ -414,6 +452,39 @@
       "max": 5,
       "member": "ResourceType"
     },
+    "SearchString": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "SortDefinition": {
+      "type": "structure",
+      "required": [
+        "Key"
+      ],
+      "members": {
+        "Key": "SortDefinitionKey",
+        "SortOrder": "SortOrder"
+      }
+    },
+    "SortDefinitionKey": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "SortDefinitions": {
+      "type": "list",
+      "member": "SortDefinition"
+    },
+    "SortOrder": {
+      "type": "string",
+      "enum": [
+        "ASCENDING",
+        "DESCENDING"
+      ]
+    },
     "TagKey": {
       "type": "string",
       "min": 0,
@@ -462,6 +533,12 @@
     "Values": {
       "type": "list",
       "member": "Value"
+    },
+    "YearMonthDay": {
+      "type": "string",
+      "min": 0,
+      "max": 40,
+      "pattern": "(\\d{4}-\\d{2}-\\d{2})(T\\d{2}:\\d{2}:\\d{2}Z)?"
     },
     "ZonedDateTime": {
       "type": "string",

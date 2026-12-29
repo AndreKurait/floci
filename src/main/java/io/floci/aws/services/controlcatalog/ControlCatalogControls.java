@@ -180,7 +180,8 @@ final class ControlCatalogControls {
     private static JsonNode preventive(String service, String identifier, String alias, String name,
                                        String description, String implementation, String... parameters) {
         ObjectNode control = MAPPER.createObjectNode();
-        control.put(ARN, AwsArnUtils.Arn.global("aws", service, "", "control/" + identifier).toString());
+        control.put(ARN, AwsArnUtils.Arn.global("aws", service, "", ControlCatalogResourceType.CONTROL.prefix()
+                + identifier).toString());
         control.putArray(ALIASES).add(alias);
         control.put("Name", name).put("Description", description).put("Behavior", "PREVENTIVE").put("Severity", "HIGH");
         control.putObject(REGION_CONFIGURATION).put("Scope", "GLOBAL");

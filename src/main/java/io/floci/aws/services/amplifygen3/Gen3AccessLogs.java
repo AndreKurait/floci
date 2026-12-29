@@ -8,11 +8,17 @@ import io.floci.aws.core.common.Gzip;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.ServiceWriter;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,6 +37,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.IntSupplier;
@@ -40,7 +47,9 @@ import java.util.stream.Collectors;
  * Writes a sample of the visits to a site to the access logs of its environment, with the fields of the Amplify User
  * Guide, "Access log fields". Those that only a CDN has a value for are left out. A line goes to the log group at once
  * and to the S3 bucket with the next delivery, in a gzip file for each hour of visits. What a bucket does not take is
- * dropped.
+ * dropped. The files are written as CloudWatch Logs' delivery service, which the bucket's policy has to let in: "If you
+ * use your own bucket, its bucket policy must let CloudWatch Logs (delivery.logs.amazonaws.com) write to it" (the same
+ * guide, "Using access logs"). With IAM enforcement off nothing is checked.
  */
 @ApplicationScoped
 public class Gen3AccessLogs implements Resettable, AccountPurgeable, ShutdownHook {
@@ -48,6 +57,8 @@ public class Gen3AccessLogs implements Resettable, AccountPurgeable, ShutdownHoo
     private static final Logger LOG = Logger.getLogger(Gen3AccessLogs.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int DELIVERY_SECONDS = 60;
+    private static final String DELIVERY_SERVICE = "delivery.logs";
+    private static final String OWNER_ACL = "bucket-owner-full-control";
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("yyyy/MM/dd/HH")
             .withZone(ZoneOffset.UTC);
     private static final DateTimeFormatter DELIVERED = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
@@ -56,22 +67,24 @@ public class Gen3AccessLogs implements Resettable, AccountPurgeable, ShutdownHoo
     private final AmplifyGen3Service gen3;
     private final CloudWatchLogsService logs;
     private final S3Service s3Service;
+    private final ServiceCallAuthorizer serviceCalls;
     private final IntSupplier percent;
     private final LogDeliveryBuffer<BucketLog, BucketLine> buffer;
 
     @Inject
     public Gen3AccessLogs(AmplifyGen3Service gen3, CloudWatchLogsService logs, S3Service s3Service,
-                          EmulatorConfig config, Clock clock) {
-        this(gen3, logs, s3Service, () -> ThreadLocalRandom.current().nextInt(100), clock,
+                          ServiceCallAuthorizer serviceCalls, EmulatorConfig config, Clock clock) {
+        this(gen3, logs, s3Service, serviceCalls, () -> ThreadLocalRandom.current().nextInt(100), clock,
                 config.services().amplifygen3().enabled());
     }
 
     /** @param percent draws a number from 0 to 99, which decides whether a visit is in the sample */
-    Gen3AccessLogs(AmplifyGen3Service gen3, CloudWatchLogsService logs, S3Service s3Service, IntSupplier percent,
-                   Clock clock, boolean enabled) {
+    Gen3AccessLogs(AmplifyGen3Service gen3, CloudWatchLogsService logs, S3Service s3Service,
+                   ServiceCallAuthorizer serviceCalls, IntSupplier percent, Clock clock, boolean enabled) {
         this.gen3 = gen3;
         this.logs = logs;
         this.s3Service = s3Service;
+        this.serviceCalls = Objects.requireNonNull(serviceCalls);
         this.percent = percent;
         this.buffer = new LogDeliveryBuffer<>("amplifygen3-access-logs", enabled, DELIVERY_SECONDS, clock,
                 LogDeliveryBuffer.MAX_PENDING_RECORDS, log -> "access log lines of the Amplify Gen 3 environment "
@@ -142,13 +155,31 @@ public class Gen3AccessLogs implements Resettable, AccountPurgeable, ShutdownHoo
                     + UUID.randomUUID().toString().substring(0, 8) + ".log.gz";
             String text = visits.stream().map(line -> line.text() + "\n").collect(Collectors.joining());
             try {
-                s3Service.putObject(log.bucket(), key, Gzip.compress(text.getBytes(StandardCharsets.UTF_8)),
-                        "application/x-gzip", Map.of());
+                put(log, key, Gzip.compress(text.getBytes(StandardCharsets.UTF_8)));
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Dropped {0} access log lines of the Amplify Gen 3 environment {1}/{2}: the bucket {3} "
                         + "took none", visits.size(), log.appName(), log.environmentName(), log.bucket());
             }
         });
+    }
+
+    /** S3 refuses the file where the bucket's policy, or that of the KMS key it encrypts with, does not allow it. */
+    private void put(BucketLog log, String key, byte[] file) {
+        String bucket = log.bucket();
+        // The delivery source a file is for has a name that no page gives, so its ARN is the wildcard one that the
+        // policy of "Logs sent to Amazon S3" (Amazon CloudWatch Logs User Guide) has in aws:SourceArn.
+        String sourceArn = AwsArnUtils.Arn.of("logs", log.region(), log.accountId(),
+                CloudWatchLogsResourceType.DELIVERY_SOURCE.prefix() + "*").toString();
+        String object = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
+        Decision decision = serviceCalls.authorize(DELIVERY_SERVICE, "s3:PutObject", object, sourceArn,
+                log.accountId(), Map.of("s3:x-amz-acl", List.of(OWNER_ACL)));
+        // A bucket that does not exist lets nobody in either: S3 says so below.
+        if (decision != Decision.ALLOW && s3Service.findBucketRegion(bucket).isPresent()) {
+            throw S3Service.accessDeniedException(bucket, key);
+        }
+        s3Service.putObject(bucket, key, file, "application/x-gzip", Map.of(), new PutObjectOptions()
+                .withAcl(OWNER_ACL)
+                .withServiceWriter(new ServiceWriter(DELIVERY_SERVICE, sourceArn, log.accountId())));
     }
 
     @Override
