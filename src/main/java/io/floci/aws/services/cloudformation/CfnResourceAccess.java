@@ -103,8 +103,8 @@ public class CfnResourceAccess {
         refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
                 open.isEmpty() ? decision : (check, context) -> {
                     Map<String, List<String>> known = new LinkedHashMap<>(context);
-                    if (open.contains(TAG_KEYS)) {
-                        known.remove(TAG_KEYS);
+                    if (open.contains(TAG_KEYS) && known.containsKey(TAG_KEYS)) {
+                        known.put(IamPolicyEvaluator.OPEN_VALUES, List.of(TAG_KEYS));
                     }
                     known.put(IamPolicyEvaluator.OPEN_KEYS, open);
                     return decision.refusal(check, known);

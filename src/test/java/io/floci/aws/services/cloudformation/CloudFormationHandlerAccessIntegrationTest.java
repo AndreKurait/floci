@@ -266,6 +266,20 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.createStack(deployer, stack, tagged, "CREATE_COMPLETE");
     }
 
+    /** The keys of the tags a resource gets are in the request that makes it, whatever others CloudFormation adds. */
+    @Test
+    void aTagPolicyHoldsForTheTagKeysOfWhatAStackCreates() {
+        String queue = "{\"Resources\": {\"Queue\": {\"Type\": \"AWS::SQS::Queue\"}}}";
+        grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "sqs:*", "*") + """
+                ,{"Effect": "Deny", "Action": "sqs:CreateQueue", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": "cost"}}}""");
+
+        createWithStackTag(queue, "cost", "1", "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "sqs:CreateQueue");
+        CfnStackWaits.deleteStack(root, stack);
+        createWithStackTag(queue, "zone", "1", "CREATE_COMPLETE");
+    }
+
     /** Changing the tags of a stack writes those of its resources, which takes the rights to give and to take tags. */
     @Test
     void otherTagsOfTheStackAreGivenAndTakenOnlyAsTheCallerMay() {

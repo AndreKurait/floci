@@ -1123,10 +1123,12 @@ are all it may need, more than one request takes, so Floci asks for less:
   a secret such as the `Token` of a source credential, which the stack doesn't keep.
 - The tags of the template and [those of the stack](#tags-of-the-stack) are `aws:RequestTag` keys of a create, and a tag
   that neither has is missing, so a `Deny` of creates without it holds in a stack too. Both take the tagging action, so
-  who may create a resource and not tag it creates it only in a stack without tags. `aws:TagKeys` and the
-  `aws:cloudformation:` tags decide nothing and ask for no action, since
+  who may create a resource and not tag it creates it only in a stack without tags. The keys of both are among its
+  [`aws:TagKeys`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-tagkeys),
+  so a `Deny` where any of them is `team` refuses a resource that gets that tag, and an `Allow` where all of them are
+  `cost` allows none. The `aws:cloudformation:` tags decide nothing and ask for no action, since
   [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
-  "varies by resource type".
+  "varies by resource type", and neither does a condition on `aws:TagKeys` that one of theirs could change.
 - An update is checked with the tags it gives and takes. One that is new or has another value is an
   [`aws:RequestTag/<key>`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-requesttag)
   of the tagging action, and its key is one of its `aws:TagKeys`, as that of a tag the update takes away is one of the

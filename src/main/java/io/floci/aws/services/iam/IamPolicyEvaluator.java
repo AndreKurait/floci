@@ -291,9 +291,10 @@ public class IamPolicyEvaluator {
     public static final String NOT_OPEN = "!";
     /**
      * The entry of a request context that lists those of its condition keys that may have more values than it gives,
-     * for the same question as {@link #OPEN_KEYS}: the keys of the tags a request takes away, of which some are known.
-     * A comparison that another value could change is taken to hold for an Allow and not for a Deny. One of any value
-     * that holds stays so whatever the others are, and one of all values that does not. It is no condition key either.
+     * for the same question as {@link #OPEN_KEYS}: the keys of the tags a request gives or takes away, of which some
+     * are known. A comparison that another value could change is taken to hold for an Allow and not for a Deny. One of
+     * any value that holds stays so whatever the others are, and one of all values that does not. It is no condition
+     * key either.
      */
     public static final String OPEN_VALUES = "floci-open-values";
     /**
