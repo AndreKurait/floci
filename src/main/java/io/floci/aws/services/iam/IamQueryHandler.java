@@ -38,6 +38,7 @@ import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
 import io.floci.aws.services.iam.model.PolicyParameter;
 import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyVersion;
+import io.floci.aws.services.iam.model.SAMLPrivateKey;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import io.floci.aws.services.iam.model.ServerCertificate;
 import io.floci.aws.services.iam.model.ServiceLastAccessedEntity;
@@ -763,7 +764,8 @@ public class IamQueryHandler {
         SAMLProvider provider = samlProviderService.create(regionResolver.getPartition(),
                 regionResolver.getAccountId(), getParam(params, "Name"),
                 getParam(params, "SAMLMetadataDocument"), extractTags(params, false), extractContextProvider(params),
-                getParam(params, "IdentityCenterInstanceArn"));
+                getParam(params, "IdentityCenterInstanceArn"), new SAMLProviderService.EncryptionChange(
+                        getParam(params, "AssertionEncryptionMode"), getParam(params, "AddPrivateKey"), null));
         return Response.ok(AwsQueryResponse.envelope("CreateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
                         .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
@@ -782,6 +784,8 @@ public class IamQueryHandler {
                         .elem("SAMLProviderUUID", provider.getUuid()).elem("CreateDate", isoDate(provider.getCreateDate()))
                         .elem("ValidUntil", isoDate(provider.getCreateDate().plusSeconds(31536000))).elem("SAMLMetadataDocument", metadata)
                         .raw(samlKeyHashes(provider))
+                        .elem("AssertionEncryptionMode", provider.requiresEncryption() ? "Required" : "Allowed")
+                        .raw(samlPrivateKeys(provider))
                         .raw(tagsElement(new TreeMap<>(provider.getTags())));
         putPropagation(xml, provider.getContextProvider(), provider.getIdentityCenterInstanceArn(), accountId);
         return Response.ok(AwsQueryResponse.envelope("GetSAMLProvider", AwsNamespaces.IAM, xml.build())).build();
@@ -795,13 +799,25 @@ public class IamQueryHandler {
         return xml.end("KeyHashes").end("member").end("SAMLKeyHashes").build();
     }
 
+    /** The keys the provider's encrypted assertions are read with, by ID and time: IAM returns no private key. */
+    private String samlPrivateKeys(SAMLProvider provider) {
+        XmlBuilder xml = new XmlBuilder().start("PrivateKeyList");
+        for (SAMLPrivateKey key : provider.getPrivateKeys()) {
+            xml.start("member").elem("KeyId", key.getKeyId()).elem("Timestamp", isoDate(key.getTimestamp()))
+                    .end("member");
+        }
+        return xml.end("PrivateKeyList").build();
+    }
+
     private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params) {
         String accountId = regionResolver.getAccountId();
         SAMLProvider provider = samlProviderService.update(accountId,
                 getParam(params, "SAMLProviderArn"), getParam(params, "SAMLMetadataDocument"),
                 extractContextProvider(params), getParam(params, "IdentityCenterInstanceArn"),
                 getBooleanParam(params, "RemoveContextProvider", false),
-                getBooleanParam(params, "RemoveIdentityCenterInstance", false));
+                getBooleanParam(params, "RemoveIdentityCenterInstance", false),
+                new SAMLProviderService.EncryptionChange(getParam(params, "AssertionEncryptionMode"),
+                        getParam(params, "AddPrivateKey"), getParam(params, "RemovePrivateKey")));
         return Response.ok(AwsQueryResponse.envelope("UpdateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn()).build())).build();
     }

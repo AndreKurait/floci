@@ -57,8 +57,8 @@ class HttpDataSourceInvokerIntegrationTest {
                 "params", Map.of("query", Map.of("name", "a b"), "headers", Map.of("Content-Type", "text/plain"),
                         "body", "request"));
 
-        Object result = vtl ? invokers.invokeVtl(source, request, "us-east-1")
-                : invokers.invoke(source, request, "us-east-1");
+        Object result = vtl ? invokers.invokeVtl(source, request, "us-east-1", OperationCaller.NOBODY)
+                : invokers.invoke(source, request, "us-east-1", OperationCaller.NOBODY);
 
         assertEquals(response, result);
         ArgumentCaptor<HttpDataSourceRequest> sent = ArgumentCaptor.forClass(HttpDataSourceRequest.class);
@@ -71,7 +71,8 @@ class HttpDataSourceInvokerIntegrationTest {
     @Test
     void malformedRequestsFailBeforeNetworkAccess() {
         AwsException error = assertThrows(AwsException.class,
-                () -> invokers.invoke(source, Map.of("method", "GET", "resourcePath", "//other.example/path"), "us-east-1"));
+                () -> invokers.invoke(source, Map.of("method", "GET", "resourcePath", "//other.example/path"),
+                        "us-east-1", OperationCaller.NOBODY));
         assertEquals("MappingTemplate", error.getErrorCode());
         verifyNoInteractions(transport);
     }
@@ -81,7 +82,8 @@ class HttpDataSourceInvokerIntegrationTest {
         source.setHttpConfig(Map.of("endpoint", "https://public.example", "authorizationConfig",
                 Map.of("authorizationType", "UNSUPPORTED")));
         AwsException error = assertThrows(AwsException.class,
-                () -> invokers.invoke(source, Map.of("method", "GET", "resourcePath", "/"), "us-east-1"));
+                () -> invokers.invoke(source, Map.of("method", "GET", "resourcePath", "/"), "us-east-1",
+                        OperationCaller.NOBODY));
         assertEquals("MappingTemplate", error.getErrorCode());
         verifyNoInteractions(transport);
     }

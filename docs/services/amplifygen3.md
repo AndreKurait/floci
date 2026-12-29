@@ -57,6 +57,29 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `GetDomainConnectUrl` | Answers that no registrar is supported. |
 | `ResetCache` | Checks the request. Floci caches no site, so nothing is left to remove. |
 | `StartCacheRevalidation` | Checks the request. Floci caches no site, so nothing is left to revalidate. |
+| `CreateNetworkConnector` | Creates a network connector to a VPC. |
+| `ListNetworkConnectors` | Lists the network connectors of the Region, in pages. |
+| `GetNetworkConnector` | Returns a network connector. |
+| `UpdateNetworkConnector` | Changes the subnets, security groups or role of a network connector. |
+| `DeleteNetworkConnector` | Deletes a network connector that no environment has. |
+| `GetEnvironmentsForNetworkConnector` | Lists the environments that have a network connector, in pages. |
+| `ListIntegrationTypes` | Lists the types of integrations with their variables. |
+| `CreateIntegrationConfiguration` | Creates an integration. |
+| `ListIntegrationConfigurations` | Lists the integrations of the Region, in pages. |
+| `GetIntegrationConfiguration` | Returns an integration, without the values of its secrets. |
+| `UpdateIntegrationConfiguration` | Changes the variables of an integration, or its Bedrock model. |
+| `DeleteIntegrationConfiguration` | Deletes an integration that no environment is connected to. |
+| `CreateIntegrationConnection` | Connects an integration to an environment. |
+| `ListIntegrationConnections` | Lists the connections of the Region, in pages. |
+| `GetIntegrationConnection` | Returns a connection. |
+| `DeleteIntegrationConnection` | Disconnects an integration from an environment. |
+| `StartAuthorizationFlow` | Returns the link that connects a GitHub or GitLab account. |
+| `ListGitConnections` | Lists the connected accounts of the Region, in pages. |
+| `DeleteGitConnection` | Forgets a connected account and its token. |
+| `ListRepositories` | Lists the repositories a connection can access, in pages. |
+| `ListGitBranches` | Lists the branches of a repository, in pages. |
+| `GetFile` | Returns a file of up to 1 MiB from a branch. |
+| `GetFolder` | Lists what is directly inside a folder of a branch. |
 <!-- floci:actions:end -->
 
 `TagResource`, `UntagResource` and `ListTagsForResource` work on apps, environments, deployments and domains.
@@ -90,9 +113,9 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
   `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
 - `CreateDeployment` deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
   be deleted. An upload can have 10,000 files of 100 MB each.
-- A `GitSource` builds a branch or tag of the repository the app is connected to. It is cloned in the build container
-  without signing in, so it must be public. A push starts no deployment, and a request without a `SourceConfig` is
-  refused, since AWS does not document what it deploys.
+- A `GitSource` builds a branch or tag of the repository the app is connected to. It is cloned in the build container.
+  A private one needs its account [connected](#git-connections). A push starts no deployment, and a request without a
+  `SourceConfig` is refused, since AWS does not document what it deploys.
 - The files of a `PREBUILT_ARTIFACT` are deployed as they are. `SOURCE_CODE` is built first, which needs Docker: the
   `install` and `build` commands of the `deploy` block in `amplify.jsonc`, or those stored on the app, run in a
   `node:24` container for up to an hour, and the files of `output_directory` are deployed.
@@ -214,11 +237,60 @@ aws amplifygen3 enable-access-control --app-name shop --environment-name preview
   cookies. Floci's are `amplify-session` and `amplify-visitor`.
 - The client secret is kept with Floci's other data. No secret of it shows up in Secrets Manager.
 
+### Network connectors and integrations
+
+An integration gives the environments connected to it the details of an AWS resource as variables:
+
+```bash
+aws amplifygen3 create-integration-configuration --integration-name files --integration-type-id aws:s3:bucket \
+  --resource-configuration "S3={BucketArn=arn:aws:s3:::my-files}"
+aws amplifygen3 create-integration-connection --integration-arn $INTEGRATION_ARN --environment-arn $ENVIRONMENT_ARN
+```
+
+- The types are `aws:s3:bucket`, `aws:dsql:cluster`, `aws:bedrock:model` and `custom`. The resource of the first three
+  has to exist in Floci, and Amplify sets their variables, which can only be renamed.
+- A deployment gets the variables of its integrations when it is created. One of an integration goes before one of the
+  environment with the same name, which is Floci's own choice.
+- `custom` can only be connected to an environment with the role permission mode `FULL`. It stays connected when the
+  mode is changed later, since AWS documents no refusal of that.
+- An integration that is connected and a connector that is attached cannot be deleted. A deleted app or environment
+  lets go of both.
+- A network connector gets a network interface in each of its subnets, and is `ACTIVE` at once. The builds and servers
+  of an environment still run in Floci's own network, so its connector has no effect on what they reach.
+- Floci does not check that Amplify can assume the role of a connector, only that it is one of the account. An
+  environment can name a connector that does not exist, which Floci's log tells of.
+
+## Git connections
+
+A connection lets Amplify list and clone the private repositories of a GitHub or GitLab account. AWS has you approve its
+app at the provider. Floci is no such app, so the link of `StartAuthorizationFlow` leads to a page of Floci's that takes
+an access token, which can also be sent without a browser:
+
+```bash
+URL=$(aws amplifygen3 start-authorization-flow --provider GITHUB \
+  --redirect-url https://us-east-1.console.aws.amazon.com/amplify/home \
+  --query GitProviderAuthorizationUrl --output text)
+curl --data-urlencode "token=$TOKEN" "$URL"
+aws amplifygen3 list-repositories --provider GITHUB --owner my-user
+```
+
+- A GitHub token needs to read the contents and metadata of the repositories, and a GitLab one the scopes `read_api` and
+  `read_repository`. For a GitHub organization, send its name as `organization` too.
+- The link works once, for 10 minutes, and then leads to the `RedirectUrl`, which has to be a page of the AWS console.
+- Floci keeps the token in its own data and returns it nowhere. It only sends it to the provider, over HTTPS.
+- Repositories, branches, files and folders are read from the provider each time. An access it refuses is a
+  `GitConnectionDisconnectedException`.
+- `CreateApp` and `UpdateApp` refuse a repository the connected account cannot read, and fail when its provider cannot
+  be asked. Without a connection they accept any repository, where AWS asks for one, so that a public repository needs
+  no token.
+
 ## CloudFormation
 
 `AWS::AmplifyGen3::App` holds the settings and variables of its production and preview environments, and
-`AWS::AmplifyGen3::Environment` is a custom one. `AWS::AmplifyGen3::DomainAssociation` is a custom domain. `Ref` returns
-the ARN of each.
+`AWS::AmplifyGen3::Environment` is a custom one. `AWS::AmplifyGen3::DomainAssociation` is a custom domain.
+`AWS::AmplifyGen3::NetworkConnector` and `AWS::AmplifyGen3::IntegrationConfiguration` are of the account, and
+`AWS::AmplifyGen3::IntegrationConnection` connects an integration to an environment. `Ref` returns the ARN of each, and
+the ID of a connection.
 
 - `Fn::GetAtt` returns the attributes of the two environments by path, such as
   `ProductionEnvironment.EnvironmentArn`. The log group of the access logs is there while they are delivered.

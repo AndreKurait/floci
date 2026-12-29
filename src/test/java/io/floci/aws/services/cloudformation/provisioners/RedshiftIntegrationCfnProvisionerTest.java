@@ -2,8 +2,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Integration;
 import org.junit.jupiter.api.Test;
@@ -56,8 +58,10 @@ class RedshiftIntegrationCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RedshiftService redshift = mock(RedshiftService.class);
     private final RedshiftDynamoDbZeroEtlConsumer consumer = mock(RedshiftDynamoDbZeroEtlConsumer.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final RedshiftKeyAccess keyAccess = mock(RedshiftKeyAccess.class);
     private final RedshiftIntegrationCfnProvisioner provisioner =
-            new RedshiftIntegrationCfnProvisioner(redshift, consumer);
+            new RedshiftIntegrationCfnProvisioner(redshift, consumer, operationCaller, keyAccess);
 
     RedshiftIntegrationCfnProvisionerTest() {
         // CreateIntegration answers the integration it was asked for, polled when its source is a table.

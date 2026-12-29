@@ -49,6 +49,18 @@ takes an `InstanceId`. An ARN of any other shape is refused with
 `InvalidParameterException`, and an instance ARN of another account or Region names no
 instance in the request's.
 
+### IAM condition keys
+
+With [IAM enforcement](iam.md), a request on an instance is checked with
+
+| Key | Value |
+| --- | --- |
+| `connect:InstanceId` | the instance's ID, also where the request names the instance by its ARN |
+| `connect:AttributeType` | the attribute an `UpdateInstanceAttribute` or `DescribeInstanceAttribute` is on |
+| `connect:StorageResourceType` | the `ResourceType` of a request that makes, reads, changes or removes one storage configuration; `ListInstanceStorageConfigs` does not have it |
+
+The other keys of the Service Authorization Reference are of requests Floci does not serve.
+
 ## Not implemented
 
 These return a clean `UnknownOperationException` rather than a stub success. The

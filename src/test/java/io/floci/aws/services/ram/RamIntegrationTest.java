@@ -385,6 +385,37 @@ class RamIntegrationTest {
     }
 
     @Test
+    void createResourceShareKeepsTheTagsOfTheRequest() {
+        String shareArn = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {
+                    "name": "http-tagged-share",
+                    "tags": [{"key": "team", "value": "network"}, {"key": "stage", "value": ""}]
+                }
+                """)
+        .when()
+            .post("/createresourceshare")
+        .then()
+            .statusCode(200)
+            .body("resourceShare.tags.size()", equalTo(2))
+            .extract().path("resourceShare.resourceShareArn");
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"resourceOwner\": \"SELF\", \"resourceShareArns\": [\"" + shareArn + "\"]}")
+        .when()
+            .post("/getresourceshares")
+        .then()
+            .statusCode(200)
+            .body("resourceShares[0].tags.size()", equalTo(2))
+            .body("resourceShares[0].tags.find { it.key == 'team' }.value", equalTo("network"))
+            .body("resourceShares[0].tags.find { it.key == 'stage' }.value", equalTo(""));
+    }
+
+    @Test
     void getResourceSharesHonoursTheNameFilterOverHttp() {
         given()
             .contentType("application/json")

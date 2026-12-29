@@ -1,15 +1,18 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -42,6 +45,9 @@ import java.util.stream.Stream;
 public final class CfnHandlerRequests {
 
     static final String RESOURCE_NAME = "aws/cfn-handler-requests.json";
+    /** The calls whose requests have, of what their condition keys read, only what the template gives. */
+    private static final Set<String> TOLD_CALLS = Set.of("cloudwatch:PutInsightRule", "codebuild:CreateProject",
+            "codebuild:UpdateProject");
     private static final String LIST_MEMBER = "[]";
     /** What ends a member that a request sends a JSON document in, as text. */
     private static final String DOCUMENT_MEMBER = "#";
@@ -474,7 +480,8 @@ public final class CfnHandlerRequests {
             holder.put(last.substring(0, last.length() - DOCUMENT_MEMBER.length()),
                     given.isString() ? given.stringValue() : given.toString());
         } else {
-            holder.set(last, given);
+            // A member of what is given here may be set in it: not in the template's own.
+            holder.set(last, given.isContainer() ? given.deepCopy() : given);
         }
     }
 
@@ -507,6 +514,24 @@ public final class CfnHandlerRequests {
     /** Adds each of {@code conditions}, the members condition keys read, that {@code given} gives its property. */
     static void addConditions(ObjectNode body, Map<String, String> conditions, Function<String, JsonNode> given) {
         conditions.forEach((member, property) -> add(body, member, property, given));
+    }
+
+    /**
+     * The condition keys that a request for {@code call} does not have, as {@link IamPolicyEvaluator#OPEN_KEYS} names
+     * them, because {@code given}, the template, has nothing for the {@code members} they read. They are told of a
+     * CodeBuild project, of which a policy may ask that a setting is there ("The policy enforces the VPC requirement
+     * when creating or updating projects."), and of a Contributor Insights rule, whose definition a template has whole.
+     *
+     * @param call the operation, or null where none is known
+     */
+    static List<String> leftOut(String call, Map<String, String> members, Function<String, JsonNode> given) {
+        if (call == null || !TOLD_CALLS.contains(call)) {
+            return List.of();
+        }
+        ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
+        addConditions(body, members, given);
+        return IamConditionContextResolver.keysWithoutValue(call, body).stream()
+                .map(key -> IamPolicyEvaluator.NOT_OPEN + key).toList();
     }
 
     /**
@@ -584,7 +609,10 @@ public final class CfnHandlerRequests {
                             CfnPropertyValues.given(each.getValue(), UnaryOperator.identity())));
             return;
         }
-        ArrayNode list = holder.withArrayProperty(places[places.length - 1]);
+        String name = places[places.length - 1];
+        // The list is there with its entries where another member is in them, or where a key asks for it as a whole.
+        ArrayNode list = holder.get(name) instanceof ArrayNode held && held.size() == entries.size()
+                && held.valueStream().allMatch(JsonNode::isObject) ? held : holder.putArray(name);
         for (int i = 0; i < entries.size(); i++) {
             ObjectNode entry = i < list.size() ? (ObjectNode) list.get(i) : list.addObject();
             add(entry, steps[1], listed[1], CfnPropertyValues.given(entries.get(i), UnaryOperator.identity()));
@@ -766,13 +794,16 @@ public final class CfnHandlerRequests {
         return flag.isBoolean() && flag.booleanValue();
     }
 
-    /** The property giving each of {@code members}, or the value fixed for it. */
+    /**
+     * The property giving each of {@code members}, or the value fixed for it, in the order of the table: a structure
+     * a key asks for as a whole comes before its members, which are set in it.
+     */
     private static Map<String, String> properties(String resourceType, JsonNode members) {
-        Map<String, String> properties = new HashMap<>();
+        Map<String, String> properties = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> member : members.properties()) {
             properties.put(member.getKey(), text(resourceType, member.getValue()));
         }
-        return Map.copyOf(properties);
+        return Collections.unmodifiableMap(properties);
     }
 
     private static <T extends Enum<T>> T named(T[] values, String resourceType, String name) {

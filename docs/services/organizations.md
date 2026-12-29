@@ -232,6 +232,19 @@ beside the account, and `CreateOrganizationalUnit` on the parent beside the OU i
 `aws:ResourceTag` condition reads the tags Floci keeps on an account, root, OU, policy or resource
 policy.
 
+`organizations:PolicyType` is the type of the policy a request is on:
+
+| Request | Value |
+| --- | --- |
+| `CreatePolicy` | its `Type` |
+| `ListPolicies`, `ListPoliciesForTarget` | its `Filter` |
+| `EnablePolicyType`, `DisablePolicyType`, `DescribeEffectivePolicy`, `ListAccountsWithInvalidEffectivePolicy`, `ListEffectivePolicyValidationErrors` | its `PolicyType` |
+| `AttachPolicy`, `DetachPolicy`, `UpdatePolicy`, `DeletePolicy`, `DescribePolicy`, `ListTargetsForPolicy` | the type of the policy `PolicyId` names |
+| `TagResource`, `UntagResource`, `ListTagsForResource` | the type of the policy `ResourceId` names; none for an account, a root or an OU |
+
+A stack's `AWS::Organizations::Policy` is checked with it on the same requests. Floci does not serve the
+responsibility transfers `organizations:TransferType` and `organizations:TransferDirection` are of.
+
 ## Configuration
 
 | Environment variable | Default | Description |

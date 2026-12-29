@@ -49,6 +49,8 @@ import java.util.Map;
  *   {@code floci.services.bcm-data-exports.emit-mode=synchronous} deliver a Cost and Usage Report and a data export
  *   when it is created, so its bucket's policy decides at once. {@code ReportBucketPolicyIntegrationTest} and
  *   {@code ExportBucketPolicyIntegrationTest} rely on them.</li>
+ *   <li>{@code floci.services.bedrock-runtime.guardrails.enabled=true} applies the guardrail a Converse request
+ *   names. {@code GuardrailKeyIamIntegrationTest} relies on it. No other class here calls Bedrock.</li>
  *   <li>The HTTP port, {@code floci.port} and {@code floci.base-url} name one free port, chosen once
  *   when the class loads, so a Lambda container calls back to the port the application listens on.
  *   {@code LambdaExecutionRoleDockerIntegrationTest} relies on it. The other classes send to the
@@ -79,6 +81,7 @@ public class IamEnforcedServiceSettingsProfile extends IamEnforcementProfile {
         overrides.put("floci.services.ec2.image-catalog-path", "src/test/resources/ec2/kubelet-image-catalog.yaml");
         overrides.put("floci.services.cur.emit-mode", "synchronous");
         overrides.put("floci.services.bcm-data-exports.emit-mode", "synchronous");
+        overrides.put("floci.services.bedrock-runtime.guardrails.enabled", "true");
         overrides.put("quarkus.http.test-port", String.valueOf(TEST_PORT));
         overrides.put("floci.port", String.valueOf(TEST_PORT));
         overrides.put("floci.base-url", "http://localhost:" + TEST_PORT);

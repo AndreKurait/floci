@@ -8,7 +8,6 @@ import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.auth.BearerTokens;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.iam.IamService;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -62,17 +61,15 @@ public class LogsHttpController {
 
     private final CloudWatchLogsService logs;
     private final LogGroupKeyAuthorizer keys;
-    private final IamService iam;
     private final RequestContext requestContext;
     private final ServiceRegistry services;
     private final Clock clock;
 
     @Inject
-    public LogsHttpController(CloudWatchLogsService logs, LogGroupKeyAuthorizer keys, IamService iam,
+    public LogsHttpController(CloudWatchLogsService logs, LogGroupKeyAuthorizer keys,
                               RequestContext requestContext, ServiceRegistry services, Clock clock) {
         this.logs = logs;
         this.keys = keys;
-        this.iam = iam;
         this.requestContext = requestContext;
         this.services = services;
         this.clock = clock;
@@ -141,8 +138,7 @@ public class LogsHttpController {
         String region = requestContext.getRegion();
         String authorization = IamEnforcementFilter.requestAuthorization(
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION), uri.getQueryParameters());
-        boolean bearerToken = BearerTokens.isBearerToken(authorization);
-        if (!logs.takesBearerTokens(group, region) && bearerToken) {
+        if (!logs.takesBearerTokens(group, region) && BearerTokens.isBearerToken(authorization)) {
             throw new AwsException("AccessDeniedException",
                     "Bearer token authentication is not enabled for the specified log group.", 403);
         }
@@ -153,22 +149,10 @@ public class LogsHttpController {
         }
         format.read(read(headers, body, maxBytes), clock.millis(), batch);
         String key = logs.logGroupKey(group, region);
-        keys.requireWritable(caller(authorization, bearerToken), key, logs.buildArn(group, region));
+        keys.requireWritable(Caller.signer(authorization), key, logs.buildArn(group, region));
         if (!batch.events().isEmpty()) {
             logs.putLogEvents(group, stream, batch.events(), key, region);
         }
-    }
-
-    /**
-     * Who the log group's key is used as: the signer, or the user an API key is of, whom the request names by the key's
-     * ID and no header does. A bearer token that is no API key stands for nobody and is refused before with IAM
-     * enforcement on; with it off nothing is checked.
-     */
-    private Caller caller(String authorization, boolean bearerToken) {
-        String keyId = requestContext.getAccessKeyId();
-        return bearerToken && keyId != null
-                ? Caller.session(iam.resolveCallerContext(keyId), iam.resolveCallerArns(keyId).orElse(null))
-                : Caller.signer(authorization);
     }
 
     /** The one name the request gives in the header or, where {@code query}, the query parameter; neither twice. */

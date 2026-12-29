@@ -2,10 +2,14 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.SAMLPrivateKey;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -17,6 +21,8 @@ import org.w3c.dom.NodeList;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
+import java.security.interfaces.RSAPrivateKey;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -45,6 +51,9 @@ public class SAMLProviderService {
                     + IamResourceType.SAML_PROVIDER.prefix() + "[A-Za-z0-9+=,.@_-]{1,128}$");
     /** {@code tagListType} / {@code tagKeyListType} are both {@code max: 50}, as elsewhere in IAM. */
     static final int MAX_TAGS_PER_SAML_PROVIDER = 50;
+    /** "You can save up to two private keys for each identity provider." */
+    private static final int MAX_PRIVATE_KEYS = 2;
+    private static final List<String> ENCRYPTION_MODES = List.of("Required", "Allowed");
     private final StorageBackend<String, SAMLProvider> providers;
     private final Object providerLock = new Object();
 
@@ -57,15 +66,30 @@ public class SAMLProviderService {
         this.providers = providers;
     }
 
-    public SAMLProvider create(String partition, String accountId, String name, String metadata,
-                               Map<String, String> tags) {
-        return create(partition, accountId, name, metadata, tags, null, null);
+    /**
+     * What a request says of a provider's encrypted assertions: whether they are {@code Required}, a private key in PEM
+     * to read them with, and the ID of one to remove; null is what it leaves as it is.
+     */
+    public record EncryptionChange(String mode, String addPrivateKey, String removePrivateKey) {
+
+        public static final EncryptionChange NONE = new EncryptionChange(null, null, null);
+
+        /** Without the key: this is a caller's private key. */
+        @Override
+        public String toString() {
+            return "EncryptionChange[mode=" + mode + "]";
+        }
     }
 
-    /** With trusted identity propagation, where {@code contextProvider} is given. */
+    public SAMLProvider create(String partition, String accountId, String name, String metadata,
+                               Map<String, String> tags) {
+        return create(partition, accountId, name, metadata, tags, null, null, EncryptionChange.NONE);
+    }
+
+    /** With trusted identity propagation, where {@code contextProvider} is given, and with {@code encryption}. */
     public SAMLProvider create(String partition, String accountId, String name, String metadata,
                                Map<String, String> tags, ContextProvider contextProvider,
-                               String identityCenterInstanceArn) {
+                               String identityCenterInstanceArn, EncryptionChange encryption) {
         IamService.validatePropagation(contextProvider, identityCenterInstanceArn);
         String arn = AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.SAML_PROVIDER.prefix() + name).toString();
         if (!ARN.matcher(arn).matches()) {
@@ -91,13 +115,14 @@ public class SAMLProviderService {
         }
         SAMLProvider provider = new SAMLProvider();
         provider.setArn(arn);
-        provider.setUuid(UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT));
+        provider.setUuid(newId());
         provider.setEntityId(parsed.entityId());
         provider.setCertificate(parsed.certificateBase64());
         provider.setMetadataDocument(metadata);
         provider.setTags(tags);
         provider.setContextProvider(contextProvider == null ? null : contextProvider.copy());
         provider.setIdentityCenterInstanceArn(identityCenterInstanceArn);
+        setEncryption(provider, null, List.of(), encryption, newKey(encryption));
         synchronized (providerLock) {
             if (findForAccount(accountId, arn).isPresent()) {
                 throw new AwsException("EntityAlreadyExists",
@@ -162,37 +187,33 @@ public class SAMLProviderService {
                 "The SAML provider with ARN " + arn + " cannot be found.", 404));
     }
 
-    /**
-     * Replaces the provider's metadata document when one is given. AWS's current
-     * UpdateSAMLProvider also manages an {@code AssertionEncryptionMode} and a private-key
-     * list for decrypting encrypted assertions; Floci's assertion verifier only checks
-     * signatures against a single certificate and does not model encrypted assertions at all,
-     * so those inputs are not modeled here either.
-     */
+    /** Replaces the provider's metadata document when one is given. */
     public SAMLProvider update(String accountId, String arn, String metadata) {
-        return update(accountId, arn, metadata, null, null, false, false);
+        return update(accountId, arn, metadata, null, null, false, false, EncryptionChange.NONE);
     }
 
     /**
-     * As {@link #update(String, String, String)}, with the provider's trusted identity propagation. "A single request
-     * can change either the context provider or the provider metadata, but not both", the IAM Identity Center
-     * association being of the metadata.
+     * As {@link #update(String, String, String)}, with the provider's encryption and its trusted identity propagation.
+     * "A single request can change either the context provider or the provider metadata, but not both. Provider metadata
+     * includes the SAML metadata document, assertion encryption mode, private keys, and IAM Identity Center
+     * association."
      */
     public SAMLProvider update(String accountId, String arn, String metadata, ContextProvider contextProvider,
                                String identityCenterInstanceArn, boolean removeContextProvider,
-                               boolean removeIdentityCenterInstance) {
+                               boolean removeIdentityCenterInstance, EncryptionChange encryption) {
         IamService.validatePropagationChange(contextProvider, identityCenterInstanceArn, removeContextProvider,
                 removeIdentityCenterInstance);
         boolean changesContext = contextProvider != null || removeContextProvider;
-        if (metadata != null && changesContext) {
+        boolean changesEncryption = !encryption.equals(EncryptionChange.NONE);
+        if ((metadata != null || changesEncryption) && changesContext) {
             throw new AwsException("InvalidInput",
                     "Cannot update both ContextProvider and provider metadata in the same request.", 400);
         }
         if (metadata == null) {
             return !changesContext && identityCenterInstanceArn == null && !removeIdentityCenterInstance
-                    ? getForAccount(accountId, arn)
+                    && !changesEncryption ? getForAccount(accountId, arn)
                     : replace(accountId, arn, null, null, contextProvider, identityCenterInstanceArn,
-                            removeContextProvider, removeIdentityCenterInstance);
+                            removeContextProvider, removeIdentityCenterInstance, encryption);
         }
         // Request shape (parsing) before the read-modify-write, matching tag/untag's order.
         // An explicitly empty document is invalid input, the same as CreateSAMLProvider already
@@ -207,13 +228,15 @@ public class SAMLProviderService {
             throw new AwsException("InvalidInput", "The SAML metadata document is invalid.", 400);
         }
         return replace(accountId, arn, metadata, parsed, null, identityCenterInstanceArn, false,
-                removeIdentityCenterInstance);
+                removeIdentityCenterInstance, encryption);
     }
 
     /** The provider with what is given changed, {@code metadata} and what was {@code parsed} of it together. */
     private SAMLProvider replace(String accountId, String arn, String metadata, SAMLMetadata.Parsed parsed,
                                  ContextProvider contextProvider, String identityCenterInstanceArn,
-                                 boolean removeContextProvider, boolean removeIdentityCenterInstance) {
+                                 boolean removeContextProvider, boolean removeIdentityCenterInstance,
+                                 EncryptionChange encryption) {
+        SAMLPrivateKey added = newKey(encryption);
         synchronized (providerLock) {
             SAMLProvider existing = getForAccount(accountId, arn);
             IamService.validatePropagationOf(existing.getContextProvider(), existing.getIdentityCenterInstanceArn(),
@@ -241,9 +264,67 @@ public class SAMLProviderService {
                 updated.setIdentityCenterInstanceArn(identityCenterInstanceArn == null
                         ? existing.getIdentityCenterInstanceArn() : identityCenterInstanceArn);
             }
+            setEncryption(updated, existing.getAssertionEncryptionMode(), existing.getPrivateKeys(), encryption, added);
             putInAccount(providers, accountId, arn, updated);
             return updated;
         }
+    }
+
+    /** The key {@code encryption} adds, null for none; an RSA one, as the assertions' keys are under RSA-OAEP. */
+    private static SAMLPrivateKey newKey(EncryptionChange encryption) {
+        String pem = encryption.addPrivateKey();
+        if (pem == null) {
+            return null;
+        }
+        if (encryption.removePrivateKey() != null) {
+            throw new AwsException("InvalidInput", "Unable to add and remove private keys in the same request."
+                    + " Set a value for only one of the two parameters.", 400);
+        }
+        boolean read;
+        try {
+            read = Pem.readPrivateKey(pem) instanceof RSAPrivateKey;
+        } catch (CertificateMaterialException e) {
+            read = false;
+        }
+        if (!read) {
+            // The header of PKCS#8's encrypted form, and the one a passphrase puts into the older forms.
+            boolean encrypted = pem.contains("BEGIN ENCRYPTED PRIVATE KEY") || pem.contains("4,ENCRYPTED");
+            throw new AwsException("InvalidInput", "Invalid private key. " + (encrypted ? "Key is encrypted."
+                    : "Key format is not recognized. Private key file must be a .pem file."), 400);
+        }
+        return new SAMLPrivateKey(newId(), pem, Instant.now());
+    }
+
+    /** Gives {@code provider} the mode and the keys held before with {@code change}, {@code added} the key it adds. */
+    private static void setEncryption(SAMLProvider provider, String heldMode, List<SAMLPrivateKey> heldKeys,
+                                      EncryptionChange change, SAMLPrivateKey added) {
+        List<SAMLPrivateKey> keys = new ArrayList<>(heldKeys);
+        if (added != null) {
+            if (keys.size() >= MAX_PRIVATE_KEYS) {
+                throw new AwsException("LimitExceeded", "Private key limit of " + MAX_PRIVATE_KEYS + " is reached.",
+                        409);
+            }
+            keys.add(added);
+        }
+        String removed = change.removePrivateKey();
+        if (removed != null && !keys.removeIf(key -> removed.equals(key.getKeyId()))) {
+            throw new AwsException("InvalidInput", "Failed to remove private key because the Key ID does not match a"
+                    + " private key.", 400);
+        }
+        if (change.mode() != null && !ENCRYPTION_MODES.contains(change.mode())) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(change.mode(),
+                    "assertionEncryptionMode", ENCRYPTION_MODES));
+        }
+        provider.setAssertionEncryptionMode(change.mode() == null ? heldMode : change.mode());
+        provider.setPrivateKeys(keys);
+        if (provider.requiresEncryption() && keys.isEmpty()) {
+            throw new AwsException("InvalidInput", removed != null ? "Failed to remove private key."
+                    : "Failed to set assertion encryption mode to Required because no private key is present.", 400);
+        }
+    }
+
+    private static String newId() {
+        return UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
     }
 
     /**

@@ -230,6 +230,16 @@ public class BedrockService implements ResourceProvider {
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", GUARDRAIL_MISSING, 404));
     }
 
+    /** The guardrail {@link #getGuardrail} gives, or empty where it refuses the identifier or finds none. */
+    Optional<Guardrail> findGuardrail(String identifier, String version, String region) {
+        try {
+            return Optional.of(getGuardrail(identifier, version, region));
+        } catch (AwsException e) {
+            LOG.debugv("No Bedrock guardrail {0} version {1}: {2}", identifier, version, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
     public synchronized Guardrail updateGuardrail(String identifier, JsonNode request, String region) {
         BedrockRequestShapes.check("UpdateGuardrail", withIdentifier(request, identifier));
         GuardrailPolicyRules.check(request);
@@ -1402,17 +1412,17 @@ public class BedrockService implements ResourceProvider {
             key = kmsService.describeKey(kmsKeyId, region);
         } catch (AwsException e) {
             LOG.debugv("Rejecting Bedrock guardrail kmsKeyId {0}: {1}", kmsKeyId, e.getMessage());
-            throw kmsKeyNotUsable(kmsKeyId);
+            throw kmsKeyNotUsable();
         }
         if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
-            throw kmsKeyNotUsable(kmsKeyId);
+            throw kmsKeyNotUsable();
         }
         return key.getArn();
     }
 
-    private static AwsException kmsKeyNotUsable(String kmsKeyId) {
-        return new AwsException("ValidationException", "The KMS key " + kmsKeyId
-                + " does not exist, is not enabled, or cannot be used.", 400);
+    /** AWS's recorded answer to a {@code kmsKeyId} that names no key. */
+    static AwsException kmsKeyNotUsable() {
+        return new AwsException("ValidationException", "The kmsKeyId provided is invalid.", 400);
     }
 
     private String requiredText(JsonNode request, String field) {

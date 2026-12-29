@@ -42,6 +42,8 @@ import static org.mockito.Mockito.when;
 class RedshiftDataServerlessAuditTest {
     private static final String ACCOUNT_ID = "000000000000";
     private static final String BACKEND_ID = "serverless_us-east-1_wg";
+    private static final String WORKGROUP_ARN = "arn:aws:redshift-serverless:us-east-1:" + ACCOUNT_ID
+            + ":workgroup/abc";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> groups = new CopyOnWriteArrayList<>();
@@ -70,7 +72,7 @@ class RedshiftDataServerlessAuditTest {
         when(factory.open(any())).thenReturn(connection);
         resolver = mock(RedshiftDataResourceResolver.class);
         when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
-                "arn:aws:redshift-serverless:us-east-1:" + ACCOUNT_ID + ":workgroup/abc", "localhost", 5439,
+                WORKGROUP_ARN, "localhost", 5439,
                 "dev", "admin", "password", null, null, "analyst", "wg", null, ACCOUNT_ID + ":" + BACKEND_ID));
         service = new RedshiftDataService(resolver, factory, new RedshiftDataStatementStore(24, Clock.systemUTC()),
                 mapper, null, executor, null, null, null,
@@ -104,6 +106,20 @@ class RedshiftDataServerlessAuditTest {
         assertTrue(groups.contains("/aws/redshift/analytics/connectionlog"), groups.toString());
         assertTrue(groups.contains("/aws/redshift/analytics/useractivitylog"), groups.toString());
         assertTrue(messages.stream().anyMatch(line -> line.contains("SELECT 1")), messages.toString());
+    }
+
+    @Test
+    void aWorkgroupsStatementsAreListedByItsNameAndItsArn() {
+        execute("SELECT 1");
+
+        assertEquals(1, listed("WorkgroupName", "wg"));
+        assertEquals(1, listed("WorkgroupName", WORKGROUP_ARN));
+        assertEquals(0, listed("WorkgroupName", "another"));
+        assertEquals(0, listed("ClusterIdentifier", "wg"));
+    }
+
+    private int listed(String filter, String value) {
+        return service.listStatements(mapper.createObjectNode().put(filter, value)).path("Statements").size();
     }
 
     @Test

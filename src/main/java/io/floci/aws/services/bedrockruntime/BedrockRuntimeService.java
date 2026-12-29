@@ -8,6 +8,7 @@ import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelTranslation;
 import io.floci.aws.services.bedrockruntime.backend.ProxyBackend;
 import io.floci.aws.services.bedrockruntime.backend.StubBackend;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -49,13 +50,16 @@ public class BedrockRuntimeService {
         this.objectMapper = objectMapper;
     }
 
-    /** The response fields are selected from the model's answer, before a guardrail reads it. */
-    public ObjectNode buildConverseResponse(String modelId, ObjectNode bedrockRequest, String region) {
+    /**
+     * The response fields are selected from the model's answer, before a guardrail reads it. A guardrail the request
+     * names is applied for {@code caller}.
+     */
+    public ObjectNode buildConverseResponse(String modelId, ObjectNode bedrockRequest, String region, Caller caller) {
         ConverseResponseFields fields = ConverseResponseFields.of(bedrockRequest);
         BedrockBackend resolved = backend(modelId);
         UnaryOperator<ObjectNode> model = request -> fields.converse(resolved.converse(modelId, request));
         if (guarded(bedrockRequest)) {
-            return new ConverseGuardrail(guardrails, region, objectMapper, bedrockRequest)
+            return new ConverseGuardrail(guardrails, region, caller, objectMapper, bedrockRequest)
                     .converse(bedrockRequest, model);
         }
         return model.apply(bedrockRequest);
@@ -80,13 +84,13 @@ public class BedrockRuntimeService {
     }
 
     public Consumer<OutputStream> buildConverseStreamResponse(String modelId, ObjectNode bedrockRequest,
-            String region) {
+            String region, Caller caller) {
         ConverseResponseFields fields = ConverseResponseFields.of(bedrockRequest);
         BedrockBackend resolved = backend(modelId);
         Function<ObjectNode, Consumer<OutputStream>> model =
                 request -> fields.stream(resolved.converseStream(modelId, request), objectMapper);
         if (guarded(bedrockRequest)) {
-            return new ConverseGuardrail(guardrails, region, objectMapper, bedrockRequest)
+            return new ConverseGuardrail(guardrails, region, caller, objectMapper, bedrockRequest)
                     .converseStream(bedrockRequest, model);
         }
         return model.apply(bedrockRequest);

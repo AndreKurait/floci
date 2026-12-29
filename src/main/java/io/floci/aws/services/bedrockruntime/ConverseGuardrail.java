@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsEventStreamDecoder;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.bedrockruntime.backend.CliBackend;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -41,6 +42,7 @@ final class ConverseGuardrail {
 
     private final ApplyGuardrailService guardrails;
     private final String region;
+    private final Caller caller;
     private final ObjectMapper mapper;
     private final String identifier;
     private final String version;
@@ -63,28 +65,32 @@ final class ConverseGuardrail {
     record Exchange(JsonNode blockedInput, ObjectNode response, JsonNode intervention) {
     }
 
-    ConverseGuardrail(ApplyGuardrailService guardrails, String region, ObjectMapper mapper, JsonNode request) {
-        this(guardrails, region, mapper, request.path("guardrailConfig").path("guardrailIdentifier").stringValue(null),
+    ConverseGuardrail(ApplyGuardrailService guardrails, String region, Caller caller, ObjectMapper mapper,
+            JsonNode request) {
+        this(guardrails, region, caller, mapper,
+                request.path("guardrailConfig").path("guardrailIdentifier").stringValue(null),
                 request.path("guardrailConfig").path("guardrailVersion").stringValue(null),
                 request.path("guardrailConfig").path("trace").stringValue("disabled"));
     }
 
-    private ConverseGuardrail(ApplyGuardrailService guardrails, String region, ObjectMapper mapper, String identifier,
-            String version, String trace) {
-        this(guardrails, region, mapper, identifier, version, "enabled_full".equals(trace),
+    private ConverseGuardrail(ApplyGuardrailService guardrails, String region, Caller caller, ObjectMapper mapper,
+            String identifier, String version, String trace) {
+        this(guardrails, region, caller, mapper, identifier, version, "enabled_full".equals(trace),
                 "enabled".equals(trace) || "enabled_full".equals(trace), STOP_REASON);
     }
 
     /** For InvokeModel: no trace of its own, and the model's stop reason kept when the guardrail intervenes. */
-    ConverseGuardrail(ApplyGuardrailService guardrails, String region, ObjectMapper mapper, String identifier,
-            String version, boolean fullOutputScope) {
-        this(guardrails, region, mapper, identifier, version, fullOutputScope, false, null);
+    ConverseGuardrail(ApplyGuardrailService guardrails, String region, Caller caller, ObjectMapper mapper,
+            String identifier, String version, boolean fullOutputScope) {
+        this(guardrails, region, caller, mapper, identifier, version, fullOutputScope, false, null);
     }
 
-    private ConverseGuardrail(ApplyGuardrailService guardrails, String region, ObjectMapper mapper, String identifier,
-            String version, boolean fullOutputScope, boolean traced, String interventionStopReason) {
+    private ConverseGuardrail(ApplyGuardrailService guardrails, String region, Caller caller, ObjectMapper mapper,
+            String identifier, String version, boolean fullOutputScope, boolean traced,
+            String interventionStopReason) {
         this.guardrails = guardrails;
         this.region = region;
+        this.caller = caller;
         this.mapper = mapper;
         this.identifier = identifier;
         this.version = version;
@@ -263,8 +269,9 @@ final class ConverseGuardrail {
     }
 
     /**
-     * Refuses a missing guardrail, then evaluates the input: the model's request carries no {@code guardrailConfig},
-     * {@code guardContent} as plain text, and the masked text where the guardrail masked it.
+     * Refuses a missing guardrail and one with a key the caller may not use, then evaluates the input: the model's
+     * request carries no {@code guardrailConfig}, {@code guardContent} as plain text, and the masked text where the
+     * guardrail masked it.
      */
     private ModelInput assessInput(ObjectNode request, boolean guardedOnly) {
         if (identifier == null || version == null) {
@@ -278,7 +285,7 @@ final class ConverseGuardrail {
         for (JsonNode message : modelRequest.path("messages")) {
             collect(message.path("content"), guardedOnly, blocks, qualifiers);
         }
-        guardrails.requireGuardrail(region, identifier, version, qualified(qualifiers, "grounding_source"),
+        guardrails.requireGuardrail(region, caller, identifier, version, qualified(qualifiers, "grounding_source"),
                 qualified(qualifiers, "query"));
         if (blocks.isEmpty()) {
             return new ModelInput(modelRequest, null);

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CostAndUsageReportFixtures;
@@ -15,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -372,7 +375,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         String take = "s3tables:DeleteTableBucketEncryption";
         String name = "\"TableBucketName\": \"" + stack + "\"";
         String halfWay = resource(type, name + ", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"aws:kms\", "
-                + "\"KMSKeyArn\": \"arn:aws:kms:us-east-1:" + account + ":key/1234abcd-12ab-34cd-56ef-1234567890ab\"}, "
+                + "\"KMSKeyArn\": \"" + key() + "\"}, "
                 + "\"StorageClassConfiguration\": {\"StorageClass\": \"NONE\"}");
         Map<String, String> mayNot = caller(ALL, statement("Deny", take, "*"));
         deploy("CreateStack", root, resource(type, name), "CREATE_COMPLETE");
@@ -465,7 +468,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         updateWithoutRollback(mayNot, resource(type, name
                 + ", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"aws:kms\", "
-                + "\"KMSKeyArn\": \"arn:aws:kms:us-east-1:" + account + ":key/1234abcd-12ab-34cd-56ef-1234567890ab\"}, "
+                + "\"KMSKeyArn\": \"" + key() + "\"}, "
                 + "\"StorageClassConfiguration\": {\"StorageClass\": \"NONE\"}"), "UPDATE_FAILED");
         assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
         assertEquals("aws:kms", encryption());
@@ -489,7 +492,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         String give = "s3tables:PutTableBucketEncryption";
         String name = "\"TableBucketName\": \"" + stack + "\"";
         String encrypted = resource(type, name + ", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"aws:kms\", "
-                + "\"KMSKeyArn\": \"arn:aws:kms:us-east-1:" + account + ":key/1234abcd-12ab-34cd-56ef-1234567890ab\"}");
+                + "\"KMSKeyArn\": \"" + key() + "\"}");
         Map<String, String> mayNot = caller(ALL, statement("Deny", give, "*"));
         deploy("CreateStack", root, encrypted, "CREATE_COMPLETE");
 
@@ -1375,6 +1378,13 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(stackEvents(), containsString("is not authorized to perform: " + revoke));
         assertThat(stackEvents(), not(containsString("ec2:DeleteTags")));
         deleteStack(root);
+    }
+
+    /** A new key of the stack's account. */
+    private String key() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1)) {
+            return kms.createKey().keyMetadata().arn();
+        }
     }
 
     private String encryption() {

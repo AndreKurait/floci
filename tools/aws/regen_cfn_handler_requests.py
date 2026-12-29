@@ -1318,6 +1318,10 @@ PAGES = {
     ("AWS::Neptune::DBCluster", CREATE): {"page": TEMPLATE.format("neptune-dbcluster"), "with": {
         **RESTORED_CLUSTER["with"],
         "rds:RestoreDBClusterFromSnapshot": ("SnapshotIdentifier", "SourceDBClusterIdentifier")}, **SNAPSHOT_FIRST},
+    # "RuleBody": "The definition of the rule, as a JSON object.", in the words of PutInsightRule's RuleDefinition.
+    **{("AWS::CloudWatch::InsightRule", operation): {
+        "page": TEMPLATE.format("cloudwatch-insightrule"), "reads": {"RuleDefinition#": "RuleBody"}}
+       for operation in (CREATE, UPDATE)},
     # "CustomEndpointType": "The type associated with a custom endpoint. One of: READER, WRITER, ANY.", as
     # CreateDBClusterEndpoint takes in its EndpointType.
     ("AWS::RDS::DBClusterEndpoint", CREATE): {
@@ -1610,12 +1614,13 @@ def dependent_actions(requests: dict, authorized: dict) -> dict[str, set[str]]:
 
 
 def members_read(keys: dict[str, list[str]], inputs: dict[str, str] | None) -> set[str]:
-    """The members the condition keys read, as `conditions` writes them, each also as the list it is in, and those
-    that the value of a key is composed of, as `VPCId={VPC.VPCId}`."""
+    """The members the condition keys read, as `conditions` writes them, each also as the list it is in, or as the JSON
+    document it is in (`RuleDefinition#`), and those that the value of a key is composed of, as `VPCId={VPC.VPCId}`."""
     paths = {each.replace(".*", LISTED) for found in keys.values() for path in found
              for named in re.findall(r"\{([^}]*)}", path) or [path]
              for each in entry_members((inputs or {}).get(named, named))}
-    return paths | {path[:path.index(LISTED)] for path in paths if LISTED in path}
+    return paths | {path[:path.index(LISTED)] for path in paths if LISTED in path} \
+        | {path[:path.index("#") + 1] for path in paths if "#" in path}
 
 
 def said_apart(resource_type: str, operation: str, read: set[str]) -> dict[str, str]:
@@ -1626,8 +1631,9 @@ def said_apart(resource_type: str, operation: str, read: set[str]) -> dict[str, 
 
 def entry_members(path: str) -> list[str]:
     """The member at a path, with what tells the entry it is in from others: `Variables.*(name).value`, by `name`. A
-    list counted (`NodeGroupConfiguration.count()`, `PreferredAvailabilityZones.distinct()`) is the list."""
-    path = path.removesuffix(".count()").removesuffix(".distinct()")
+    list counted (`NodeGroupConfiguration.count()`, `PreferredAvailabilityZones.distinct()`) is the list, and one asked
+    whether the request gives it (`source.buildspec.given()`) is the member."""
+    path = path.removesuffix(".count()").removesuffix(".distinct()").removesuffix(".given()")
     return [ENTRY.sub(".*", path), *(ENTRY.sub(".*", path[:entry.start()]) + f".*.{entry[1]}"
                                      for entry in ENTRY.finditer(path))]
 

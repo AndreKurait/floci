@@ -7,8 +7,6 @@ import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
-import com.github.dockerjava.api.model.MountType;
-import com.github.dockerjava.api.model.VolumeOptions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.testing.ThreadStates;
@@ -52,6 +50,7 @@ class ContainerLifecycleManagerSharedVolumeTest {
 
     private final Docker docker = new Docker();
     private final ExecutorService callers = Executors.newCachedThreadPool();
+    private final AtomicReference<Thread> secondCaller = new AtomicReference<>();
     private ContainerBuilder builder;
     private ContainerLifecycleManager manager;
 
@@ -74,92 +73,95 @@ class ContainerLifecycleManagerSharedVolumeTest {
 
     @Test
     void theSecondContainerIsCreatedOnceTheFirstHasFilledTheVolumesTheyShare() throws Exception {
-        Future<String> first = create("first", spec -> spec.withNamedVolume("cluster-home", "/home/hadoop")
-                .withNamedVolume("cluster-mnt", "/mnt"));
-        docker.awaitFirst();
-        AtomicReference<Thread> waiter = new AtomicReference<>();
+        Future<String> first = createFirst(spec -> spec.withNamedVolume("home", "/home/app")
+                .withNamedVolume("data", "/data"));
         // In the other order, which must not let each wait for the other.
-        Future<String> second = create("second", waiter, spec -> spec.withNamedVolume("cluster-mnt", "/mnt")
-                .withNamedVolume("cluster-home", "/home/hadoop"));
-        ThreadStates.awaitBlockedOrDone(waiter, second);
+        Future<String> second = createSecond(spec -> spec.withNamedVolume("data", "/data")
+                .withNamedVolume("home", "/home/app"));
         docker.release.countDown();
 
-        assertEquals("first", first.get(10, TimeUnit.SECONDS));
-        assertEquals("second", second.get(10, TimeUnit.SECONDS));
+        assertEquals("first", result(first));
+        assertEquals("second", result(second));
     }
 
-    /** As the {@code --volume} of the Docker flags an operator configures for Lambda. */
+    /** As the {@code --volume} of the Docker flags configured for Lambda. */
     @Test
     void aVolumeThatABindNamesIsFilledByOneContainerToo() throws Exception {
-        Future<String> first = create("first", spec -> spec.withBind("shared", "/data"));
-        docker.awaitFirst();
-        AtomicReference<Thread> waiter = new AtomicReference<>();
-        Future<String> second = create("second", waiter, spec -> spec.withReadOnlyBind("shared", "/data"));
-        ThreadStates.awaitBlockedOrDone(waiter, second);
+        Future<String> first = createFirst(spec -> spec.withBind("data", "/data"));
+        Future<String> second = createSecond(spec -> spec.withReadOnlyBind("data", "/data"));
         docker.release.countDown();
 
-        assertEquals("first", first.get(10, TimeUnit.SECONDS));
-        assertEquals("second", second.get(10, TimeUnit.SECONDS));
+        assertEquals("first", result(first));
+        assertEquals("second", result(second));
     }
 
     @Test
     void aCreateThatFailsLetsTheNextOneGo() throws Exception {
         docker.refusesFirst = true;
-        Future<String> first = create("first", spec -> spec.withNamedVolume("cluster-mnt", "/mnt"));
-        docker.awaitFirst();
-        AtomicReference<Thread> waiter = new AtomicReference<>();
-        Future<String> second = create("second", waiter, spec -> spec.withNamedVolume("cluster-mnt", "/mnt"));
-        ThreadStates.awaitBlockedOrDone(waiter, second);
+        Future<String> first = createFirst(spec -> spec.withNamedVolume("data", "/data"));
+        Future<String> second = createSecond(spec -> spec.withNamedVolume("data", "/data"));
         docker.release.countDown();
 
-        assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
-        assertEquals("second", second.get(10, TimeUnit.SECONDS));
+        assertThrows(ExecutionException.class, () -> result(first));
+        assertEquals("second", result(second));
     }
 
     @Test
-    void whoeverIsInterruptedWhileWaitingHoldsNoVolumeUp() throws Exception {
-        Future<String> first = create("first", spec -> spec.withNamedVolume("b", "/mnt"));
-        docker.awaitFirst();
-        AtomicReference<Thread> waiter = new AtomicReference<>();
-        Future<String> second = create("second", waiter, spec -> spec.withNamedVolume("a", "/home")
-                .withNamedVolume("b", "/mnt"));
-        ThreadStates.awaitBlockedOrDone(waiter, second);
-        waiter.get().interrupt();
+    void aCreateInterruptedWhileItWaitsHoldsNoVolumeUp() throws Exception {
+        Future<String> first = createFirst(spec -> spec.withNamedVolume("home", "/home/app"));
+        // It has "data" by the time it waits for "home".
+        Future<String> second = createSecond(spec -> spec.withNamedVolume("data", "/data")
+                .withNamedVolume("home", "/home/app"));
+        secondCaller.get().interrupt();
 
-        ExecutionException failure = assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> result(second));
         assertInstanceOf(InterruptedException.class, failure.getCause().getCause());
-        assertEquals("third", create("third", spec -> spec.withNamedVolume("a", "/home")).get(10, TimeUnit.SECONDS));
+        assertEquals("third", result(create("third", spec -> spec.withNamedVolume("data", "/data"))));
         docker.release.countDown();
-        assertEquals("first", first.get(10, TimeUnit.SECONDS));
+        assertEquals("first", result(first));
     }
 
     @Test
     void containersThatFillNoVolumeTogetherAreCreatedAtOnce() throws Exception {
-        Future<String> first = create("first", spec -> spec.withNamedVolume("cluster-mnt", "/mnt")
-                .withBind("/srv/data", "/data"));
-        docker.awaitFirst();
+        Future<String> first = createFirst(spec -> spec.withNamedVolume("data", "/data").withBind("/srv", "/srv"));
 
-        assertEquals("other", create("other", spec -> spec.withNamedVolume("other-mnt", "/mnt"))
-                .get(10, TimeUnit.SECONDS));
-        assertEquals("filled", create("filled", spec -> spec.withMount(new Mount().withType(MountType.VOLUME)
-                .withSource("cluster-mnt").withTarget("/mnt").withVolumeOptions(new VolumeOptions().withNoCopy(true))))
-                .get(10, TimeUnit.SECONDS));
-        assertEquals("bound", create("bound", spec -> spec.withBind("/srv/data", "/data")).get(10, TimeUnit.SECONDS));
+        assertEquals("other", result(create("other", spec -> spec.withNamedVolume("other", "/data"))));
+        assertEquals("prepared", result(create("prepared", spec -> spec.withPreparedVolume("data", "/data", true))));
+        assertEquals("bound", result(create("bound", spec -> spec.withBind("/srv", "/srv"))));
         assertFalse(first.isDone(), "the first create is still under way");
         docker.release.countDown();
-        assertEquals("first", first.get(10, TimeUnit.SECONDS));
+        assertEquals("first", result(first));
+    }
+
+    /** Creates the container "first", and returns once Docker is filling its volumes. */
+    private Future<String> createFirst(UnaryOperator<ContainerBuilder.Builder> mounts) throws InterruptedException {
+        Future<String> first = create("first", mounts);
+        assertTrue(docker.firstArrived.await(10, TimeUnit.SECONDS), "the first create reaches Docker");
+        return first;
+    }
+
+    /** Creates the container "second", and returns once that waits or has ended. */
+    private Future<String> createSecond(UnaryOperator<ContainerBuilder.Builder> mounts) throws Exception {
+        ContainerSpec spec = spec("second", mounts);
+        Future<String> second = callers.submit(() -> {
+            secondCaller.set(Thread.currentThread());
+            return manager.create(spec);
+        });
+        ThreadStates.awaitBlockedOrDone(secondCaller, second);
+        return second;
     }
 
     private Future<String> create(String name, UnaryOperator<ContainerBuilder.Builder> mounts) {
-        return create(name, new AtomicReference<>(), mounts);
+        ContainerSpec spec = spec(name, mounts);
+        return callers.submit(() -> manager.create(spec));
     }
 
-    private Future<String> create(String name, AtomicReference<Thread> caller, UnaryOperator<ContainerBuilder.Builder> mounts) {
-        ContainerSpec spec = mounts.apply(builder.newContainer("app:latest").withName(name)).build();
-        return callers.submit(() -> {
-            caller.set(Thread.currentThread());
-            return manager.create(spec);
-        });
+    private ContainerSpec spec(String name, UnaryOperator<ContainerBuilder.Builder> mounts) {
+        return mounts.apply(builder.newContainer("app:latest").withName(name)).build();
+    }
+
+    private static String result(Future<String> create) throws Exception {
+        return create.get(10, TimeUnit.SECONDS);
     }
 
     /** Refuses a create that fills a volume which another one is filling, and holds the one named "first" back. */
@@ -216,10 +218,6 @@ class ContainerLifecycleManagerSharedVolumeTest {
             } finally {
                 filled.forEach(filling::remove);
             }
-        }
-
-        private void awaitFirst() throws InterruptedException {
-            assertTrue(firstArrived.await(10, TimeUnit.SECONDS), "the first create reaches Docker");
         }
     }
 }

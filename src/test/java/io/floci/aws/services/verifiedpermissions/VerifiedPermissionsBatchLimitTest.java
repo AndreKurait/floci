@@ -30,7 +30,7 @@ class VerifiedPermissionsBatchLimitTest {
     void batchIsAuthorized_accepts30RequestsAndRejects31() {
         VerifiedPermissionsJsonHandler handler = handler();
 
-        Response accepted = handler.handle("BatchIsAuthorized", batchIsAuthorizedRequest(LIMIT), REGION);
+        Response accepted = handler.handle("BatchIsAuthorized", batchIsAuthorizedRequest(LIMIT), REGION, null);
         assertEquals(200, accepted.getStatus());
         assertEquals(LIMIT, ((JsonNode) accepted.getEntity()).get("results").size());
 
@@ -43,7 +43,7 @@ class VerifiedPermissionsBatchLimitTest {
         VerifiedPermissionsJsonHandler handler = handler();
 
         Response accepted = handler.handle("BatchIsAuthorizedWithToken",
-                batchIsAuthorizedWithTokenRequest(LIMIT), REGION);
+                batchIsAuthorizedWithTokenRequest(LIMIT), REGION, null);
         assertEquals(200, accepted.getStatus());
         assertEquals(LIMIT, ((JsonNode) accepted.getEntity()).get("results").size());
 
@@ -102,7 +102,7 @@ class VerifiedPermissionsBatchLimitTest {
 
     private static void assertHandlerRejected(VerifiedPermissionsJsonHandler handler, String action,
                                               JsonNode request, String message) {
-        AwsException error = assertThrows(AwsException.class, () -> handler.handle(action, request, REGION));
+        AwsException error = assertThrows(AwsException.class, () -> handler.handle(action, request, REGION, null));
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
         assertEquals(message, error.getMessage());

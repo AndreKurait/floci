@@ -6,7 +6,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrock.BedrockTagValidator;
+import io.floci.aws.services.bedrock.GuardrailKeyAccess;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -45,11 +47,16 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
 
     private final BedrockService bedrock;
     private final CfnResourceAccess access;
+    private final GuardrailKeyAccess keyAccess;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public BedrockGuardrailCfnProvisioner(BedrockService bedrock, CfnResourceAccess access) {
+    public BedrockGuardrailCfnProvisioner(BedrockService bedrock, CfnResourceAccess access,
+                                          GuardrailKeyAccess keyAccess, CfnOperationCaller operationCaller) {
         this.bedrock = bedrock;
         this.access = access;
+        this.keyAccess = keyAccess;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -85,6 +92,7 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
                 request.set("tags", tagList);
             }
             access.require("bedrock:CreateGuardrail", request, region);
+            keyAccess.requireNamed("CreateGuardrail", operationCaller.caller(region), request, region);
             publish(r, bedrock.createGuardrail(request, region));
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             return;
@@ -96,6 +104,7 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
         boolean leavesGuardrail = ctx.changesTagsAlone(r);
         if (!leavesGuardrail) {
             requireUpdate(id, request, region);
+            keyAccess.requireNamed("UpdateGuardrail", operationCaller.caller(region), request, region);
         }
         boolean leavesTags = ctx.leavesTags(r);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
@@ -129,6 +138,8 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
             request.put("description", description);
         }
         access.require("bedrock:CreateGuardrailVersion", request, ctx.region());
+        keyAccess.require("CreateGuardrailVersion", operationCaller.caller(ctx.region()),
+                bedrock.getGuardrail(identifier, null, ctx.region()));
         Guardrail version = bedrock.createGuardrailVersion(identifier, description, ctx.region());
         r.setPhysicalId(version.getGuardrailId() + "|" + version.getVersion());
         r.getAttributes().put("GuardrailArn", version.getGuardrailArn());

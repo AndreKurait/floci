@@ -9,6 +9,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -43,6 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class SnsSqsConfirmationSdkIntegrationTest {
+    /** The account a request without a signature acts in. */
+    private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String TOPIC_OWNER = "861122223333";
     private static final String QUEUE_OWNER = "864455556666";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
@@ -199,6 +202,40 @@ class SnsSqsConfirmationSdkIntegrationTest {
             assertEquals(pending, owner.subscribe(request -> request.topicArn(topic).protocol("sqs")
                     .endpoint(queueArn).returnSubscriptionArn(true)).subscriptionArn());
             assertEquals(1, recipient.receiveMessage(request -> request.queueUrl(queue)).messages().size());
+        }
+    }
+
+    /** The unsigned UnsubscribeURL of a delivered message, which AWS refuses once the confirmation asked for it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theUnsubscribeLinkRemovesOnlyASubscriptionConfirmedWithoutAuthenticateOnUnsubscribe(boolean authenticated)
+            throws Exception {
+        try (SnsClient owner = sns(DEFAULT_ACCOUNT, "us-east-1"); SqsClient recipient = sqs(QUEUE_OWNER, "us-east-1")) {
+            String topic = topic(owner, DEFAULT_ACCOUNT, "us-east-1");
+            String queue = queue(recipient, QUEUE_OWNER, "us-east-1");
+            String queueArn = queueArn(recipient, queue);
+            allow(recipient, queue, queueArn, topic, DEFAULT_ACCOUNT);
+            String subscription = owner.subscribe(request -> request.topicArn(topic).protocol("sqs")
+                    .endpoint(queueArn).returnSubscriptionArn(true)).subscriptionArn();
+            String token = JSON.readTree(recipient.receiveMessage(request -> request.queueUrl(queue)).messages()
+                    .getFirst().body()).path("Token").asString();
+            owner.confirmSubscription(request -> request.topicArn(topic).token(token)
+                    .authenticateOnUnsubscribe(authenticated ? "true" : null));
+            assertEquals(String.valueOf(authenticated), owner.getSubscriptionAttributes(
+                    request -> request.subscriptionArn(subscription)).attributes().get("ConfirmationWasAuthenticated"));
+
+            ValidatableResponse link = given().baseUri(endpoint.toString()).queryParam("Action", "Unsubscribe")
+                    .queryParam("SubscriptionArn", subscription).get("/").then();
+
+            if (authenticated) {
+                link.statusCode(403).body("ErrorResponse.Error.Code", equalTo("AuthorizationError"))
+                        .body("ErrorResponse.Error.Message",
+                                equalTo("This subscription may only be deleted by an authorized user."));
+                owner.unsubscribe(request -> request.subscriptionArn(subscription));
+            } else {
+                link.statusCode(200);
+            }
+            assertTrue(owner.listSubscriptionsByTopic(request -> request.topicArn(topic)).subscriptions().isEmpty());
         }
     }
 

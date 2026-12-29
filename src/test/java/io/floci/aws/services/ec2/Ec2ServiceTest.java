@@ -2673,6 +2673,37 @@ class Ec2ServiceTest {
         assertEquals(expected, types);
     }
 
+    /**
+     * A gp2 volume holds its baseline as its IOPS, 3 per GiB between 100 and 16,000, as AWS describes one (the
+     * evaluation suite's untyped 1 and 40 GiB volumes read back with 100 and 120), at the size and type ModifyVolume
+     * gives it too.
+     */
+    @Test
+    void aGp2VolumeHoldsItsBaselineIopsAtItsSize() {
+        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+
+        Volume untyped = service.createVolume("us-east-1", "us-east-1a", null, 1, false, 0, null, null, List.of());
+        Volume large = service.createVolume("us-east-1", "us-east-1a", null, 40, false, 0, null, null, List.of());
+        Volume largest = service.createVolume("us-east-1", "us-east-1a", "gp2", 6000, false, 0, null, null,
+                List.of());
+        Volume retyped = service.createVolume("us-east-1", "us-east-1a", "gp3", 50, false, 0, null, null,
+                List.of());
+        assertEquals(100, untyped.getIops());
+        assertEquals(120, large.getIops());
+        assertEquals(16000, largest.getIops());
+
+        VolumeModification grown = service.modifyVolume("us-east-1", large.getVolumeId(), 100, null, null, null,
+                null, false);
+        service.modifyVolume("us-east-1", retyped.getVolumeId(), null, "gp2", null, null, null, false);
+
+        assertEquals(120, grown.getOriginalIops());
+        assertEquals(300, grown.getTargetIops());
+        assertEquals(300, service.describeVolumes("us-east-1", List.of(large.getVolumeId()), Map.of())
+                .getFirst().getIops());
+        assertEquals(150, service.describeVolumes("us-east-1", List.of(retyped.getVolumeId()), Map.of())
+                .getFirst().getIops());
+    }
+
     /** A gp3 volume created without IOPS reports AWS's baseline, 3000 IOPS and 125 MiB/s (measured); given ones stay. */
     @Test
     void aGp3VolumeCreatedWithoutIopsReportsTheBaseline() {
@@ -4910,7 +4941,7 @@ class Ec2ServiceTest {
     }
 
     @Test
-    void containerModeStopLeavesATerminatedInstanceAlone() {
+    void aStopThatNamesATerminatedInstanceStopsNoneOfItsInstances() {
         Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
         when(containerManager.reachablePublicAddress(any())).thenReturn("127.0.0.1");
         AmiImageResolver images = mock(AmiImageResolver.class);
@@ -4918,17 +4949,28 @@ class Ec2ServiceTest {
         Ec2Service service = new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class),
                 images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
         String region = "us-east-1";
-        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.251.0.0/24"),
-                null);
+        String subnet = publicSubnet(service, region, "10.251.0.0/24");
+        Instance running = runningContainerInstance(service, region, subnet, null);
+        Instance instance = runningContainerInstance(service, region, subnet, null);
         service.terminateInstances(region, List.of(instance.getInstanceId()));
         // What the container manager's teardown does once the container is gone.
         instance.setState(InstanceState.terminated());
+        List<String> both = List.of(running.getInstanceId(), instance.getInstanceId());
 
-        service.stopInstances(region, List.of(instance.getInstanceId()));
+        AwsException refused = assertThrows(AwsException.class, () -> service.stopInstances(region, both));
+        assertEquals("IncorrectInstanceState", refused.getErrorCode());
+        assertEquals("This instance '" + instance.getInstanceId()
+                + "' is not in a state from which it can be stopped.", refused.getMessage());
+        AwsException dryRun = assertThrows(AwsException.class, () -> service.stopInstances(region, both, true));
+        assertEquals("DryRunOperation", dryRun.getErrorCode());
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> service.stopInstances(region, List.of(running.getInstanceId(), "i-0123456789abcdef0")));
+        assertEquals("InvalidInstanceID.NotFound", unknown.getErrorCode());
 
-        // A container stop would set it stopped and so startable again.
-        verify(containerManager, never()).stop(instance);
-        assertNull(instance.getPublicIpAddress());
+        // A container stop would set the terminated one stopped and so startable again.
+        verify(containerManager, never()).stop(any(Instance.class));
+        assertEquals("terminated", instance.getState().getName());
+        assertEquals("running", running.getState().getName());
     }
 
     @Test
@@ -5886,6 +5928,39 @@ class Ec2ServiceTest {
         assertEquals(Map.of(), stored.storedTags("arn:aws:ec2:us-east-1:444455556666:key-pair/held-key"));
         context.setAccountId("444455556666");
         assertTrue(service.heldResources("us-east-1", "key-pair", List.of("held-key")).isEmpty());
+    }
+
+    /**
+     * A transit gateway attachment is read where it is stored, from either side: a VPC attachment by the account that
+     * made it, and a peering attachment by the accounts of both its gateways, in the Region it is seen from.
+     */
+    @Test
+    void readingATransitGatewayAttachmentForIamFindsItFromEitherSide() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("444455556666");
+        jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(contexts), contexts);
+        String accepter = service.createTransitGateway("us-east-1", "peer", null, List.of()).getTransitGatewayId();
+        context.setAccountId("111122223333");
+        String[] fixture = attachmentFixture(service);
+        String vpcAttachment = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0], fixture[1],
+                List.of(fixture[2]), null, List.of()).getTransitGatewayAttachmentId();
+        String peering = service.createTransitGatewayPeeringAttachment("us-east-1", fixture[0], accepter,
+                "444455556666", "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        List<String> ids = List.of(vpcAttachment, peering, "tgw-attach-0123456789abcdef0");
+
+        Map<String, Object> requester = service.heldResources("us-east-1", "transit-gateway-attachment", ids);
+
+        assertEquals(Set.of(vpcAttachment, peering), requester.keySet());
+        assertEquals(vpcAttachment,
+                ((TransitGatewayVpcAttachment) requester.get(vpcAttachment)).getTransitGatewayAttachmentId());
+        assertTrue(service.heldResources("us-west-2", "transit-gateway-attachment", ids).isEmpty());
+        context.setAccountId("444455556666");
+        assertEquals(Set.of(peering), service.heldResources("us-east-1", "transit-gateway-attachment", ids).keySet());
+        context.setAccountId("777788889999");
+        assertTrue(service.heldResources("us-east-1", "transit-gateway-attachment", ids).isEmpty());
     }
 
     /**
@@ -16860,6 +16935,29 @@ class Ec2ServiceTest {
                 .networkInterfaces().getFirst();
         assertEquals("172.17.0.88", retained.getPrivateIpAddress());
         assertEquals(host.getPrivateDnsName(), retained.getPrivateDnsName());
+    }
+
+    @Test
+    void anInstanceStoppedWhilePendingKeepsNoAddressItsLaunchAssigned() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        AmiImageResolver images = mock(AmiImageResolver.class);
+        when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+        Ec2Service service = new Ec2Service(mockConfig(false), manager, mock(Ec2PortForwardManager.class),
+                images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        String region = "us-east-1";
+        Instance host = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null, List.of(),
+                publicSubnet(service, region, "10.252.0.0/24"), null, List.of(), null, null).getInstances().getFirst();
+        ArgumentCaptor<Runnable> callback = ArgumentCaptor.forClass(Runnable.class);
+        verify(manager).launch(eq(host), any(), any(), eq(region), any(Ec2PortForwardManager.DesiredPorts.class),
+                anyList(), anyMap(), any(), any(), callback.capture());
+        host.setState(InstanceState.stopping());
+        host.setPublicIpAddress("192.0.2.10");
+        host.setPublicDnsName("ec2-192-0-2-10.compute-1.amazonaws.com");
+
+        callback.getValue().run();
+
+        assertNull(host.getPublicIpAddress());
+        assertNull(host.getPublicDnsName());
     }
 
     @Test

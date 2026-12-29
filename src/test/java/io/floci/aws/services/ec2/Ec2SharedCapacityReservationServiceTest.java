@@ -340,9 +340,32 @@ class Ec2SharedCapacityReservationServiceTest {
             f.shared.set(true);
             f.account.set(RECIPIENT);
             Instance first = f.launch(reservation.getCapacityReservationId());
+            Instance second = f.launch(null);
+            List<String> ids = List.of(first.getInstanceId(), second.getInstanceId());
+            doThrow(new IllegalStateException("injected write failure"))
+                    .when(f.instanceStore).put(endsWith(second.getInstanceId()), any());
+            assertThrows(IllegalStateException.class, () -> f.service.stopInstances(REGION, ids));
+            assertEquals(1, f.store.getForAccount(OWNER, REGION + "::"
+                    + reservation.getCapacityReservationId()).orElseThrow().getAvailableInstanceCount());
+        }
+    }
+
+    /** StopInstances stops nothing when one id is refused, so the capacity stays taken until it does. */
+    @Test
+    void refusedStopBatchKeepsMembershipUntilTheInstanceIsStopped() throws Exception {
+        try (Fixture f = new Fixture("memory", directory)) {
+            CapacityReservation reservation = f.create();
+            f.shared.set(true);
+            f.account.set(RECIPIENT);
+            Instance first = f.launch(reservation.getCapacityReservationId());
             List<String> ids = List.of(first.getInstanceId(), "i-missing");
             AwsException failure = assertThrows(AwsException.class, () -> f.service.stopInstances(REGION, ids));
             assertEquals("InvalidInstanceID.NotFound", failure.getErrorCode());
+            assertEquals(0, f.store.getForAccount(OWNER, REGION + "::"
+                    + reservation.getCapacityReservationId()).orElseThrow().getAvailableInstanceCount());
+
+            f.service.stopInstances(REGION, List.of(first.getInstanceId()));
+
             assertEquals(1, f.store.getForAccount(OWNER, REGION + "::"
                     + reservation.getCapacityReservationId()).orElseThrow().getAvailableInstanceCount());
         }

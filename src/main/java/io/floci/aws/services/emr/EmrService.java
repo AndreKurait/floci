@@ -3967,17 +3967,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 ? resource.substring(prefix.length()) : null;
     }
 
-    /** A resource's tags as IAM's conditions read them: those with both a key and a value. */
+    /** A resource's tags as IAM's conditions read them: each of them, one without a value with an empty value. */
     static Map<String, String> heldTags(Map<String, String> tags) {
-        Map<String, String> held = new LinkedHashMap<>();
-        if (tags != null) {
-            tags.forEach((key, value) -> {
-                if (key != null && value != null) {
-                    held.put(key, value);
-                }
-            });
-        }
-        return held;
+        return tags == null ? Map.of() : StoredResourceArns.withEmptyValues(tags);
     }
 
     private Optional<EmrStudioService> studioService() {
@@ -5975,14 +5967,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // Whether the nodes of a cluster's query engine, engine, serve HTTPS alone and reach each other over it, on
-    // http-server.https.port 8446, as the Management Guide's in-transit table has Trino's coordinator and workers do
-    // from emr-6.1.0, earlier than any release Floci runs Trino on: its in-transit encryption has PEM certificates,
-    // the engine is Trino, and the cluster runs YARN, as the certificate files reach the nodes with it; a cluster with
-    // Trino alone from emr-7.14.0, whose nodes run no YARN, gets none, and its Trino serves HTTP. Nor where its primary
-    // node's trino-config, which comes after the settings that serve HTTPS, turns http-server.https.enabled off, as
-    // the coordinator then serves HTTP alone.
+    // http-server.https.port 8446, as the Management Guide's in-transit table has Presto's coordinator and workers do
+    // from emr-5.6.0 and Trino's from emr-6.1.0, earlier than any release Floci runs either on: its in-transit
+    // encryption has PEM certificates, it runs an engine, and it runs YARN, as the certificate files reach the nodes
+    // with it; a cluster with Trino alone from emr-7.14.0, whose nodes run no YARN, gets none, and its Trino serves
+    // HTTP. Nor where its primary node's <engine>-config, which comes after the settings that serve HTTPS, turns
+    // http-server.https.enabled off, as the coordinator then serves HTTP alone.
     private boolean serverTls(EmrCluster cluster, EmrQueryEngine engine) {
-        if (cluster.getTlsCertificates() == null || engine != EmrTrino.ENGINE || !runsYarn(cluster)) {
+        if (cluster.getTlsCertificates() == null || engine == null || !runsYarn(cluster)) {
             return false;
         }
         String https = EmrSparkSteps.engineConfig(engine, primaryConfigurations(cluster), SNAPSHOT_MAPPER)

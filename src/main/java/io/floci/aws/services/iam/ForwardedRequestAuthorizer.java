@@ -165,6 +165,17 @@ public class ForwardedRequestAuthorizer {
      */
     public Decision decide(Caller caller, List<Forwarded> uses, String name, String holderArn,
                            Map<String, String> contextValues) {
+        return decide(caller, uses, name, holderArn, null, contextValues);
+    }
+
+    /**
+     * As {@link #decide(Caller, List, String, String, Map)}, for a holder whose ARN names no Region, as a policy
+     * store's doesn't.
+     *
+     * @param holderRegion the Region the holder is in; null for the one its ARN names
+     */
+    public Decision decide(Caller caller, List<Forwarded> uses, String name, String holderArn, String holderRegion,
+                           Map<String, String> contextValues) {
         Set<String> given = uses.stream().flatMap(use -> use.given().stream()).collect(Collectors.toSet());
         if (!given.equals(contextValues.keySet())) {
             throw new IllegalStateException("The requests " + uses.stream().map(Forwarded::action).toList()
@@ -178,20 +189,22 @@ public class ForwardedRequestAuthorizer {
             return new Decision.Refused("The request names no caller.");
         }
         AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
+        String region = holderRegion == null ? holder.region() : holderRegion;
         for (Forwarded use : uses) {
-            Optional<String> target = target(use, name, holder);
+            Optional<String> target = target(use, name, holder.accountId(), region);
             if (target.isEmpty()) {
                 return new Decision.NoSuchKey(name);
             }
             JsonNode request = use.request(holderArn, contextValues);
             Optional<String> refusal = switch (caller) {
                 case Caller.Signer signer -> iamEnforcementFilter.forwardedRefusal(signer.authorization(), use,
-                        target.get(), holder.region(), request);
+                        target.get(), region, request);
                 case Caller.Role role -> roleAccess.forwardedRefusal(role.roleArn(), use, target.get(),
-                        holder.region(), request);
+                        region, request);
                 case Caller.Session session -> roleAccess.forwardedSessionRefusal(session.policies(),
-                        session.session(), use, target.get(), holder.region(), request);
-                case Caller.Service service -> serviceRefusal(service, use, target.get(), holder, request);
+                        session.session(), use, target.get(), region, request);
+                case Caller.Service service -> serviceRefusal(service, use, target.get(), region,
+                        holder.accountId(), request);
             };
             if (refusal.isPresent()) {
                 if (!use.unknown().isEmpty()) {
@@ -322,10 +335,10 @@ public class ForwardedRequestAuthorizer {
      * Why the policy of {@code target} refuses {@code service} the request, which it makes itself: with the keys the
      * request carries and those the resource gives it, but not those of a request made for a principal.
      */
-    private Optional<String> serviceRefusal(Caller.Service service, Forwarded use, String target,
-                                            AwsArnUtils.Arn holder, JsonNode request) {
+    private Optional<String> serviceRefusal(Caller.Service service, Forwarded use, String target, String region,
+                                            String account, JsonNode request) {
         Map<String, List<String>> keys = conditions.withResourceContext(
-                conditions.carriedConditions(use, request, holder.region(), holder.accountId()), use.action(), target);
+                conditions.carriedConditions(use, request, region, account), use.action(), target);
         return serviceCalls.authorize(service.principal(), use.action(), target, service.sourceArn(),
                 service.sourceAccount(), keys == null ? Map.of() : keys) == IamPolicyEvaluator.Decision.ALLOW
                 ? Optional.empty()
@@ -333,12 +346,12 @@ public class ForwardedRequestAuthorizer {
                         use.action(), target, PolicyType.RESOURCE_BASED_POLICY.noAllow(use.action())));
     }
 
-    /** The ARN of what {@code name} names for the holder, read as its account, so its AWS managed keys are there. */
-    private Optional<String> target(Forwarded use, String name, AwsArnUtils.Arn holder) {
+    /** The ARN of what {@code name} names for a holder there, read as its account, so its AWS managed keys are. */
+    private Optional<String> target(Forwarded use, String name, String account, String region) {
         StoredResourceArns service = resourceArns.storedResourceArns(
                 use.action().substring(0, use.action().indexOf(':')));
         return service == null || name == null || name.isBlank() ? Optional.empty()
-                : RequestScopes.callAs(holder.accountId(), () -> service.findInAccount(use.type(), List.of(name),
-                        holder.accountId(), holder.region()));
+                : RequestScopes.callAs(account, () -> service.findInAccount(use.type(), List.of(name), account,
+                        region));
     }
 }

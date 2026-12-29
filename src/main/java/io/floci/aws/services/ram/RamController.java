@@ -100,6 +100,7 @@ public class RamController {
                 stringList(request.path("principals")),
                 stringList(request.path("resourceArns")),
                 allowExternalPrincipals,
+                tags(request),
                 regionResolver.resolveRegion(headers),
                 regionResolver.getAccountId());
 
@@ -310,9 +311,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response tagResource(String body) {
         JsonNode request = readTree(body);
-        Map<String, String> tags = new LinkedHashMap<>();
-        request.path("tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"))));
-        service.tagResource(JsonNodes.asText(request.path("resourceShareArn")), tags,
+        service.tagResource(JsonNodes.asText(request.path("resourceShareArn")), tags(request),
                 regionResolver.getAccountId(), regionResolver.getRegion());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -490,6 +489,13 @@ public class RamController {
     private static boolean allowsExternalPrincipals(JsonNode request) {
         return JsonBooleanCoercion.fromJson(request.path("allowExternalPrincipals"),
                 "NUMBER_VALUE can not be converted to a Boolean");
+    }
+
+    private static Map<String, String> tags(JsonNode request) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        request.path("tags").forEach(tag ->
+                tags.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"))));
+        return tags;
     }
 
     private static List<String> stringList(JsonNode node) {

@@ -263,7 +263,8 @@ public class AwsJsonController {
             // PaymentCryptographyControlPlane.<Operation>.
             case "paymentcryptography" -> paymentCryptographyJsonHandler.handle(action, request, region);
             case "marketplace" -> marketplaceJsonHandler.handle(action, request, region);
-            case "verifiedpermissions" -> verifiedPermissionsJsonHandler.handle(action, request, region);
+            case "verifiedpermissions" -> verifiedPermissionsJsonHandler.handle(action, request, region,
+                    Caller.signer(authorization));
             case "bcm-pricing-calculator" -> bcmPricingCalculatorJsonHandler.handle(action, request, region);
             case "timestream-influxdb" -> timestreamInfluxDbJsonHandler.handle(action, request, region);
             case "kms" -> kmsJsonHandler.handle(action, request, region);

@@ -12,6 +12,8 @@ import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amplifygen3.AmplifyGen3Service;
 import io.floci.aws.services.amplifygen3.Gen3Domains;
+import io.floci.aws.services.amplifygen3.Gen3Integrations;
+import io.floci.aws.services.amplifygen3.Gen3NetworkConnectors;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderService;
 import io.floci.aws.services.apigateway.ApiGatewayClientCertificateService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -35,6 +37,7 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsJsonHandler;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bedrock.BedrockService;
+import io.floci.aws.services.bedrock.GuardrailKeyAccess;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreCredentialProviderService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreGatewayRuleService;
@@ -54,6 +57,7 @@ import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmazonMqCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3ConnectCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3DomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyUiBuilderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
@@ -405,6 +409,7 @@ import io.floci.aws.services.cur.CurJsonHandler;
 import io.floci.aws.services.cur.CurService;
 import io.floci.aws.services.datasync.DataSyncService;
 import io.floci.aws.services.dlm.DlmService;
+import io.floci.aws.services.dms.DmsKeyAccess;
 import io.floci.aws.services.dms.DmsService;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
@@ -436,6 +441,7 @@ import io.floci.aws.services.eks.EksAddonInstaller;
 import io.floci.aws.services.eks.EksAddonService;
 import io.floci.aws.services.eks.EksPodIdentityAssociationService;
 import io.floci.aws.services.eks.EksService;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
@@ -506,6 +512,7 @@ import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftScheduledActionService;
 import io.floci.aws.services.redshift.RedshiftService;
@@ -708,6 +715,8 @@ final class CfnProvisionerFixture {
         private ElastiCacheServerlessService elastiCacheServerlessService;
         private AmplifyGen3Service amplifyGen3Service;
         private Gen3Domains gen3Domains;
+        private Gen3NetworkConnectors gen3NetworkConnectors;
+        private Gen3Integrations gen3Integrations;
         private AmplifyUiBuilderService amplifyUiBuilderService;
         private MwaaService mwaaService;
         private OpenSearchService openSearchService;
@@ -804,7 +813,7 @@ final class CfnProvisionerFixture {
                         mock(S3VectorsLogging.class), mock(CfnOperationCaller.class)));
             }
             if (s3TablesService != null) {
-                discovered.add(new S3TablesCfnProvisioner(s3TablesService));
+                discovered.add(new S3TablesCfnProvisioner(s3TablesService, mock(CfnOperationCaller.class)));
             }
             if (s3Service != null) {
                 discovered.add(new S3CfnProvisioner(s3Service));
@@ -859,10 +868,11 @@ final class CfnProvisionerFixture {
                 discovered.add(new KmsReplicaKeyCfnProvisioner(kmsService, CfnResourceAccesses.unchecked()));
             }
             if (verifiedPermissionsService != null) {
-                discovered.add(new VerifiedPermissionsCfnProvisioner(verifiedPermissionsService));
+                discovered.add(new VerifiedPermissionsCfnProvisioner(verifiedPermissionsService,
+                        mock(CfnOperationCaller.class)));
                 discovered.add(new VerifiedPermissionsAliasCfnProvisioner(verifiedPermissionsService));
                 discovered.add(new VerifiedPermissionsIdentitySourceCfnProvisioner(verifiedPermissionsService,
-                        CfnResourceAccesses.unchecked()));
+                        CfnResourceAccesses.unchecked(), mock(CfnOperationCaller.class)));
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService, mock(CfnOperationCaller.class)));
@@ -873,7 +883,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new PipesCfnProvisioner(pipesService, objectMapper));
             }
             if (cognitoService != null) {
-                discovered.add(new CognitoCfnProvisioner(cognitoService));
+                discovered.add(new CognitoCfnProvisioner(cognitoService, mock(CfnOperationCaller.class)));
                 discovered.add(new CognitoLogDeliveryCfnProvisioner(cognitoService));
                 discovered.add(new CognitoIdentityPoolCfnProvisioner(mock(CognitoIdentityService.class),
                         CfnResourceAccesses.unchecked()));
@@ -922,7 +932,8 @@ final class CfnProvisionerFixture {
             discovered.add(new SageMakerDomainCfnProvisioner(mock(SageMakerDomainService.class)));
             discovered.add(new SageMakerNamedResourceCfnProvisioner(mock(SageMakerNotebookService.class),
                     mock(SageMakerModelPackageGroupService.class), mock(CfnOperationCaller.class), access));
-            discovered.add(new DmsCfnProvisioner(mock(DmsService.class)));
+            discovered.add(new DmsCfnProvisioner(mock(DmsService.class), mock(DmsKeyAccess.class),
+                    mock(CfnOperationCaller.class)));
             discovered.add(new PrometheusCfnProvisioner(mock(ApsService.class), mock(ApsAnomalyDetectorService.class),
                     mock(ApsWorkspaceKeys.class), mock(CfnOperationCaller.class), mock(CfnResourceAccess.class)));
             discovered.add(new PrometheusScraperCfnProvisioner(mock(ApsScraperService.class), mock(ApsService.class)));
@@ -1328,15 +1339,22 @@ final class CfnProvisionerFixture {
                 discovered.add(new TransferCfnProvisioner(transferService));
             }
             if (elastiCacheService != null && elastiCacheMemcachedService != null) {
-                discovered.add(new ElastiCacheCfnProvisioner(elastiCacheService, elastiCacheMemcachedService));
+                discovered.add(new ElastiCacheCfnProvisioner(elastiCacheService, elastiCacheMemcachedService,
+                        mock(ElastiCacheKeyAccess.class), mock(CfnOperationCaller.class)));
                 discovered.add(new ElastiCacheParameterGroupCfnProvisioner(elastiCacheService));
-                discovered.add(new ElastiCacheSnapshotCfnProvisioner(elastiCacheService));
+                discovered.add(new ElastiCacheSnapshotCfnProvisioner(elastiCacheService,
+                        mock(ElastiCacheKeyAccess.class), mock(CfnOperationCaller.class)));
             }
             if (elastiCacheServerlessService != null) {
-                discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
+                discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService,
+                        mock(ElastiCacheKeyAccess.class), mock(CfnOperationCaller.class)));
             }
             if (amplifyGen3Service != null && config != null) {
                 discovered.add(new AmplifyGen3CfnProvisioner(amplifyGen3Service, config));
+            }
+            if (gen3NetworkConnectors != null) {
+                discovered.add(new AmplifyGen3ConnectCfnProvisioner(amplifyGen3Service, gen3NetworkConnectors,
+                        gen3Integrations, config));
             }
             if (gen3Domains != null) {
                 discovered.add(new AmplifyGen3DomainCfnProvisioner(gen3Domains, amplifyGen3Service, config));
@@ -1353,11 +1371,13 @@ final class CfnProvisionerFixture {
             }
             if (redshiftService != null) {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
-                        mock(RedshiftResourcePolicies.class)));
+                        mock(RedshiftResourcePolicies.class), mock(RedshiftKeyAccess.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
                 discovered.add(new RedshiftIntegrationCfnProvisioner(redshiftService,
-                        mock(RedshiftDynamoDbZeroEtlConsumer.class)));
-                discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService));
+                        mock(RedshiftDynamoDbZeroEtlConsumer.class), mock(CfnOperationCaller.class),
+                        mock(RedshiftKeyAccess.class)));
+                discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
+                        mock(RedshiftKeyAccess.class)));
             }
             if (redshiftScheduledActionService != null) {
                 discovered.add(new RedshiftScheduledActionCfnProvisioner(redshiftScheduledActionService,
@@ -1367,7 +1387,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new RedshiftServerlessSnapshotCfnProvisioner(redshiftServerlessService));
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService,
                         mock(CfnOperationCaller.class), mock(RedshiftServerlessSnapshotCopyService.class),
-                        mock(RedshiftResourcePolicies.class), mock(RedshiftServerlessSharedSnapshots.class)));
+                        mock(RedshiftResourcePolicies.class), mock(RedshiftServerlessSharedSnapshots.class),
+                        mock(RedshiftKeyAccess.class)));
             }
             if (codeBuildService != null) {
                 discovered.add(new CodeBuildSourceCredentialCfnProvisioner(codeBuildService));
@@ -1394,7 +1415,8 @@ final class CfnProvisionerFixture {
             }
             if (bedrockService != null) {
                 discovered.add(new BedrockCfnProvisioner(bedrockService));
-                discovered.add(new BedrockGuardrailCfnProvisioner(bedrockService, CfnResourceAccesses.unchecked()));
+                discovered.add(new BedrockGuardrailCfnProvisioner(bedrockService, CfnResourceAccesses.unchecked(),
+                        mock(GuardrailKeyAccess.class), mock(CfnOperationCaller.class)));
             }
             if (bedrockAgentCoreControlService != null && bedrockAgentCoreMemoryService != null) {
                 discovered.add(new BedrockAgentCoreCfnProvisioner(bedrockAgentCoreControlService,
@@ -1859,6 +1881,16 @@ final class CfnProvisionerFixture {
 
         public Builder amplifyGen3Service(AmplifyGen3Service s) {
             this.amplifyGen3Service = s;
+            return this;
+        }
+
+        public Builder gen3NetworkConnectors(Gen3NetworkConnectors s) {
+            this.gen3NetworkConnectors = s;
+            return this;
+        }
+
+        public Builder gen3Integrations(Gen3Integrations s) {
+            this.gen3Integrations = s;
             return this;
         }
 

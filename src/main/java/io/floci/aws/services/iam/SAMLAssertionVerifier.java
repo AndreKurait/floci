@@ -6,14 +6,16 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.SamlSignatures;
+import io.floci.aws.services.iam.model.SAMLPrivateKey;
 import io.floci.aws.services.iam.model.SAMLProvider;
-import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.PrivateKey;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
@@ -29,9 +31,12 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.iam.SAMLXml.child;
+import static io.floci.aws.services.iam.SAMLXml.children;
+
 /** Verifies the specific SAML assertion contract consumed by STS. */
 final class SAMLAssertionVerifier {
-    private static final String SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
+    static final String SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
     private static final String DS = "http://www.w3.org/2000/09/xmldsig#";
     private static final String AUDIENCE = "urn:amazon:webservices";
     private static final Pattern TEMPLATE_PLACEHOLDER = Pattern.compile("\\{(region|id)}");
@@ -39,6 +44,8 @@ final class SAMLAssertionVerifier {
     private static final String SAML_PROVIDER_ID = "[A-Z0-9]{22,64}";
     static final String ASSERTION_INVALID = "The SAML assertion is invalid.";
     static final String SIGNATURE_INVALID = "Response signature invalid";
+    /** What an assertion in the clear is refused with where the provider requires encryption, Floci's wording. */
+    static final String NOT_ENCRYPTED = "The SAML provider requires an encrypted assertion.";
     private static final String ROLE_SESSION_NAME = "https://aws.amazon.com/SAML/Attributes/RoleSessionName";
     /**
      * What an attribute carrying a session tag is named, the tag's key following it: the attribute the generated
@@ -84,15 +91,11 @@ final class SAMLAssertionVerifier {
 
     /**
      * The {@code ID} of the assertion {@code encoded} carries, as CloudTrail records it for an
-     * assertion STS accepted; null when the assertion cannot be read.
+     * assertion STS accepted from {@code provider}; null when the assertion cannot be read.
      */
-    static String assertionId(String encoded) {
+    static String assertionId(String encoded, SAMLProvider provider) {
         try {
-            Element assertion = SAMLXml.document(new String(Base64.getDecoder().decode(encoded),
-                    StandardCharsets.UTF_8)).getDocumentElement();
-            if ("Response".equals(assertion.getLocalName())) {
-                assertion = child(assertion, SAML, "Assertion");
-            }
+            Element assertion = assertion(encoded, provider);
             String id = assertion == null ? null : assertion.getAttribute("ID");
             return id == null || id.isBlank() ? null : id;
         } catch (Exception ignored) {
@@ -101,14 +104,32 @@ final class SAMLAssertionVerifier {
         }
     }
 
+    /**
+     * The assertion {@code encoded} is or has in its response. One the identity provider encrypted is read with the
+     * provider's private keys, the newest first; a provider that requires encryption gives no other, even beside it.
+     */
+    private static Element assertion(String encoded, SAMLProvider provider) throws Exception {
+        Element root = SAMLXml.document(new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8))
+                .getDocumentElement();
+        boolean response = "Response".equals(root.getLocalName());
+        Element assertion = response ? child(root, SAML, "Assertion") : root;
+        if (assertion != null && provider.requiresEncryption()) {
+            throw new InvalidAssertionException("assertion not encrypted", NOT_ENCRYPTED);
+        }
+        Element encrypted = assertion == null ? child(root, SAML, "EncryptedAssertion") : null;
+        if (encrypted == null) {
+            return assertion;
+        }
+        List<PrivateKey> keys = new ArrayList<>();
+        for (SAMLPrivateKey key : provider.getPrivateKeys().reversed()) {
+            keys.add(Pem.readPrivateKey(key.getPrivateKey()));
+        }
+        return SAMLDecryption.open(encrypted, keys);
+    }
+
     static Verified verify(String encoded, SAMLProvider provider, Instant now) throws InvalidAssertionException {
         try {
-            byte[] bytes = Base64.getDecoder().decode(encoded);
-            Document document = SAMLXml.document(new String(bytes, StandardCharsets.UTF_8));
-            Element assertion = document.getDocumentElement();
-            if ("Response".equals(assertion.getLocalName())) {
-                assertion = child(assertion, SAML, "Assertion");
-            }
+            Element assertion = assertion(encoded, provider);
             if (assertion == null || !"Assertion".equals(assertion.getLocalName())
                     || !SAML.equals(assertion.getNamespaceURI())) {
                 throw invalid("assertion root");
@@ -332,29 +353,6 @@ final class SAMLAssertionVerifier {
         return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(der));
     }
 
-    /**
-     * The first child element of that name. Never a deeper descendant: the enveloped signature
-     * leaves its own {@code ds:Signature} out of the digest, so an element placed inside it is
-     * not signed.
-     */
-    private static Element child(Node parent, String namespace, String local) {
-        if (parent == null) {
-            return null;
-        }
-        List<Element> elements = children(parent, namespace, local);
-        return elements.isEmpty() ? null : elements.get(0);
-    }
-
-    private static List<Element> children(Node parent, String namespace, String local) {
-        List<Element> elements = new ArrayList<>();
-        for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
-            if (node instanceof Element element && namespace.equals(element.getNamespaceURI())
-                    && local.equals(element.getLocalName())) {
-                elements.add(element);
-            }
-        }
-        return elements;
-    }
     private static String childText(Node parent, String namespace, String local) {
         Element e = child(parent, namespace, local);
         return e == null ? null : e.getTextContent().trim();

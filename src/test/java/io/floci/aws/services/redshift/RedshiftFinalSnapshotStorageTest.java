@@ -222,7 +222,8 @@ class RedshiftFinalSnapshotStorageTest {
             params.putSingle(options[index], options[index + 1]);
         }
         new RedshiftQueryHandler(fixture.service(), new RedshiftCredentialBroker(), fixture.config(),
-                mock(RedshiftIamDbUserResolver.class), new RegionResolver("us-east-1", ACCOUNT))
+                mock(RedshiftIamDbUserResolver.class), new RegionResolver("us-east-1", ACCOUNT),
+                mock(RedshiftKeyAccess.class))
                 .handle("DeleteCluster", params);
     }
 

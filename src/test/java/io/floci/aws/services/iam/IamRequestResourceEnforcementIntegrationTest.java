@@ -3679,6 +3679,22 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(describeApplication(user, other), "kinesisanalytics:DescribeApplication");
     }
 
+    /** An application's tag needs no value, and an {@code aws:ResourceTag} condition finds one as an empty value. */
+    @Test
+    void aKinesisAnalyticsResourceTagConditionFindsATagWithoutAValue() {
+        String name = "res-app-no-value-" + suffix();
+        application(name, "[{\"Key\":\"team\"}]");
+        String every = "\"Action\":\"kinesisanalytics:DescribeApplication\",\"Resource\":\"*\"";
+        String onTheTag = every + ",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"\"}}}";
+
+        User allowed = user("res-application-allowed");
+        allowed.policy("{\"Effect\":\"Allow\"," + onTheTag);
+        describeApplication(allowed, name).statusCode(200);
+        User denied = user("res-application-denied");
+        denied.policy("{\"Effect\":\"Allow\"," + every + "},{\"Effect\":\"Deny\"," + onTheTag);
+        refusedJson(describeApplication(denied, name), "kinesisanalytics:DescribeApplication");
+    }
+
     /**
      * The ARN of the application {@code name} an administrator creates, with the {@code tags} list if any, deleted
      * afterwards.

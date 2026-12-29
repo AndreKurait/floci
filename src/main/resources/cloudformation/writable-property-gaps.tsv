@@ -86,7 +86,6 @@ AWS::ElastiCache::ReplicationGroup	Durability	accepted and ignored
 AWS::ElastiCache::ReplicationGroup	GlobalReplicationGroupId	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	PrimaryClusterId	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	SnapshottingClusterId	accepted and ignored, a warning is logged
-AWS::ElastiCache::Snapshot	KmsKeyId	not read: Floci does not encrypt snapshots
 AWS::ElasticBeanstalk::ApplicationVersion	BuildConfiguration	ignored: Floci builds no version with CodeBuild
 AWS::ElasticBeanstalk::ApplicationVersion	ImageConfiguration	ignored: Floci builds no container image of a version
 AWS::ElasticBeanstalk::ApplicationVersion	Process	ignored: Floci validates no version
@@ -97,9 +96,8 @@ AWS::Glue::UserDefinedFunction	ArtifactLocation	accepted and ignored: Floci has 
 AWS::Glue::UserDefinedFunction	GovernanceMode	accepted and ignored: Floci has no Lake Formation governance of functions
 AWS::GuardDuty::Member	DisableEmailNotification	accepted and ignored: Floci sends no invitation
 AWS::GuardDuty::Member	Message	accepted and ignored: Floci sends no invitation
-AWS::IAM::SAMLProvider	AddPrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
-AWS::IAM::SAMLProvider	PrivateKeyList	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
-AWS::IAM::SAMLProvider	RemovePrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
+AWS::IAM::SAMLProvider	PrivateKeyList	IAM gives each key its ID and time; no request sets them
+AWS::IAM::SAMLProvider	RemovePrivateKey	accepted and ignored: a change of it replaces the provider, and a new one has no key to remove
 AWS::IoT::Command	CreatedAt	IoT sets it
 AWS::IoT::Command	LastUpdatedAt	IoT sets it
 AWS::IoT::Command	PendingDeletion	IoT sets it

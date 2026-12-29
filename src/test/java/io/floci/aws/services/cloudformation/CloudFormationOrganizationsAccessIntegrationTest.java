@@ -138,6 +138,36 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         CfnStackWaits.deleteStack(deployer, stack);
     }
 
+    /** Each request on the policy carries the type of the policy: the template's, then that of the one it names. */
+    @Test
+    void aPolicyIsMadeAndAttachedOnlyOfATypeItsCallerMayUse() {
+        grantStatements(ofType("Allow", "organizations:*", "StringLikeIfExists", "TAG_POLICY"));
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*"), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "organizations:CreatePolicy");
+        CfnStackWaits.deleteStack(root, stack);
+
+        String attach = "organizations:AttachPolicy";
+        grantStatements(statement("Allow", "organizations:*", "*"),
+                ofType("Deny", attach, "StringEquals", "SERVICE_CONTROL_POLICY"));
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*", first), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", attach);
+        CfnStackWaits.deleteStack(root, stack);
+
+        grantStatements(ofType("Allow", "organizations:*", "StringEquals", "SERVICE_CONTROL_POLICY"));
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*", first), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, policy("s3:*", second), "UPDATE_COMPLETE");
+        assertEquals(List.of(second), targets());
+        grantStatements(statement("Allow", "organizations:*", "*"),
+                ofType("Deny", "organizations:UpdatePolicy", "StringEquals", "SERVICE_CONTROL_POLICY"));
+        CfnStackWaits.updateStack(deployer, stack, policy("ec2:*", second), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "organizations:UpdatePolicy");
+    }
+
+    private static String ofType(String effect, String action, String operator, String type) {
+        return "{\"Effect\": \"" + effect + "\", \"Action\": \"" + action + "\", \"Resource\": \"*\", \"Condition\": "
+                + EnforcementFixtures.condition(operator, "organizations:PolicyType", type) + "}";
+    }
+
     @Test
     void aPolicyIsPutBackWhenALaterResourceFails() {
         grant("organizations:*");

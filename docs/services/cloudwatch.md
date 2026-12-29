@@ -919,6 +919,12 @@ existing tags. `ListTagsForResource` returns the current tags.
 The metric math function `INSIGHT_RULE_METRIC` gives a metric of a rule to `GetMetricData` and to alarms: see
 [Metric math and alarms](#metric-math-and-alarms).
 
+With IAM enforcement on, `PutInsightRule` and a stack's rule are checked with the log groups the definition names:
+`cloudwatch:requestInsightRuleLogGroups` holds those of `LogGroupNames` and `cloudwatch:requestInsightRuleLogGroupARNs`
+those of `LogGroupARNs`, as they are written, for the policies of AWS's page on
+[restricting log group access](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/iam-cw-condition-keys-contributor.html).
+`GetInsightRuleReport` is not restricted by them, as on AWS.
+
 Rules with `Sum`, CLF, `LogGroupARNs`, other JSON paths or
 `ApplyOnTransformedLogs: true` are stored and not evaluated: `GetInsightRuleReport` answers
 `UnsupportedOperation` for them. Managed rules are unsupported. Changing contributor key paths after

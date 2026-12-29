@@ -212,7 +212,7 @@ conditions and shared cross-account command documents remain unsupported.
 | `GetDocument` | Get a document's content, the default version or the one `DocumentVersion` names |
 | `DescribeDocument` | Get a document's description, tags included |
 | `UpdateDocument` | Store new content as the next document version; unchanged content is refused with `DuplicateDocumentContent` |
-| `DeleteDocument` | Delete a document and the accounts it was shared with |
+| `DeleteDocument` | Delete a document with every version, or the one version `DocumentVersion` names, whose number no later version takes; the default version and a document that is still shared are refused with `InvalidDocumentOperation`. Floci keeps no version names, so a `VersionName` is refused with `InvalidDocument` and deletes nothing |
 | `ListDocuments` | List documents, filtered by `Filters` or `DocumentFilterList` |
 | `ModifyDocumentPermission` | Share a document with other accounts, or stop sharing it |
 | `DescribeDocumentPermission` | List the accounts a document is shared with |

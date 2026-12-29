@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -29,7 +30,7 @@ import static org.mockito.Mockito.when;
  * standby, and the groups of two node groups of one EKS cluster, which both hold the cluster's one node, as Floci runs
  * a cluster.
  */
-final class AutoScalingGroupFixtures {
+public final class AutoScalingGroupFixtures {
 
     static final String REGION = "us-east-1";
     static final String GROUP = "web";
@@ -63,6 +64,27 @@ final class AutoScalingGroupFixtures {
         group.getInstances().addAll(List.of(member(IN_SERVICE, "InService"), member(STANDBY, "Standby")));
         service.groups.put(REGION + "::" + GROUP, group);
         return group;
+    }
+
+    /** A group whose members were just launched on {@code ec2}: each call reconciles it and lists those in service. */
+    public static Supplier<List<String>> launchedGroup(Ec2Service ec2, String... instanceIds) {
+        AutoScalingService service = service(mock(ElbV2Service.class), mock(ElbClassicService.class));
+        service.ec2Service = ec2;
+        AutoScalingGroup group = new AutoScalingGroup();
+        group.setAutoScalingGroupName(GROUP);
+        group.setRegion(REGION);
+        group.setDesiredCapacity(instanceIds.length);
+        for (String instanceId : instanceIds) {
+            group.getInstances().add(member(instanceId, "Pending"));
+        }
+        service.groups.put(REGION + "::" + GROUP, group);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        return () -> {
+            reconciler.reconcile(group);
+            return group.getInstances().stream()
+                    .filter(member -> "InService".equals(member.getLifecycleState()))
+                    .map(AsgInstance::getInstanceId).toList();
+        };
     }
 
     /** Has the mock {@code ec2} report every instance of {@link #REGION} running, except {@code stopped}. */

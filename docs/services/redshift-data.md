@@ -24,7 +24,7 @@ For the upstream API shape, see the AWS documentation:
 | `DescribeStatement` | Return a stored statement's status, timings, row counts, and sub-statements |
 | `GetStatementResult` | Page through a finished statement's rows as typed `Records` |
 | `GetStatementResultV2` | Same rows in the V2 envelope, with `CSVRecords` when the statement used `ResultFormat=CSV` |
-| `ListStatements` | List stored statements newest first, filtered by `StatementName` or `Status` |
+| `ListStatements` | List stored statements newest first, finished ones by default, filtered by `Status`, name prefix, cluster, workgroup and database |
 | `ListSessions` | List caller-owned session metadata, with lifecycle status, target filters and pagination |
 | `CancelStatement` | Cancel queued or running SQL; returns whether cancellation was accepted, and rejects terminal statements |
 | `ListDatabases` | List databases on the cluster (`pg_database`) |
@@ -58,6 +58,12 @@ A request that names no secret connects with temporary credentials, and whoever 
 | `WorkgroupName` | `redshift-serverless:GetCredentials` | `workgroup/<id>` |
 
 The signer of a direct request needs it, and so does the role of a Step Functions task and of an EventBridge, Pipes or Scheduler target. A refusal is answered as `AccessDeniedException`, before the cluster is looked up; the error AWS gives was not measured. A statement that names a `SessionId` uses the credentials its session was opened with, so it needs none.
+
+### Listing statements
+
+`ListStatements` shows only `FINISHED` statements unless `Status` names another status, or `ALL`. `StatementName` is a
+prefix, matched with its letter case. `ClusterIdentifier` or `WorkgroupName` (a name or an ARN), which cannot be given
+together, and `Database` leave the statements that ran there. An unknown `Status` returns `ValidationException`.
 
 ## Session reuse
 

@@ -13,10 +13,15 @@ import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection;
 import io.floci.aws.services.opensearch.model.Domain;
+import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
 import io.floci.aws.services.opensearch.model.EbsOptions;
 import io.floci.aws.services.opensearch.model.EncryptionAtRestOptions;
+import io.floci.aws.services.opensearch.model.NodeToNodeEncryptionOptions;
+import io.floci.aws.services.opensearch.model.OpenSearchPackage;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.aws.testing.StateResets;
@@ -89,6 +94,8 @@ class OpenSearchServiceTest {
     private OpenSearchDomainManager domainManager;
     private OpenSearchSettingAccess settingAccess;
     private OpenSearchDomainKeys keys;
+    private OpenSearchConnectionStore connections;
+    private OpenSearchPackageStore packages;
     private RegionResolver regionResolver;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
     private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
@@ -112,7 +119,10 @@ class OpenSearchServiceTest {
 
         regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = Mockito.spy(AccountAwareStorageBackend.<Domain>inMemory(ACCOUNT));
-        service = new OpenSearchService(domainStore, config, regionResolver, domainManager, settingAccess, keys);
+        connections = new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT));
+        packages = new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT));
+        service = new OpenSearchService(domainStore, config, regionResolver, domainManager, settingAccess, keys,
+                connections, packages);
     }
 
     // Catches: a domain stored under a key its caller may not use, or an update that gives a domain one.
@@ -231,6 +241,78 @@ class OpenSearchServiceTest {
         assertEquals(new ClusterConfig().getInstanceCount(), restored.getClusterConfig().getInstanceCount());
     }
 
+    // Catches: a stack's rollback that turns off the encryption a cross-cluster connection made since needs.
+    @Test
+    void aRestoredDomainKeepsWhatItsConnectionNeeds() {
+        OpenSearchService.DomainOptions none = new OpenSearchService.DomainOptions(null, null, null, null, null);
+        AdvancedSecurityOptions fineGrained = new AdvancedSecurityOptions();
+        fineGrained.setEnabled(true);
+        NodeToNodeEncryptionOptions encryption = new NodeToNodeEncryptionOptions();
+        encryption.setEnabled(true);
+        OpenSearchService.DomainOptions secured =
+                new OpenSearchService.DomainOptions(null, fineGrained, null, encryption, null);
+        service.createDomain("connected", "OpenSearch_2.19", null, null, null, null, secured, US_EAST_1);
+        service.createDomain("peer", "OpenSearch_2.17", null, null, null, null, secured, US_EAST_1);
+        CrossClusterConnection.Side active = new CrossClusterConnection.Side(CrossClusterConnection.ACTIVE, null);
+        CrossClusterConnection connection = new CrossClusterConnection("cs-1", "peer", "DIRECT", "ENABLED", null,
+                new CrossClusterConnection.Peer(ACCOUNT, "connected", US_EAST_1),
+                new CrossClusterConnection.Peer(ACCOUNT, "peer", US_EAST_1), active, active);
+        connections.put(connection);
+
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> restore("OpenSearch_2.19", none)).getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> restore("OpenSearch_2.15", secured)).getErrorCode());
+        Domain kept = service.describeDomain("connected", US_EAST_1);
+        assertEquals("OpenSearch_2.19", kept.getEngineVersion());
+        assertTrue(kept.getNodeToNodeEncryptionOptions().isEnabled());
+
+        restore("OpenSearch_2.17", secured);
+        connections.delete(connection);
+        restore("OpenSearch_2.15", none);
+        assertNull(service.describeDomain("connected", US_EAST_1).getNodeToNodeEncryptionOptions());
+    }
+
+    // Catches: a stack's rollback that turns off what a custom plugin associated since needs, or that leaves the domain
+    // with the plugin's package for another engine version.
+    @Test
+    void aRestoredDomainKeepsWhatItsPluginNeeds() {
+        OpenSearchService.DomainOptions none = new OpenSearchService.DomainOptions(null, null, null, null, null);
+        NodeToNodeEncryptionOptions encryption = new NodeToNodeEncryptionOptions();
+        encryption.setEnabled(true);
+        DomainEndpointOptions https = new DomainEndpointOptions();
+        https.setEnforceHttps(true);
+        OpenSearchService.DomainOptions secured =
+                new OpenSearchService.DomainOptions(null, null, encrypted(true, null), encryption, https);
+        service.createDomain("connected", "OpenSearch_2.19", null, null, null, null, secured, US_EAST_1);
+        packages.put(plugin("F1", "OpenSearch_2.19",
+                Map.of("connected", new OpenSearchPackage.Association(1, 0, null, null, null))));
+
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> restore("OpenSearch_2.19", none)).getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> restore("OpenSearch_2.17", secured)).getErrorCode());
+        Domain kept = service.describeDomain("connected", US_EAST_1);
+        assertEquals("OpenSearch_2.19", kept.getEngineVersion());
+        assertTrue(kept.getDomainEndpointOptions().isEnforceHttps());
+
+        packages.put(plugin("F2", "OpenSearch_2.17", Map.of()));
+        restore("OpenSearch_2.17", secured);
+        assertEquals(List.of("F2"), packages.plugins(ACCOUNT, US_EAST_1, "connected").stream()
+                .map(OpenSearchPackage::id).toList());
+    }
+
+    private static OpenSearchPackage plugin(String id, String engineVersion,
+                                            Map<String, OpenSearchPackage.Association> associations) {
+        return new OpenSearchPackage(id, "example", OpenSearchPackage.PLUGIN, null, engineVersion, ACCOUNT, US_EAST_1,
+                0, 0, null, null, List.of(new OpenSearchPackage.Version(1, null, 0, null, null)), associations, null);
+    }
+
+    private void restore(String version, OpenSearchService.DomainOptions options) {
+        service.restoreDomainConfig("connected", version, new ClusterConfig(), new EbsOptions(), null, options,
+                US_EAST_1);
+    }
+
     @Test
     void aDomainReportsTheEndpointTheStrategyAsksForOnceItHasOne() {
         Domain domain = service.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
@@ -239,7 +321,7 @@ class OpenSearchServiceTest {
         assertEquals("floci:9400", service.endpointHost(domain));
         when(osConfig.endpointStrategy()).thenReturn(EndpointStrategy.AWS);
         OpenSearchService inAwssForm = new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT),
-                domainManager, settingAccess, keys);
+                domainManager, settingAccess, keys, connections, packages);
         assertEquals(OpenSearchDomainHost.of(domain), inAwssForm.endpointHost(domain));
 
         for (OpenSearchService either : List.of(service, inAwssForm)) {
@@ -323,7 +405,7 @@ class OpenSearchServiceTest {
     private OpenSearchService withDomainIds(String... entries) {
         when(osConfig.domainIds()).thenReturn(Optional.of(List.of(entries)));
         return new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager,
-                settingAccess, keys);
+                settingAccess, keys, connections, packages);
     }
 
     @Test
@@ -583,7 +665,7 @@ class OpenSearchServiceTest {
         wal.load();
         AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
         OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager,
-                settingAccess, keys);
+                settingAccess, keys, connections, packages);
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch refusing = new CountDownLatch(1);
         Mockito.doAnswer(invocation -> {
@@ -861,7 +943,8 @@ class OpenSearchServiceTest {
     private Domain waitsForATagWrite(Consumer<OpenSearchService> writer) throws Exception {
         ParkingStore<Domain> parking = new ParkingStore<>();
         OpenSearchService guarded = new OpenSearchService(new AccountAwareStorageBackend<>(parking, null, ACCOUNT),
-                config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager, settingAccess, keys);
+                config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager, settingAccess, keys, connections,
+                packages);
         when(domainManager.tryStartDomain(any())).thenReturn(true);
         when(domainManager.isReady(any())).thenReturn(true);
         String arn = guarded.createDomain("guarded", "OpenSearch_2.11", null, null, Map.of("owner", "platform"),
@@ -1106,7 +1189,7 @@ class OpenSearchServiceTest {
         };
         AccountAwareStorageBackend<Domain> store = new AccountAwareStorageBackend<>(copying, null, ACCOUNT);
         OpenSearchService restarted = new OpenSearchService(store, config, new RegionResolver(US_EAST_1, ACCOUNT),
-                domainManager, settingAccess, keys);
+                domainManager, settingAccess, keys, connections, packages);
         Domain stored = storedDomain("tagged", ACCOUNT, US_EAST_1);
         stored.setTags(Map.of("owner", "platform"));
         store.putForAccount(ACCOUNT, US_EAST_1 + "::tagged", stored);

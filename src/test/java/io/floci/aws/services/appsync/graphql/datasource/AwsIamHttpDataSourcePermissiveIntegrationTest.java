@@ -56,7 +56,8 @@ class AwsIamHttpDataSourcePermissiveIntegrationTest {
         clearInvocations(iam);
 
         Map<?, ?> result = (Map<?, ?>) RequestScopes.callAs(ACCOUNT, API_REGION,
-                () -> vtl ? invokers.invokeVtl(source, request, API_REGION) : invokers.invoke(source, request, API_REGION));
+                () -> vtl ? invokers.invokeVtl(source, request, API_REGION, OperationCaller.NOBODY)
+                        : invokers.invoke(source, request, API_REGION, OperationCaller.NOBODY));
 
         assertEquals(404, result.get("statusCode"));
         assertTrue(result.get("headers").toString().contains("ResourceNotFoundException"));

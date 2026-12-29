@@ -42,6 +42,8 @@ class AmplifyGen3EnforcementIntegrationTest {
 
     private static final String ACCOUNT = "434343434355";
     private static final String ARNS = "arn:aws:amplifygen3:us-east-1:" + ACCOUNT + ":app/";
+    private static final String INTEGRATIONS =
+            "arn:aws:amplifygen3:us-east-1:" + ACCOUNT + ":integration-configuration/";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/site";
 
     @TestHTTPResource("/")
@@ -133,6 +135,36 @@ class AmplifyGen3EnforcementIntegrationTest {
         refused(gen3(key).when().delete(locked).then());
         gen3(ACCOUNT).when().get(locked).then().statusCode(200)
                 .body("Routing.redirect.TargetUrl", equalTo("https://one.test"));
+    }
+
+    @Test
+    void anIntegrationsArnAndTagsDecide() {
+        String owned = integration("dev");
+        String locked = integration("prod");
+        String key = user();
+
+        policy(statement("Allow", "amplifygen3:*", INTEGRATIONS + owned));
+        gen3(key).when().get("/integration-configurations/" + owned).then().statusCode(200);
+        refused(gen3(key).when().get("/integration-configurations/" + locked).then());
+        refused(gen3(key).when().get("/integration-configurations").then());
+
+        policy(statement("Allow", "amplifygen3:*", "*") + """
+                ,{"Effect":"Deny","Action":"amplifygen3:*","Resource":"*",
+                "Condition":{"StringEquals":{"aws:ResourceTag/stage":"prod"}}}""");
+        gen3(key).when().get("/integration-configurations/" + owned).then().statusCode(200);
+        refused(gen3(key).when().get("/integration-configurations/" + locked).then());
+        refused(gen3(key).when().delete("/integration-configurations/" + locked).then());
+        gen3(ACCOUNT).when().get("/integration-configurations/" + locked).then().statusCode(200);
+    }
+
+    private String integration(String stage) {
+        String name = uniqueName("gen3");
+        cleanup.register(() -> gen3(ACCOUNT).when().delete("/integration-configurations/" + name));
+        gen3(ACCOUNT).body("""
+                {"IntegrationName":"%s","IntegrationTypeId":"custom","Tags":{"stage":"%s"},
+                 "EnvironmentVariables":[{"Key":"A","Value":"1"}]}""".formatted(name, stage)).when()
+                .post("/integration-configurations").then().statusCode(200);
+        return name;
     }
 
     private static String domain(String name, String stage, String target) {
@@ -252,6 +284,43 @@ class AmplifyGen3EnforcementIntegrationTest {
 
         policy(statement("Allow", "amplifygen3:*", "*") + "," + statement("Allow", "iam:PassRole", ROLE));
         create(key, name, "dev").statusCode(200);
+    }
+
+    @Test
+    void aNetworkConnectorNeedsThePermissionToPassItsRole() {
+        String key = user();
+        String connector = "{\"NetworkConnectorName\":\"" + uniqueName("gen3") + "\",\"SubnetIds\":"
+                + "[\"subnet-0123456789abcdef0\"],\"SecurityGroupIds\":[\"sg-0123456789abcdef0\"],"
+                + "\"NetworkConnectorRoleArn\":\"" + ROLE + "\"}";
+
+        policy(statement("Allow", "amplifygen3:*", "*"));
+        refused(gen3(key).body(connector).when().post("/network-connectors").then());
+
+        policy(statement("Allow", "amplifygen3:*", "*") + "," + statement("Allow", "iam:PassRole", ROLE));
+        gen3(key).body(connector).when().post("/network-connectors").then().statusCode(400)
+                .header("x-amzn-errortype", startsWith("ValidationException"));
+    }
+
+    /** A browser opens the link without AWS credentials, so only who may start the flow gets one that works. */
+    @Test
+    void aGitAccountIsConnectedByTheLinkOfWhoMayStartTheFlow() {
+        String key = user();
+        String page = "/_floci/amplifygen3/git-connections?state=";
+        String start = "{\"Provider\":\"GITHUB\",\"RedirectUrl\":"
+                + "\"https://us-east-1.console.aws.amazon.com/amplify/home\"}";
+
+        policy(statement("Allow", "amplifygen3:ListGitConnections", "*"));
+        gen3(key).when().get("/git-connections/connections").then().statusCode(200);
+        refused(gen3(key).body(start).when().post("/git-connections/authorization/start").then());
+
+        policy(statement("Allow", "amplifygen3:StartAuthorizationFlow", "*"));
+        refused(gen3(key).when().get("/git-connections/connections").then());
+        String link = gen3(key).body(start).when().post("/git-connections/authorization/start").then().statusCode(200)
+                .extract().path("GitProviderAuthorizationUrl");
+        given().port(endpoint.getPort()).when().get(link.substring(link.indexOf(page))).then().statusCode(200);
+        given().port(endpoint.getPort()).when().get(page + "another").then().statusCode(400);
+        given().port(endpoint.getPort()).formParam("token", "secret").when().post(page + "another").then()
+                .statusCode(400);
     }
 
     private String user() {

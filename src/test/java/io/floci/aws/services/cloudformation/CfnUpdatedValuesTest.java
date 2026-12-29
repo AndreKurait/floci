@@ -97,6 +97,7 @@ class CfnUpdatedValuesTest {
             case "Listeners" -> "[{\"Protocol\": \"%s\"}]";
             case "Targets" -> "[{\"Arn\": \"arn:aws:sqs:us-east-1:000000000000:%s\"}]";
             case "EventPattern#" -> "{\"source\": [\"%s\"]}";
+            case "RuleDefinition#" -> "{\"LogGroupNames\": [\"%s\"], \"LogGroupARNs\": [\"%<s\"]}";
             case "taskDefinition" -> "\"arn:aws:ecs:us-east-1:000000000000:task-definition/a:%s\"";
             case "serviceConnectConfiguration.namespace" ->
                     "\"arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-%s\"";
@@ -442,6 +443,44 @@ class CfnUpdatedValuesTest {
         }
         assertDoesNotThrow(() -> update(mayUpdate, type, "Triggers", Grant.GIVE, on, batch));
         assertDoesNotThrow(() -> update(mayUpdate, type, "Triggers", Grant.TAKE, off, none));
+    }
+
+    /** "The policy enforces the VPC requirement when creating or updating projects." */
+    @Test
+    void aProjectIsUpdatedOnlyWithTheSettingAPolicyAsksFor() {
+        String inVpc = """
+                {"Effect": "Allow", "Action": "codebuild:UpdateProject", "Resource": "*",
+                 "Condition": {"Null": {"codebuild:vpcConfig.vpcId": "false"}}}""";
+        String noBuildspec = allowed() + """
+                ,{"Effect": "Deny", "Action": "codebuild:UpdateProject", "Resource": "*",
+                 "Condition": {"Null": {"codebuild:source.buildspec": "false"}}}""";
+        String vpc = "\"VpcConfig\": {\"VpcId\": \"vpc-1\"}";
+        String plain = "\"Source\": {\"Type\": \"NO_SOURCE\"}";
+
+        assertDoesNotThrow(() -> updateProject(inVpc, "VpcConfig", "{" + plain + "}", "{" + vpc + "}"));
+        assertDoesNotThrow(() -> updateProject(inVpc, "Description", "{" + vpc + "}",
+                "{\"Description\": \"d\", " + vpc + "}"));
+        assertThrows(AwsException.class, () -> updateProject(inVpc, "VpcConfig", "{" + vpc + "}", "{" + plain + "}"));
+        assertThrows(AwsException.class, () -> updateProject(inVpc, "Description", "{}", "{\"Description\": \"d\"}"));
+        assertThrows(AwsException.class, () -> updateProject(noBuildspec, "Source", "{" + plain + "}",
+                "{\"Source\": {\"Type\": \"NO_SOURCE\", \"BuildSpec\": \"b\"}}"));
+        assertDoesNotThrow(() -> updateProject(noBuildspec, "Source",
+                "{\"Source\": {\"Type\": \"NO_SOURCE\", \"BuildSpec\": \"b\"}}", "{" + plain + "}"));
+    }
+
+    /** Updates a project that has {@code before} of its template to {@code after}, which changes {@code property}. */
+    private static void updateProject(String statements, String property, String before, String after) {
+        CfnUpdatedValues updated = new CfnUpdatedValues(changed(property, before), changed(property, after), false);
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(
+                "{\"Version\": \"2012-10-17\", \"Statement\": [" + statements + "]}")).requireWritten(
+                "AWS::CodeBuild::Project", Map.of(property, List.of(Grant.GIVE)), tree(after),
+                UnaryOperator.identity(), "p", Map.of(), updated, REGION);
+    }
+
+    /** What an update is told of {@code properties}: nothing but of the one that changes. */
+    private static Function<String, JsonNode> changed(String property, String properties) {
+        Function<String, JsonNode> all = given(properties);
+        return name -> CfnPropertyValues.property(name).equals(property) ? all.apply(name) : null;
     }
 
     /** The rollback of an update that took the webhook away makes it again with all it had. */

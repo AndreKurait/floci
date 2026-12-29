@@ -332,11 +332,13 @@ request that empties the list.
 
 [`AWS::IAM::SAMLProvider`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-samlprovider.html)
 registers a SAML provider. A new `Name` replaces it, and a template without a `Name` gets a generated one.
-`SamlMetadataDocument`, `ContextProvider`, `IdentityCenterInstanceArn` and `Tags` update in place, and one of the first
-three that the template no longer has stays as it was. `Ref` and `Fn::GetAtt` `Arn` give the ARN, `SamlProviderUUID` the
+`SamlMetadataDocument`, `AssertionEncryptionMode`, `ContextProvider`, `IdentityCenterInstanceArn` and `Tags` update in
+place, and one of the first four that the template no longer has stays as it was. `AddPrivateKey` gives the provider a
+key to read encrypted assertions with, which `AssertionEncryptionMode: Required` needs. As in the type's schema, another
+`AddPrivateKey` or `RemovePrivateKey` replaces the provider, which fails for one that keeps its `Name`; to rotate the
+keys, call `UpdateSAMLProvider`. `RemovePrivateKey` and `PrivateKeyList` have no other effect. `Ref` and `Fn::GetAtt` `Arn` give the ARN, `SamlProviderUUID` the
 provider's unique ID, and `IdentityStoreArn` the identity store while an IAM Identity Center instance of the account is
-associated. Floci does not read encrypted assertions, so `AssertionEncryptionMode: Required` fails the resource, and
-`AddPrivateKey`, `RemovePrivateKey` and `PrivateKeyList` are accepted and have no effect.
+associated.
 
 [`AWS::IAM::ServerCertificate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-servercertificate.html)
 uploads a certificate. `Path` and `Tags` update in place, a dropped `Path` becoming `/`. A new `CertificateBody`,
@@ -1463,7 +1465,7 @@ cross-resource references.
 | API Gateway v2 | `Api`, `Authorizer`, `Route`, `Integration`, `Stage`, `Deployment`, `DomainName`, `ApiMapping`, `IntegrationResponse` (`Ref` returns the ID; an update leaves a setting that the template drops), `RouteResponse` (`Ref` returns the ID; an update leaves a setting that the template drops), `VpcLink` |
 | AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`, `DomainName`, `DomainNameApiAssociation`. `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
 | Amplify Hosting | `App`, `Branch`, `Domain`, `Webhook`. `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates. |
-| Amplify Gen 3 | `App`, `Environment`, `DomainAssociation`. `Ref` returns the ARN of each. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates. |
+| Amplify Gen 3 | `App`, `Environment`, `DomainAssociation`, `IntegrationConfiguration`, `IntegrationConnection`, `NetworkConnector`. `Ref` returns the ARN of each, and the ID of an `IntegrationConnection`. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates. |
 | Amplify UI Builder | `Component`, `Form`, `Theme`. `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation). |
 | Step Functions | `Activity` (`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack), `StateMachine`, `StateMachineAlias` (`DeploymentPreference` points the alias at its version with all traffic at once, the end state of a deployment: exact for `ALL_AT_ONCE` without `Alarms`; `LINEAR` and `CANARY` take no increments and `Alarms` are not evaluated, which a stack event says), `StateMachineVersion` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |

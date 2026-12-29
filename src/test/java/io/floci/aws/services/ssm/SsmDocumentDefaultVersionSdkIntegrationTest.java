@@ -2,6 +2,8 @@ package io.floci.aws.services.ssm;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -103,6 +105,54 @@ class SsmDocumentDefaultVersionSdkIntegrationTest {
                     request -> request.name(name).documentVersion("1")));
             assertEquals("InvalidDocument", deleted.awsErrorDetails().errorCode());
         }
+    }
+
+    /**
+     * AWS takes the one version a request names, never gives its number again, and refuses the default version; a
+     * request it refuses deletes nothing.
+     */
+    @Test
+    void deletingOneVersionKeepsTheDocumentAndItsOtherVersions() {
+        String name = "document-version-" + UUID.randomUUID();
+        try (SsmClient client = client("us-east-1")) {
+            client.createDocument(request -> request.name(name).documentType("Command").content(ORIGINAL));
+            try {
+                client.updateDocument(request -> request.name(name).documentVersion("$LATEST").content(SECOND));
+                for (String malformed : List.of("0", "")) {
+                    assertRefused("ValidationException", "1 validation error detected: Value at 'documentVersion' "
+                                    + "failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                                    + "([$]LATEST|[$]DEFAULT|[$]APPROVED|[$]PENDING_REVIEW|^[1-9][0-9]*$)",
+                            () -> client.deleteDocument(request -> request.name(name).documentVersion(malformed)));
+                }
+                assertRefused("InvalidDocumentOperation", "Default version of the document can't be deleted.",
+                        () -> client.deleteDocument(request -> request.name(name).documentVersion("1")));
+                assertRefused("InvalidDocument", "Document with name " + name + " with version first does not exist.",
+                        () -> client.deleteDocument(request -> request.name(name).versionName("first")));
+                assertVersion(client, name, null, "1", ORIGINAL);
+                assertVersion(client, name, "$LATEST", "2", SECOND);
+
+                client.updateDocumentDefaultVersion(request -> request.name(name).documentVersion("2"));
+                client.deleteDocument(request -> request.name(name).documentVersion("1"));
+
+                String gone = "Document with name " + name + " with version 1 does not exist.";
+                assertRefused("InvalidDocument", gone,
+                        () -> client.getDocument(request -> request.name(name).documentVersion("1")));
+                assertRefused("InvalidDocument", gone, () -> client.updateDocumentDefaultVersion(
+                        request -> request.name(name).documentVersion("1")));
+                assertVersion(client, name, null, "2", SECOND);
+                assertEquals("3", client.updateDocument(request -> request.name(name).documentVersion("$LATEST")
+                        .content(THIRD)).documentDescription().documentVersion());
+            } finally {
+                client.deleteDocument(request -> request.name(name));
+            }
+        }
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        SsmException refused = assertThrows(SsmException.class, call);
+        assertEquals(code, refused.awsErrorDetails().errorCode());
+        assertEquals(message, refused.awsErrorDetails().errorMessage());
+        assertEquals(400, refused.statusCode());
     }
 
     private static void assertVersion(SsmClient client, String name, String selector,

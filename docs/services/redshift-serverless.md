@@ -102,6 +102,24 @@ Namespace and workgroup state is account and Region scoped and persisted through
 - **`workgroupArn` is `arn:aws:redshift-serverless:<region>:<account>:workgroup/<workgroupId>`**, and `creationDate` is an ISO-8601 string like the namespace one. `workgroupVersion`, `patchVersion`, `crossAccountVpcs` and `endpoint.vpcEndpoints` are omitted.
 - **Tagging is keyed by `resourceArn`, not by name**, and namespaces and workgroups are the taggable Redshift Serverless resources in Floci. `TagResource` merges into the existing tags rather than replacing them, `UntagResource` removes by key, and any ARN that does not name a known namespace or workgroup in the caller's Region returns `ResourceNotFoundException`. Tags supplied at create are readable through `ListTagsForResource` and survive an update.
 
+### KMS keys {#kms-keys}
+
+`CreateNamespace` and `UpdateNamespace` take the key that encrypts a namespace as `kmsKeyId`, by its ID, its ARN or an
+alias. Floci stores the key and encrypts nothing with it. With [IAM enforcement](iam.md) on, a caller who names a
+customer managed key also needs `kms:GenerateDataKey`, `kms:CreateGrant`, `kms:DescribeKey`, `kms:Encrypt` and
+`kms:Decrypt` on it, [as for a provisioned cluster](redshift.md#kms-keys). AWS's handler of
+[`AWS::RedshiftServerless::Namespace`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshiftserverless-namespace.html)
+lists every action it may take on a key, these among them, without saying what a namespace needs. A namespace of a stack
+needs them of whoever the stack acts as, and so does an update that gives it another key.
+
+The requests carry `kms:ViaService` as
+[`redshift-serverless.<region>.amazonaws.com`](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-via-service),
+and the grant carries `kms:GrantIsForAWSResource` as `true`. Which encryption context they have and what the grant holds,
+AWS doesn't say, so a policy that limits them by it refuses the request. A missing permission is refused with
+`AccessDeniedException` (403) and the message of AWS KMS. An asymmetric key is refused with `ValidationException` (400),
+and with enforcement on so is one that is disabled, pending deletion or not in the Region. The codes and that text are
+Floci's choice.
+
 ### Managed admin credentials under IAM enforcement
 
 With [IAM enforcement](iam.md) on, the caller of `CreateNamespace`, `UpdateNamespace` or `RestoreFromSnapshot` needs

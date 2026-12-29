@@ -3,7 +3,6 @@ package io.floci.aws.services.athena;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.athena.model.QueryExecution;
-import io.floci.aws.services.athena.model.WorkGroupTag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -76,11 +75,8 @@ public class AthenaBatchQueryService {
                 String group = Objects.requireNonNullElse(execution.getWorkGroup(), "primary");
                 String arn = regionResolver.buildArn("athena", region, account, AthenaResourceType.WORKGROUP.prefix() + group);
                 Map<String, List<String>> context = new LinkedHashMap<>();
-                for (WorkGroupTag tag : athenaService.batchWorkGroupTags(region, group)) {
-                    if (tag.getKey() != null && tag.getValue() != null) {
-                        context.put("aws:ResourceTag/" + tag.getKey(), List.of(tag.getValue()));
-                    }
-                }
+                AthenaService.tagsByKey(athenaService.batchWorkGroupTags(region, group))
+                        .forEach((key, value) -> context.put("aws:ResourceTag/" + key, List.of(value)));
                 targets.putIfAbsent(arn, new AuthorizationTarget(arn, Map.copyOf(context)));
             }
         }
@@ -110,11 +106,8 @@ public class AthenaBatchQueryService {
         }
         String resource = regionResolver.buildArn("athena", region, account, AthenaResourceType.WORKGROUP.prefix() + group);
         Map<String, List<String>> context = new LinkedHashMap<>();
-        for (WorkGroupTag tag : athenaService.batchWorkGroupTags(region, group)) {
-            if (tag.getKey() != null && tag.getValue() != null) {
-                context.put("aws:ResourceTag/" + tag.getKey(), List.of(tag.getValue()));
-            }
-        }
+        AthenaService.tagsByKey(athenaService.batchWorkGroupTags(region, group))
+                .forEach((key, value) -> context.put("aws:ResourceTag/" + key, List.of(value)));
         return List.of(new AuthorizationTarget(resource, Map.copyOf(context)));
     }
 

@@ -8,6 +8,7 @@ import io.floci.aws.services.bedrockruntime.backend.CliBackend;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
 import io.floci.aws.services.bedrockruntime.backend.ProxyBackend;
 import io.floci.aws.services.bedrockruntime.backend.StubBackend;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 import tools.jackson.databind.ObjectMapper;
@@ -44,8 +45,10 @@ class BedrockRuntimeServiceTest {
 
     private static final String MODEL = "anthropic.cli-text";
     private static final byte[] BODY = "{}".getBytes(StandardCharsets.UTF_8);
-    private static final InvokeModelGuard.Headers HEADERS = new InvokeModelGuard.Headers(GUARDRAIL_ID, "1", null);
-    private static final InvokeModelGuard.Headers NO_HEADERS = new InvokeModelGuard.Headers(null, null, null);
+    private static final Caller CALLER = Caller.signer(null);
+    private static final InvokeModelGuard.Headers HEADERS =
+            new InvokeModelGuard.Headers(GUARDRAIL_ID, "1", null, CALLER);
+    private static final InvokeModelGuard.Headers NO_HEADERS = new InvokeModelGuard.Headers(null, null, null, CALLER);
     private static final Supplier<String> REGION = () -> "us-east-1";
     /** A region a test must not need: resolving it fails the test. */
     private static final Supplier<String> UNUSED_REGION = () -> {
@@ -116,7 +119,7 @@ class BedrockRuntimeServiceTest {
     @Test
     void aRefusedGuardrailStopsTheRequestBeforeTheBodyIsTranslated() {
         BedrockRuntimeService service = service(true);
-        InvokeModelGuard.Headers misshapen = new InvokeModelGuard.Headers("absentguardrail0", "1", null);
+        InvokeModelGuard.Headers misshapen = new InvokeModelGuard.Headers("absentguardrail0", "1", null, CALLER);
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.buildInvokeModelWithResponseStreamResponse(MODEL, BODY, misshapen, REGION));
@@ -130,8 +133,10 @@ class BedrockRuntimeServiceTest {
     void anEmptyOrMissingIdentifierNamesNoGuardrail() {
         BedrockRuntimeService service = service(true);
 
-        service.buildInvokeModelResponse(MODEL, BODY, new InvokeModelGuard.Headers("", "1", null), UNUSED_REGION);
-        service.buildInvokeModelResponse(MODEL, BODY, new InvokeModelGuard.Headers(null, null, null), UNUSED_REGION);
+        service.buildInvokeModelResponse(MODEL, BODY, new InvokeModelGuard.Headers("", "1", null, CALLER),
+                UNUSED_REGION);
+        service.buildInvokeModelResponse(MODEL, BODY, new InvokeModelGuard.Headers(null, null, null, CALLER),
+                UNUSED_REGION);
 
         verify(cli, never()).translateInvokeModel(anyString(), any(), anyBoolean());
     }
@@ -142,8 +147,8 @@ class BedrockRuntimeServiceTest {
         BedrockRuntimeService noRoutes = service("proxy", null, false);
         BedrockRuntimeService emptyRoutes = service("stub", List.of(), false);
 
-        noRoutes.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1");
-        emptyRoutes.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1");
+        noRoutes.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1", CALLER);
+        emptyRoutes.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1", CALLER);
 
         verify(proxy).converse("anthropic.claude-sonnet-4-5", request);
         verify(stub).converse("anthropic.claude-sonnet-4-5", request);
@@ -159,11 +164,11 @@ class BedrockRuntimeServiceTest {
         BedrockRuntimeService service = service("stub", routes, false);
         ObjectNode request = converseRequest();
 
-        service.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1");
-        service.buildConverseResponse("anthropic.claude-opus-4-5", request, "us-east-1");
-        service.buildConverseResponse("meta.llama3-3-70b-instruct-v1:0", request, "us-east-1");
-        service.buildConverseResponse("openai.gpt-oss-120b-1:0", request, "us-east-1");
-        service.buildConverseResponse("amazon.nova-pro-v1:0", request, "us-east-1");
+        service.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1", CALLER);
+        service.buildConverseResponse("anthropic.claude-opus-4-5", request, "us-east-1", CALLER);
+        service.buildConverseResponse("meta.llama3-3-70b-instruct-v1:0", request, "us-east-1", CALLER);
+        service.buildConverseResponse("openai.gpt-oss-120b-1:0", request, "us-east-1", CALLER);
+        service.buildConverseResponse("amazon.nova-pro-v1:0", request, "us-east-1", CALLER);
 
         verify(cli).converse("anthropic.claude-sonnet-4-5", request);
         verify(cli).converse("anthropic.claude-opus-4-5", request);
@@ -180,7 +185,7 @@ class BedrockRuntimeServiceTest {
         BedrockRuntimeService service = service("stub", routes, false);
         ObjectNode request = converseRequest();
 
-        service.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1");
+        service.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1", CALLER);
 
         verify(proxy).converse("anthropic.claude-sonnet-4-5", request);
         verifyNoInteractions(cli, stub);
@@ -206,13 +211,15 @@ class BedrockRuntimeServiceTest {
         when(proxy.invokeModel(profileArn, BODY)).thenReturn(invokeResult);
         when(proxy.invokeModelWithResponseStream(profileArn, BODY)).thenReturn(proxyStream);
 
-        service.buildConverseResponse(profileId, request, "us-east-1");
-        assertEquals("cli-stream", drainUtf8(service.buildConverseStreamResponse(profileId, request, "us-east-1")));
+        service.buildConverseResponse(profileId, request, "us-east-1", CALLER);
+        assertEquals("cli-stream", drainUtf8(
+                service.buildConverseStreamResponse(profileId, request, "us-east-1", CALLER)));
         assertSame(invokeResult, service.buildInvokeModelResponse(profileId, BODY, NO_HEADERS, UNUSED_REGION));
         assertSame(cliStream, service.buildInvokeModelWithResponseStreamResponse(profileId, BODY, NO_HEADERS, UNUSED_REGION));
 
-        service.buildConverseResponse(profileArn, request, "us-east-1");
-        assertEquals("proxy-stream", drainUtf8(service.buildConverseStreamResponse(profileArn, request, "us-east-1")));
+        service.buildConverseResponse(profileArn, request, "us-east-1", CALLER);
+        assertEquals("proxy-stream", drainUtf8(
+                service.buildConverseStreamResponse(profileArn, request, "us-east-1", CALLER)));
         assertSame(invokeResult, service.buildInvokeModelResponse(profileArn, BODY, NO_HEADERS, UNUSED_REGION));
         assertSame(proxyStream, service.buildInvokeModelWithResponseStreamResponse(profileArn, BODY, NO_HEADERS, UNUSED_REGION));
 
@@ -239,11 +246,11 @@ class BedrockRuntimeServiceTest {
         BedrockRuntimeService service = service("stub", routes, false);
         ObjectNode request = converseRequest();
 
-        service.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1");
-        service.buildConverseResponse("anthropic.claude-haiku-4-5", request, "us-east-1");
-        service.buildConverseResponse("meta.llama3-8b", request, "us-east-1");
-        service.buildConverseResponse("meta.llama3-70b", request, "us-east-1");
-        service.buildConverseResponse("amazon.titan", request, "us-east-1");
+        service.buildConverseResponse("anthropic.claude-sonnet-4-5", request, "us-east-1", CALLER);
+        service.buildConverseResponse("anthropic.claude-haiku-4-5", request, "us-east-1", CALLER);
+        service.buildConverseResponse("meta.llama3-8b", request, "us-east-1", CALLER);
+        service.buildConverseResponse("meta.llama3-70b", request, "us-east-1", CALLER);
+        service.buildConverseResponse("amazon.titan", request, "us-east-1", CALLER);
 
         verify(cli, times(2)).converse(anyString(), eq(request));
         verify(proxy, times(2)).converse(anyString(), eq(request));
@@ -294,12 +301,13 @@ class BedrockRuntimeServiceTest {
         ObjectNode request = converseRequest();
         request.putObject("guardrailConfig").put("guardrailIdentifier", GUARDRAIL_ID).put("guardrailVersion", "DRAFT");
 
-        ObjectNode converseResult = service.buildConverseResponse("meta.llama3-8b", request, "us-east-1");
+        ObjectNode converseResult = service.buildConverseResponse("meta.llama3-8b", request, "us-east-1", CALLER);
         assertEquals("guardrail_intervened", converseResult.path("stopReason").stringValue());
         assertEquals("Blocked input.", converseResult.path("output").path("message").path("content").path(0)
                 .path("text").stringValue());
 
-        Consumer<OutputStream> streamResult = service.buildConverseStreamResponse("meta.llama3-8b", request, "us-east-1");
+        Consumer<OutputStream> streamResult =
+                service.buildConverseStreamResponse("meta.llama3-8b", request, "us-east-1", CALLER);
         List<AwsEventStreamDecoder.Message> frames = ConverseGuardrailFixture.drain(streamResult);
         assertEquals(List.of("messageStart", "contentBlockDelta", "contentBlockStop", "messageStop", "metadata"),
                 ConverseGuardrailFixture.types(frames));
@@ -311,13 +319,13 @@ class BedrockRuntimeServiceTest {
         BedrockRuntimeService badBackend = service("stub",
                 List.of(route("meta.llama", "invalid-backend")), false);
         IllegalStateException backendError = assertThrows(IllegalStateException.class,
-                () -> badBackend.buildConverseResponse("meta.llama3", converseRequest(), "us-east-1"));
+                () -> badBackend.buildConverseResponse("meta.llama3", converseRequest(), "us-east-1", CALLER));
         assertTrue(backendError.getMessage().contains("invalid-backend"));
 
         BedrockRuntimeService blankPrefix = service("stub",
                 List.of(route("   ", "proxy")), false);
         IllegalStateException prefixError = assertThrows(IllegalStateException.class,
-                () -> blankPrefix.buildConverseResponse("meta.llama3", converseRequest(), "us-east-1"));
+                () -> blankPrefix.buildConverseResponse("meta.llama3", converseRequest(), "us-east-1", CALLER));
         assertTrue(prefixError.getMessage().contains("model-prefix"));
 
         verifyNoInteractions(stub, proxy, cli);

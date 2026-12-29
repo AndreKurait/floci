@@ -186,6 +186,16 @@ public class IamConditionContextResolver {
      */
     private static final String DISTINCT_STEP = "distinct()";
 
+    /**
+     * The last step of a member path of a JSON body that holds whether the request gives what is there, {@code true}
+     * or nothing ({@code buildspecOverride.given()}): a structure or a list even without anything in it, and a value
+     * that is not blank.
+     */
+    private static final String GIVEN_STEP = "given()";
+    /** A step into each entry of a list that names the key by a member of the entry. */
+    private static final Pattern NAMED_STEP = Pattern.compile("\\*\\([^)]*\\)");
+    private static final String GIVEN = Boolean.TRUE.toString();
+
     /** A step of a member path to the one element of a list at a place in it ({@code tagList.at(0)}, the first tag). */
     private static final Pattern ELEMENT_STEP = Pattern.compile("at\\((\\d+)\\)");
 
@@ -680,7 +690,7 @@ public class IamConditionContextResolver {
         return inArnScope(resource, () -> {
             Map<String, String> tags = new LinkedHashMap<>();
             for (StoredResourceArns reader : readers) {
-                tags.putAll(reader.storedTags(resource));
+                tags.putAll(StoredResourceArns.withEmptyValues(reader.storedTags(resource)));
             }
             return tags;
         });
@@ -967,6 +977,18 @@ public class IamConditionContextResolver {
                 : Stream.concat(listed.stream(), RequestConditionKeys.requestKeys(action).stream()).distinct().toList();
     }
 
+    /**
+     * The condition keys of its own service that a request for {@code operation} with the JSON {@code body} has no
+     * value for, each as {@link #ownKeys} names it. That of a switch is not among them: one left out is off either way.
+     */
+    public static List<String> keysWithoutValue(String operation, JsonNode body) {
+        return RequestConditionKeys.requestKeys(operation).stream()
+                .filter(key -> RequestConditionKeys.members(operation, key).stream().allMatch(member ->
+                        (member.endsWith(GIVEN_STEP) || !"boolean".equals(RequestConditionKeys.type(operation, member)))
+                                && bodyValues(NAMED_STEP.matcher(member).replaceAll("*"), body).isEmpty()))
+                .map(key -> key.contains("${") ? key.substring(0, key.indexOf("${")) + "*" : key).distinct().toList();
+    }
+
     /** The keys the request-resource table gives the types whose format the ARN {@code resource} fits. */
     private static Map<String, RequestResourceMembers.ResourceKey> typeKeys(String namespace, String resource) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
@@ -1241,9 +1263,10 @@ public class IamConditionContextResolver {
         String arnRegion = arn.region().isBlank() ? region : arn.region();
         boolean elsewhere = !Objects.equals(arnAccount, accountId) || !Objects.equals(arnRegion, region);
         TaggingStoreTags store = taggingStore.get();
-        List<Map<String, String>> copies = new ArrayList<>(List.of(store.storedTags(accountId, region, resource)));
+        List<Map<String, String>> copies = new ArrayList<>();
+        copies.add(StoredResourceArns.withEmptyValues(store.storedTags(accountId, region, resource)));
         if (elsewhere) {
-            copies.add(store.storedTags(arnAccount, arnRegion, resource));
+            copies.add(StoredResourceArns.withEmptyValues(store.storedTags(arnAccount, arnRegion, resource)));
         }
         copies.removeIf(Map::isEmpty);
         if (copies.isEmpty()) {
@@ -1454,7 +1477,7 @@ public class IamConditionContextResolver {
             case "acm-pca" -> privateCaConditionContext(action, ctx);
             case "logs" -> logsConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
-            case "glue" -> glueConditionContext(action, ctx);
+            case "glue", "organizations" -> namedRecordContext(action, ctx);
             case "ssm" -> ssmSyncConditionContext(action, ctx);
             case "athena" -> athenaPreparedStatementConditions(action, ctx);
             case "kinesis" -> kinesisConditionContext(action, ctx);
@@ -2941,9 +2964,18 @@ public class IamConditionContextResolver {
      * {@code member}, the name the table gives, or a bare number. A path through a list of structures
      * ({@code Destinations.member.*.Destination.ToAddresses.member.*}) is read in each of its members, in order. A path
      * ending in {@link #COUNT_STEP} gives how many entries the list has, each a structure to its Query handler, and one
-     * ending in {@link #DISTINCT_STEP} how many different values, each nothing for none.
+     * ending in {@link #DISTINCT_STEP} how many different values, each nothing for none. The path after {@code #} is
+     * read in the JSON document each value before it holds, as in a JSON body ({@link #memberValues}).
      */
     static List<String> formValues(Map<String, String> form, String member) {
+        int document = member.indexOf('#');
+        if (document >= 0) {
+            List<String> found = new ArrayList<>();
+            for (String text : formValues(form, member.substring(0, document))) {
+                jsonValues(jsonDocument(text), member.substring(document + 1).split("\\."), 0, found, false);
+            }
+            return found;
+        }
         int nested = member.indexOf(".*.");
         if (nested >= 0) {
             // A list of structures: each of its members in order, read for the rest of the path under the prefix its
@@ -3113,7 +3145,8 @@ public class IamConditionContextResolver {
      * {@code remove}, as the API Gateway developer guide turns mutual TLS off by replacing its truststore's URI with
      * an empty value. A step {@link #ELEMENT_STEP} steps into the one element of a list at its place, none where the
      * list ends before it. A last step {@link #COUNT_STEP} gives how many entries the list there has, and
-     * {@link #DISTINCT_STEP} how many different values, each nothing for none and for what is no list.
+     * {@link #DISTINCT_STEP} how many different values, each nothing for none and for what is no list. A last step
+     * {@link #GIVEN_STEP} gives {@code true} once for whatever there is.
      */
     private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found, boolean bool) {
         if (node == null || node.isNull() || node.isMissingNode()) {
@@ -3164,6 +3197,12 @@ public class IamConditionContextResolver {
         if (DISTINCT_STEP.equals(path[step])) {
             found.addAll(counted(node.isArray()
                     ? distinct(jsonValues(node, new String[] {"*"}, 0, new ArrayList<>(), false)) : 0));
+            return found;
+        }
+        if (GIVEN_STEP.equals(path[step])) {
+            if (!found.contains(GIVEN) && (node.isContainer() || !JsonNodes.asText(node).isBlank())) {
+                found.add(GIVEN);
+            }
             return found;
         }
         return jsonValues(node.get(path[step]), path, step + 1, found, bool);
@@ -3282,6 +3321,9 @@ public class IamConditionContextResolver {
                 continue;
             }
             for (String member : RequestConditionKeys.members(action, key)) {
+                if (member.endsWith("." + GIVEN_STEP) && conditions.containsKey(key)) {
+                    continue;
+                }
                 String shape = RequestConditionKeys.shape(action, member);
                 if (!member.contains(FILLING_STEP)) {
                     Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
@@ -3464,7 +3506,7 @@ public class IamConditionContextResolver {
     /**
      * {@code values} as {@code key} holds them where the table reads it as an address
      * ({@link RequestConditionKeys#addressForm}): each value's bare address, or the display name in front of it, none
-     * for a value that has none; else {@code values} as they are.
+     * for a value that has none, or the ID a value that is an ARN ends in; else {@code values} as they are.
      */
     private static List<String> addressed(String key, List<String> values) {
         String form = RequestConditionKeys.addressForm(key);
@@ -3474,6 +3516,7 @@ public class IamConditionContextResolver {
         return values.stream().map(value -> switch (form) {
             case "addrSpec" -> MimeMessages.addrSpec(value);
             case "displayName" -> MimeMessages.displayName(value);
+            case "arnId" -> AwsArnUtils.looksLikeArn(value) ? value.substring(value.lastIndexOf('/') + 1) : value;
             default -> throw new IllegalStateException("No reading of an address as " + form);
         }).filter(Objects::nonNull).toList();
     }
@@ -4619,7 +4662,7 @@ public class IamConditionContextResolver {
         return conditions;
     }
 
-    private Map<String, List<String>> glueConditionContext(String action, ContainerRequestContext ctx) {
+    private Map<String, List<String>> namedRecordContext(String action, ContainerRequestContext ctx) {
         String region = RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
         String account = requestContext.getAccountId() == null ? config.defaultAccountId()
                 : requestContext.getAccountId();
@@ -4634,7 +4677,8 @@ public class IamConditionContextResolver {
      * {@code glue:SecurityGroupIds}, those of the connections a job names), each with the values all of them have
      * there, and none where none of them has any. A key is unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS}) where a
      * resource the request names doesn't exist, or a subnet whose VPC it holds: the service takes such a request, and
-     * what it will use is then decided by whoever makes that resource.
+     * what it will use is then decided by whoever makes that resource. Where the service refuses such a request, the
+     * key has no value ({@code organizations:PolicyType}, the type of the policy a request names).
      */
     private Map<String, List<String>> namedRecordConditions(String action, JsonNode body, String region,
                                                             String accountId) {
@@ -4650,6 +4694,11 @@ public class IamConditionContextResolver {
             Set<String> values = new LinkedHashSet<>();
             boolean known = true;
             for (String name : new LinkedHashSet<>(bodyValues(named.names(), body))) {
+                if (named.refused()) {
+                    stored.forEach(reader -> reader.find(named.type(), List.of(name), region)
+                            .flatMap(arn -> reader.recorded(arn, named.member())).ifPresent(values::add));
+                    continue;
+                }
                 String arn = RequestResources.idArn(namespace, named.type(), name,
                         regionResolver.partitionForRegion(region), region, accountId);
                 Optional<Object> record = inArnScope(arn, () -> stored.stream()

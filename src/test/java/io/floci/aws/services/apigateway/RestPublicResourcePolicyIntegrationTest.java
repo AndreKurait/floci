@@ -126,7 +126,8 @@ class RestPublicResourcePolicyIntegrationTest {
     @SuppressWarnings("unchecked")
     void verifiedCognitoTokenStillNeedsResourceGrant() throws Exception {
         Fixture fixture = fixture("GET");
-        UserPool pool = cognito.createUserPool(Map.of("PoolName", "rest-policy-" + UUID.randomUUID()), "us-east-1");
+        UserPool pool = cognito.createUserPool(Map.of("PoolName", "rest-policy-" + UUID.randomUUID()), "us-east-1",
+                null);
         cleanup.register(() -> cognito.deleteUserPool(pool.getId()));
         String username = "user-" + UUID.randomUUID();
         cognito.adminCreateUser(pool.getId(), username, Map.of("email", "caller@example.com"), "TempPass1!");

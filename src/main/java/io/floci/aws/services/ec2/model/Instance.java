@@ -150,6 +150,8 @@ public class Instance {
      */
     private boolean gpuDevicesUnidentified;
     private String userData;
+    /** Whether the UserData has still to run, as the instance was stopped before its launch came to it. */
+    private boolean userDataDue;
     private String encodedUserData;
     private int sshHostPort;
     private long terminatedAt;
@@ -354,6 +356,8 @@ public class Instance {
     public void setEncodedUserData(String encodedUserData) { this.encodedUserData = encodedUserData; }
     public String getUserData() { return userData; }
     public void setUserData(String userData) { this.userData = userData; }
+    public boolean isUserDataDue() { return userDataDue; }
+    public void setUserDataDue(boolean userDataDue) { this.userDataDue = userDataDue; }
 
     public int getSshHostPort() { return sshHostPort; }
     public void setSshHostPort(int sshHostPort) { this.sshHostPort = sshHostPort; }

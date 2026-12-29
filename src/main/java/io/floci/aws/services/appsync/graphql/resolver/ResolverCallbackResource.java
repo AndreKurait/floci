@@ -126,7 +126,8 @@ public class ResolverCallbackResource {
                 asStrings(node.get("selectionSetList")),
                 session.identity(),
                 session.authType(),
-                session.requestHeaders());
+                session.requestHeaders(),
+                session.caller());
     }
 
     /** What graphql-java's own property fetcher would have read off the parent value. */

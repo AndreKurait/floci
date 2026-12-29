@@ -17,6 +17,7 @@ import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.SharedDaemon;
@@ -92,6 +93,8 @@ class OpenSearchDomainManagerTest {
     private ContainerDetector containerDetector;
     private PortAllocator portAllocator;
     private OpenSearchSecurityFronts securityFronts;
+    private final OpenSearchPackageStore packages =
+            new OpenSearchPackageStore(new InMemoryStorageFactory("000000000000"));
     private OpenSearchDomainManager manager;
 
     @BeforeEach
@@ -131,7 +134,7 @@ class OpenSearchDomainManagerTest {
         containerDetector = mock(ContainerDetector.class);
         securityFronts = mock(OpenSearchSecurityFronts.class);
         manager = new OpenSearchDomainManager(containerBuilder, lifecycleManager,
-                containerDetector, portAllocator, securityFronts, config);
+                containerDetector, portAllocator, securityFronts, packages, config);
     }
 
     @Test
@@ -1443,7 +1446,7 @@ class OpenSearchDomainManagerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         return new OpenSearchDomainManager(containerBuilder,
                 new ContainerLifecycleManager(docker, docker, mock(ImageCacheService.class), containerDetector, config),
-                containerDetector, portAllocator, securityFronts, config);
+                containerDetector, portAllocator, securityFronts, packages, config);
     }
 
     // Catches: storage the operator named removed by a reset.

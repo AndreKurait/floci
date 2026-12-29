@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
+import io.floci.aws.services.redshift.RedshiftKeyAccess;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Integration;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -38,12 +40,17 @@ public class RedshiftIntegrationCfnProvisioner extends InPlaceCfnLifecycle {
 
     private final RedshiftService redshift;
     private final RedshiftDynamoDbZeroEtlConsumer zeroEtlConsumer;
+    private final CfnOperationCaller operationCaller;
+    private final RedshiftKeyAccess keyAccess;
 
     @Inject
     public RedshiftIntegrationCfnProvisioner(RedshiftService redshift,
-                                             RedshiftDynamoDbZeroEtlConsumer zeroEtlConsumer) {
+                                             RedshiftDynamoDbZeroEtlConsumer zeroEtlConsumer,
+                                             CfnOperationCaller operationCaller, RedshiftKeyAccess keyAccess) {
         this.redshift = redshift;
         this.zeroEtlConsumer = zeroEtlConsumer;
+        this.operationCaller = operationCaller;
+        this.keyAccess = keyAccess;
     }
 
     @Override
@@ -68,6 +75,8 @@ public class RedshiftIntegrationCfnProvisioner extends InPlaceCfnLifecycle {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String name = text(values, "IntegrationName");
         if (creates) {
+            keyAccess.requireForIntegration(operationCaller.caller(ctx.region()), text(values, "KMSKeyId"),
+                    ctx.region());
             // The integration a replacement replaces is still there. One that keeps a name the template gives fails
             // as IntegrationAlreadyExistsFault, where a name the stack generated is a new one. One that keeps the
             // bucket and the target of an S3 event integration fails as IntegrationConflictOperationFault.

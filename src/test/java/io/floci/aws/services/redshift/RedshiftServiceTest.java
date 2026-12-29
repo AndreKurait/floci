@@ -1140,7 +1140,8 @@ class RedshiftServiceTest {
             params.putSingle(options[index], options[index + 1]);
         }
         RedshiftQueryHandler query = new RedshiftQueryHandler(service, credentialBroker,
-                mock(EmulatorConfig.class), mock(RedshiftIamDbUserResolver.class), regionResolver);
+                mock(EmulatorConfig.class), mock(RedshiftIamDbUserResolver.class), regionResolver,
+                mock(RedshiftKeyAccess.class));
         query.handle("DeleteCluster", params);
     }
 

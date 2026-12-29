@@ -38,22 +38,22 @@ public class AppSyncDataSourceInvokers {
     }
 
     /**
-     * Runs the request against its data source.
+     * Runs the request against its data source, for the operation {@code caller} makes.
      *
      * <p>A resolver whose data source type Floci cannot drive fails the field with that fact.
      * Returning null instead would be indistinguishable from an empty result, which is the failure
      * mode this whole layer exists to remove.
      */
-    public Object invoke(DataSource dataSource, Object request, String region) {
+    public Object invoke(DataSource dataSource, Object request, String region, OperationCaller caller) {
         AppSyncDataSourceInvoker invoker = invokerFor(dataSource);
         authorizer.authorize(dataSource, region);
-        return invoker.invoke(dataSource, request, region);
+        return invoker.invoke(dataSource, request, region, caller);
     }
 
-    public Object invokeVtl(DataSource dataSource, Object request, String region) {
+    public Object invokeVtl(DataSource dataSource, Object request, String region, OperationCaller caller) {
         AppSyncDataSourceInvoker invoker = invokerFor(dataSource);
         authorizer.authorize(dataSource, region);
-        return invoker.invokeVtl(dataSource, request, region);
+        return invoker.invokeVtl(dataSource, request, region, caller);
     }
 
     private AppSyncDataSourceInvoker invokerFor(DataSource dataSource) {

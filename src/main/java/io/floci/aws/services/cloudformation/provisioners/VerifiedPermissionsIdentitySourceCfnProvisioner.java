@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
@@ -32,12 +33,15 @@ public class VerifiedPermissionsIdentitySourceCfnProvisioner implements CfnResou
 
     private final VerifiedPermissionsService verifiedPermissions;
     private final CfnResourceAccess access;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
     public VerifiedPermissionsIdentitySourceCfnProvisioner(VerifiedPermissionsService verifiedPermissions,
-                                                           CfnResourceAccess access) {
+                                                           CfnResourceAccess access,
+                                                           CfnOperationCaller operationCaller) {
         this.verifiedPermissions = verifiedPermissions;
         this.access = access;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -82,13 +86,23 @@ public class VerifiedPermissionsIdentitySourceCfnProvisioner implements CfnResou
         if (update) {
             request.put("identitySourceId", identitySourceId(ctx.priorPhysicalId()));
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
+            requireKey("UpdateIdentitySource", policyStoreId, ctx.region());
             publish(r, update(request, ctx.region(), snapshot));
             r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         } else {
             access.require("verifiedpermissions:CreateIdentitySource", request, ctx.region());
+            requireKey("CreateIdentitySource", policyStoreId, ctx.region());
             publish(r, verifiedPermissions.createIdentitySource(request, ctx.region()));
         }
         SettledValues.record(r, digest);
+    }
+
+    /**
+     * Has whom the stack acts as use the key of the policy store for {@code operation}, as the caller of the API
+     * itself. What puts an update back that a later resource failed asks for nothing.
+     */
+    private void requireKey(String operation, String policyStoreId, String region) {
+        verifiedPermissions.requireKey(operation, policyStoreId, region, operationCaller.caller(region));
     }
 
     /** Makes the update {@code request} and puts the one that undoes it into {@code snapshot}. */
@@ -130,6 +144,7 @@ public class VerifiedPermissionsIdentitySourceCfnProvisioner implements CfnResou
         CfnDeletes.safeDelete("identity source", physicalId, () -> {
             access.require("verifiedpermissions:DeleteIdentitySource", MAPPER.createObjectNode()
                     .put("policyStoreId", policyStoreId).put("identitySourceId", id), region);
+            requireKey("DeleteIdentitySource", policyStoreId, region);
             verifiedPermissions.deleteIdentitySource(policyStoreId, id, region);
         }, "ResourceNotFoundException");
     }

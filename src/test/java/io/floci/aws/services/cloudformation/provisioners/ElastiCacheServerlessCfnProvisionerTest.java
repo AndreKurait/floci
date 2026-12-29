@@ -3,11 +3,15 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
+import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.ServerlessCache;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.testing.InlineMocks;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -42,8 +46,10 @@ class ElastiCacheServerlessCfnProvisionerTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ElastiCacheServerlessService serverless = mock(ElastiCacheServerlessService.class);
+    private final ElastiCacheKeyAccess keyAccess = mock(ElastiCacheKeyAccess.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
     private final ElastiCacheServerlessCfnProvisioner serverlessProvisioner =
-            new ElastiCacheServerlessCfnProvisioner(serverless);
+            new ElastiCacheServerlessCfnProvisioner(serverless, keyAccess, operationCaller);
 
     private ProvisionContext ctx(String priorPhysicalId) {
         return new ProvisionContext(engine(), "us-east-1", "000000000000", "my-stack", priorPhysicalId);
@@ -106,6 +112,22 @@ class ElastiCacheServerlessCfnProvisionerTest {
         assertEquals("team", request.getValue().userGroupId());
         assertEquals(10, request.getValue().cacheUsageLimits().dataStorage().maximum());
         assertEquals(5000, request.getValue().cacheUsageLimits().ecpuPerSecond().maximum());
+    }
+
+    // Catches: a cache made before its key is asked for, or for another caller than the stack's.
+    @Test
+    void aCacheUnderAKeyItsCallerMayNotUseIsNotMade() throws Exception {
+        Caller caller = Caller.signer("the stack's caller");
+        when(operationCaller.caller("us-east-1")).thenReturn(caller);
+        doThrow(new AwsException("AccessDenied", "not authorized", 403)).when(keyAccess).require(
+                "CreateServerlessCache", caller, "a-key", ElastiCacheResourceType.SERVERLESS_CACHE, "sl", "us-east-1");
+        ObjectNode underAKey = props("{\"ServerlessCacheName\":\"sl\",\"Engine\":\"valkey\",\"KmsKeyId\":\"a-key\"}");
+
+        AwsException refusal = assertThrows(AwsException.class, () -> serverlessProvisioner.provision(
+                resource("AWS::ElastiCache::ServerlessCache", "Sl"), underAKey, ctx(null)));
+
+        assertEquals("AccessDenied", refusal.getErrorCode());
+        verify(serverless, never()).createServerlessCache(any());
     }
 
     @Test

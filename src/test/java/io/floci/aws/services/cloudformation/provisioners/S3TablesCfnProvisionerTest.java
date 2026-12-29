@@ -2,10 +2,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.TableBucket;
@@ -44,9 +46,11 @@ class S3TablesCfnProvisionerTest {
     private static final String KMS_KEY_ARN =
             "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final String NAMESPACE_ID = BUCKET_ARN + "|raw";
+    private static final Caller STACK_ROLE = Caller.role("arn:aws:iam::000000000000:role/stack");
 
     private final S3TablesService service = mock(S3TablesService.class);
-    private final S3TablesCfnProvisioner provisioner = new S3TablesCfnProvisioner(service);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final S3TablesCfnProvisioner provisioner = new S3TablesCfnProvisioner(service, operationCaller);
 
     private static ProvisionContext context(String prior) {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "MyStack", prior);
@@ -66,8 +70,9 @@ class S3TablesCfnProvisionerTest {
 
     @Test
     void bucketCreateMapsNameEncryptionAndTagsAndExposesTheArn() throws Exception {
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
+        when(operationCaller.caller(REGION)).thenReturn(STACK_ROLE);
         StackResource resource = resource("TableBucket");
 
         provisioner.provision(resource, ProvisionContexts.json("""
@@ -77,20 +82,21 @@ class S3TablesCfnProvisionerTest {
                 """.formatted(KMS_KEY_ARN)), context(null));
 
         verify(service).createTableBucket("analytics",
-                Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", KMS_KEY_ARN), null, Map.of("team", "data"), REGION);
+                Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", KMS_KEY_ARN), null, Map.of("team", "data"), REGION,
+                STACK_ROLE);
         assertEquals(BUCKET_ARN, resource.getPhysicalId());
         assertEquals(Map.of("TableBucketARN", BUCKET_ARN), resource.getAttributes());
     }
 
     @Test
     void bucketWithoutAnEncryptionConfigurationPassesNone() throws Exception {
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
 
         provisioner.provision(resource("TableBucket"), ProvisionContexts.json("{\"TableBucketName\":\"analytics\"}"),
                 context(null));
 
-        verify(service).createTableBucket("analytics", null, null, Map.of(), REGION);
+        verify(service).createTableBucket("analytics", null, null, Map.of(), REGION, null);
     }
 
     @Test
@@ -109,6 +115,7 @@ class S3TablesCfnProvisionerTest {
         current.put("drop", "2");
         TableBucket existing = bucket("analytics", null, current);
         when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(existing);
+        when(operationCaller.caller(REGION)).thenReturn(STACK_ROLE);
         StackResource resource = resource("TableBucket");
 
         TagFixtures.gave(resource, "drop");
@@ -121,8 +128,8 @@ class S3TablesCfnProvisionerTest {
         verify(service).untagResource(BUCKET_ARN, List.of("drop"), REGION);
         verify(service).tagResource(BUCKET_ARN, Map.of("new", "3"), REGION);
         verify(service).putTableBucketEncryption(BUCKET_ARN,
-                Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", KMS_KEY_ARN), REGION);
-        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString());
+                Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", KMS_KEY_ARN), REGION, STACK_ROLE);
+        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString(), any());
         assertEquals(BUCKET_ARN, resource.getPhysicalId());
     }
 
@@ -166,7 +173,7 @@ class S3TablesCfnProvisionerTest {
                 ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, prior));
 
         verify(service).tagResource(BUCKET_ARN, Map.of("stack", "v2"), REGION);
-        verify(service, never()).putTableBucketEncryption(anyString(), any(), anyString());
+        verify(service, never()).putTableBucketEncryption(anyString(), any(), anyString(), any());
     }
 
     /** Each request needs its own action, on a create too: a role that may do another one may not do these. */
@@ -174,7 +181,7 @@ class S3TablesCfnProvisionerTest {
     void aBucketsEncryptionAndTagsNeedTheirOwnActions() throws Exception {
         TableBucket stored = bucket("analytics", Map.of("sseAlgorithm", "AES256"), Map.of("stack", "v1"));
         when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(stored);
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION))).thenReturn(stored);
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any())).thenReturn(stored);
         String plain = "{\"TableBucketName\":\"analytics\"}";
         String full = """
                 {"TableBucketName":"analytics","EncryptionConfiguration":{"SSEAlgorithm":"aws:kms"},
@@ -204,8 +211,8 @@ class S3TablesCfnProvisionerTest {
         assertEquals("CREATE_FAILED", refused.getStatus());
         assertTrue(refused.getStatusReason().contains("not authorized to perform: " + action),
                 refused.getStatusReason());
-        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString());
-        verify(service, never()).putTableBucketEncryption(anyString(), any(), anyString());
+        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString(), any());
+        verify(service, never()).putTableBucketEncryption(anyString(), any(), anyString(), any());
         verify(service, never()).deleteTableBucketEncryption(anyString(), anyString());
         verify(service, never()).tagResource(anyString(), anyMap(), anyString());
         verify(service, never()).untagResource(anyString(), anyList(), anyString());
@@ -246,7 +253,7 @@ class S3TablesCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        verify(service).deleteTableBucketEncryption(BUCKET_ARN, REGION);
+        verify(service).restoreTableBucketEncryption(BUCKET_ARN, null, REGION);
         verify(service).tagResource(BUCKET_ARN, Map.of("stack", "v1"), REGION);
         assertFalse(resource.getAttributes().containsKey(S3TablesCfnProvisioner.SNAPSHOT_ATTR));
     }
@@ -261,7 +268,7 @@ class S3TablesCfnProvisionerTest {
     @Test
     void bucketCreatePassesTheStorageClassAndEnablesMetrics() throws Exception {
         when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
 
         provisioner.provision(resource("TableBucket"), ProvisionContexts.json("""
@@ -270,14 +277,14 @@ class S3TablesCfnProvisionerTest {
                  "MetricsConfiguration":{"Status":"Enabled"}}"""), context(null));
 
         verify(service).createTableBucket("analytics", null, Map.of("storageClass", "INTELLIGENT_TIERING"),
-                Map.of(), REGION);
+                Map.of(), REGION, null);
         verify(service).putTableBucketMetricsConfiguration(BUCKET_ARN, REGION);
     }
 
     // Catches: a Disabled Status that turns metrics on, and an unknown Status that is taken for Enabled.
     @Test
     void bucketCreateWithMetricsDisabledEnablesNothingAndAnUnknownStatusIsRefused() throws Exception {
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
         provisioner.provision(resource("TableBucket"), ProvisionContexts.json(
                 "{\"TableBucketName\":\"analytics\",\"MetricsConfiguration\":{\"Status\":\"Disabled\"}}"),
@@ -375,7 +382,7 @@ class S3TablesCfnProvisionerTest {
     void aBucketsStorageClassAndMetricsNeedTheirOwnActions() throws Exception {
         TableBucket stored = bucket("analytics", null, Map.of());
         when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(stored);
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION))).thenReturn(stored);
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any())).thenReturn(stored);
         String others = "s3tables:PutTableBucketLogging";
 
         assertNeeds("s3tables:PutTableBucketStorageClass", BUCKET_ARN, STORAGE_CLASS_ONLY, PLAIN, others);
@@ -421,7 +428,7 @@ class S3TablesCfnProvisionerTest {
     @Test
     void bucketCreatePutsTheUnreferencedFileRemovalOnTheNewBucket() throws Exception {
         when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
 
         provisioner.provision(resource("TableBucket"), ProvisionContexts.json(REMOVE_AFTER_3_AND_10), context(null));
@@ -432,7 +439,7 @@ class S3TablesCfnProvisionerTest {
     // Catches: a maintenance configuration put for a bucket whose template has none.
     @Test
     void bucketCreateWithoutAnUnreferencedFileRemovalPutsNoMaintenance() throws Exception {
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
 
         provisioner.provision(resource("TableBucket"), ProvisionContexts.json(PLAIN), context(null));
@@ -444,7 +451,7 @@ class S3TablesCfnProvisionerTest {
     @Test
     void bucketCreateKeepsAStatusWithoutDaysAndDaysWithoutAStatus() throws Exception {
         when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
 
         provisioner.provision(resource("TableBucket"), ProvisionContexts.json("""
@@ -570,7 +577,7 @@ class S3TablesCfnProvisionerTest {
         TableBucket stored = bucketHolding(removal("disabled", 1, 2));
         when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(stored);
         when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION))).thenReturn(stored);
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any())).thenReturn(stored);
 
         assertNeeds("s3tables:PutTableBucketMaintenanceConfiguration", null, REMOVE_AFTER_3_AND_10, null,
                 "s3tables:CreateTableBucket");
@@ -580,7 +587,7 @@ class S3TablesCfnProvisionerTest {
 
     @Test
     void anotherNameMakesAnotherBucketAndTheOldOneIsDeletedOnceTheUpdateIsDone() throws Exception {
-        when(service.createTableBucket(eq("renamed"), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(eq("renamed"), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("renamed", null, Map.of()));
 
         StackResource updated = replaced("TableBucket", BUCKET_ARN, PLAIN, "{\"TableBucketName\":\"renamed\"}");
@@ -594,7 +601,7 @@ class S3TablesCfnProvisionerTest {
 
     @Test
     void aRollbackDeletesTheBucketThatReplacedTheOldOne() throws Exception {
-        when(service.createTableBucket(eq("renamed"), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(eq("renamed"), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("renamed", null, Map.of()));
         StackResource updated = replaced("TableBucket", BUCKET_ARN, PLAIN, "{\"TableBucketName\":\"renamed\"}");
 
@@ -626,7 +633,7 @@ class S3TablesCfnProvisionerTest {
                 resource("TableBucket"), ProvisionContexts.json("{\"TableBucketName\":\"analytics\"}"), context(BUCKET_ARN)));
 
         assertEquals("NotFoundException", error.getErrorCode());
-        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString());
+        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString(), any());
     }
 
     @Test
@@ -698,7 +705,7 @@ class S3TablesCfnProvisionerTest {
 
     @Test
     void rollbackDeletesABucketThatAnUpdateCreatedFromAStub() throws Exception {
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
         String stubId = "Resource-0123abcd";
         StackResource stub = resource("TableBucket");
@@ -719,7 +726,7 @@ class S3TablesCfnProvisionerTest {
     @Test
     void aReplacingBucketWhoseMetricsFailIsDeletedAtOnce() throws Exception {
         when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
-        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION), any()))
                 .thenReturn(bucket("analytics", null, Map.of()));
         doThrow(new AwsException("InternalServerErrorException", "no metrics", 500))
                 .when(service).putTableBucketMetricsConfiguration(BUCKET_ARN, REGION);

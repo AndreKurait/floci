@@ -51,7 +51,7 @@ class S3TablesStorageReadPersistenceTest {
         when(factory.<TableBucket>create(anyString(), anyString(), any()))
                 .thenReturn(new AccountAwareStorageBackend<>(backend, null, ACCOUNT));
         return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class),
-                mock(IcebergTableMetadataWriter.class));
+                mock(IcebergTableMetadataWriter.class), mock(S3TablesKeys.class));
     }
 
     private static StorageBackend<String, TableBucket> open(String mode, Path snapshot) {

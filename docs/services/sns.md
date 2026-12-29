@@ -306,7 +306,10 @@ pending and sends a signed `SubscriptionConfirmation` message to that queue. The
 bypasses notification filtering and raw delivery settings. Notifications wait until the recipient
 calls `ConfirmSubscription` with the message's token. The token identifies the topic's account and
 Region even when the call is unsigned; `AuthenticateOnUnsubscribe=true` requires credentials when
-IAM enforcement is enabled.
+IAM enforcement is enabled. A subscription confirmed with it reports
+`ConfirmationWasAuthenticated=true`, and an unsigned `Unsubscribe`, such as the `UnsubscribeURL` of a
+delivered message, is refused with `AuthorizationError` for it, with IAM enforcement or without; a
+signed one removes it. Other subscriptions are removed by either.
 
 `Subscribe` returns `pending confirmation` for a pending subscription unless
 `ReturnSubscriptionArn=true`. Confirmation state and tokens cannot be changed through subscription

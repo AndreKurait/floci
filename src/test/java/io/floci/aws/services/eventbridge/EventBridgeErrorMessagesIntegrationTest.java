@@ -9,8 +9,9 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 
-/** Exact code, message and status of the not-found, already-exists and invalid-state refusals. */
+/** Exact code, message and status of the not-found, already-exists, invalid-state and invalid-tag refusals. */
 @QuarkusTest
 class EventBridgeErrorMessagesIntegrationTest {
 
@@ -201,6 +202,33 @@ class EventBridgeErrorMessagesIntegrationTest {
                 + "\"Tags\":[]}", nf, "Rule emsg-tag-rule does not exist on EventBus emsg-tag-bus.");
         refused("UntagResource", "{\"ResourceARN\":\"" + events + "event-bus/emsg-tag-bus\","
                 + "\"TagKeys\":[\"k\"]}", nf, "Event bus emsg-tag-bus does not exist.");
+    }
+
+    /** The model requires a tag's key and value: a request without one of them makes and changes nothing. */
+    @Test
+    void aTagWithoutItsKeyOrValueIsRefused() {
+        String nf = "ResourceNotFoundException";
+        createBus("emsg-tags-bus");
+        String bus = "{\"ResourceARN\":\"" + BUS_ARN + "emsg-tags-bus\"";
+        String noValue = "Value null at 'tags.2.member.value' failed to satisfy constraint: Member must not be null";
+        for (String tag : List.of("{\"Key\":\"stage\"}", "{\"Key\":\"stage\",\"Value\":null}")) {
+            String tags = ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}," + tag + "]}";
+            String message = "1 validation error detected: " + noValue;
+            refused("CreateEventBus", "{\"Name\":\"emsg-tags-new\"" + tags, "ValidationException", message);
+            refused("PutRule", "{\"Name\":\"emsg-tags-rule\",\"ScheduleExpression\":\"rate(1 day)\"" + tags,
+                    "ValidationException", message);
+            refused("TagResource", bus + tags, "ValidationException", message);
+        }
+        refused("TagResource", bus + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"},{}]}", "ValidationException",
+                "2 validation errors detected: Value null at 'tags.2.member.key' failed to satisfy constraint: "
+                        + "Member must not be null; " + noValue);
+
+        refused("DescribeEventBus", "{\"Name\":\"emsg-tags-new\"}", nf, "Event bus emsg-tags-new does not exist.");
+        refused("DescribeRule", "{\"Name\":\"emsg-tags-rule\"}", nf,
+                "Rule emsg-tags-rule does not exist on EventBus default.");
+        call("ListTagsForResource", bus + "}").statusCode(200).body("Tags", hasSize(0));
+        ok("TagResource", bus + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"\"}]}");
+        call("ListTagsForResource", bus + "}").statusCode(200).body("Tags.Value", equalTo(List.of("")));
     }
 
     @Test

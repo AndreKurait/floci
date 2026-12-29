@@ -142,6 +142,14 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
+        return createResourceShare(name, principals, resourceArns, allowExternalPrincipals, Map.of(), region,
+                owningAccountId);
+    }
+
+    /** Makes the share with its tags, so that no request finds it without them. */
+    public ResourceShare createResourceShare(String name, List<String> principals,
+                                             List<String> resourceArns, boolean allowExternalPrincipals,
+                                             Map<String, String> tags, String region, String owningAccountId) {
         if (name == null || name.isEmpty()) {
             throw new AwsException("InvalidParameterException",
                     "Name cannot be empty. Specify a value for Name and try again.", 400);
@@ -150,7 +158,7 @@ public class RamService implements StoredResourceArns {
         String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, RamResourceType.RESOURCE_SHARE.prefix() + UUID.randomUUID()).toString();
         ResourceShare share = new ResourceShare(
                 arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals,
-                "ACTIVE", clock.instant(), null, Map.of());
+                "ACTIVE", clock.instant(), null, tags);
         ResourceShare stored = putForOwner(share);
         inviteAccountPrincipals(stored, principals);
         return stored;

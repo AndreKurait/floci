@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -35,8 +36,11 @@ final class InvokeModelGuard {
     private String tagSuffix;
     private ConverseGuardrail guardrail;
 
-    /** The guardrail headers of an InvokeModel or InvokeModelWithResponseStream request, each null when absent. */
-    record Headers(String identifier, String version, String trace) {
+    /**
+     * The guardrail headers of an InvokeModel or InvokeModelWithResponseStream request, each null when absent, and who
+     * sent them.
+     */
+    record Headers(String identifier, String version, String trace, Caller caller) {
     }
 
     /** The guarded answer: the InvokeModel body, and the Converse response its metrics are read from. */
@@ -121,7 +125,8 @@ final class InvokeModelGuard {
     }
 
     private ConverseGuardrail start() {
-        guardrail = new ConverseGuardrail(guardrails, region, mapper, headers.identifier(), headers.version(),
+        guardrail = new ConverseGuardrail(guardrails, region, headers.caller(), mapper, headers.identifier(),
+                headers.version(),
                 "ENABLED_FULL".equals(headers.trace()));
         return guardrail;
     }
