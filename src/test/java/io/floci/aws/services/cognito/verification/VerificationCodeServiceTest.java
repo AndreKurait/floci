@@ -5,6 +5,8 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -232,24 +234,40 @@ class VerificationCodeServiceTest {
         assertEquals(VerificationCodeException.Kind.NOT_FOUND, failure.getKind());
     }
 
-    @Test
-    void issue_twiceWithin30s_throwsRateLimit() {
-        service.issue("pool", "alice",
-            VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));
+    @ParameterizedTest
+    @EnumSource(value = VerificationCode.Purpose.class, names = {"EMAIL_OTP", "SMS_OTP", "EMAIL_MFA", "SMS_MFA"})
+    void issue_signInCodeTwiceWithin30s_throwsRateLimit(VerificationCode.Purpose purpose) {
+        service.issue("pool", "alice", purpose, Duration.ofMinutes(5));
         VerificationCodeException ex = assertThrows(VerificationCodeException.class,
-            () -> service.issue("pool", "alice",
-                VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24)));
+            () -> service.issue("pool", "alice", purpose, Duration.ofMinutes(5)));
         assertEquals(VerificationCodeException.Kind.RATE_LIMIT, ex.getKind());
+
+        clock.advance(Duration.ofSeconds(31));
+        assertDoesNotThrow(() -> service.issue("pool", "alice", purpose, Duration.ofMinutes(5)));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = VerificationCode.Purpose.class, mode = EnumSource.Mode.EXCLUDE,
+        names = {"EMAIL_OTP", "SMS_OTP", "EMAIL_MFA", "SMS_MFA"})
+    void issue_codeOfAnotherPurposeTwiceAtOnce_replacesTheFirst(VerificationCode.Purpose purpose) {
+        service.issue("pool", "alice", purpose, Duration.ofHours(1));
+        String second = service.issue("pool", "alice", purpose, Duration.ofHours(1));
+
+        assertDoesNotThrow(() -> service.consume("pool", "alice", purpose, second));
+    }
+
+    /** Any made-up name starts such a code, so the oldest makes room for the newest. */
     @Test
-    void issue_after30s_succeeds() {
-        service.issue("pool", "alice",
-            VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));
-        clock.advance(Duration.ofSeconds(31));
-        assertDoesNotThrow(() ->
-            service.issue("pool", "alice",
-                VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24)));
+    void theCodesOfUnknownUsersAreCapped() {
+        VerificationCode.Purpose purpose = VerificationCode.Purpose.PASSWORD_RESET;
+        VerificationCodeService unknown = VerificationCodeService.ofUnknownUsers(clock);
+        for (int i = 0; i <= 4096; i++) {
+            unknown.issue("pool", "nobody-" + i, purpose, Duration.ofHours(1));
+        }
+
+        assertTrue(unknown.peek("pool", "nobody-0", purpose).isEmpty());
+        assertTrue(unknown.peek("pool", "nobody-1", purpose).isPresent());
+        assertTrue(unknown.peek("pool", "nobody-4096", purpose).isPresent());
     }
 
     @Test

@@ -258,6 +258,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final RegionResolver regionResolver;
     private final AcmService acmService;
     private final VerificationCodeService verificationCodeService;
+    /** The codes ForgotPassword simulates, in memory and capped: any made-up name starts one. */
+    private final VerificationCodeService unknownUsersCodes;
     private final CognitoMessageDispatcher messageDispatcher;
     /** The key behind {@link #simulatedUserBytes}, drawn per instance so they are not computable offline. */
     private final byte[] simulatedUserKey = newSimulatedUserKey();
@@ -545,6 +547,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.regionResolver = regionResolver;
         this.acmService = acmService;
         this.verificationCodeService = verificationCodeService;
+        this.unknownUsersCodes = VerificationCodeService.ofUnknownUsers(clock);
         this.messageDispatcher = messageDispatcher;
         this.customSenderCodeEncryptor = customSenderCodeEncryptor;
         this.customSenderKeys = customSenderKeys;
@@ -1472,6 +1475,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (verificationCodeService != null) {
             verificationCodeService.invalidateForPool(id);
         }
+        unknownUsersCodes.invalidateForPool(id);
         // Same lock as the provider mutations: a create or update that interleaves with
         // this cascade would otherwise reinstate a provider for a pool that is going away.
         // The pool lock as well: a first use generating the pool's signing key pair writes the stored
@@ -3869,9 +3873,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * Issues the code before the password is cleared, so a refused issuance (a code sent less than
-     * 30 seconds ago) leaves the user able to sign in. The code is sent once the lock is released, since a
-     * trigger's function may call the pool back, to the user as stored here.
+     * Issues the code before the password is cleared, so a refused issuance leaves the user able to sign in. The
+     * code is sent once the lock is released, since a trigger's function may call the pool back, to the user as
+     * stored here.
      */
     private PasswordResetSending adminResetUserPasswordUnderUserLock(String userPoolId, String username) {
         CognitoUser user = adminGetUser(userPoolId, username);
@@ -6111,11 +6115,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
             user = migratedForPasswordReset(pool, client, username, clientMetadata, e);
         }
-        if (user == null) {
+        if (user == null || recoversLikeAnUnknownUser(pool, client, user)) {
             deliveryTarget = simulatedPasswordResetDeliveryTarget(pool, username);
             holdSimulatedResetCode(pool, username);
         } else {
-            requireResettablePassword(user);
             deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
             sendPasswordResetCode(pool, client, user, deliveryTarget, clientMetadata);
         }
@@ -6125,6 +6128,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         response.put("DeliveryMedium", deliveryTarget.deliveryMedium());
         response.put("Destination", deliveryTarget.destination());
         return response;
+    }
+
+    /**
+     * Whether ForgotPassword answers {@code user} with a simulated delivery. With PreventUserExistenceErrors AWS does
+     * when a user "isn't found, is deactivated, or doesn't have a verified delivery mechanism".
+     */
+    private boolean recoversLikeAnUnknownUser(UserPool pool, UserPoolClient client, CognitoUser user) {
+        boolean hides = CognitoErrors.hidesUnknownUsers(client);
+        if (hides && !user.isEnabled()) {
+            return true;
+        }
+        requireResettablePassword(user);
+        return hides && passwordResetDeliveryTarget(pool, user).isEmpty();
     }
 
     /**
@@ -6149,8 +6165,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * The code delivery ForgotPassword reports for an unknown user when the client prevents user existence
-     * errors. AWS returns "CodeDeliveryDetails with a simulated delivery medium", which "is determined by the
+     * The code delivery ForgotPassword reports for a user who is unknown, disabled or without a verified email
+     * address and phone number when the client prevents user existence errors. AWS returns "CodeDeliveryDetails with a simulated delivery medium", which "is determined by the
      * input username format and verification settings of the user pool": an email address or a phone number
      * names its own medium, and any other username takes the pool's first recovery mechanism. An invented
      * address keeps the username's first character, as AWS's does. No message or trigger is sent. The
@@ -6211,31 +6227,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * ForgotPassword answer as for a user who was sent one.
      */
     private void holdSimulatedResetCode(UserPool pool, String username) {
-        if (verificationCodeService == null) {
-            return;
-        }
-        try {
-            verificationCodeService.issue(pool.getId(), simulatedCodeHolder(pool, username),
-                    VerificationCode.Purpose.PASSWORD_RESET, RESET_CODE_VALIDITY);
-        } catch (VerificationCodeException e) {
-            throw mapVerificationCodeException(e);
-        }
+        unknownUsersCodes.issue(pool.getId(), signInKey(pool, username), VerificationCode.Purpose.PASSWORD_RESET,
+                RESET_CODE_VALIDITY);
     }
 
     /** What ConfirmForgotPassword answers for an unknown user: the same as for a known one with a wrong code. */
     private AwsException simulatedResetCodeRefusal(UserPool pool, String username, String code) {
         try {
-            verificationCodeService.consume(pool.getId(), simulatedCodeHolder(pool, username),
+            unknownUsersCodes.consume(pool.getId(), signInKey(pool, username),
                     VerificationCode.Purpose.PASSWORD_RESET, code);
             return codeMismatch();
         } catch (VerificationCodeException e) {
             return mapVerificationCodeException(e);
         }
-    }
-
-    /** The name a simulated code is kept under, which no user has. */
-    private String simulatedCodeHolder(UserPool pool, String username) {
-        return "\0" + signInKey(pool, username);
     }
 
     private void sendPasswordResetCode(UserPool pool, UserPoolClient client, CognitoUser user,
@@ -6294,12 +6298,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         // A code issued to a deleted user of the same name is withdrawn, and is no code of this user.
         Optional<VerificationCode> held = verificationCodeService.peek(client.getUserPoolId(), user.getUsername(),
-                VerificationCode.Purpose.PASSWORD_RESET);
+                VerificationCode.Purpose.PASSWORD_RESET).filter(code -> !code.isExpired(clock.instant()));
         if (held.isPresent() && issuedToAnotherUser(client.getUserPoolId(), user.getUsername(),
                 held.get().getSubject(), held.get().getIssuedAt())) {
             verificationCodeService.invalidatePrevious(client.getUserPoolId(), user.getUsername(),
                     VerificationCode.Purpose.PASSWORD_RESET);
             throw expiredCode();
+        }
+        if (CognitoErrors.hidesUnknownUsers(client) && (!user.isEnabled() || held.isEmpty())) {
+            // Whatever ForgotPassword simulated for this user goes on here.
+            throw held.isPresent() ? codeMismatch() : simulatedResetCodeRefusal(pool, username, confirmationCode);
         }
         try {
             // A password that is refused leaves the code usable.
@@ -8932,6 +8940,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private DeliveryTarget resolvePasswordResetDeliveryTarget(UserPool pool, CognitoUser user) {
+        return passwordResetDeliveryTarget(pool, user).orElseThrow(() -> new AwsException("InvalidParameterException",
+                "Cannot reset password for the user as there is no registered/verified email or phone_number", 400));
+    }
+
+    private Optional<DeliveryTarget> passwordResetDeliveryTarget(UserPool pool, CognitoUser user) {
         Map<String, String> attributes = user.getAttributes();
         boolean verifiedEmail =
                 Boolean.parseBoolean(attributes.getOrDefault("email_verified", "false"));
@@ -8942,23 +8955,20 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         for (String mechanism : accountRecoveryMechanisms(pool)) {
             if ("verified_email".equals(mechanism) && verifiedEmail && email != null) {
-                return new DeliveryTarget("email", "EMAIL", maskEmail(email));
+                return Optional.of(new DeliveryTarget("email", "EMAIL", maskEmail(email)));
             }
             if ("verified_phone_number".equals(mechanism) && verifiedPhone && phoneNumber != null) {
-                return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber(phoneNumber));
+                return Optional.of(new DeliveryTarget("phone_number", "SMS", maskPhoneNumber(phoneNumber)));
             }
         }
 
         if (verifiedEmail && email != null) {
-            return new DeliveryTarget("email", "EMAIL", maskEmail(email));
+            return Optional.of(new DeliveryTarget("email", "EMAIL", maskEmail(email)));
         }
         if (verifiedPhone && phoneNumber != null) {
-            return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber(phoneNumber));
+            return Optional.of(new DeliveryTarget("phone_number", "SMS", maskPhoneNumber(phoneNumber)));
         }
-
-        throw new AwsException("InvalidParameterException",
-                "Cannot reset password for the user as there is no registered/verified email or phone_number",
-                400);
+        return Optional.empty();
     }
 
     private static AwsException expiredCode() {

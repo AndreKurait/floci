@@ -27,8 +27,11 @@ final class CognitoErrors {
 
     /** Whether {@code exception} is an unknown user that the client's PreventUserExistenceErrors hides. */
     static boolean hidesUnknownUser(UserPoolClient client, AwsException exception) {
-        return "UserNotFoundException".equals(exception.getErrorCode())
-                && "ENABLED".equals(client.getPreventUserExistenceErrors());
+        return "UserNotFoundException".equals(exception.getErrorCode()) && hidesUnknownUsers(client);
+    }
+
+    static boolean hidesUnknownUsers(UserPoolClient client) {
+        return "ENABLED".equals(client.getPreventUserExistenceErrors());
     }
 
     /** A wrong password, or a user that does not exist where saying so would reveal it. */

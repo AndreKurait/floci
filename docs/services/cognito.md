@@ -874,7 +874,8 @@ call for that username until Floci restarts, and the password proof then fails w
 an email address or a `+`-prefixed phone number picks its own medium, and any other username the
 pool's first recovery mechanism, or email when the pool sets none. `ConfirmForgotPassword` answers an
 unknown username as it answers a known one: with `ExpiredCodeException` until `ForgotPassword` was
-called for it, and with `CodeMismatchException` afterwards. With `LEGACY`, or when the setting is
+called for it, and with `CodeMismatchException` afterwards. Both answer a disabled user, and one without a
+verified email address or phone number, in the same way. With `LEGACY`, or when the setting is
 omitted, an unknown username returns
 `UserNotFoundException`. See [AWS's user-existence error behavior](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-managing-errors.html).
 
