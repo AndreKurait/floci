@@ -10,7 +10,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -54,8 +53,6 @@ class RdsFamilySnapshotConcurrencyTest {
     RegionResolver regions;
     @Mock
     Instance<StoredResourceArns> stored;
-    @Mock
-    UriInfo uriInfo;
     @InjectMocks
     AwsQueryController controller;
 
@@ -79,17 +76,17 @@ class RdsFamilySnapshotConcurrencyTest {
             return Response.ok("created").build();
         });
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
-            Future<Response> first = executor.submit(() -> controller.dispatch("signed", uriInfo, request("graph")));
+            Future<Response> first = executor.submit(() -> controller.dispatch("signed", request("graph")));
             assertTrue(capturing.await(5, TimeUnit.SECONDS));
-            Future<Response> second = executor.submit(() -> controller.dispatch("signed", uriInfo, request("relational")));
+            Future<Response> second = executor.submit(() -> controller.dispatch("signed", request("relational")));
             try {
                 Response refused = second.get(5, TimeUnit.SECONDS);
                 assertEquals(400, refused.getStatus());
                 assertTrue(refused.getEntity().toString().contains("DBClusterSnapshotAlreadyExistsFault"));
                 assertFalse(first.isDone(), "The duplicate must be refused before the original archive completes");
-                assertEquals(400, controller.dispatch("signed", uriInfo, request("relational")).getStatus(),
+                assertEquals(400, controller.dispatch("signed", request("relational")).getStatus(),
                         "A refused duplicate must not release the original request's claim");
-                Response deletion = controller.dispatch("signed", uriInfo, deletion("relational"));
+                Response deletion = controller.dispatch("signed", deletion("relational"));
                 assertEquals(400, deletion.getStatus(), "A delete's final snapshot claims its name too");
                 assertTrue(deletion.getEntity().toString().contains("DBClusterSnapshotAlreadyExistsFault"));
             } finally {
@@ -110,12 +107,12 @@ class RdsFamilySnapshotConcurrencyTest {
         when(neptune.findSnapshotSource("graph")).thenReturn(Optional.of(new NeptuneCluster()));
         when(neptuneHandler.handle(eq("CreateDBClusterSnapshot"), any(), any()))
                 .thenThrow(new AwsException("InvalidDBClusterStateFault", "Capture failed", 400));
-        Response failed = controller.dispatch("signed", uriInfo, request("graph"));
+        Response failed = controller.dispatch("signed", request("graph"));
         assertEquals(400, failed.getStatus());
         assertTrue(failed.getEntity().toString().contains("InvalidDBClusterStateFault"));
         when(rdsHandler.handle(eq("CreateDBClusterSnapshot"), any(), eq("us-east-1"), eq("signed")))
                 .thenReturn(Response.ok("created").build());
-        assertEquals(200, controller.dispatch("signed", uriInfo, request("relational")).getStatus());
+        assertEquals(200, controller.dispatch("signed", request("relational")).getStatus());
     }
 
     private static MultivaluedMap<String, String> request(String source) {

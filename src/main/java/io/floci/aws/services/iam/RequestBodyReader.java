@@ -7,12 +7,11 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.ProtocolErrorResponses;
-import io.floci.aws.core.common.QueryFormDecoder;
+import io.floci.aws.core.common.QueryForm;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.WireProtocol;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.exc.StreamConstraintsException;
@@ -25,7 +24,6 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
-import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CoderResult;
 import java.nio.charset.StandardCharsets;
@@ -84,25 +82,7 @@ public final class RequestBodyReader {
         if ("GET".equalsIgnoreCase(ctx.getMethod()) && IamActionRegistry.isQueryRequest(ctx)) {
             return ctx.getUriInfo().getQueryParameters().getFirst(key);
         }
-        MediaType mt = ResteasyRequests.mediaType(ctx);
-        if (!ProtocolErrorResponses.isFormEncoded(mt)) {
-            return null;
-        }
-        byte[] body = buffer(ctx);
-        if (body.length == 0) {
-            return null;
-        }
-        Charset charset = resolveCharset(mt);
-        String form = new String(body, charset);
-        for (String pair : form.split("&")) {
-            int eq = pair.indexOf('=');
-            String pairKey = eq < 0 ? pair : pair.substring(0, eq);
-            if (!key.equals(QueryFormDecoder.decode(pairKey, charset, ctx))) {
-                continue;
-            }
-            return eq < 0 ? "" : QueryFormDecoder.decode(pair.substring(eq + 1), charset, ctx);
-        }
-        return null;
+        return isForm(ctx) ? QueryForm.first(buffer(ctx), key, ctx) : null;
     }
 
     /** The buffered JSON or CBOR input object, refusing unreadable input instead of choosing a default owner. */
@@ -269,18 +249,6 @@ public final class RequestBodyReader {
         } while (result.isOverflow());
         if (result.isError()) {
             result.throwException();
-        }
-    }
-
-    private static Charset resolveCharset(MediaType mt) {
-        String name = mt.getParameters().get("charset");
-        if (name == null || name.isBlank()) {
-            return StandardCharsets.UTF_8;
-        }
-        try {
-            return Charset.forName(name);
-        } catch (RuntimeException e) {
-            return StandardCharsets.UTF_8;
         }
     }
 }
