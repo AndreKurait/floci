@@ -268,6 +268,8 @@ public class Ec2ContainerManager {
     private final Map<Instance, Integer> activeLaunches = new ConcurrentHashMap<>();
     /** The IDs of the launched instances that are reported running and whose guests are still to start. */
     private final Set<String> bootingInstances = ConcurrentHashMap.newKeySet();
+    /** The launched instances not reported running yet. A stop or start of one meanwhile is left to its launch. */
+    private final Set<Instance> pendingLaunches = ConcurrentHashMap.newKeySet();
     private int activeCallbacks;
     private final Object launchAdmission = new Object();
     private boolean launchesPaused;
@@ -1061,6 +1063,7 @@ public class Ec2ContainerManager {
                 }
                 instance.setState(InstanceState.pending());
                 activeLaunches.merge(instance, 1, Integer::sum);
+                pendingLaunches.add(instance);
             }
         }
         AtomicBoolean completed = new AtomicBoolean();
@@ -1068,6 +1071,7 @@ public class Ec2ContainerManager {
             if (completed.compareAndSet(false, true)) {
                 bootEnded(instance);
                 synchronized (instance) {
+                    pendingLaunches.remove(instance);
                     synchronized (launchAdmission) {
                         activeLaunches.computeIfPresent(instance, (key, count) -> count == 1 ? null : count - 1);
                         launchAdmission.notifyAll();
@@ -1204,19 +1208,34 @@ public class Ec2ContainerManager {
                     }
                 }
 
+                returnReleasedAddress(instance);
                 // Published before the state flips, so a poller that sees running never sees it without the address.
+                InstanceState state = booting ? markRunning(instance)
+                        : runThenBoot(instance, containerId, launched.toStart());
+                if (state == null) {
+                    failLaunch(instance, leasedPrivateIp);
+                    return;
+                }
                 if (booting) {
-                    if (!markRunning(instance)) {
+                    persist(instance);
+                }
+                if (postStart != null) {
+                    postStart.run();
+                }
+                while ("stopping".equals(state.getName())) {
+                    if (stopsLaunched(instance, containerId, image, launched.trustStore(), publicKey)) {
+                        return;
+                    }
+                    returnReleasedAddress(instance);
+                    state = markRunning(instance);
+                    if (state == null) {
                         failLaunch(instance, leasedPrivateIp);
                         return;
                     }
                     persist(instance);
-                } else if (!runThenBoot(instance, containerId, launched.toStart())) {
-                    failLaunch(instance, leasedPrivateIp);
-                    return;
-                }
-                if (postStart != null) {
-                    postStart.run();
+                    if (postStart != null) {
+                        postStart.run();
+                    }
                 }
                 watchForGuestShutdown(instance, containerId);
 
@@ -1331,12 +1350,13 @@ public class Ec2ContainerManager {
 
     /**
      * Reports the instance running, then starts its guest. Both are one operation of its container, so a stop or a
-     * reboot that sees the instance running waits until the guest has started. False when the launch failed.
+     * reboot that sees the instance running waits until the guest has started. The state as {@link #markRunning} gives it,
+     * null when the launch failed.
      *
      * <p>An operation asked for while the instance was pending is not waited for: it needs a launch worker, and launches
      * that wait for theirs could hold them all. One asked for later waits for both.
      */
-    private boolean runThenBoot(Instance instance, String containerId, ContainerSpec spec) throws InterruptedException {
+    private InstanceState runThenBoot(Instance instance, String containerId, ContainerSpec spec) throws InterruptedException {
         CompletableFuture<Void> booted = new CompletableFuture<>();
         CompletableFuture<Void> earlier;
         synchronized (lifecycleOperations) {
@@ -1344,16 +1364,17 @@ public class Ec2ContainerManager {
         }
         bootingInstances.add(instance.getInstanceId());
         try {
-            if (!markRunning(instance)) {
-                return false;
+            InstanceState state = markRunning(instance);
+            if (state == null) {
+                return null;
             }
             persist(instance);
             lifecycleManager.startCreated(containerId, spec);
             if (!awaitLaunchedContainer(instance, containerId)) {
-                return false;
+                return null;
             }
             bootEnded(instance);
-            return true;
+            return state;
         } finally {
             Runnable completed = () -> {
                 booted.complete(null);
@@ -1377,6 +1398,54 @@ public class Ec2ContainerManager {
             if (bootingInstances.remove(instance.getInstanceId())) {
                 instance.notifyAll();
             }
+        }
+    }
+
+    /**
+     * Gives a pending instance the automatic address again that a stop released before a start overtook it. Only while
+     * the instance is still its launch's: a stop that comes meanwhile is the launch's too, and releases it again.
+     */
+    private void returnReleasedAddress(Instance instance) {
+        if ("pending".equals(stateName(instance)) && instance.getPublicIpAddress() == null
+                && AutomaticPublicAddress.isDue(instance, true)) {
+            exposeReachablePublicAddress(instance);
+        }
+    }
+
+    /**
+     * Has the stop that was asked for while the instance was pending carried out. False when a start has overtaken that
+     * stop, or the instance was terminated.
+     */
+    private boolean stopsLaunched(Instance instance, String containerId, ResolvedAmiImage image,
+                                  Optional<TrustStore> trustStore, String publicKey) {
+        synchronized (instance) {
+            InstanceState state = instance.getState();
+            if (!"stopping".equals(state.getName())) {
+                return false;
+            }
+            pendingLaunches.remove(instance);
+            submitLifecycleOperation(containerId,
+                    () -> stopLaunched(instance, containerId, state, image, trustStore, publicKey));
+            return true;
+        }
+    }
+
+    /**
+     * Stops a guest once it has what only a launch gives it. Its UserData, which can take long, runs at its next start.
+     */
+    private void stopLaunched(Instance instance, String containerId, InstanceState stopping, ResolvedAmiImage image,
+                              Optional<TrustStore> trustStore, String publicKey) {
+        try {
+            trustStore.ifPresent(store -> refreshTrustStore(containerId, instance.getInstanceId(), store));
+            if (!image.guestVm() && !runsUserDataItself(image)) {
+                if (publicKey != null && !publicKey.isBlank()) {
+                    injectSshKey(containerId, publicKey);
+                }
+                instance.setUserDataDue(instance.getUserData() != null && !instance.getUserData().isBlank());
+                persist(instance);
+            }
+        } finally {
+            stopContainer(instance, containerId, stopping);
         }
     }
 
@@ -2637,10 +2706,8 @@ public class Ec2ContainerManager {
         FailedLaunchCleanup cleanup;
         boolean dueGpus = dueGpusForTeardown(instance);
         synchronized (instance) {
-            // Whoever cancels a launch or stops the instance has moved it on, so what is still pending, or running
-            // while its guest boots, failed by itself.
-            String state = stateName(instance);
-            if ("pending".equals(state) || "running".equals(state)) {
+            // Whoever cancels a launch has moved the instance on, so what is not ending yet failed by itself.
+            if (!isLaunchCancelledState(instance)) {
                 instance.setStateReasonCode(LAUNCH_FAILED_CODE);
                 instance.setStateReasonMessage(LAUNCH_FAILED_CODE + ": Internal error on launch");
             }
@@ -2866,12 +2933,32 @@ public class Ec2ContainerManager {
         }
     }
 
-    private static boolean markRunning(Instance instance) {
+    /**
+     * Reports a launched instance running, or leaves it stopping when a stop was asked for while it was pending, which
+     * {@link #stopsLaunched} then settles. Returns that state, or null when the launch is cancelled.
+     */
+    private InstanceState markRunning(Instance instance) {
         synchronized (instance) {
             if (isLaunchCancelledState(instance)) {
+                return null;
+            }
+            if (!"stopping".equals(stateName(instance))) {
+                pendingLaunches.remove(instance);
+                instance.setState(InstanceState.running());
+            }
+            return instance.getState();
+        }
+    }
+
+    /** Whether the instance's launch has still to report it running, and so carries out {@code asked}, its new state. */
+    private boolean leftToLaunch(Instance instance, InstanceState asked) {
+        synchronized (instance) {
+            if (!pendingLaunches.contains(instance)) {
                 return false;
             }
-            instance.setState(InstanceState.running());
+            if (!isLaunchCancelledState(instance)) {
+                instance.setState(asked);
+            }
             return true;
         }
     }
@@ -3057,11 +3144,19 @@ public class Ec2ContainerManager {
      * reboot already handle a null container id, so the rest of the lifecycle keeps working.
      */
     private void markContainerlessRunning(Instance instance) {
-        if (markRunning(instance)) {
-            persist(instance);
-            LOG.infov("EC2 instance {0} is running without a backing container (no Docker daemon reachable)",
-                    instance.getInstanceId());
+        synchronized (instance) {
+            InstanceState state = markRunning(instance);
+            if (state == null) {
+                return;
+            }
+            if ("stopping".equals(state.getName())) {
+                pendingLaunches.remove(instance);
+                instance.setState(InstanceState.stopped());
+            }
         }
+        persist(instance);
+        LOG.infov("EC2 instance {0} is {1} without a backing container (no Docker daemon reachable)",
+                instance.getInstanceId(), stateName(instance));
     }
 
     /**
@@ -3528,13 +3623,17 @@ public class Ec2ContainerManager {
 
     private void stopTracked(Instance instance, Runnable callbackCompleted) {
         guestReboots.forget(instance);
+        InstanceState stopping = InstanceState.stopping();
+        if (leftToLaunch(instance, stopping)) {
+            callbackCompleted.run();
+            return;
+        }
         String containerId = instance.getDockerContainerId();
         if (containerId == null) {
             instance.setState(InstanceState.stopped());
             callbackCompleted.run();
             return;
         }
-        InstanceState stopping = InstanceState.stopping();
         instance.setState(stopping);
         submitLifecycleOperation(containerId, () -> stopContainer(instance, containerId, stopping), callbackCompleted);
     }
@@ -3623,6 +3722,11 @@ public class Ec2ContainerManager {
 
     private void startTracked(Instance instance, Runnable beforeStart, Runnable postStart,
                               Runnable callbackCompleted) {
+        InstanceState pending = InstanceState.pending();
+        if (leftToLaunch(instance, pending)) {
+            callbackCompleted.run();
+            return;
+        }
         String containerId = instance.getDockerContainerId();
         if (containerId == null) {
             if (beforeStart != null) {
@@ -3636,7 +3740,6 @@ public class Ec2ContainerManager {
             return;
         }
         String accountId = instance.getOwnerId() != null ? instance.getOwnerId() : regionResolver.getAccountId();
-        InstanceState pending = InstanceState.pending();
         instance.setState(pending);
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
             boolean setUpMetadataEndpoint = false;
@@ -3827,6 +3930,12 @@ public class Ec2ContainerManager {
                     }
                     if (stillRunning.getAsBoolean() && !runsSystemd(containerId)) {
                         startSshd(containerId, instanceId);
+                    }
+                    if (stillRunning.getAsBoolean() && instance.isUserDataDue()) {
+                        instance.setUserDataDue(false);
+                        persist(instance);
+                        RequestScopes.runAs(instanceAccount(instance), instance.getRegion(), () -> executeUserData(
+                                containerId, instanceId, instance.getUserData(), instance.getRegion()));
                     }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
