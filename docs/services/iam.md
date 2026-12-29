@@ -7006,6 +7006,11 @@ floci populates:
   They count as unknown there, so an `Allow` with one does not apply and a `Deny` does.
   `tools/aws/fetch_glue_connection_conditions.py` vendors the rows into
   `tools/aws/sources/glue-connection-condition-keys.json`.
+- `connect:InstanceId`, the ID of the Amazon Connect instance a request is within, as the
+  [administrator guide](https://docs.aws.amazon.com/connect/latest/adminguide/security_iam_resource-level-policy-examples.html)
+  denies an instance by it: read from the request's `InstanceId`, in the path for most, and out of the ARN where the
+  request gives one. `tools/aws/fetch_connect_conditions.py` vendors it, with `connect:StorageResourceType`, into
+  `tools/aws/sources/connect-condition-keys.json`.
 - `organizations:PolicyType`, the type of the policy a request to AWS Organizations is on, made directly or by a stack:
   what the request says itself (`Type`, `Filter` or `PolicyType`), or the type of the policy its `PolicyId` or
   `ResourceId` names. It is a key of the whole request, so `AttachPolicy` has it on the target as well as on the policy.

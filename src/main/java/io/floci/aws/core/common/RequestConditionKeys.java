@@ -552,7 +552,8 @@ final class RequestConditionKeys {
     /**
      * How each value of {@code key} is read where a vendored source reads it as an address: {@code addrSpec}, the bare
      * address a value names ({@code me@example.com} of {@code "Me" <me@example.com>}), or {@code displayName}, the
-     * display name in front of it ({@code Me}); null for a key read as its members give it.
+     * display name in front of it ({@code Me}); or, for a member that takes an ARN in place of an ID, as that ID
+     * ({@code arnId}); null for a key read as its members give it.
      */
     static String addressForm(String key) {
         JsonNode form = TABLE.path("addressForms").path(key);

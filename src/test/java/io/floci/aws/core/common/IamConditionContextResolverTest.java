@@ -149,6 +149,17 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "ExternalId"));
     }
 
+    /** Amazon Connect takes the ARN of an instance as an InstanceId, and its key holds the ID in it. */
+    @Test
+    void anInstanceIsReadByItsIdWhereARequestGivesItsArn() {
+        String id = "00fbeee1-123e-111e-93e3-11111bfbfcc1";
+        for (String given : List.of(id, AwsArnUtils.Arn.of("connect", "us-east-1", "111122223333", "instance/" + id)
+                .toString())) {
+            assertEquals(Map.of("connect:InstanceId", List.of(id)), IamConditionContextResolver.requestConditions(
+                    "connect:DescribeInstance", member -> "/InstanceId".equals(member) ? given : null));
+        }
+    }
+
     /** CloudWatch takes PutInsightRule as a Query request too, its rule's definition a JSON document in a parameter. */
     @Test
     void aFormParameterHoldingADocumentIsReadAtThePathInIt() {

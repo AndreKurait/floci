@@ -3506,7 +3506,7 @@ public class IamConditionContextResolver {
     /**
      * {@code values} as {@code key} holds them where the table reads it as an address
      * ({@link RequestConditionKeys#addressForm}): each value's bare address, or the display name in front of it, none
-     * for a value that has none; else {@code values} as they are.
+     * for a value that has none, or the ID a value that is an ARN ends in; else {@code values} as they are.
      */
     private static List<String> addressed(String key, List<String> values) {
         String form = RequestConditionKeys.addressForm(key);
@@ -3516,6 +3516,7 @@ public class IamConditionContextResolver {
         return values.stream().map(value -> switch (form) {
             case "addrSpec" -> MimeMessages.addrSpec(value);
             case "displayName" -> MimeMessages.displayName(value);
+            case "arnId" -> AwsArnUtils.looksLikeArn(value) ? value.substring(value.lastIndexOf('/') + 1) : value;
             default -> throw new IllegalStateException("No reading of an address as " + form);
         }).filter(Objects::nonNull).toList();
     }

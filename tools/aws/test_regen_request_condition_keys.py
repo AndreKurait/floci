@@ -4490,6 +4490,17 @@ def test_a_request_on_a_policy_of_an_organization_has_the_type_of_the_policy():
                for problem in r.validate({**document, "namedRecordKeys": refused}))
 
 
+def test_a_request_within_a_connect_instance_has_the_instance_s_id_and_what_its_path_names():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    assert members["connect:DescribeInstance"] == {"connect:InstanceId": ["/InstanceId"]}
+    assert members["connect:UpdateInstanceAttribute"] == {
+        "connect:AttributeType": ["/AttributeType"], "connect:InstanceId": ["/InstanceId"]}
+    assert members["connect:AssociateInstanceStorageConfig"]["connect:StorageResourceType"] == ["ResourceType"]
+    assert members["connect:DisassociateInstanceStorageConfig"]["connect:StorageResourceType"] == ["?resourceType"]
+    assert document["addressForms"]["connect:InstanceId"] == "arnId"
+
+
 def test_a_job_s_network_is_that_of_the_connections_its_request_names():
     document = json.loads(OUTPUT.read_text())
     keys = {"glue:SecurityGroupIds", "glue:SubnetIds", "glue:VpcIds"}

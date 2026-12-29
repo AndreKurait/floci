@@ -213,6 +213,10 @@ it. Two readings say which, and where:
 - `organizations`: a request on a policy is checked with the policy's type (`organizations:PolicyType`), which it says
   itself (the `Type` of a CreatePolicy, the `Filter` of a ListPolicies) or which the policy it names has
   (`namedRecordKeys`), as fetch_organizations_conditions.py reads the Organizations user guide.
+- `connect`: a request within an instance is checked with the instance's ID (`connect:InstanceId`), read from its
+  `InstanceId`, in the path for most (`PATH_MEMBER_NAMESPACES`), which may be the instance's ARN (`addressForms`), and one
+  on a storage configuration with its `ResourceType` (`connect:StorageResourceType`), as fetch_connect_conditions.py
+  reads the Amazon Connect administrator guide.
 - `codebuild`: a request on a project or a fleet is checked with its arguments, and one that starts a build with the
   settings of its project that it overrides (`codebuild:source.buildspec` from `buildspecOverride.given()`), as
   fetch_codebuild_conditions.py reads the CodeBuild user guide. A key the reference types as a boolean, on an argument
@@ -263,7 +267,7 @@ model gives its members; an action two clients' models give members of in two pr
 form and v2's JSON body), or a member only one of its APIs has (`apis_carrying`), reads each member in a request of
 its own API alone (`memberApis`). `addressForms` gives a
 key a vendored source reads as an address how each value is read: its bare address (`addrSpec`) or the display name
-in front of it (`displayName`); `memberHeaders` gives, for an action whose key a vendored source reads from the
+in front of it (`displayName`), and one whose member takes an ARN in place of an ID as that ID (`arnId`); `memberHeaders` gives, for an action whose key a vendored source reads from the
 header lines of a raw message where its members hold no value, the member carrying the message, the lines, and
 whether the first instance of a line is read, as one mailbox, or every one, each an address list (SES's SendRawEmail,
 its `From`, `To`, `Cc`, `Bcc` and `Return-Path`). `keyValues` gives the values a key supports, where the source of its
@@ -348,6 +352,7 @@ import fetch_bedrock_guardrail_conditions
 import fetch_bedrock_inline_agent_conditions
 import fetch_cloudwatch_insight_rule_conditions
 import fetch_codebuild_conditions
+import fetch_connect_conditions
 import fetch_ec2_attribute_key
 import fetch_ecs_conditions
 import fetch_elasticbeanstalk_conditions
@@ -683,6 +688,7 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                     "fetcher": fetch_cloudwatch_insight_rule_conditions}],
     "organizations": [{"model": "organizations", "source": fetch_organizations_conditions.OUTPUT,
                        "fetcher": fetch_organizations_conditions}],
+    "connect": [{"model": "connect", "source": fetch_connect_conditions.OUTPUT, "fetcher": fetch_connect_conditions}],
     "codebuild": [{"model": "codebuild", "source": fetch_codebuild_conditions.OUTPUT,
                    "fetcher": fetch_codebuild_conditions}],
     "swf": [{"model": "swf", "source": fetch_swf_conditions.OUTPUT, "fetcher": fetch_swf_conditions}],
@@ -973,6 +979,10 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                                                       "defaultOperations": entry.get("defaultOperations"),
                                                       "unless": entry.get("defaultUnless")}
             continue
+        if "form" in entry:
+            # A key read by its own name, whose member's value is read in a form.
+            readings["forms"][entry["key"]] = entry["form"]
+            continue
         if "qualifier" in entry:
             readings["qualifiers"][entry["key"]] = {
                 "example": entry["qualifier"]["example"], "qualifier": entry["qualifier"]["exampleQualifier"],
@@ -1188,10 +1198,12 @@ HEADER_TYPES = {"string", "boolean", "integer", "long"}
 # `iot:thingArn` is read from (`named_arn_type`) in theirs (`/things/{thingName}/principals`). Bedrock AgentCore's
 # GetEvent, DeleteEvent, ListEvents and ListSessions carry their `actorId` and `sessionId`, which its page gives
 # `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId` as ("Filters access by Actor Id", "Filters access by
-# Memory Session Id"), in theirs (`/memories/{memoryId}/actor/{actorId}/sessions/{sessionId}`). Granted for each
+# Memory Session Id"), in theirs (`/memories/{memoryId}/actor/{actorId}/sessions/{sessionId}`), and Amazon Connect's
+# actions within an instance carry the `InstanceId` `connect:InstanceId` is read from in theirs
+# (`/instance/{InstanceId}/attribute/{AttributeType}`). Granted for each
 # namespace whose path members a key is read from, by the namespace of the action taking the key; another's are not
 # read.
-PATH_MEMBER_NAMESPACES = ("bedrock-agentcore", "eks", "iot", "iotjobsdata", "s3tables")
+PATH_MEMBER_NAMESPACES = ("bedrock-agentcore", "connect", "eks", "iot", "iotjobsdata", "s3tables")
 # The namespaces whose hyphenated keys are read from the member spelled as the key is without its hyphens, letter case
 # aside. Granted for ECS: the Service Authorization Reference gives `ecs:task-definition` ("Filters access by the ARN
 # of the task definition that is specified in the request"), `ecs:enable-execute-command`, `ecs:propagate-tags` and
