@@ -110,6 +110,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
@@ -559,6 +560,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private IamBootstrapPrincipals bootstrapPrincipals;
     /** {@code floci.auth.session-token-delimiters}, none for a service built by hand. */
     private String sessionTokenDelimiters = "";
+    private int trustPolicySize = IamQuotas.trustPolicySize(OptionalInt.empty());
     private final String seededAccountAlias;
     /**
      * The UUID {@code floci.services.iam.outbound-federation-issuer-id} fixes the default account's
@@ -705,6 +707,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             servicePrincipalKeys
         );
         sessionTokenDelimiters = config.auth().sessionTokenDelimiters().orElse("");
+        trustPolicySize = IamQuotas.trustPolicySize(config.services().iam().roleTrustPolicyLength());
         config.services().iam().serviceLinkedRolesFile().ifPresent(ServiceLinkedRoles::extendFrom);
         config.services().iam().bootstrapPrincipalsFile().ifPresent(file -> {
             if (!config.services().iam().enabled() || !config.services().iam().enforcementEnabled()
@@ -1683,6 +1686,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     });
         }
         IamPolicyDocuments.checkTrustPolicy(assumeRolePolicyDocument);
+        requireTrustPolicyWithinQuota(assumeRolePolicyDocument);
         validateRoleDescription(description);
         if (permissionsBoundaryArn != null) {
             permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn); // validate before creation
@@ -2545,6 +2549,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void updateAssumeRolePolicy(String roleName, String policyDocument) {
         validateRoleName(roleName);
         IamPolicyDocuments.checkTrustPolicy(policyDocument);
+        requireTrustPolicyWithinQuota(policyDocument);
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             requireNotServiceLinked(role, roleName, "UpdateAssumeRolePolicy");
@@ -2584,6 +2589,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         validateRoleName(roleName);
         if (heldToBeingAPolicy) {
             IamPolicyDocuments.checkTrustPolicy(policyDocument);
+            requireTrustPolicyWithinQuota(policyDocument);
         }
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
@@ -2628,6 +2634,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public IamPolicy createPolicy(String policyName, String path, String description,
                                   String document, Map<String, String> tags) {
         IamPolicyDocuments.checkManagedPolicy(document);
+        requireManagedPolicyWithinQuota(document);
         synchronized (resourceNameLock) {
             String normalizedPath = normalizePath(path);
             String arn = iamArn(IamResourceType.POLICY, normalizedPath, policyName);
@@ -3140,10 +3147,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         summary.put("GroupsPerUserQuota", 10L);
         summary.put("Roles", (long) listRoles(null).size());
         summary.put("RolesQuota", 1000L);
-        summary.put("AssumeRolePolicySizeQuota", 2048L);
+        summary.put("AssumeRolePolicySizeQuota", (long) trustPolicySize);
         summary.put("Policies", localPolicyCount);
         summary.put("PoliciesQuota", 1500L);
-        summary.put("PolicySizeQuota", 6144L);
+        summary.put("PolicySizeQuota", (long) IamQuotas.managedPolicySize());
         summary.put("PolicyVersionsInUse", policyVersionsInUse);
         summary.put("PolicyVersionsInUseQuota", 10000L);
         summary.put("VersionsPerPolicyQuota", 5L);
@@ -3206,6 +3213,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                               boolean heldToBeingAPolicy) {
         if (heldToBeingAPolicy) {
             IamPolicyDocuments.checkManagedPolicy(document);
+            requireManagedPolicyWithinQuota(document);
         }
         synchronized (resourceNameLock) {
             // Under the lock a policy delete reads the version count with, so a version
@@ -4034,6 +4042,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return new AwsException("ConcurrentModification",
                 "Cannot restore inline policy " + policyName + " on " + principal
                         + " because its rollback ownership or state changed after the update.", 409);
+    }
+
+    private void requireTrustPolicyWithinQuota(String document) {
+        requirePolicyWithinQuota(document, "ACLSizePerRole", trustPolicySize);
+    }
+
+    private static void requireManagedPolicyWithinQuota(String document) {
+        requirePolicyWithinQuota(document, "PolicySize", IamQuotas.managedPolicySize());
+    }
+
+    /** Held to by new documents alone: putting back what a role or policy already held never asks for its size. */
+    private static void requirePolicyWithinQuota(String document, String quota, int limit) {
+        if (IamQuotas.policySize(document) > limit) {
+            throw new AwsException("LimitExceeded", "Cannot exceed quota for " + quota + ": " + limit, 409);
+        }
     }
 
     private static void checkInlinePolicyQuota(Map<String, String> inlinePolicies, String policyName,

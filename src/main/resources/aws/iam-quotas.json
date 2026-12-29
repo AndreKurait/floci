@@ -5,8 +5,8 @@
       "https://docs.aws.amazon.com/general/latest/gr/iam-service.html"
     ],
     "fetcher": "tools/aws/fetch_iam_quotas.py",
-    "retrieved": "2026-12-24",
-    "note": "Every row of the General Reference's table of IAM quotas (`accountQuotas`), its default as a number, and of the IAM user guide's tables of the quotas raised on request (`automaticIncreases`), STS's request quotas (`stsRequestQuotas`) and IAM's character limits (`characterLimits`), as they stand. `inlinePolicySizes` gives, by the entity the character limits name, lower-cased, the size its inline policies can reach together, with the sentences giving them and the note saying whether white space counts in a size."
+    "retrieved": "2026-12-29",
+    "note": "Every row of the General Reference's table of IAM quotas (`accountQuotas`), its default as a number, and of the IAM user guide's tables of the quotas raised on request (`automaticIncreases`), STS's request quotas (`stsRequestQuotas`) and IAM's character limits (`characterLimits`), as they stand. `inlinePolicySizes` gives, by the entity the character limits name, lower-cased, the size its inline policies can reach together, with the sentences giving them and the note saying whether white space counts in a size, and `managedPolicySize` the size of one managed policy with its sentence and its note."
   },
   "accountQuotas": [
     {
@@ -298,6 +298,15 @@
     },
     "whiteSpace": {
       "sentence": "IAM doesn't count white space when calculating the size of a policy against these limits.",
+      "counted": false
+    }
+  },
+  "managedPolicySize": {
+    "limit": "For customer managed policies",
+    "sentence": "The size of each managed policy can't exceed 6,144 characters.",
+    "size": 6144,
+    "whiteSpace": {
+      "sentence": "IAM doesn't count white space when calculating the size of a policy against this limit.",
       "counted": false
     }
   }

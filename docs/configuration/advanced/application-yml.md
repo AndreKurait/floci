@@ -241,6 +241,9 @@ floci:
                                            # route its UUID keys can be configured before any token
                                            # exists. Unset mints one, as AWS does for a new account.
                                            # Env: FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID
+      # role-trust-policy-length: 4096     # characters a role's trust policy can have, for an account
+                                           # whose quota AWS raised, from 2048, the default, to 8192.
+                                           # Env: FLOCI_SERVICES_IAM_ROLE_TRUST_POLICY_LENGTH
 
       # bootstrap-principals-file: /run/secrets/floci-bootstrap.json  # explicit owner-only account administrators
 
