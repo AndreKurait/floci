@@ -3967,17 +3967,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 ? resource.substring(prefix.length()) : null;
     }
 
-    /** A resource's tags as IAM's conditions read them: those with both a key and a value. */
+    /** A resource's tags as IAM's conditions read them: each of them, one without a value with an empty value. */
     static Map<String, String> heldTags(Map<String, String> tags) {
-        Map<String, String> held = new LinkedHashMap<>();
-        if (tags != null) {
-            tags.forEach((key, value) -> {
-                if (key != null && value != null) {
-                    held.put(key, value);
-                }
-            });
-        }
-        return held;
+        return tags == null ? Map.of() : StoredResourceArns.withEmptyValues(tags);
     }
 
     private Optional<EmrStudioService> studioService() {

@@ -167,11 +167,13 @@ public class TagDispatcher {
             for (JsonNode entry : tagNode) {
                 JsonNode k = entry.get(handler.tagEntryKeyName());
                 JsonNode v = entry.get(handler.tagEntryValueName());
-                if (k == null || k.isNull() || v == null || v.isNull()) {
-                    if (handler.strictTagValidation()) {
-                        throw SmithyValidationErrors.validationException(
-                                "Tag entries at '" + key + "' must have non-null Key and Value");
-                    }
+                boolean keyLeftOut = k == null || k.isNull();
+                boolean valueLeftOut = v == null || v.isNull();
+                if (handler.strictTagValidation() && (keyLeftOut || valueLeftOut)) {
+                    throw SmithyValidationErrors.validationException(
+                            "Tag entries at '" + key + "' must have non-null Key and Value");
+                }
+                if (keyLeftOut) {
                     continue;
                 }
                 if (handler.strictTagValidation() && (!k.isString() || !v.isString())) {
@@ -179,7 +181,8 @@ public class TagDispatcher {
                             "Tag entries at '" + key
                                     + "' must contain string Key and Value members");
                 }
-                tags.put(JsonNodes.asText(k), JsonNodes.asText(v));
+                // The request is checked with an empty value for a tag without one, so that is what the resource gets.
+                tags.put(JsonNodes.asText(k), valueLeftOut ? "" : JsonNodes.asText(v));
             }
         } else {
             if (!tagNode.isObject()) {
