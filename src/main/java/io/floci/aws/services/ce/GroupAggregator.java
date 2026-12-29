@@ -36,7 +36,7 @@ final class GroupAggregator {
      */
     ObjectNode buildResultByTime(Instant bucketStart, Instant bucketEnd,
                                   List<UsageLine> lines, List<GroupBy> groupBys, Set<String> metrics,
-                                  CostSynthesizer synthesizer, CostCategoryValues categories) {
+                                  CostSynthesizer synthesizer, CostCategoryLookup categories) {
         ObjectNode result = objectMapper.createObjectNode();
         ObjectNode timePeriod = result.putObject("TimePeriod");
         timePeriod.put("Start", bucketStart.toString());
@@ -92,7 +92,8 @@ final class GroupAggregator {
         return result;
     }
 
-    private static List<String> groupKey(List<GroupBy> groupBys, UsageLine line, CostCategoryValues categories) {
+    private static List<String> groupKey(List<GroupBy> groupBys, UsageLine line,
+                                         CostCategoryLookup categories) {
         List<String> out = new ArrayList<>(groupBys.size());
         for (GroupBy gb : groupBys) {
             out.add(switch (gb.type()) {
@@ -131,19 +132,6 @@ final class GroupAggregator {
         return out;
     }
 
-    /** The metrics a request sorts by, the largest first unless it says otherwise. */
-    static List<Sort> parseSortBy(JsonNode node) {
-        List<Sort> out = new ArrayList<>();
-        for (JsonNode entry : node) {
-            String metric = JsonNodes.asText(entry.path("Key"), "");
-            if (!CostSynthesizer.METRICS.contains(metric)) {
-                throw new AwsException("ValidationException", "Unsupported SortBy.Key: " + metric, 400);
-            }
-            out.add(new Sort(metric, !"ASCENDING".equals(JsonNodes.asText(entry.path("SortOrder"), ""))));
-        }
-        return out;
-    }
-
     static Set<String> parseMetrics(JsonNode node) {
         Set<String> out = new LinkedHashSet<>();
         if (node.isArray()) {
@@ -162,6 +150,4 @@ final class GroupAggregator {
     }
 
     record GroupBy(String type, String key) {}
-
-    record Sort(String metric, boolean descending) {}
 }

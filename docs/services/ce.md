@@ -30,15 +30,7 @@ hold. With IAM enforcement on, they are checked on the view they name.
 | `GetReservationUtilization` | Stub; returns zeroed totals |
 | `GetSavingsPlansCoverage` | Stub; returns empty list |
 | `GetSavingsPlansUtilization` | Stub; returns zeroed totals |
-| `GetCostCategories` | Names of the cost categories that costs of the period have a value of, or the values of one |
-| `CreateCostCategoryDefinition` | Store a cost category's rules, default value, split charge rules and tags |
-| `DescribeCostCategoryDefinition` | The definition in effect now or on a date |
-| `UpdateCostCategoryDefinition` | Replace a definition from the start of a month |
-| `DeleteCostCategoryDefinition` | End a cost category with the last month |
-| `ListCostCategoryDefinitions` | The cost categories in effect now or on a date, with pagination |
-| `ListCostCategoryResourceAssociations` | Always empty; nothing in Floci is associated with a cost category |
-| `ListCostAllocationTags` | List the tag keys of the account's resources with their status |
-| `UpdateCostAllocationTagsStatus` | Activate or deactivate up to 20 tag keys |
+| `GetCostCategories` | Names of the cost categories some cost has, or the values of one, with search, sorting and paging |
 | `CreateAnomalyMonitor` | Store a dimensional or custom monitor with optional resource tags |
 | `GetAnomalyMonitors` | List account-scoped monitors with ARN filters and pagination |
 | `UpdateAnomalyMonitor` | Update a monitor's name |
@@ -47,9 +39,17 @@ hold. With IAM enforcement on, they are checked on the view they name.
 | `GetAnomalySubscriptions` | List subscriptions with ARN or monitor filters and pagination |
 | `UpdateAnomalySubscription` | Update supplied settings while preserving omitted fields |
 | `DeleteAnomalySubscription` | Delete a subscription |
-| `ListTagsForResource` | Read monitor, subscription or cost category tags |
-| `TagResource` | Add or replace monitor, subscription or cost category tags |
-| `UntagResource` | Remove monitor, subscription or cost category tag keys |
+| `CreateCostCategoryDefinition` | Create a cost category from rules, a default value and split charge rules |
+| `DescribeCostCategoryDefinition` | Read a cost category as it is now or was on a date |
+| `UpdateCostCategoryDefinition` | Replace a cost category's rules from the first day of a month on |
+| `DeleteCostCategoryDefinition` | Delete a cost category from the current month on |
+| `ListCostCategoryDefinitions` | List the cost categories in effect now or on a date |
+| `ListCostCategoryResourceAssociations` | Always empty, as Floci associates no resource with a cost category |
+| `ListCostAllocationTags` | List the tag keys of the account's resources with their status |
+| `UpdateCostAllocationTagsStatus` | Activate or deactivate up to 20 tag keys |
+| `ListTagsForResource` | Read the tags of a monitor, a subscription or a cost category |
+| `TagResource` | Add or replace tags of a monitor, a subscription or a cost category |
+| `UntagResource` | Remove tags of a monitor, a subscription or a cost category |
 <!-- floci:actions:end -->
 
 ## Cost anomaly configuration
@@ -102,36 +102,25 @@ an account has one monitor for its services.
 
 ## Cost categories
 
-A cost category gives each cost the value of the first of its rules that matches, or its default value.
-`GetCostAndUsage` and `GetCostAndUsageWithResources` filter costs by it (`CostCategories`) and group them by it (type
-`COST_CATEGORY`), `GetCostCategories` lists the values that costs have, and rules may name other categories. A group of a
-tag or a category is named after both, `Environment$Prod`, and that of the costs without a value `Environment$`,
-[as on AWS](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_GetCostAndUsage.html).
+A cost category takes effect on the first day of the current month, or of the `EffectiveStart` month, which can be one
+of the previous twelve. An update keeps the rules of the months before it, and a deleted category still categorizes the
+months before its deletion. `EffectiveOn` reads a category as it was on a date.
 
-- An account has [50 categories](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/billing-limits.html) at most, each with a name of its own.
-- A rule's expression takes `And`, `Or`, `Not`, `Tags`, `CostCategories`, `ProductAttributes` and the
-  [dimensions](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_CostCategoryRule.html) `LINKED_ACCOUNT`,
-  `LINKED_ACCOUNT_NAME`, `SERVICE`, `SERVICE_CODE`, `RECORD_TYPE`, `REGION`, `USAGE_TYPE` and `BILLING_ENTITY`. Another
-  dimension, or a match option AWS doesn't have for the condition, is refused. `INHERITED_VALUE` rules take the value from a
-  tag or the account's name.
-- `EffectiveStart` is the first day of a month, from twelve months ago to this month, which is the default. The months
-  before keep the definition they had, and `EffectiveOn` reads it. Deleting a category ends it
-  [with the current billing month](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/delete-cost-categories.html), and it keeps the months before.
-- Rules apply at once, so the status is always `APPLIED`; AWS takes up to 24 hours.
-- Split charge rules are checked and stored. They change no result, since
-  [Cost Explorer doesn't show them](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/splitcharge-cost-categories.html) on AWS either.
+The categories feed the cost reads: `GetCostCategories`, a `CostCategories` filter and a `COST_CATEGORY` group in
+`GetCostAndUsage`. The rules are read in order, the first to match gives the value, and the default value takes the
+rest. Rules support dimensions, tags, other cost categories, `And`, `Or`, `Not` and inherited values. Categories whose
+rules name each other in a circle give each other no value. A group of a tag or a category is named after both,
+`Environment$Prod`, and that of the costs without a value `Environment$`,
+[as on AWS](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_GetCostAndUsage.html). An empty text among the `Values` of a `CostCategories`
+filter stands for costs without a value.
 
-AWS doesn't document these points; Floci's reading is:
-
-- An update sets `DefaultValue` and `SplitChargeRules` too, so one without them takes them away.
-- A new category with the name of a deleted one takes over that name from its own start.
-- Categories whose rules name each other in a circle give each other no value.
-- An empty text among the `Values` of a `CostCategories` filter stands for costs without a value.
-- `SERVICE` and `SERVICE_CODE` are the same in Floci. The account's name is the one set with the Account service, or else
-  its ID.
-
-`ListCostCategoryDefinitions` finds nothing when `SupportedResourceTypes` is given, as Floci has no billing resource that uses
-a category, and cost and usage reports have no columns for categories.
+- A category is applied at once, so its status is always `APPLIED`.
+- A rule on `ProductAttributes` is accepted, as on AWS, but matches no cost: Floci's usage has no product attributes,
+  such as those of Amazon Bedrock. Those costs get the value of a later rule or the default value.
+- Split charge rules are checked and returned. They change no amount, as Cost Explorer does not show split charges.
+- `LINKED_ACCOUNT_NAME` in a rule or a filter is the name set with the Account service, or else the account's ID.
+- No category reports `SupportedResourceTypes`, so a list filtered by them is empty.
+- Cost and Usage Reports have no cost category columns.
 
 A stack makes [`AWS::CE::CostCategory`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ce-costcategory.html), whose `Rules` and `SplitChargeRules` are JSON text. Another `Name` replaces the
 category. Everything else changes in place from the start of the month, and a failed update puts it back.

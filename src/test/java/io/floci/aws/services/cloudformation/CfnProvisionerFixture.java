@@ -974,7 +974,8 @@ final class CfnProvisionerFixture {
             discovered.add(new RamCfnProvisioner(mock(RamService.class),
                     new RegionResolver("us-east-1", "000000000000"), mock(CfnResourceAccess.class)));
             discovered.add(new CostAnomalyCfnProvisioner(mock(CostAnomalyService.class)));
-            discovered.add(new CostCategoryCfnProvisioner(mock(CostCategoryService.class)));
+            discovered.add(new CostCategoryCfnProvisioner(mock(CostCategoryService.class),
+                    mock(CostAnomalyService.class)));
             discovered.add(new XrayCfnProvisioner(mock(XrayService.class)));
             discovered.add(new AccessAnalyzerCfnProvisioner(mock(AccessAnalyzerService.class)));
             discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),

@@ -6,11 +6,9 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
-import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.AccountService;
-import io.floci.aws.services.ce.model.CostCategory;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -21,12 +19,12 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeParseException;
-import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,38 +32,43 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 /**
- * Cost categories, whose rules give the costs of an account values to filter and group them by. A definition holds
- * from the start of a month, so a category keeps those it had for the months before.
+ * The account's cost categories, which the cost reads categorize usage by through {@link #lookup()}.
  *
- * @see <a href="https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/manage-cost-categories.html">Organizing costs using AWS Cost Categories</a>
+ * <p>A category's rules take effect from the first day of a month, the current one unless the request gives another of
+ * the previous twelve, so an earlier month keeps the rules it had. A deleted category categorizes the months before
+ * the current one still.</p>
+ *
+ * @see <a href="https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/manage-cost-categories.html">AWS Cost Categories</a>
  */
 @ApplicationScoped
 public class CostCategoryService implements Resettable {
 
     private static final int MAX_CATEGORIES = 50;
-    private static final int MAX_PAGE = 100;
-    private static final String RULE_VERSION = "CostCategoryExpression.v1";
+    private static final int MONTHS_BACK = 12;
+    private static final int DEFAULT_PAGE = 100;
 
-    private final AccountAwareStorageBackend<CostCategory> categories;
+    private final AccountAwareStorageBackend<CostCategory> storage;
     private final ObjectMapper mapper;
     private final RegionResolver regionResolver;
     private final UnaryOperator<String> accountNames;
     private final Clock clock;
     private final SignedMarkers markers = new SignedMarkers();
 
+    /** On the system clock, as a category's months are compared with those of costs, which run on it too. */
     @Inject
     public CostCategoryService(StorageFactory storageFactory, ObjectMapper mapper, RegionResolver regionResolver,
-                               AccountService accounts, Clock clock) {
+                               AccountService accounts) {
         this(storageFactory.create("ce", "cost-categories.json", new TypeReference<Map<String, CostCategory>>() {}),
-                mapper, regionResolver, id -> accounts.nameOf(id).orElse(id), clock);
+                mapper, regionResolver, id -> accounts.nameOf(id).orElse(id), Clock.systemUTC());
     }
 
-    CostCategoryService(AccountAwareStorageBackend<CostCategory> categories, ObjectMapper mapper,
+    CostCategoryService(AccountAwareStorageBackend<CostCategory> storage, ObjectMapper mapper,
                         RegionResolver regionResolver, UnaryOperator<String> accountNames, Clock clock) {
-        this.categories = categories;
+        this.storage = storage;
         this.mapper = mapper;
         this.regionResolver = regionResolver;
         this.accountNames = accountNames;
@@ -75,169 +78,178 @@ public class CostCategoryService implements Resettable {
     public synchronized ObjectNode create(JsonNode request) {
         CostExplorerRequestShapes.check("CreateCostCategoryDefinition", request);
         CostCategory.Definition definition = definition(request);
-        Map<String, String> tags = CostResourceTags.of(request, false);
+        Map<String, String> tags = ResourceTags.read(request, false);
+        String account = storage.accountId();
         String name = JsonNodes.asText(request.path("Name"));
-        String account = categories.accountId();
-        List<CostCategory> all = categories.scanForAccount(account, key -> true);
-        List<CostCategory> current = all.stream().filter(this::isCurrent).toList();
-        if (current.stream().anyMatch(category -> category.name().equals(name))) {
+        List<CostCategory> live = stored(account).stream().filter(CostCategory::live).toList();
+        if (live.stream().anyMatch(category -> category.name().equals(name))) {
             throw invalid("A cost category named '" + name + "' already exists.");
         }
-        if (current.size() >= MAX_CATEGORIES) {
+        if (live.size() >= MAX_CATEGORIES) {
             throw new AwsException("ServiceQuotaExceededException",
                     "The account's limit of " + MAX_CATEGORIES + " cost categories has been reached.", 400);
         }
-        // A deleted category of the name keeps the months before this one starts.
-        all.stream().filter(category -> category.name().equals(name))
-                .forEach(category -> store(account, category.endedAt(definition.start())));
         String arn = regionResolver.buildGlobalArn("ce", account,
                 CostCategoryResourceType.COST_CATEGORY.resource(UUID.randomUUID().toString()));
-        store(account, new CostCategory(arn, name, tags, List.of(definition)));
-        return changed(arn).put("EffectiveStart", definition.start().toString());
+        storage.putForAccount(account, arn, new CostCategory(name, arn, List.of(definition), tags));
+        return started(arn, definition);
     }
 
     public ObjectNode describe(JsonNode request) {
         CostExplorerRequestShapes.check("DescribeCostCategoryDefinition", request);
-        Instant on = effectiveOn(request);
-        CostCategory category = held(JsonNodes.asText(request.path("CostCategoryArn"))).orElseThrow(this::notFound);
-        CostCategory.Definition definition = category.effectiveOn(on).orElseThrow(this::notFound);
+        Instant when = effectiveOn(request);
+        CostCategory category = storage.getForAccount(storage.accountId(), arn(request)).orElseThrow(this::notFound);
+        CostCategory.Definition definition = category.definitionAt(when).orElseThrow(this::notFound);
         ObjectNode response = mapper.createObjectNode();
-        ObjectNode described = response.putObject("CostCategory");
-        reference(described, category, definition);
-        described.put("RuleVersion", RULE_VERSION);
-        described.set("Rules", definition.rules().deepCopy());
+        ObjectNode detail = response.putObject("CostCategory");
+        describe(detail, category, definition);
+        detail.put("RuleVersion", definition.ruleVersion());
+        detail.set("Rules", definition.rules());
         if (definition.splitChargeRules() != null) {
-            described.set("SplitChargeRules", definition.splitChargeRules().deepCopy());
+            detail.set("SplitChargeRules", definition.splitChargeRules());
         }
         return response;
     }
 
     public synchronized ObjectNode update(JsonNode request) {
         CostExplorerRequestShapes.check("UpdateCostCategoryDefinition", request);
-        CostCategory category = current(request.path("CostCategoryArn"));
         CostCategory.Definition definition = definition(request);
-        store(categories.accountId(), category.with(definition));
-        return changed(category.arn()).put("EffectiveStart", definition.start().toString());
+        CostCategory category = live(arn(request)).orElseThrow(this::notFound);
+        storage.putForAccount(storage.accountId(), category.arn(), category.redefined(definition));
+        return started(category.arn(), definition);
     }
 
     public synchronized ObjectNode delete(JsonNode request) {
         CostExplorerRequestShapes.check("DeleteCostCategoryDefinition", request);
-        CostCategory category = current(request.path("CostCategoryArn"));
-        Instant end = startOf(currentMonth());
-        store(categories.accountId(), category.endedAt(end));
-        return changed(category.arn()).put("EffectiveEnd", lastSecondBefore(end).toString());
+        CostCategory category = live(arn(request)).orElseThrow(this::notFound);
+        Instant month = startOf(currentMonth());
+        String account = storage.accountId();
+        category.endedBefore(month).ifPresentOrElse(
+                ended -> storage.putForAccount(account, category.arn(), ended),
+                () -> storage.deleteForAccount(account, category.arn()));
+        return mapper.createObjectNode().put("CostCategoryArn", category.arn()).put("EffectiveEnd", lastSecond(month));
     }
 
+    /** A category is listed under the definition in effect on {@code EffectiveOn}, now by default. */
     public ObjectNode list(JsonNode request) {
         CostExplorerRequestShapes.check("ListCostCategoryDefinitions", request);
-        Instant on = effectiveOn(request);
-        // Floci shares no benefits and has no billing views of a category, so no category supports a resource type.
-        List<CostCategory> all = !request.path("SupportedResourceTypes").isEmpty() ? List.of()
-                : categories.scanForAccount(categories.accountId(), key -> true).stream()
-                        .filter(category -> category.effectiveOn(on).isPresent())
-                        .sorted(Comparator.comparing(CostCategory::name)).toList();
-        int limit = request.hasNonNull("MaxResults") ? JsonNodes.intValue(request.path("MaxResults")) : MAX_PAGE;
-        PaginatedResult<CostCategory> page = Pagination.slice(all, CostCategory::name, limit,
-                JsonNodes.asText(request.path("NextToken"), null), markers, "definitions/" + categories.accountId()
-                        + "/" + JsonNodes.asText(request.path("EffectiveOn"), ""), token -> invalidToken());
+        Instant when = effectiveOn(request);
+        // Floci associates categories with no resource, so it reports none as supporting a resource type.
+        List<CostCategory> effective = !request.path("SupportedResourceTypes").isEmpty() ? List.of()
+                : stored(storage.accountId()).stream()
+                        .filter(category -> category.definitionAt(when).isPresent()).toList();
+        PaginatedResult<CostCategory> page = Pagination.slice(effective,
+                category -> category.name() + "/" + category.arn(), pageSize(request),
+                JsonNodes.asText(request.path("NextToken"), null), markers,
+                "definitions/" + storage.accountId() + "/" + JsonNodes.asText(request.path("EffectiveOn"), "")
+                        + "/" + request.path("SupportedResourceTypes"),
+                CostCategoryService::invalidToken);
         ObjectNode response = mapper.createObjectNode();
         ArrayNode references = response.putArray("CostCategoryReferences");
         for (CostCategory category : page.items()) {
-            CostCategory.Definition definition = category.effectiveOn(on).orElseThrow();
+            CostCategory.Definition definition = category.definitionAt(when).orElseThrow();
             ObjectNode reference = references.addObject();
-            reference(reference, category, definition);
+            describe(reference, category, definition);
             reference.put("NumberOfRules", definition.rules().size());
-            values(definition).forEach(reference.putArray("Values")::add);
+            ArrayNode values = reference.putArray("Values");
+            values(definition).forEach(values::add);
         }
-        return page.nextToken() == null ? response : response.put("NextToken", page.nextToken());
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return response;
     }
 
-    /** The billing resources that use a category to group accounts, of which Floci has none. */
+    /** None: the products that associate resources with a category do so from their consoles, which Floci lacks. */
     public ObjectNode listResourceAssociations(JsonNode request) {
         CostExplorerRequestShapes.check("ListCostCategoryResourceAssociations", request);
-        if (request.hasNonNull("CostCategoryArn")) {
-            current(request.path("CostCategoryArn"));
+        String arn = JsonNodes.asText(request.path("CostCategoryArn"), null);
+        if (arn != null && live(arn).isEmpty()) {
+            throw notFound();
         }
-        if (request.hasNonNull("NextToken")) {
-            throw invalidToken();
+        String token = JsonNodes.asText(request.path("NextToken"), null);
+        if (token != null) {
+            throw invalidToken(token);
         }
         ObjectNode response = mapper.createObjectNode();
         response.putArray("CostCategoryResourceAssociations");
         return response;
     }
 
-    public ObjectNode listTags(JsonNode request) {
-        ObjectNode response = mapper.createObjectNode();
-        ArrayNode tags = response.putArray("ResourceTags");
-        current(request.path("ResourceArn")).tags()
-                .forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
-        return response;
+    /** The categories of the caller's account as they stand, to categorize the usage of one request by. */
+    CostCategoryLookup lookup() {
+        return new CostCategoryLookup(stored(storage.accountId()), accountNames);
     }
 
-    public synchronized void tagResource(JsonNode request) {
-        CostCategory category = current(request.path("ResourceArn"));
-        Map<String, String> tags = new LinkedHashMap<>(category.tags());
-        tags.putAll(CostResourceTags.of(request, true));
-        CostResourceTags.requireFits(SystemTags.counted(tags));
-        store(categories.accountId(), category.withTags(tags));
+    /** The tags of the category of the caller's account, or empty when {@code arn} names none. */
+    Optional<Map<String, String>> tags(String arn) {
+        return live(arn).map(category -> new LinkedHashMap<>(category.tags()));
     }
 
-    public synchronized void untagResource(JsonNode request) {
-        CostCategory category = current(request.path("ResourceArn"));
-        Map<String, String> tags = new LinkedHashMap<>(category.tags());
-        CostResourceTags.keys(request).forEach(tags::remove);
-        store(categories.accountId(), category.withTags(tags));
+    /** The tags IAM asks for: those of a deleted category too, whose earlier months can still be described. */
+    Optional<Map<String, String>> storedTags(String arn) {
+        return storage.getForAccount(storage.accountId(), arn).map(CostCategory::tags);
     }
 
-    /** The tags of the category {@code arn}, in the request's account, where the operations read it. */
-    public Map<String, String> storedTags(String arn) {
-        return held(arn).map(CostCategory::tags).orElse(Map.of());
-    }
-
-    /** What the categories of the caller's account make of its costs. */
-    CostCategoryValues values() {
-        return new CostCategoryValues(categories.scanForAccount(categories.accountId(), key -> true), accountNames);
+    /** Applies {@code change} to the tags of the category {@code arn} names; false when it names none. */
+    synchronized boolean changeTags(String arn, Consumer<Map<String, String>> change) {
+        Optional<CostCategory> category = live(arn);
+        category.ifPresent(found -> {
+            Map<String, String> tags = new LinkedHashMap<>(found.tags());
+            change.accept(tags);
+            storage.putForAccount(storage.accountId(), arn, found.taggedWith(tags));
+        });
+        return category.isPresent();
     }
 
     @Override
     public synchronized void clear() {
-        categories.clear();
+        storage.clear();
+    }
+
+    private List<CostCategory> stored(String account) {
+        return storage.scanForAccount(account, key -> true);
+    }
+
+    private Optional<CostCategory> live(String arn) {
+        return storage.getForAccount(storage.accountId(), arn).filter(CostCategory::live);
     }
 
     private CostCategory.Definition definition(JsonNode request) {
-        CostCategoryRules.check(request.path("Rules"));
-        CostCategoryRules.checkSplitCharges(request.path("SplitChargeRules"));
-        return new CostCategory.Definition(effectiveStart(request), null, request.path("Rules").deepCopy(),
+        JsonNode splitChargeRules = request.path("SplitChargeRules");
+        CostCategoryRules.check(request.path("Rules"), splitChargeRules);
+        return new CostCategory.Definition(effectiveStart(request), null,
+                JsonNodes.asText(request.path("RuleVersion")), request.get("Rules").deepCopy(),
                 JsonNodes.asText(request.path("DefaultValue"), null),
-                request.hasNonNull("SplitChargeRules") ? request.path("SplitChargeRules").deepCopy() : null);
+                splitChargeRules.isEmpty() ? null : splitChargeRules.deepCopy());
     }
 
-    /** "It can only be a billing start date", from twelve months ago to this month, which is the default. */
     private Instant effectiveStart(JsonNode request) {
         YearMonth current = currentMonth();
         if (!request.hasNonNull("EffectiveStart")) {
             return startOf(current);
         }
-        Instant start = time(request, "EffectiveStart");
+        Instant start = instant(request, "EffectiveStart");
         YearMonth month = YearMonth.from(start.atOffset(ZoneOffset.UTC));
         if (!start.equals(startOf(month))) {
             throw invalid("EffectiveStart must be the first day of a month.");
         }
-        if (month.isAfter(current) || month.isBefore(current.minusMonths(12))) {
-            throw invalid("EffectiveStart must not be in the future or before the previous twelve months.");
+        if (month.isAfter(current) || month.isBefore(current.minusMonths(MONTHS_BACK))) {
+            throw invalid("EffectiveStart must not be before the previous twelve months or in the future.");
         }
         return start;
     }
 
     private Instant effectiveOn(JsonNode request) {
-        return request.hasNonNull("EffectiveOn") ? time(request, "EffectiveOn") : clock.instant();
+        return request.hasNonNull("EffectiveOn") ? instant(request, "EffectiveOn") : clock.instant();
     }
 
-    private static Instant time(JsonNode request, String member) {
+    private static Instant instant(JsonNode request, String field) {
+        String text = JsonNodes.asText(request.path(field));
         try {
-            return OffsetDateTime.parse(JsonNodes.asText(request.path(member))).toInstant();
-        } catch (DateTimeParseException noSuchTime) {
-            throw invalid(member + " is not a date.");
+            return OffsetDateTime.parse(text).toInstant();
+        } catch (DateTimeException e) {
+            throw invalid(field + " '" + text + "' is not a valid date.");
         }
     }
 
@@ -249,67 +261,50 @@ public class CostCategoryService implements Resettable {
         return month.atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
     }
 
-    /** A definition's end as AWS gives it, the last second it is in effect, where Floci stores the next one. */
-    private static Instant lastSecondBefore(Instant end) {
-        return end.minusSeconds(1);
+    private static String lastSecond(Instant endsBefore) {
+        return endsBefore.minusSeconds(1).toString();
     }
 
-    private Optional<CostCategory> held(String arn) {
-        return AccountAwareStorageBackend.readInAccount(categories, categories.accountId(), arn);
-    }
-
-    /** The category an ARN names, unless it was deleted. */
-    private CostCategory current(JsonNode arn) {
-        return held(JsonNodes.asText(arn, "")).filter(this::isCurrent).orElseThrow(this::notFound);
-    }
-
-    private boolean isCurrent(CostCategory category) {
-        return category.definitions().getLast().end() == null;
-    }
-
-    /** Keeps the category, unless there is no month left that it was in effect in. */
-    private void store(String account, CostCategory category) {
-        if (category.definitions().isEmpty()) {
-            categories.deleteForAccount(account, category.arn());
-        } else {
-            categories.putForAccount(account, category.arn(), category);
+    private void describe(ObjectNode node, CostCategory category, CostCategory.Definition definition) {
+        node.put("CostCategoryArn", category.arn());
+        node.put("Name", category.name());
+        node.put("EffectiveStart", definition.effectiveStart().toString());
+        if (definition.endsBefore() != null) {
+            node.put("EffectiveEnd", lastSecond(definition.endsBefore()));
+        }
+        node.putArray("ProcessingStatus").addObject().put("Component", "COST_EXPLORER").put("Status", "APPLIED");
+        if (definition.defaultValue() != null) {
+            node.put("DefaultValue", definition.defaultValue());
         }
     }
 
     private static Set<String> values(CostCategory.Definition definition) {
-        Set<String> values = new LinkedHashSet<>();
-        for (JsonNode rule : definition.rules()) {
-            if (rule.hasNonNull("Value")) {
-                values.add(JsonNodes.asText(rule.path("Value")));
-            }
-        }
-        if (definition.defaultValue() != null) {
-            values.add(definition.defaultValue());
-        }
-        return values;
+        List<String> values = new ArrayList<>();
+        definition.rules().forEach(rule -> values.add(JsonNodes.asText(rule.path("Value"), null)));
+        values.add(definition.defaultValue());
+        Set<String> distinct = new LinkedHashSet<>(values);
+        distinct.remove(null);
+        return distinct;
     }
 
-    private static void reference(ObjectNode reference, CostCategory category, CostCategory.Definition definition) {
-        reference.put("CostCategoryArn", category.arn()).put("Name", category.name())
-                .put("EffectiveStart", definition.start().toString());
-        if (definition.end() != null) {
-            reference.put("EffectiveEnd", lastSecondBefore(definition.end()).toString());
-        }
-        if (definition.defaultValue() != null) {
-            reference.put("DefaultValue", definition.defaultValue());
-        }
-        reference.putArray("ProcessingStatus").addObject().put("Component", "COST_EXPLORER").put("Status", "APPLIED");
+    private ObjectNode started(String arn, CostCategory.Definition definition) {
+        return mapper.createObjectNode().put("CostCategoryArn", arn)
+                .put("EffectiveStart", definition.effectiveStart().toString());
     }
 
-    private ObjectNode changed(String arn) {
-        return mapper.createObjectNode().put("CostCategoryArn", arn);
+    private static String arn(JsonNode request) {
+        return JsonNodes.asText(request.path("CostCategoryArn"));
+    }
+
+    private static int pageSize(JsonNode request) {
+        return request.hasNonNull("MaxResults") ? JsonNodes.intValue(request.get("MaxResults")) : DEFAULT_PAGE;
     }
 
     private AwsException notFound() {
         return new AwsException("ResourceNotFoundException", "The specified ARN in the request doesn't exist.", 400);
     }
 
-    private static AwsException invalidToken() {
+    private static AwsException invalidToken(String token) {
         return invalid("The NextToken is not valid.");
     }
 

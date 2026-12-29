@@ -5,148 +5,169 @@ import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * What AWS says of a cost category's rules beyond their shape.
+ * The rules of a cost category that its request's shape does not state, as the {@code CostCategoryRule},
+ * {@code CostCategorySplitChargeRule} and {@code Expression} pages of the Cost Explorer API give them.
  *
  * @see <a href="https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_CostCategoryRule.html">CostCategoryRule</a>
  * @see <a href="https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_CostCategorySplitChargeRule.html">CostCategorySplitChargeRule</a>
  */
 final class CostCategoryRules {
 
-    private static final Set<String> DIMENSIONS = Set.of("LINKED_ACCOUNT", "LINKED_ACCOUNT_NAME", "SERVICE",
+    static final String INHERITED_VALUE = "INHERITED_VALUE";
+    static final String LINKED_ACCOUNT_NAME = "LINKED_ACCOUNT_NAME";
+
+    private static final List<String> LOGICAL = List.of("And", "Or", "Not");
+    private static final List<String> LEAVES = List.of("Dimensions", "Tags", "CostCategories", "ProductAttributes");
+    private static final Set<String> DIMENSIONS = Set.of("LINKED_ACCOUNT", LINKED_ACCOUNT_NAME, "SERVICE",
             "SERVICE_CODE", "RECORD_TYPE", "REGION", "USAGE_TYPE", "BILLING_ENTITY");
-    /** Those whose values a rule may give a part of, as it may of tags, cost categories and product attributes. */
-    private static final Set<String> DIMENSIONS_BY_PART = Set.of("LINKED_ACCOUNT_NAME", "SERVICE", "USAGE_TYPE");
-    private static final Pattern PERCENTAGE = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,20})?");
-    private static final Set<String> PARTS = Set.of("CONTAINS", "STARTS_WITH", "ENDS_WITH");
+    /** The dimensions that take the partial match options as well as an exact match. */
+    private static final Set<String> PARTIALLY_MATCHED = Set.of(LINKED_ACCOUNT_NAME, "SERVICE", "USAGE_TYPE");
+    private static final Set<String> PARTIAL_MATCHES = Set.of("CONTAINS", "STARTS_WITH", "ENDS_WITH");
+    private static final Set<String> EXACT_MATCHES = Set.of("EQUALS", "CASE_SENSITIVE", "CASE_INSENSITIVE");
+    private static final BigDecimal WHOLE = BigDecimal.valueOf(100);
+    /** A percentage in plain decimal notation, which keeps an exponent from sizing the sum. */
+    private static final Pattern DECIMAL = Pattern.compile("\\d+(\\.\\d+)?");
 
     private CostCategoryRules() {
     }
 
-    static boolean isInherited(JsonNode rule) {
-        return "INHERITED_VALUE".equals(JsonNodes.asText(rule.path("Type"), "REGULAR"));
-    }
-
-    static void check(JsonNode rules) {
+    static void check(JsonNode rules, JsonNode splitChargeRules) {
         for (JsonNode rule : rules) {
-            if (isInherited(rule)) {
+            if (INHERITED_VALUE.equals(JsonNodes.asText(rule.path("Type"), ""))) {
                 checkInherited(rule);
-            } else if (!rule.hasNonNull("Rule") || !rule.hasNonNull("Value")) {
-                throw invalid("A REGULAR rule must have a Rule and a Value.");
             } else {
-                checkExpression(rule.path("Rule"));
+                checkRegular(rule);
             }
         }
+        checkSplitCharges(splitChargeRules);
+    }
+
+    private static void checkRegular(JsonNode rule) {
+        if (!rule.hasNonNull("Value") || !rule.hasNonNull("Rule")) {
+            throw invalid("A REGULAR rule must specify Value and Rule.");
+        }
+        checkExpression(rule.get("Rule"));
     }
 
     private static void checkInherited(JsonNode rule) {
-        if (rule.hasNonNull("Rule") || rule.hasNonNull("Value")) {
-            throw invalid("An INHERITED_VALUE rule must not have a Rule or a Value.");
+        if (rule.hasNonNull("Value") || rule.hasNonNull("Rule")) {
+            throw invalid("An INHERITED_VALUE rule must not specify Value or Rule.");
         }
         JsonNode inherited = rule.path("InheritedValue");
+        String dimension = JsonNodes.asText(inherited.path("DimensionName"), null);
+        if (dimension == null) {
+            throw invalid("An INHERITED_VALUE rule must specify the DimensionName of its InheritedValue.");
+        }
         String key = JsonNodes.asText(inherited.path("DimensionKey"), "");
-        switch (JsonNodes.asText(inherited.path("DimensionName"), "")) {
-            case "TAG" -> {
-                if (key.isEmpty() || key.length() > 128) {
-                    throw invalid("An inherited TAG must have a DimensionKey of at most 128 characters.");
-                }
+        if (LINKED_ACCOUNT_NAME.equals(dimension)) {
+            if (!key.isEmpty()) {
+                throw invalid("DimensionKey must not be specified when DimensionName is LINKED_ACCOUNT_NAME.");
             }
-            case "LINKED_ACCOUNT_NAME" -> {
-                if (!key.isEmpty()) {
-                    throw invalid("An inherited LINKED_ACCOUNT_NAME must not have a DimensionKey.");
-                }
-            }
-            default -> throw invalid("An INHERITED_VALUE rule must have an InheritedValue with a DimensionName.");
+        } else if (key.isEmpty() || key.length() > ResourceTags.MAX_KEY_LENGTH) {
+            throw invalid("DimensionKey must be a tag key of at most " + ResourceTags.MAX_KEY_LENGTH
+                    + " characters when DimensionName is TAG.");
         }
     }
 
     private static void checkExpression(JsonNode expression) {
-        List<String> roots = FilterExpressionEvaluator.roots(expression);
+        List<String> roots = new ArrayList<>();
+        for (List<String> operators : List.of(LOGICAL, LEAVES)) {
+            operators.stream().filter(root -> !expression.path(root).isEmpty()).forEach(roots::add);
+        }
         if (roots.isEmpty()) {
-            throw invalid("An expression must have one of And, Or, Not, Dimensions, Tags, CostCategories, "
-                    + "ProductAttributes.");
+            throw invalid("Expression must have one root operator.");
         }
         if (roots.size() > 1) {
-            throw FilterExpressionEvaluator.moreThanOneRoot();
+            throw invalid("Expression has more than one roots. Only one root operator is allowed for each expression: "
+                    + "And, Or, Not, Dimensions, Tags, CostCategories");
         }
         String root = roots.getFirst();
-        JsonNode operand = expression.path(root);
-        switch (root) {
-            case "And", "Or" -> operand.forEach(CostCategoryRules::checkExpression);
-            case "Not" -> checkExpression(operand);
-            default -> checkCondition(root, operand);
+        JsonNode operand = expression.get(root);
+        if ("Not".equals(root)) {
+            checkExpression(operand);
+        } else if (LOGICAL.contains(root)) {
+            operand.forEach(CostCategoryRules::checkExpression);
+        } else {
+            checkLeaf(root, operand);
         }
     }
 
-    private static void checkCondition(String root, JsonNode condition) {
-        String key = JsonNodes.asText(condition.path("Key"), "");
+    private static void checkLeaf(String root, JsonNode leaf) {
+        String key = JsonNodes.asText(leaf.path("Key"), "");
         if (key.isEmpty()) {
-            throw invalid(root + " in a rule must have a Key.");
+            throw invalid(root + " must specify a Key.");
         }
         boolean dimension = "Dimensions".equals(root);
         if (dimension && !DIMENSIONS.contains(key)) {
-            throw invalid("Dimension " + key + " is not supported in a rule.");
+            throw invalid("The dimension " + key + " is not supported in a cost category rule.");
         }
-        Set<String> options = FilterExpressionEvaluator.readValues(condition.path("MatchOptions"));
-        boolean absent = options.contains("ABSENT");
-        if (options.contains("GREATER_THAN_OR_EQUAL") || absent && !"Tags".equals(root)
-                || dimension && !DIMENSIONS_BY_PART.contains(key) && options.stream().anyMatch(PARTS::contains)) {
-            throw invalid("Match options " + options.stream().sorted().toList() + " are not supported for "
-                    + (dimension ? key : root) + " in a rule.");
+        boolean absent = false;
+        for (JsonNode option : leaf.path("MatchOptions")) {
+            String match = JsonNodes.asText(option, "");
+            boolean absentTag = "ABSENT".equals(match) && "Tags".equals(root);
+            boolean partial = PARTIAL_MATCHES.contains(match) && (!dimension || PARTIALLY_MATCHED.contains(key));
+            if (!absentTag && !partial && !EXACT_MATCHES.contains(match)) {
+                throw invalid("The match option " + match + " is not supported for " + (dimension ? key : root)
+                        + " in a cost category rule.");
+            }
+            absent |= absentTag;
         }
-        boolean valued = !condition.path("Values").isEmpty();
-        if (absent == valued) {
-            throw invalid(absent ? "A condition with ABSENT must not have Values."
-                    : root + " in a rule must have Values.");
+        if (absent != leaf.path("Values").isEmpty()) {
+            throw invalid(root + (absent ? " must not specify Values with the ABSENT match option."
+                    : " must specify Values."));
         }
     }
 
-    static void checkSplitCharges(JsonNode splits) {
+    private static void checkSplitCharges(JsonNode splitChargeRules) {
         Set<String> sources = new HashSet<>();
         Set<String> targets = new HashSet<>();
-        for (JsonNode split : splits) {
-            if (!sources.add(JsonNodes.asText(split.path("Source")))) {
-                throw invalid("A cost category value can be the source of one split charge rule only.");
+        for (JsonNode rule : splitChargeRules) {
+            if (!sources.add(JsonNodes.asText(rule.path("Source"), ""))) {
+                throw invalid("A cost category value can be the source of only one split charge rule.");
             }
-            split.path("Targets").forEach(target -> targets.add(JsonNodes.asText(target)));
-            checkMethod(split);
+            rule.path("Targets").forEach(target -> targets.add(JsonNodes.asText(target, "")));
+            checkAllocation(rule);
         }
         if (sources.stream().anyMatch(targets::contains)) {
-            throw invalid("A cost category value cannot be a source and a target of split charge rules.");
+            throw invalid("A cost category value cannot be both the source and a target of split charge rules.");
         }
     }
 
-    private static void checkMethod(JsonNode split) {
-        JsonNode parameters = split.path("Parameters");
-        if (!"FIXED".equals(JsonNodes.asText(split.path("Method")))) {
+    private static void checkAllocation(JsonNode rule) {
+        JsonNode parameters = rule.path("Parameters");
+        if (!"FIXED".equals(JsonNodes.asText(rule.path("Method"), ""))) {
             if (!parameters.isEmpty()) {
-                throw invalid("ALLOCATION_PERCENTAGES is for the FIXED method only.");
+                throw invalid("ALLOCATION_PERCENTAGES can be specified only with the FIXED method.");
             }
             return;
         }
         JsonNode percentages = parameters.path(0).path("Values");
-        if (parameters.size() != 1 || percentages.size() != split.path("Targets").size()) {
-            throw invalid("The FIXED method needs one ALLOCATION_PERCENTAGES parameter with a value for each target.");
+        if (parameters.size() != 1 || percentages.size() != rule.path("Targets").size()) {
+            throw invalid(
+                    "The FIXED method requires one ALLOCATION_PERCENTAGES parameter with one value for each target.");
         }
-        BigDecimal sum = BigDecimal.ZERO;
+        BigDecimal total = BigDecimal.ZERO;
         for (JsonNode percentage : percentages) {
-            sum = sum.add(percentage(JsonNodes.asText(percentage)));
+            total = total.add(positive(JsonNodes.asText(percentage, "")));
         }
-        if (sum.compareTo(BigDecimal.valueOf(100)) != 0) {
-            throw invalid("The values of ALLOCATION_PERCENTAGES must add up to 100.");
+        if (total.compareTo(WHOLE) != 0) {
+            throw invalid("The ALLOCATION_PERCENTAGES values must add up to 100.");
         }
     }
 
-    private static BigDecimal percentage(String text) {
-        if (!PERCENTAGE.matcher(text).matches() || new BigDecimal(text).signum() == 0) {
-            throw invalid("Each value of ALLOCATION_PERCENTAGES must be a positive number.");
+    private static BigDecimal positive(String text) {
+        BigDecimal value = DECIMAL.matcher(text).matches() ? new BigDecimal(text) : BigDecimal.ZERO;
+        if (value.signum() == 0) {
+            throw invalid("Each ALLOCATION_PERCENTAGES value must be a positive number.");
         }
-        return new BigDecimal(text);
+        return value;
     }
 
     private static AwsException invalid(String message) {
