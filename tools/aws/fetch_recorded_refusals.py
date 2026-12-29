@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url, fetch_archive=fetch_arc
                                     fetch, lambda pages: build(pages(ARCHIVE)),
                                     "AWS's evaluation suite and the logs of flaws.cloud",
                                     "iam-request-resources-sync",
-                                    lambda built: f"{len(built['refusals'])} actions")
+                                    lambda built: f"{len(built['refusals'])} actions", rows=True)
 
 
 if __name__ == "__main__":

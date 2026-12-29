@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 import http_fetch
+import json_rows
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -41,11 +42,11 @@ def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:
 def run(argv: list[str] | None, doc: str, script: str, output: Path,
         sources: tuple[str, ...] | Callable[[Callable[[str], str]], dict[str, str]],
         fields: tuple[str, ...], fetch: Callable[[str], str], build: Callable[[Callable[[str], str]], dict],
-        origin: str, sync: str | None, counted: Callable[[dict], str]) -> int:
+        origin: str, sync: str | None, counted: Callable[[dict], str], rows: bool = False) -> int:
     """Read every one of `sources` with `fetch`, or every page the function `sources` reads with it, by URL, then write
     the file `build` makes of them to `output`, saying what it holds (`counted`), or, with --verify, compare its
     `fields` with the vendored file's. `origin` names the sources in what is printed, and `sync` the make target that
-    regenerates what reads the file, None when the code reads it."""
+    regenerates what reads the file, None when the code reads it. `rows` writes the file with one row to a line."""
     parser = argparse.ArgumentParser(description=doc.splitlines()[0])
     parser.add_argument("--verify", action="store_true", help=f"online: the vendored file matches {origin}")
     args = parser.parse_args(argv)
@@ -64,6 +65,7 @@ def run(argv: list[str] | None, doc: str, script: str, output: Path,
             return 1
         print(f"{relative} matches {origin}")
         return 0
-    output.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
+    text = json_rows.render(built) if rows else json.dumps(built, indent=2) + "\n"
+    output.write_text(text, encoding="utf-8")
     print(f"wrote {relative} ({counted(built)})")
     return 0

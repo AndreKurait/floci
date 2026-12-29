@@ -21,6 +21,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import json_rows
 from regen_partitions import latest_version, load_model, resolve_botocore_data, service_model
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -102,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"{relative} is up to date")
         return 0
-    OUTPUT.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    OUTPUT.write_text(json_rows.render(document), encoding="utf-8")
     print(f"wrote {relative} ({len(document['services'])} services)")
     return 0
 
