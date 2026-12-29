@@ -73,6 +73,11 @@ public class DsqlDatabases {
         return strategy.leftoversOfFailed(cluster);
     }
 
+    /** Whether a reset goes on without the cluster's database: see {@link DsqlBackend#givesUpForReset}. */
+    public boolean givesUpForReset(DsqlCluster cluster, boolean holds) {
+        return strategy.givesUpForReset(cluster, holds);
+    }
+
     /** A superuser connection to the cluster's database, for what the endpoint checks itself. */
     public static Connection superuser(Backend backend) throws SQLException {
         String password = backend.superuserPassword() == null ? "" : backend.superuserPassword();

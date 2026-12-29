@@ -16,9 +16,12 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.sql.SQLException;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -59,5 +62,34 @@ class Gen3DatabasesTest {
 
         verify(postgres).stop("amplifygen3", "b1", false);
         assertThrows(SQLException.class, () -> databases.wake(branch));
+    }
+
+    @Test
+    void theyAreOnANetworkOfTheirOwnWhateverTheOneOfTheBuilds() throws SQLException {
+        when(config.services().amplify().dockerNetwork()).thenReturn(Optional.of("builds"));
+
+        databases.wake(branch);
+
+        verify(postgres).start(argThat(database -> database.dockerNetwork().isEmpty()), any());
+    }
+
+    @Test
+    void aResetFailsWhileADatabaseCannotBeRemovedAndGivesUpOnlyWhatNothingCanFind() {
+        doThrow(new IllegalStateException("in use")).when(postgres).stop("amplifygen3", "b1", true);
+        assertThrows(IllegalStateException.class, () -> databases.removeForReset(branch));
+
+        when(postgres.givesUpForReset("amplifygen3", "b1", false)).thenReturn(true);
+        databases.removeForReset(branch);
+        verify(postgres).stop("amplifygen3", "b1", true);
+    }
+
+    @Test
+    void aResetNeverGivesUpADatabaseThisProcessStarted() throws SQLException {
+        databases.wake(branch);
+
+        databases.removeForReset(branch);
+
+        verify(postgres).givesUpForReset("amplifygen3", "b1", true);
+        verify(postgres).stop("amplifygen3", "b1", true);
     }
 }

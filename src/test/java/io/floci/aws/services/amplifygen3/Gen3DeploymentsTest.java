@@ -850,11 +850,23 @@ class Gen3DeploymentsTest {
         deployments.beforeReset();
         deployments.clear();
         deployments.afterReset();
-        verify(databases, times(2)).remove(any());
+        verify(databases).remove(any());
+        verify(databases).removeForReset(any());
 
         finished(create("preview"));
         gen3.deleteApp("shop", REGION);
-        verify(databases, times(3)).remove(any());
+        verify(databases, times(2)).remove(any());
+    }
+
+    @Test
+    void aResetThatCannotRemoveADatabaseFailsAndKeepsItsBranch() {
+        addBackend();
+        finished(create("preview"));
+        doThrow(new IllegalStateException("in use")).when(databases).removeForReset(any());
+
+        assertThrows(IllegalStateException.class, deployments::beforeReset);
+
+        assertTrue(branchStore.find(REGION, "shop", "preview", "source-upload").isPresent());
     }
 
     @Test

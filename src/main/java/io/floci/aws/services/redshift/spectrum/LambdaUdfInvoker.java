@@ -6,9 +6,11 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -58,7 +60,7 @@ public class LambdaUdfInvoker {
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
             .build();
-    private static final Pattern ACCOUNT_FUNCTION = Pattern.compile("\\d{12}:function:.+");
+    private static final Pattern ACCOUNT_FUNCTION = Pattern.compile("\\d{12}:" + LambdaResourceType.FUNCTION.prefix() + ".+");
     // The command a Lambda UDF is created by, the one the guide gives its role's permission for.
     private static final String CREATING_COMMAND = "CREATE EXTERNAL FUNCTION";
 
@@ -107,9 +109,10 @@ public class LambdaUdfInvoker {
         AwsArnUtils.Arn target = AwsArnUtils.parse(functionArn);
         // Floci invokes the function directly, with no HTTP request whose headers a key could be read from.
         authorizer.requireAuthorized(function.iamRoleArn(), session.roleCaller(),
+                region,
                 RedshiftRoleCaller.commandAction(CREATING_COMMAND), functionArn, target.region(), header -> null);
         String clusterArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region,
-                session.accountId(), "cluster:" + session.clusterIdentifier()).toString();
+                session.accountId(), RedshiftResourceType.CLUSTER.prefix() + session.clusterIdentifier()).toString();
         List<String> results = new ArrayList<>(rows.size());
         // arguments serializes as "[" + records joined by "," + "]"
         List<List<ArrayNode>> batches = ExternalInvocationSupport.batches(
@@ -261,7 +264,7 @@ public class LambdaUdfInvoker {
             } catch (IllegalArgumentException e) {
                 throw notAFunctionArn(reference);
             }
-            if (!"lambda".equals(arn.service()) || !arn.resource().startsWith("function:")) {
+            if (!"lambda".equals(arn.service()) || !arn.resource().startsWith(LambdaResourceType.FUNCTION.prefix())) {
                 throw notAFunctionArn(reference);
             }
             return reference;
@@ -273,7 +276,7 @@ public class LambdaUdfInvoker {
                     reference.substring(0, separator), reference.substring(separator + 1)).toString();
         }
         return new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "lambda", region, accountId,
-                "function:" + reference).toString();
+                LambdaResourceType.FUNCTION.prefix() + reference).toString();
     }
 
     private static SpectrumSqlException notAFunctionArn(String reference) {

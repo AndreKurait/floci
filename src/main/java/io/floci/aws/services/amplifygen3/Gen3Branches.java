@@ -177,7 +177,8 @@ public class Gen3Branches {
     }
 
     static String arn(Gen3Deployment deployment, String name) {
-        return deployment.arn().substring(0, deployment.arn().lastIndexOf("/deployment/")) + "/branch/" + name;
+        return deployment.arn().substring(0, deployment.arn().lastIndexOf(
+                AmplifyGen3ResourceType.DEPLOYMENT.prefix())) + AmplifyGen3ResourceType.BRANCH.resource(name);
     }
 
     /** One that failed is created again. */

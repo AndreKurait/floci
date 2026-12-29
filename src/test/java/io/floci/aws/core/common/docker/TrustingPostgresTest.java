@@ -11,7 +11,8 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -23,17 +24,21 @@ import static org.mockito.Mockito.when;
 class TrustingPostgresTest {
 
     private static final TrustingPostgres.Database DATABASE = new TrustingPostgres.Database("shop", "d1",
-            "000000000000", "us-east-1", "postgres:17-alpine", Optional.empty(), "owner", "app");
+            "000000000000", "us-east-1", "postgres:17-alpine", Optional.empty(), Optional.empty(), Optional.empty(),
+            "owner", "app");
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
     private final ContainerBuilder containers = mock(ContainerBuilder.class);
     private final ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private final ContainerDetector detector = mock(ContainerDetector.class);
-    private final TrustingPostgres postgres = new TrustingPostgres(containers, lifecycle, detector, config);
+    private final BackendNetworks networks = mock(BackendNetworks.class);
+    private final TrustingPostgres postgres = new TrustingPostgres(containers, lifecycle, detector, config, networks);
 
     TrustingPostgresTest() {
         when(config.storage().mode()).thenReturn("memory");
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(networks.network("shop", Optional.empty())).thenReturn("floci-aws-backend-shop");
         when(containers.newContainer("postgres:17-alpine")).thenReturn(spec);
         when(lifecycle.create(any())).thenReturn("c-1");
     }
@@ -46,8 +51,9 @@ class TrustingPostgresTest {
         assertSame(failure, assertThrows(IllegalStateException.class, () -> postgres.start(DATABASE, started -> { })));
 
         verify(spec).withEnv(List.of("POSTGRES_USER=owner", "POSTGRES_DB=app", "POSTGRES_HOST_AUTH_METHOD=trust"));
-        // Once for what an earlier run left, once for this one.
-        verify(lifecycle, times(2)).removeIfExistsStrict(anyString());
+        // What an earlier run of this Floci left goes by its name, this one by its ID.
+        verify(lifecycle).removeIfFlociCreatedExistsStrict(eq("floci-aws-shop-d1"), eq(true), any());
+        verify(lifecycle).removeIfExistsStrict("c-1", true);
     }
 
     @Test
@@ -55,7 +61,7 @@ class TrustingPostgresTest {
         IllegalStateException failure = new IllegalStateException("no such network");
         IllegalStateException removal = new IllegalStateException("in use");
         when(lifecycle.startCreated(any(), any())).thenAnswer(call -> {
-            doThrow(removal).when(lifecycle).removeIfExistsStrict(anyString());
+            doThrow(removal).when(lifecycle).removeIfExistsStrict("c-1", true);
             throw failure;
         });
 
@@ -75,5 +81,16 @@ class TrustingPostgresTest {
         assertThrows(IllegalStateException.class, () -> postgres.start(DATABASE, started -> { }));
         verify(spec, times(1)).withLoopbackPortBinding(5432, 0);
         verify(spec).withExposedPort(5432);
+    }
+
+    @Test
+    void itJoinsTheBackendNetworkOfItsServiceAsAMember() {
+        when(lifecycle.startCreated(any(), any())).thenThrow(new IllegalStateException("stop here"));
+
+        assertThrows(IllegalStateException.class, () -> postgres.start(DATABASE, started -> { }));
+
+        verify(spec).withNetworkMode("floci-aws-backend-shop");
+        verify(spec, never()).withDockerNetwork(any());
+        verify(spec).withLabels(argThat(labels -> "shop".equals(labels.get(BackendNetworks.MEMBER_LABEL))));
     }
 }

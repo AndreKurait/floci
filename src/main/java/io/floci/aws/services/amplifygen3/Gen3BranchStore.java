@@ -94,10 +94,12 @@ public class Gen3BranchStore implements AccountPurgeable {
         branches.scan(key -> key.startsWith(prefix)).forEach(this::delete);
     }
 
-    /** Removes every database, for a reset, which wipes the branches after that. */
+    /**
+     * Removes every database, for a reset, which wipes the branches after that. One that cannot be removed fails the
+     * reset, and its branch stays on record, so that the next reset finds it.
+     */
     void removeAll() {
-        all(branches).forEach(this::remove);
-        all(removing).forEach(this::remove);
+        Stream.concat(all(branches).stream(), all(removing).stream()).forEach(databases::removeForReset);
     }
 
     void clear() {

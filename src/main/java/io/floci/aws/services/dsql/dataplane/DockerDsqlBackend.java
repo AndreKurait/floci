@@ -15,14 +15,16 @@ import java.util.List;
 
 /**
  * The PostgreSQL 16 container behind each cluster, set up as DSQL's database is. The database trusts its
- * connections, as ElastiCache's backends do behind their proxy. Clients reach it through Floci's
- * endpoint, which authenticates every one with its IAM token.
+ * connections, as ElastiCache's backends do behind their proxy, so it is on DSQL's own backend network
+ * ({@link TrustingPostgres}). Clients reach it through Floci's endpoint, which authenticates every one with its IAM
+ * token. {@code floci.services.dsql.docker-network} puts it on another network instead.
  */
 @ApplicationScoped
 public class DockerDsqlBackend implements DsqlBackend {
 
     private static final Logger LOG = Logger.getLogger(DockerDsqlBackend.class);
-    private static final String SERVICE = "dsql";
+    /** The service whose backend network the database is on. */
+    static final String SERVICE = "dsql";
     private static final String DATABASE = "postgres";
     private static final String SUPERUSER = "dbowner";
 
@@ -40,7 +42,9 @@ public class DockerDsqlBackend implements DsqlBackend {
     public DsqlDatabases.Backend start(DsqlCluster cluster) throws SQLException {
         EndpointInfo endpoint = postgres.start(new TrustingPostgres.Database(SERVICE, cluster.getIdentifier(),
                 cluster.getAccountId(), cluster.getRegion(), config.services().dsql().image(),
-                config.services().dsql().dockerNetwork(), SUPERUSER, DATABASE), started -> bootstrap(backend(started)));
+                config.services().dsql().dockerNetwork(), config.services().dsql().containerMemoryMb(),
+                config.services().dsql().containerCpuUnits(), SUPERUSER, DATABASE),
+                started -> bootstrap(backend(started)));
         LOG.infov("DSQL cluster {0} serves from {1}", cluster.getIdentifier(), endpoint);
         return backend(endpoint);
     }
@@ -58,6 +62,11 @@ public class DockerDsqlBackend implements DsqlBackend {
     @Override
     public List<String> rolesToDrop(DsqlCluster cluster) {
         return List.of();
+    }
+
+    @Override
+    public boolean givesUpForReset(DsqlCluster cluster, boolean holds) {
+        return postgres.givesUpForReset(SERVICE, cluster.getIdentifier(), holds);
     }
 
     private static void bootstrap(DsqlDatabases.Backend backend) throws SQLException {

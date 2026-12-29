@@ -60,7 +60,7 @@ public class RedshiftMlInvoker {
                                List<List<String>> rows) {
         String region = clusterRegion != null ? clusterRegion : regionResolver.getDefaultRegion();
         // Every batch's request carries the same headers, the model's; only its body differs.
-        authorizer.requireAuthorized(model.iamRoleArn(), session.roleCaller(),
+        authorizer.requireAuthorized(model.iamRoleArn(), session.roleCaller(), region,
                 RedshiftRoleCaller.commandAction(CREATING_COMMAND),
                 SageMakerService.endpointArn(session.accountId(), region, model.endpointName()), region,
                 invocation(model, new byte[0])::header);

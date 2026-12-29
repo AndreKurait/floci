@@ -20,7 +20,8 @@ import java.util.function.Function;
  * role allowed to assume the next. The chain's last role must then be allowed the action the vendored sources give the
  * role of the command ({@link RedshiftRoleCaller#commandAction}) on the resource called, with that resource's
  * condition keys and those the generated request condition key table reads for the action from the headers of the call
- * ({@link RoleResourceAccessAuthorizer#resourceRefusal}, {@link IamConditionContextResolver#headerConditions}).
+ * ({@link RoleResourceAccessAuthorizer#failClosedResourceRefusal},
+ * {@link IamConditionContextResolver#headerConditions}). A resource whose keys cannot be read is refused.
  * Nothing is checked with IAM enforcement off.
  */
 @ApplicationScoped
@@ -47,17 +48,18 @@ public class RedshiftExternalCallAuthorizer {
      * for one it does not carry.
      *
      * @param iamRole the role, or comma-separated chain of roles, the function or model names
+     * @param clusterRegion the Region of the cluster, which each role of a chain assumes the next one from
      * @throws SpectrumSqlException with SQLSTATE 42501, naming what refused the call
      */
-    public void requireAuthorized(String iamRole, RedshiftRoleCaller caller, String action, String resourceArn,
-                                  String region, Function<String, String> header) {
+    public void requireAuthorized(String iamRole, RedshiftRoleCaller caller, String clusterRegion, String action,
+                                  String resourceArn, String region, Function<String, String> header) {
         if (!config.services().iam().enforcementEnabled()) {
             return;
         }
-        Optional<String> refusal = RedshiftRoleAccess.chainRefusal(iamRole, iamService, caller);
+        Optional<String> refusal = RedshiftRoleAccess.chainRefusal(iamRole, iamService, caller, clusterRegion);
         if (refusal.isEmpty()) {
-            refusal = roleAccess.resourceRefusal(RedshiftRoleAccess.RoleChain.terminalRoleArn(iamRole), action,
-                    resourceArn, region, IamConditionContextResolver.headerConditions(action, false, header));
+            refusal = roleAccess.failClosedResourceRefusal(RedshiftRoleAccess.RoleChain.terminalRoleArn(iamRole),
+                    action, resourceArn, region, IamConditionContextResolver.headerConditions(action, false, header));
         }
         if (refusal.isPresent()) {
             LOG.infov("IAM enforcement DENY: Redshift call of {0} on {1} with {2}: {3}", action, resourceArn, iamRole,
