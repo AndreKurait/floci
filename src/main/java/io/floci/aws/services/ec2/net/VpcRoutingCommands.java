@@ -151,6 +151,9 @@ final class VpcRoutingCommands {
      * times, and then fails. A namespace that sends meanwhile makes its entry anew each time, from an answer that is as
      * new as this command wants it, so that failure is none. {@code -force} goes on to the next hop after it. Every other end of
      * {@code ip}, one without a message or by a signal too, ends the script.
+     *
+     * <p>BusyBox writes a list of more than 4 KiB from a child of the shell. A shell with one command in a substitution
+     * becomes that command, which leaves the child to the container's first process as a dead one. So it has a second.
      */
     private static String forgetNeighbors(List<String> neighbors) {
         if (neighbors.isEmpty()) {
@@ -160,7 +163,7 @@ final class VpcRoutingCommands {
         neighbors.forEach(neighbor -> script.append("neigh flush to ").append(neighbor).append('\n'));
         return script.append("""
                 FLOCI_NEIGHBORS
-                ) || {
+                exit $?) || {
                   failed=$? again=
                   set -f
                   IFS='
