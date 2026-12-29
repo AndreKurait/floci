@@ -1922,6 +1922,140 @@
         ]
       }
     },
+    "AWS::AmplifyGen3::IntegrationConfiguration": {
+      "identifier": [
+        "IntegrationArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateIntegrationConfiguration",
+            "call": "amplifygen3:CreateIntegrationConfiguration",
+            "members": {
+              "IntegrationName": "IntegrationName",
+              "ResourceConfiguration.Custom.ResourceArn": "ResourceConfiguration/Custom/ResourceArn",
+              "ResourceConfiguration.Dsql.ClusterArn": "ResourceConfiguration/Dsql/ClusterArn",
+              "ResourceConfiguration.S3.BucketArn": "ResourceConfiguration/S3/BucketArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:UpdateIntegrationConfiguration",
+            "call": "amplifygen3:UpdateIntegrationConfiguration",
+            "members": {
+              "IntegrationName": "IntegrationName",
+              "ResourceConfiguration.Custom.ResourceArn": "ResourceConfiguration/Custom/ResourceArn",
+              "ResourceConfiguration.Dsql.ClusterArn": "ResourceConfiguration/Dsql/ClusterArn",
+              "ResourceConfiguration.S3.BucketArn": "ResourceConfiguration/S3/BucketArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteIntegrationConfiguration",
+            "call": "amplifygen3:DeleteIntegrationConfiguration",
+            "members": {
+              "IntegrationName": "IntegrationName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "IntegrationArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "IntegrationArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::AmplifyGen3::IntegrationConnection": {
+      "identifier": [
+        "ConnectionId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateIntegrationConnection",
+            "call": "amplifygen3:CreateIntegrationConnection",
+            "members": {
+              "EnvironmentArn": "EnvironmentArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteIntegrationConnection",
+            "call": "amplifygen3:DeleteIntegrationConnection"
+          }
+        ]
+      }
+    },
+    "AWS::AmplifyGen3::NetworkConnector": {
+      "identifier": [
+        "NetworkConnectorArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateNetworkConnector",
+            "call": "amplifygen3:CreateNetworkConnector",
+            "members": {
+              "NetworkConnectorName": "NetworkConnectorName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:UpdateNetworkConnector",
+            "call": "amplifygen3:UpdateNetworkConnector",
+            "members": {
+              "NetworkConnectorName": "NetworkConnectorArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteNetworkConnector",
+            "call": "amplifygen3:DeleteNetworkConnector",
+            "members": {
+              "NetworkConnectorName": "NetworkConnectorArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "NetworkConnectorArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "NetworkConnectorArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::AmplifyUIBuilder::Component": {
       "identifier": [
         "AppId",

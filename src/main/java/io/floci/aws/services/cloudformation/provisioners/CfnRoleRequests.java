@@ -59,6 +59,8 @@ final class CfnRoleRequests {
             entry("AWS::AmplifyGen3::App",
                     new Roles(List.of("ProductionEnvironment", "PreviewEnvironment"), CfnRoleRequests::amplifyGen3App)),
             entry("AWS::AmplifyGen3::Environment", same("amplifygen3:CreateEnvironment", "EnvironmentRoleArn")),
+            entry("AWS::AmplifyGen3::NetworkConnector",
+                    same("amplifygen3:CreateNetworkConnector", "NetworkConnectorRoleArn")),
             entry("AWS::ApiGateway::Account", new Roles(List.of("CloudWatchRoleArn"), CfnRoleRequests::account)),
             entry("AWS::ApiGateway::Authorizer", lower("apigateway:CreateAuthorizer", "AuthorizerCredentials")),
             entry("AWS::ApiGateway::Method", lowerIn("Integration", "apigateway:PutIntegration")),

@@ -1,6 +1,7 @@
 AWS::ACMPCA::Certificate
 AWS::ACMPCA::Permission
 AWS::APS::AnomalyDetector	its workspace needs a container
+AWS::AmplifyGen3::IntegrationConnection
 AWS::ApiGateway::Account
 AWS::ApiGateway::GatewayResponse
 AWS::ApiGateway::RequestValidator
