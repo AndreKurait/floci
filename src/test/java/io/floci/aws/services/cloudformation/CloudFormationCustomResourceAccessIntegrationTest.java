@@ -350,13 +350,14 @@ class CloudFormationCustomResourceAccessIntegrationTest extends AnotherAccountsF
         List<Map<String, String>> refused = refusals(status);
         assertEquals(1, refused.size(), refused.toString());
         assertThat(refused.getFirst().get("ResourceStatusReason"),
-                containsString("is not authorized to perform: " + provider.action + " on resource: " + token));
+                containsString(CfnStackWaits.refusalOf(provider.action) + " on resource: " + token));
     }
 
     /** The physical ids whose Delete was refused, the last first. */
     private List<String> refusedIds(Provider provider) {
         return refusals("DELETE_FAILED").stream()
-                .filter(event -> event.get("ResourceStatusReason").contains(provider.action))
+                .filter(event -> event.get("ResourceStatusReason")
+                        .contains(CfnStackWaits.refusalOf(provider.action)))
                 .map(event -> event.get("PhysicalResourceId")).toList();
     }
 
