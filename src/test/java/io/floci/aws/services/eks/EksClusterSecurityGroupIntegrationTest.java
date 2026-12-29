@@ -127,8 +127,10 @@ class EksClusterSecurityGroupIntegrationTest {
                 .formParam("Action", "DescribeSecurityGroups")
                 .formParam("GroupId.1", clusterSecurityGroupId)
                 .when().post("/")
-                .then().statusCode(200)
-                .body("DescribeSecurityGroupsResponse.securityGroupInfo.item.size()", equalTo(0));
+                .then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidGroup.NotFound"))
+                .body("Response.Errors.Error.Message",
+                        equalTo("The security group '" + clusterSecurityGroupId + "' does not exist"));
 
         given()
                 .formParam("Action", "DeleteSecurityGroup")
