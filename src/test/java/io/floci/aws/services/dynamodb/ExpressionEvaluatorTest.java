@@ -204,6 +204,32 @@ class ExpressionEvaluatorTest {
             assertEquals(1, ((ExpressionEvaluator.InExpr) expr).candidates().size());
         }
 
+        /** AWS takes an operand in parentheses of its own (wire/dynamodb of its evaluation suite). */
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {
+                "(pk) = (:v) | pk = :v",
+                "pk = (:v) | pk = :v",
+                "(#v) <> :v | #v <> :v",
+                "NOT (category) = :b | NOT category = :b",
+                "((pk = :v) AND (marker = :m)) | pk = :v AND marker = :m",
+                "(a.b[1]) BETWEEN (:lo) AND (:hi) | a.b[1] BETWEEN :lo AND :hi",
+                "(size(a)) > (:n) | size(a) > :n",
+                "(a) IN ((:x), :y) | a IN (:x, :y)",
+                "attribute_exists((category)) | attribute_exists(category)",
+                "((a) = :v) OR contains((b), (:v)) | a = :v OR contains(b, :v)"
+        })
+        void anOperandMayStandInParentheses(String expression, String without) {
+            ExpressionEvaluator.validateSyntax(expression, "ConditionExpression");
+            assertEquals(ExpressionEvaluator.parse(without), ExpressionEvaluator.parse(expression));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"(pk)", "(pk) = ", "(pk, sk) = :v", "(pk = :v", "() = :v", "(pk = :v) = :v",
+                "(pk) AND a = :v"})
+        void parenthesesAroundAnOperandHoldOneOperand(String expression) {
+            assertThrows(IllegalArgumentException.class, () -> ExpressionEvaluator.parse(expression));
+        }
+
         @Test
         void functionCallCondition() {
             ExpressionEvaluator.Expr expr = ExpressionEvaluator.parse("attribute_exists(myAttr)");
@@ -1014,6 +1040,15 @@ class ExpressionEvaluatorTest {
         @ValueSource(strings = {"a[0] = :v", "a[10] = :v"})
         void aListIndexWithoutALeadingZeroIsAccepted(String expression) {
             assertDoesNotThrow(() -> ExpressionEvaluator.validateSyntax(expression, "ConditionExpression"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"((pk)) = :v", "pk = ((:v))", "NOT ((category)) = :b", "((begins_with(pk, :v)))",
+                "attribute_exists(((category)))", "(((a = :s) AND (b = :c)))"})
+        void doubledParenthesesAroundAnOperandAreRedundant(String expression) {
+            AwsException e = assertThrows(AwsException.class,
+                    () -> ExpressionEvaluator.validateSyntax(expression, "FilterExpression"));
+            assertEquals("Invalid FilterExpression: The expression has redundant parentheses;", e.getMessage());
         }
 
         @Test

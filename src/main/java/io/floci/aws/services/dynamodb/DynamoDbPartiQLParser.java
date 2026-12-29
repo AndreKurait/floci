@@ -1496,8 +1496,20 @@ public class DynamoDbPartiQLParser {
         }
     }
 
+    // PartiQL's grammar reads an expression in parentheses as the expression itself.
     private PVal parseConditionOperand() {
         requireTermStart();
+        if (peek().type() == TType.LPAREN && !peekNestedStatement()) {
+            Token parenthesis = advance();
+            enterNesting();
+            PVal operand = parseConditionOperand();
+            nesting--;
+            if (peek().type() != TType.RPAREN) {
+                throw validationEx("Expected value literal or ?, got: " + parenthesis.value());
+            }
+            advance();
+            return operand;
+        }
         if (peek().type() == TType.IDENT && !peekCall()) {
             return new PVal.Attribute(parseConditionPath());
         }
@@ -1646,14 +1658,15 @@ public class DynamoDbPartiQLParser {
             advance();
             requireRightHandSide();
             requireTermStart();
-            consume(TType.LBRACKET);
+            boolean sqlList = peek().type() == TType.LPAREN && !peekNestedStatement();
+            consume(sqlList ? TType.LPAREN : TType.LBRACKET);
             List<PVal> values = new ArrayList<>();
             values.add(parseConditionOperand());
             while (peek().type() == TType.COMMA) {
                 advance();
                 values.add(parseConditionOperand());
             }
-            consume(TType.RBRACKET);
+            consume(sqlList ? TType.RPAREN : TType.RBRACKET);
             values.forEach(value -> requireDistinct("IN", path, value));
             if (MAX_IN_OPERANDS < values.size()) {
                 deferExpression(tooManyInOperands(values.size()));
