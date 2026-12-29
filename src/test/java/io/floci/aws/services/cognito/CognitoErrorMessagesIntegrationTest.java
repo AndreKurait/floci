@@ -60,6 +60,7 @@ class CognitoErrorMessagesIntegrationTest {
 
     private static void assertError(Response response, String code, String message) {
         response.then().statusCode(400)
+                .header("x-amzn-ErrorType", equalTo(code + ":"))
                 .body("__type", equalTo(code))
                 .body("message", equalTo(message));
     }

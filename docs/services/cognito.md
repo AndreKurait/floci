@@ -18,6 +18,9 @@ Private Network Access and explicit wildcard-origin configuration.
 `FLOCI_SECURITY_DISABLE_CORS_HEADERS=true` disables CORS headers. Disabling the Cognito
 service disables its extra exposed headers. S3 and API Gateway retain their existing CORS policies.
 
+A refused request names its error in `x-amzn-ErrorType` too, followed by a colon as AWS writes it, for user pools and
+identity pools alike.
+
 Floci serves pool-specific discovery and JWKS endpoints, plus a relaxed OAuth token endpoint, so local clients can mint and validate Cognito-like access tokens against RS256 signing keys.
 
 When configured, `PreAuthentication`, `PostAuthentication` and `PreTokenGeneration` Lambda triggers
