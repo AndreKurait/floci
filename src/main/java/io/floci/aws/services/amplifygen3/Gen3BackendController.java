@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * The backend of a branch, on a host of its own that {@link Gen3BackendFilter} routes here. It checks who asks, and
@@ -59,6 +60,9 @@ public class Gen3BackendController {
     /** What the identity that signs needs on the branch (Amplify User Guide, "Data API errors"). */
     private static final String CONNECT = IamAuthorizedActions.clientAction(AmplifyGen3Service.SERVICE, "Branch");
     private static final String AUTH = "/auth";
+    /** The routes that an email links to, which {@code auth-server.mjs} has too. */
+    static final String EMAIL_LINKS = "verify-email|magic-link/verify|reset-password/[^/]+|delete-user/callback";
+    private static final Pattern LINKS = Pattern.compile("/auth/(" + EMAIL_LINKS + "|opened|error)");
     private static final String BEARER = "Bearer ";
     /** Where a request for the sign-in names pages to go on to, which have to be of a trusted origin. */
     private static final List<String> PAGES =
@@ -170,8 +174,10 @@ public class Gen3BackendController {
         }
         String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
         boolean signed = isSigned(authorization);
+        // A browser opens the links of the emails, and has no key.
+        boolean link = request.method().name().equals("GET") && LINKS.matcher(path).matches();
         Response.ResponseBuilder refusal = signed ? refusalOfSigner(branch, authorization, caller)
-                : refusal(branch, request);
+                : link ? null : refusal(branch, request);
         if (refusal != null) {
             return refusal;
         }

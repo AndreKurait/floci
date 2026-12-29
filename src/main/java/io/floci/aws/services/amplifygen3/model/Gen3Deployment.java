@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplifygen3.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
@@ -56,10 +57,12 @@ public record Gen3Deployment(String accountId, String region, String appName, St
      * @param migration  the step that changes the database, or null until it starts
      * @param newKey     whether it makes a new publishable key for the branch
      * @param keyId      the ID of the publishable key it is built with, or null until that is chosen
+     * @param emailTemplates the templates of the emails of the sign-in by their names, or null when it sends none
      */
     @RegisterForReflection
     public record Backend(String branchName, String migrationsDirectory, JsonNode auth, JsonNode database,
-                          Migration migration, boolean newKey, String keyId) {
+                          Migration migration, boolean newKey, String keyId,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, String> emailTemplates) {
     }
 
     /** The step that applies the migrations. {@code endedAt} is null while it runs. */
@@ -106,7 +109,8 @@ public record Gen3Deployment(String accountId, String region, String appName, St
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(branchName, backend.migrationsDirectory(), backend.auth(),
-                        backend.database(), backend.migration(), backend.newKey(), backend.keyId()));
+                        backend.database(), backend.migration(), backend.newKey(), backend.keyId(),
+                        backend.emailTemplates()));
     }
 
     /** The app gets {@code all} as its variables, with the publishable key {@code keyId} of the branch. */
@@ -114,22 +118,26 @@ public record Gen3Deployment(String accountId, String region, String appName, St
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, all, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(backend.branchName(), backend.migrationsDirectory(), backend.auth(),
-                        backend.database(), backend.migration(), backend.newKey(), keyId));
+                        backend.database(), backend.migration(), backend.newKey(), keyId, backend.emailTemplates()));
     }
 
-    /** It sends the settings {@code document} to the sign-in of its branch. */
-    public Gen3Deployment withAuth(JsonNode document) {
+    /**
+     * It sends the settings {@code document} and the templates {@code emails} to the sign-in of its branch. Null is for
+     * none.
+     */
+    public Gen3Deployment withAuth(JsonNode document, Map<String, String> emails) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(backend.branchName(), backend.migrationsDirectory(), document,
-                        backend.database(), backend.migration(), backend.newKey(), backend.keyId()));
+                        backend.database(), backend.migration(), backend.newKey(), backend.keyId(), emails));
     }
 
     public Gen3Deployment withMigration(Migration step) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(backend.branchName(), backend.migrationsDirectory(), backend.auth(),
-                        backend.database(), step, backend.newKey(), backend.keyId()));
+                        backend.database(), step, backend.newKey(), backend.keyId(),
+                        backend.emailTemplates()));
     }
 
     /**
@@ -152,13 +160,19 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                 builtAt, git, ended(backend, now));
     }
 
-    /** Migrations that a restart interrupted end with their deployment. */
+    /**
+     * Migrations that a restart interrupted end with their deployment. The templates of its emails are those of its
+     * branch by then, so it does not keep them too.
+     */
     private static Backend ended(Backend backend, double now) {
-        Migration step = backend == null ? null : backend.migration();
-        return step == null || step.endedAt() != null ? backend : new Backend(backend.branchName(),
-                backend.migrationsDirectory(), backend.auth(), backend.database(),
-                new Migration(FAILED, step.startedAt(), now, step.applied(), step.skipped()), backend.newKey(),
-                backend.keyId());
+        if (backend == null) {
+            return null;
+        }
+        Migration step = backend.migration();
+        return new Backend(backend.branchName(), backend.migrationsDirectory(), backend.auth(), backend.database(),
+                step == null || step.endedAt() != null ? step
+                        : new Migration(FAILED, step.startedAt(), now, step.applied(), step.skipped()),
+                backend.newKey(), backend.keyId(), null);
     }
 
     public Gen3Deployment expired(double now) {
