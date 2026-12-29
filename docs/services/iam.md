@@ -6859,6 +6859,14 @@ floci populates:
   reference lists `acm:DomainNames` on `ExportCertificate` and `RevokeCertificate` too, whose requests name no domain.
   No AWS page says what the key holds there, so it has no value on them. `tools/aws/fetch_acm_conditions.py` vendors
   the rows and sentences into `tools/aws/sources/acm-condition-keys.json`.
+- The `acm-pca:x509*` keys of an `IssueCertificate`, as the
+  [AWS Private CA user guide](https://docs.aws.amazon.com/privateca/latest/userguide/certguard-condition-keys.html)
+  gives them. No member of the request holds them: they describe the certificate that its signing request, its template
+  and its validity make together, so they are read from what the certificate is made of. As its
+  [page on evaluation](https://docs.aws.amazon.com/privateca/latest/userguide/certguard-evaluation.html) says, "A key
+  that doesn't apply to the certificate is absent." `acm-pca:x509Key/curve` and `acm-pca:x509Key/namedCurve` are absent
+  for the RSA keys the service certifies. The guide does not say what `acm-pca:x509SAN/OtherName/${OID}` holds of a
+  value that is no text. It counts as unknown there, so an `Allow` with it does not apply and a `Deny` does.
 - The Auto Scaling keys on what a group is made with, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html)
   and the

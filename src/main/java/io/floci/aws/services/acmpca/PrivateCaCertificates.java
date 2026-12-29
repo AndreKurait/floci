@@ -31,9 +31,11 @@ import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 
+import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.math.BigInteger;
+import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
@@ -94,9 +96,8 @@ final class PrivateCaCertificates {
             if (!(object instanceof PKCS10CertificationRequest request) || parser.readObject() != null) {
                 throw new IllegalArgumentException("Expected exactly one PKCS#10 CSR");
             }
-            PublicKey key = new JcaPKCS10CertificationRequest(request).getPublicKey();
-            if (!(key instanceof RSAPublicKey rsa)
-                    || !Set.of(2048, 3072, 4096).contains(rsa.getModulus().bitLength())) {
+            RSAPublicKey key = rsaKey(request);
+            if (key == null || !Set.of(2048, 3072, 4096).contains(key.getModulus().bitLength())) {
                 throw new AwsException("InvalidArgsException", "Only RSA 2048, 3072 and 4096 bit CSRs are supported", 400);
             }
             if (!request.isSignatureValid(new JcaContentVerifierProviderBuilder().build(key))) {
@@ -110,8 +111,21 @@ final class PrivateCaCertificates {
         } catch (AwsException failure) {
             throw failure;
         } catch (Exception failure) {
-            throw new AwsException("MalformedCSRException", "The certificate signing request is malformed", 400);
+            throw malformedCsr(failure);
         }
+    }
+
+    static AwsException malformedCsr(Exception failure) {
+        AwsException malformed = new AwsException("MalformedCSRException",
+                "The certificate signing request is malformed", 400);
+        malformed.initCause(failure);
+        return malformed;
+    }
+
+    /** The key {@code csr} is signed with, null for one that is no RSA key. */
+    static RSAPublicKey rsaKey(PKCS10CertificationRequest csr) throws GeneralSecurityException {
+        PublicKey key = new JcaPKCS10CertificationRequest(csr).getPublicKey();
+        return key instanceof RSAPublicKey rsa ? rsa : null;
     }
 
     static void requireOwnCsr(PKCS10CertificationRequest csr, String ownCsr) {
@@ -130,7 +144,6 @@ final class PrivateCaCertificates {
                                  X509Certificate parent, Integer pathLength, Instant notBefore, Instant notAfter) {
         try {
             boolean root = parent == null;
-            boolean ca = root || pathLength != null;
             PrivateKey key = Pem.parsePrivateKey(privateKeyPem);
             X500Name issuer = root ? csr.getSubject()
                     : X500Name.getInstance(parent.getSubjectX500Principal().getEncoded());
@@ -138,26 +151,17 @@ final class PrivateCaCertificates {
             X509v3CertificateBuilder builder = new X509v3CertificateBuilder(
                     issuer, serial, Date.from(notBefore), Date.from(notAfter),
                     csr.getSubject(), csr.getSubjectPublicKeyInfo());
-            JcaX509ExtensionUtils extensions = new JcaX509ExtensionUtils();
-            builder.addExtension(Extension.basicConstraints, ca, root || pathLength == null
-                    ? new BasicConstraints(root) : new BasicConstraints(pathLength));
+            JcaX509ExtensionUtils keyIdentifiers = new JcaX509ExtensionUtils();
             builder.addExtension(Extension.subjectKeyIdentifier, false,
-                    extensions.createSubjectKeyIdentifier(csr.getSubjectPublicKeyInfo()));
-            builder.addExtension(Extension.keyUsage, true, new KeyUsage(ca
-                    ? KeyUsage.digitalSignature | KeyUsage.keyCertSign | KeyUsage.cRLSign
-                    : KeyUsage.digitalSignature | KeyUsage.keyEncipherment));
+                    keyIdentifiers.createSubjectKeyIdentifier(csr.getSubjectPublicKeyInfo()));
             if (!root) {
                 // The key alone, without a serial number: a reissued issuer still validates what it signed before.
                 builder.addExtension(Extension.authorityKeyIdentifier, false, new AuthorityKeyIdentifier(
-                        extensions.createAuthorityKeyIdentifier(parent).getKeyIdentifierOctets()));
+                        keyIdentifiers.createAuthorityKeyIdentifier(parent).getKeyIdentifierOctets()));
             }
-            if (!ca) {
-                builder.addExtension(Extension.extendedKeyUsage, false, new ExtendedKeyUsage(
-                        new KeyPurposeId[]{KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth}));
-            }
-            GeneralNames names = subjectAlternativeNames(csr);
-            if (names != null) {
-                builder.addExtension(Extension.subjectAlternativeName, csr.getSubject().getRDNs().length == 0, names);
+            Extensions extensions = extensions(csr, root, pathLength);
+            for (ASN1ObjectIdentifier type : extensions.getExtensionOIDs()) {
+                builder.addExtension(extensions.getExtension(type));
             }
             X509Certificate certificate = new JcaX509CertificateConverter().getCertificate(
                     builder.build(new JcaContentSignerBuilder("SHA256withRSA").build(key)));
@@ -166,6 +170,29 @@ final class PrivateCaCertificates {
         } catch (Exception failure) {
             throw new AwsException("RequestFailedException", "Unable to sign the certificate", 400);
         }
+    }
+
+    /**
+     * What a certificate for {@code csr} says of its use and its subject by its template: everything but the
+     * identifiers of its key and its issuer's. IAM decides on it before the certificate is signed.
+     */
+    static Extensions extensions(PKCS10CertificationRequest csr, boolean root, Integer pathLength) throws IOException {
+        boolean ca = root || pathLength != null;
+        ExtensionsGenerator extensions = new ExtensionsGenerator();
+        extensions.addExtension(Extension.basicConstraints, ca, root || pathLength == null
+                ? new BasicConstraints(root) : new BasicConstraints(pathLength));
+        extensions.addExtension(Extension.keyUsage, true, new KeyUsage(ca
+                ? KeyUsage.digitalSignature | KeyUsage.keyCertSign | KeyUsage.cRLSign
+                : KeyUsage.digitalSignature | KeyUsage.keyEncipherment));
+        if (!ca) {
+            extensions.addExtension(Extension.extendedKeyUsage, false, new ExtendedKeyUsage(
+                    new KeyPurposeId[]{KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth}));
+        }
+        GeneralNames names = subjectAlternativeNames(csr);
+        if (names != null) {
+            extensions.addExtension(Extension.subjectAlternativeName, csr.getSubject().getRDNs().length == 0, names);
+        }
+        return extensions.generate();
     }
 
     static X509Certificate certificate(String text) {

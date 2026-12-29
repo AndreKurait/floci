@@ -138,20 +138,10 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
         if (!"SHA256WITHRSA".equals(text(request, "SigningAlgorithm"))) {
             throw invalid("The CA supports only SHA256WITHRSA");
         }
-        String template = optionalText(request, "TemplateArn");
-        String rootTemplate = templateArn(region, "RootCACertificate/V1");
-        String leafTemplate = templateArn(region, "EndEntityCertificate/V1");
-        boolean root = rootTemplate.equals(template);
-        Integer pathLength = null;
-        for (int length = 0; length <= 3; length++) {
-            if (templateArn(region, "SubordinateCACertificate_PathLen" + length + "/V1").equals(template)) {
-                pathLength = length;
-            }
-        }
-        if (template != null && !root && pathLength == null && !leafTemplate.equals(template)) {
-            throw invalid("Only RootCACertificate/V1, SubordinateCACertificate_PathLen0/V1 to PathLen3/V1 "
-                    + "and EndEntityCertificate/V1 templates are supported");
-        }
+        PrivateCaTemplate template = PrivateCaTemplate.of(optionalText(request, "TemplateArn"),
+                regionResolver.partitionForRegion(region));
+        boolean root = template.root();
+        Integer pathLength = template.pathLength();
         Instant now = now();
         String token = PrivateCaRequests.token(request);
         IssueToken previous = token == null ? null : authority.issueTokens().get(token);
@@ -162,7 +152,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
         if (root ? !TAKES_CERTIFICATE.contains(status) : !"ACTIVE".equals(status)) {
             throw state("The certificate authority is not in a state that permits this certificate template");
         }
-        PKCS10CertificationRequest csr = PrivateCaCertificates.csr(blob(request, "Csr", 32_768));
+        PKCS10CertificationRequest csr = PrivateCaCertificates.csr(PrivateCaRequests.csr(request));
         X509Certificate parent = null;
         if (root) {
             PrivateCaCertificates.requireOwnCsr(csr, authority.csrPem());
@@ -186,6 +176,8 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
         if (!notBefore.isBefore(notAfter)) {
             throw new AwsException("InvalidArgsException", "The requested validity exceeds the CA validity", 400);
         }
+        // Refuses a certificate of which IAM could not be told everything its condition keys describe.
+        PrivateCaCertificateKeys.of(csr, template, notBefore, notAfter);
         if (parent != null) {
             for (X509Certificate issuer : PrivateCaCertificates.certificates(chainOf(authority))) {
                 if (notAfter.isAfter(issuer.getNotAfter().toInstant())) {
@@ -623,11 +615,6 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
         } catch (IllegalArgumentException failure) {
             throw new AwsException("InvalidArnException", "The Private CA ARN is invalid", 400);
         }
-    }
-
-    private String templateArn(String region, String template) {
-        return AwsArnUtils.Arn.global(regionResolver.partitionForRegion(region), "acm-pca", "",
-                AcmPcaResourceType.TEMPLATE.resource(template)).toString();
     }
 
     /** The actions CreatePermission grants: the Private CA API model's {@code ActionType}. */
