@@ -3967,6 +3967,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
   by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
   [Customer managed keys](pipes.md#kms-keys).
+  So is what the service role of a Bedrock AgentCore gateway needs, from the AgentCore developer guide, with the
+  encryption context and the grant's operations its example key policy gives. The guide doesn't say who the grant is
+  for, so a condition on that is undecided: see [KMS keys](bedrock-agentcore.md#gateway-kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

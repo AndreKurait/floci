@@ -204,8 +204,8 @@ public class BedrockAgentCoreGatewayCfnProvisioner extends InPlaceCfnLifecycle {
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         String description = text(held, "description");
         switch (resourceType) {
-            case GATEWAY -> gateways.update(physicalId, text(held, "name"), text(held, "authorizerType"),
-                    text(held, "roleArn"), description, held.path("settings"), region);
+            case GATEWAY -> gateways.replace(physicalId, text(held, "authorizerType"), text(held, "roleArn"),
+                    description, held.path("settings"), region);
             case TARGET -> gateways.replaceTarget(parent(physicalId), own(physicalId), text(held, "name"),
                     held.path("targetConfiguration"), description, held.path("settings"), region);
             default -> rules.restore(parent(physicalId), own(physicalId), (ObjectNode) held, region);

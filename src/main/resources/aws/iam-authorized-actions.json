@@ -12459,6 +12459,80 @@
     }
   },
   "roleKeys": {
+    "bedrock-agentcore": {
+      "gateway": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock-agentcore",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:bedrock-agentcore-gateway:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock-agentcore",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock-agentcore",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:bedrock-agentcore-gateway:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock-agentcore",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:bedrock-agentcore-gateway:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:GrantConstraintSourceArn"
+          ],
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Operations": [
+              "Decrypt",
+              "GenerateDataKey"
+            ]
+          }
+        }
+      ]
+    },
     "pipes": {
       "pipe": [
         {
