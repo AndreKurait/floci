@@ -831,6 +831,7 @@ final class CognitoAuthFlowHandler {
             }
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
         return user;
     }
 
@@ -1213,6 +1214,7 @@ final class CognitoAuthFlowHandler {
             }
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
         return user;
     }
 
@@ -1957,6 +1959,7 @@ final class CognitoAuthFlowHandler {
             customAuthSessions.remove(session);
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
 
         Map<String, Object> defineResp = defineAuthChallenge(pool, client, user, state);
         if (Boolean.TRUE.equals(defineResp.get("failAuthentication"))) {

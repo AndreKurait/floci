@@ -493,6 +493,13 @@ further divergences, both deliberate:
   marks as required, or the request fails with `InvalidParameterException`. A user with a password
   may leave required attributes out, as on AWS. A passkey does not make a pool passwordless here,
   as on AWS.
+- **Expiry:** a temporary password, from an invitation or from `AdminSetUserPassword` without
+  `Permanent`, signs in for the days in the password policy's `TemporaryPasswordValidityDays` (7 by
+  default). After that the right password fails with `NotAuthorizedException` (`Temporary password
+  has expired and must be reset by an administrator.`) until an administrator resends the invitation
+  or sets another password. A pool with only the older
+  `AdminCreateUserConfig.UnusedAccountValidityDays` uses that. For a user stored by a release that
+  did not keep the date of the password, the days count from the first start after the update.
 - **Invitation:** without `MessageAction`, the invitation goes to each of `DesiredDeliveryMediums`
   (`SMS`, the default, or `EMAIL`; any other value is refused) that the user has an `email` or
   `phone_number` for. Email goes through Floci's SES (readable at `/_aws/ses`) from the pool's
@@ -518,7 +525,7 @@ further divergences, both deliberate:
 Where AWS documents no outcome, Floci picks one: a requested medium the user has no attribute for is
 skipped, since AWS requires the attribute but documents no error for its absence; a template's
 `{####}` is left empty for a user without a password; and `RESEND` without `TemporaryPassword` in a
-passwordless pool generates a password. `TemporaryPasswordValidityDays` is not enforced.
+passwordless pool generates a password.
 
 ### User Operations
 

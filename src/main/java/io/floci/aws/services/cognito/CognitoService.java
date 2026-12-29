@@ -151,6 +151,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final List<String> DELIVERY_MEDIUMS = List.of("SMS", "EMAIL");
     // JVM-local stripes bound lock memory without retaining one lock for every user key.
     private static final int USER_LOCK_STRIPES = 512;
+    private static final int DEFAULT_TEMPORARY_PASSWORD_DAYS = 7;
     // A Cognito email attribute is one address, not an SES display-name or recipient list.
     private static final Pattern EMAIL_ATTRIBUTE_PATTERN =
             Pattern.compile("[^\\s\\p{Cntrl}@<>,;]+@[^\\s\\p{Cntrl}@<>,;]+");
@@ -549,6 +550,27 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.requestAddress = requestAddress;
     }
 
+    /**
+     * Dates the temporary passwords stored before their date was kept, at the start. Their days count from now on, so
+     * that no user is refused at the first start that counts them.
+     *
+     * @return how many there were
+     */
+    int dateOlderTemporaryPasswords() {
+        long now = clock.instant().getEpochSecond();
+        int dated = 0;
+        for (AccountAwareStorageBackend.AccountEntry<CognitoUser> entry : AccountAwareStorageBackend
+                .entriesOnceInEveryAccount(userStore, regionResolver.getDefaultAccountId(), key -> true)) {
+            CognitoUser user = entry.value();
+            if (user.getPasswordSetDate() == null && hasTemporaryPassword(user)) {
+                user.setPasswordSetDate(now);
+                AccountAwareStorageBackend.putInRecordAccount(userStore, entry.accountId(), entry.key(), user);
+                dated++;
+            }
+        }
+        return dated;
+    }
+
     // ──────────────────────────── User Pools ────────────────────────────
 
     /** As {@link #createUserPool(Map, String, Caller)}, for nobody, whom IAM enforcement lets use no KMS key. */
@@ -812,7 +834,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         Map<String, Object> passwordPolicy = new HashMap<>((Map<String, Object>) raw);
         validatePasswordPolicy(passwordPolicy);
-        passwordPolicy.putIfAbsent("TemporaryPasswordValidityDays", 7);
+        passwordPolicy.putIfAbsent("TemporaryPasswordValidityDays", DEFAULT_TEMPORARY_PASSWORD_DAYS);
         Map<String, Object> normalized = new HashMap<>(policies);
         normalized.put("PasswordPolicy", passwordPolicy);
         pool.setPolicies(normalized);
@@ -7578,9 +7600,51 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 saltHex
         );
         user.setPasswordHash(passwordHash);
+        user.setPasswordSetDate(clock.instant().getEpochSecond());
         updatePasswordHistory(pool, user, previousPasswordHash);
         user.setSrpSalt(saltHex);
         user.setSrpVerifier(verifierHex);
+    }
+
+    /**
+     * Refuses a user whose temporary password is older than the pool's {@code TemporaryPasswordValidityDays}: "If the
+     * user doesn't sign in during this time, an administrator must reset their password"
+     * (<a href="https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_PasswordPolicyType.html">
+     * PasswordPolicyType</a>).
+     */
+    void requireTemporaryPasswordNotExpired(UserPool pool, CognitoUser user) {
+        // The start dates a stored one that has no date; until it could, the password doesn't expire.
+        if (!hasTemporaryPassword(user) || user.getPasswordSetDate() == null) {
+            return;
+        }
+        long validity = Duration.ofDays(temporaryPasswordValidityDays(pool)).toSeconds();
+        if (clock.instant().getEpochSecond() >= user.getPasswordSetDate() + validity) {
+            throw new AwsException("NotAuthorizedException",
+                    "Temporary password has expired and must be reset by an administrator.", 400);
+        }
+    }
+
+    private static boolean hasTemporaryPassword(CognitoUser user) {
+        return user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus());
+    }
+
+    /**
+     * The policy's days. AWS reads 0 as not given, and the older {@code UnusedAccountValidityDays} "is effective until
+     * you set a value for TemporaryPasswordValidityDays"
+     * (<a href="https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_AdminCreateUserConfigType.html">
+     * AdminCreateUserConfigType</a>). A stored policy has the default filled in, which can't be told from a chosen 7:
+     * the longer of the two counts then.
+     */
+    @SuppressWarnings("unchecked")
+    private int temporaryPasswordValidityDays(UserPool pool) {
+        int days = pool.getPolicies() != null && pool.getPolicies().get("PasswordPolicy") instanceof Map<?, ?> policy
+                ? policyInt((Map<String, Object>) policy, "TemporaryPasswordValidityDays") : 0;
+        int unused = pool.getAdminCreateUserConfig() == null ? 0
+                : policyInt(pool.getAdminCreateUserConfig(), "UnusedAccountValidityDays");
+        if (days == 0) {
+            return unused > 0 ? unused : DEFAULT_TEMPORARY_PASSWORD_DAYS;
+        }
+        return days == DEFAULT_TEMPORARY_PASSWORD_DAYS ? Math.max(days, unused) : days;
     }
 
     @SuppressWarnings("unchecked")
