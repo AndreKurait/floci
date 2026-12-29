@@ -119,7 +119,7 @@ class CloudFormationKeysAndViewsIntegrationTest {
             assertEquals(!one, key.isEnabled());
             assertEquals(one ? Set.of("eu-west-1", "us-west-2") : Set.of("us-west-2"),
                     Set.copyOf(key.getReplicationRegions()));
-            assertEquals(one ? policy("GetKey").replace("\\", "") : null, key.getResourcePolicy());
+            assertEquals(one ? policy("GetKey").replace("\\", "") : null, callIn(() -> keys.policyOf(key)));
             assertEquals(Map.of("step", step), StackTags.others(callIn(() -> keys.listTags(key))));
         });
         assertEquals("DELETE_PENDING", callIn(() -> keys.findKey(REGION, made[0])).getKeyState());

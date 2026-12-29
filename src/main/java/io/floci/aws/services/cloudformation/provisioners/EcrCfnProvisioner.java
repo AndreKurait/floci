@@ -120,14 +120,14 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
-    private static void putSettings(ObjectNode snapshot, Repository repository) {
+    private void putSettings(ObjectNode snapshot, Repository repository) {
         synchronized (repository) {
             snapshot.put("mutability", repository.getImageTagMutability());
             snapshot.set("filters", MAPPER.valueToTree(repository.getImageTagMutabilityExclusionFilters()));
         }
         snapshot.put("scanOnPush", repository.isScanOnPush());
         snapshot.put("lifecyclePolicy", repository.getLifecyclePolicyText());
-        snapshot.put("repositoryPolicy", repository.getRepositoryPolicyText());
+        snapshot.put("repositoryPolicy", ecrService.shownRepositoryPolicy(repository));
     }
 
     @Override

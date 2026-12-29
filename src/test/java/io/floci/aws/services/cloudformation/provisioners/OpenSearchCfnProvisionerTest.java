@@ -116,6 +116,7 @@ class OpenSearchCfnProvisionerTest {
             rest[i] = Optional.ofNullable(then[i]);
         }
         when(openSearch.findDomain("logs", REGION)).thenReturn(Optional.ofNullable(first), rest);
+        when(openSearch.policyOf(any())).thenAnswer(call -> call.<Domain>getArgument(0).getAccessPolicies());
     }
 
     @Test

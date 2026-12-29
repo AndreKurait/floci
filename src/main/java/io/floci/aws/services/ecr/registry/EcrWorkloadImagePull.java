@@ -78,7 +78,7 @@ public class EcrWorkloadImagePull {
         String registry = imageUri.substring(0, imageUri.indexOf('/'));
         try (RefreshingCredentials credentials = new RefreshingCredentials(() -> {
             Repository repository = repository(image);
-            return issuer.issue(resource, repository.getRepositoryPolicyText(), repositoryConditions(repository),
+            return issuer.issue(resource, ecr.shownRepositoryPolicy(repository), repositoryConditions(repository),
                     registry);
         })) {
             return pull.apply(credentials);
@@ -101,13 +101,13 @@ public class EcrWorkloadImagePull {
             Map<String, List<String>> conditions = repositoryConditions(repository);
             if (lambdaPull) {
                 return authorization.issueLambdaPull(
-                        roleArn, sourceArn, resource, repository.getRepositoryPolicyText(), conditions, registry);
+                        roleArn, sourceArn, resource, ecr.shownRepositoryPolicy(repository), conditions, registry);
             } else if (authenticatedPull) {
                 return authorization.issueAuthenticatedRolePull(
-                        roleArn, sourceArn, resource, repository.getRepositoryPolicyText(), conditions, registry);
+                        roleArn, sourceArn, resource, ecr.shownRepositoryPolicy(repository), conditions, registry);
             } else {
                 return authorization.issueRolePull(
-                        roleArn, sourceArn, resource, repository.getRepositoryPolicyText(), conditions, registry);
+                        roleArn, sourceArn, resource, ecr.shownRepositoryPolicy(repository), conditions, registry);
             }
         })) {
             return pull.apply(credentials);

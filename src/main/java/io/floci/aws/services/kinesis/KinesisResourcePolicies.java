@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.core.storage.StorageBackend;
@@ -41,6 +42,7 @@ final class KinesisResourcePolicies {
     private final RegionResolver regions;
     private final Function<String, Object> locks;
     private final Clock clock;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     KinesisResourcePolicies(StorageBackend<String, KinesisStream> streams,
                             StorageBackend<String, KinesisConsumer> consumers,
@@ -50,6 +52,10 @@ final class KinesisResourcePolicies {
         this.regions = regions;
         this.locks = locks;
         this.clock = clock;
+    }
+
+    void principals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     String get(String resourceArn, String region) {
@@ -68,6 +74,7 @@ final class KinesisResourcePolicies {
             Map<String, String> policies = new HashMap<>(stream.getResourcePolicies());
             policies.put(resourceArn, policy);
             commit(target, stream.withResourcePolicies(policies));
+            policyPrincipals.keep(resourceArn, policy);
         }
     }
 
@@ -89,6 +96,7 @@ final class KinesisResourcePolicies {
                 policies.put(resourceArn, "");
             }
             commit(target, stream.withResourcePolicies(policies));
+            policyPrincipals.keep(resourceArn, null);
         }
     }
 
@@ -103,10 +111,10 @@ final class KinesisResourcePolicies {
         }
     }
 
-    private static String policy(Target target, Resolved resolved) {
+    private String policy(Target target, Resolved resolved) {
         Map<String, String> policies = resolved.stream().getResourcePolicies();
         String policy = policies.containsKey(target.arn()) ? policies.get(target.arn()) : legacyPolicy(resolved);
-        return policy == null || policy.isEmpty() ? null : policy;
+        return policy == null || policy.isEmpty() ? null : policyPrincipals.shown(target.arn(), policy);
     }
 
     private static String legacyPolicy(Resolved resolved) {
@@ -173,6 +181,7 @@ final class KinesisResourcePolicies {
             } else {
                 clear(target, stream);
             }
+            policyPrincipals.keep(consumerArn, null);
         }
         return generation(stream);
     }

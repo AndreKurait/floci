@@ -19,6 +19,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ClusterSettings;
 import io.floci.aws.services.msk.model.ClusterState;
@@ -115,6 +116,12 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     /** Orders the restore's start of a cluster's broker with DeleteCluster, a reset and shutdown. */
     private final StripedLocks clusterLocks = new StripedLocks(256);
     private volatile boolean shuttingDown;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
 
     @Inject
     public MskService(StorageFactory storageFactory, EmulatorConfig config,
@@ -793,6 +800,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
                 storage.delete(clusterArn);
             }
             policyStorage.delete(clusterArn);
+            policyPrincipals.keep(clusterArn, null);
         }
     }
 
@@ -851,6 +859,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
             }
             String version = MskClusterPolicies.newVersion();
             policyStorage.put(clusterArn, new MskClusterPolicy(policy, version));
+            policyPrincipals.keep(clusterArn, policy);
             return version;
         }
     }
@@ -858,8 +867,9 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     /** GetClusterPolicy: the cluster's policy and its version, or a NotFoundException when it has none. */
     public MskClusterPolicy getClusterPolicy(String clusterArn) {
         describeCluster(clusterArn);
-        return policyStorage.get(clusterArn).orElseThrow(() -> new AwsException("NotFoundException",
-                "Cluster policy not found: " + clusterArn, 404));
+        return policyStorage.get(clusterArn).map(stored -> shown(clusterArn, stored))
+                .orElseThrow(() -> new AwsException("NotFoundException",
+                        "Cluster policy not found: " + clusterArn, 404));
     }
 
     /**
@@ -867,10 +877,15 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
      * ({@link MskResourcePolicyProvider}).
      */
     public Optional<MskClusterPolicy> clusterPolicyForAccount(String accountId, String clusterArn) {
-        if (policyStorage instanceof AccountAwareStorageBackend<MskClusterPolicy> aware) {
-            return aware.getForAccount(accountId, clusterArn);
-        }
-        return policyStorage.get(clusterArn);
+        Optional<MskClusterPolicy> policy =
+                policyStorage instanceof AccountAwareStorageBackend<MskClusterPolicy> aware
+                        ? aware.getForAccount(accountId, clusterArn) : policyStorage.get(clusterArn);
+        return policy.map(stored -> shown(clusterArn, stored));
+    }
+
+    private MskClusterPolicy shown(String clusterArn, MskClusterPolicy stored) {
+        return new MskClusterPolicy(policyPrincipals.shown(clusterArn, stored.getPolicy()),
+                stored.getCurrentVersion());
     }
 
     /** Puts {@code policy} on a cluster in the place of the one it has, whatever its version. */
@@ -885,6 +900,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         synchronized (clusterLocks.lockFor(clusterArn)) {
             getClusterPolicy(clusterArn);
             policyStorage.delete(clusterArn);
+            policyPrincipals.keep(clusterArn, null);
         }
     }
 

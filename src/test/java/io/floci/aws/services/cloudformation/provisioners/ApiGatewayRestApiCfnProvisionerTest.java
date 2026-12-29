@@ -87,6 +87,11 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 .when(api).getMethod(anyString(), anyString(), anyString(), anyString());
     }
 
+    @BeforeEach
+    void aPolicyIsShownAsItIsStored() {
+        when(api.policyOf(any(), any())).thenAnswer(call -> call.<RestApi>getArgument(1).getPolicy());
+    }
+
     @Test
     void restApiPublishesIdAndRootResourceId() throws Exception {
         RestApi created = new RestApi();

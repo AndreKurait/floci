@@ -795,7 +795,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         PropertyChanges changes = ctx.changes(REST_API, props);
         boolean created = existing == null;
         String region = ctx.region();
-        String stored = created ? null : existing.getPolicy();
+        String stored = created ? null : apiGatewayService.policyOf(region, existing);
         if (policy != null && (created || !declared || changed(changes, "Policy") || !samePolicy(stored, policy))) {
             if (created) {
                 access.requireAction(UPDATE_POLICY_ACTION, "apigateway:CreateRestApi",
@@ -976,7 +976,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         settings.binaryMediaTypes().forEach(binaryMediaTypes::add);
         snapshot.put("apiKeySource", settings.apiKeySource());
         snapshot.put("minimumCompressionSize", settings.minimumCompressionSize());
-        snapshot.put("policy", existing.getPolicy());
+        snapshot.put("policy", apiGatewayService.policyOf(region, existing));
         snapshot.put("version", existing.getVersion());
         snapshot.put("disableExecuteApiEndpoint", existing.isDisableExecuteApiEndpoint());
         snapshot.put("securityPolicy", existing.getSecurityPolicy());
@@ -1055,7 +1055,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             String before = snapshot.path("policy").isString() ? JsonNodes.asText(snapshot.path("policy")) : "";
             boolean documentApplied = snapshot.has("policy") && JsonNodes.asBoolean(snapshot.path("body"), false);
             if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)
-                    || documentApplied && !before.equals(Objects.toString(current.getPolicy(), ""))) {
+                    || documentApplied && !before.equals(
+                            Objects.toString(apiGatewayService.policyOf(region, current), ""))) {
                 operations.add(replacePatchOp("/policy", before));
             }
             apiGatewayService.updateRestApi(region, apiId, operations);

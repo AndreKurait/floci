@@ -14,6 +14,7 @@ import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
@@ -84,11 +85,17 @@ public class S3VectorsService implements StoredResourceArns {
     private final SignedMarkers queryMarkers = new SignedMarkers(MAX_QUERY_TOKEN);
     // Bounded, stable monitors also serialize deletion and recreation of the same bucket.
     private final Object[] bucketLocks = new Object[256];
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public S3VectorsService(StorageFactory factory, RegionResolver regionResolver,
                             S3VectorsKeyAuthorizer keyAuthorizer) {
         this(factory, regionResolver, keyAuthorizer, Clock.systemUTC());
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     S3VectorsService(StorageFactory factory, RegionResolver regionResolver, S3VectorsKeyAuthorizer keyAuthorizer,
@@ -347,6 +354,7 @@ public class S3VectorsService implements StoredResourceArns {
             VectorBucket bucket = getVectorBucket(target.bucketName(), target.region());
             bucket.setPolicy(policy);
             store.put(buildStorageKey(target.region(), target.bucketName()), bucket);
+            policyPrincipals.keep(bucket.getVectorBucketArn(), policy);
             LOG.infov("Put policy on Vector Bucket: {0} in region {1}", target.bucketName(), target.region());
         }
     }
@@ -355,13 +363,17 @@ public class S3VectorsService implements StoredResourceArns {
         ResolvedBucket target = resolvePolicyBucket(bucketName, bucketArn, region);
         synchronized (lockFor(target.bucketName(), target.region())) {
             VectorBucket bucket = getVectorBucket(target.bucketName(), target.region());
-            String policy = bucket.getPolicy();
-            if (policy == null) {
+            if (bucket.getPolicy() == null) {
                 throw new AwsException("NotFoundException",
                         "The vector bucket policy for " + target.bucketName() + " does not exist.", 404);
             }
-            return policy;
+            return policyOf(bucket);
         }
+    }
+
+    /** The bucket's policy as it is shown and evaluated, null for none. */
+    public String policyOf(VectorBucket bucket) {
+        return policyPrincipals.shown(bucket.getVectorBucketArn(), bucket.getPolicy());
     }
 
     public void deleteVectorBucketPolicy(String bucketName, String bucketArn, String region) {
@@ -371,6 +383,7 @@ public class S3VectorsService implements StoredResourceArns {
             if (bucket.getPolicy() != null) {
                 bucket.setPolicy(null);
                 store.put(buildStorageKey(target.region(), target.bucketName()), bucket);
+                policyPrincipals.keep(bucket.getVectorBucketArn(), null);
             }
             LOG.infov("Deleted policy from Vector Bucket: {0} in region {1}", target.bucketName(), target.region());
         }
@@ -697,7 +710,7 @@ public class S3VectorsService implements StoredResourceArns {
                 .filter(held -> segment < 0 ? arn.equals(held.getVectorBucketArn())
                         : Optional.ofNullable(held.getIndexes().get(path.substring(segment + INDEX_SEGMENT.length())))
                                 .filter(index -> arn.equals(index.getIndexArn())).isPresent())
-                .map(VectorBucket::getPolicy);
+                .map(this::policyOf);
     }
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {

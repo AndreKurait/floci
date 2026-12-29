@@ -40,7 +40,7 @@ public class OrganizationsResourcePolicyProvider implements ResourcePolicyProvid
                 .filter(policy -> !policy.isBlank())
                 .map(policy -> List.of(new ResourcePolicy(policy, AwsArnUtils.parse(resourceArn).accountId())))
                 .or(() -> organizations.organizationWithManagedPolicy(regionResolver.getAccountId(), resourceArn)
-                        .map(organization -> List.of(new ResourcePolicy(organization.getResourcePolicyContent(),
+                        .map(organization -> List.of(new ResourcePolicy(organizations.resourcePolicyOf(organization),
                                 organization.getMasterAccountId()))))
                 .orElse(List.of());
     }

@@ -20,6 +20,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -92,6 +93,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
     // Creates and deletions run inside, as what they start and stop outlives the storage.
     private final ResetGate gate = new ResetGate("Aurora DSQL");
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public DsqlService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -193,6 +195,9 @@ public class DsqlService implements Resettable, AccountPurgeable {
                 cluster.setPolicyVersion(String.valueOf(cluster.getCreationTime().toEpochMilli()));
             }
             clusters.put(key(region, identifier), cluster);
+            if (keptPolicy != null) {
+                policyPrincipals.keep(arn, keptPolicy);
+            }
             LOG.infov("Created DSQL cluster {0} in {1}", identifier, region);
             dataPlane.provision(cluster,
                     ready -> markReady(accountId, region, identifier, cluster.getBackendSecret(), ready));
@@ -300,6 +305,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
                 cluster.setPolicy(before.getPolicy());
                 cluster.setPolicyVersion(before.getPolicyVersion());
                 clusters.put(key(region, before.getIdentifier()), cluster);
+                policyPrincipals.keep(cluster.getArn(), before.getPolicy());
             }
             return cluster;
         });
@@ -328,6 +334,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
         }
         dataPlane.deprovision(cluster, failed, roles -> savePendingRoles(accountId, region, identifier, roles), () -> {
             clusters.deleteForAccount(accountId, key(region, identifier));
+            policyPrincipals.keep(cluster.getArn(), null);
             locks.remove(cluster.getArn());
             LOG.infov("Deleted DSQL cluster {0} in {1}", identifier, region);
         });
@@ -346,6 +353,11 @@ public class DsqlService implements Resettable, AccountPurgeable {
     }
 
     // ── Resource policy ───────────────────────────────────────────────────────
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
 
     public String putClusterPolicy(String region, String identifier, String policy, String expectedPolicyVersion,
                                    boolean bypassPolicyLockoutSafetyCheck) {
@@ -371,6 +383,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
             cluster.setPolicy(keptPolicy);
             cluster.setPolicyVersion(nextPolicyVersion(cluster));
             clusters.put(key(region, identifier), cluster);
+            policyPrincipals.keep(cluster.getArn(), keptPolicy);
             return cluster.getPolicyVersion();
         }
     }
@@ -381,6 +394,11 @@ public class DsqlService implements Resettable, AccountPurgeable {
             throw policyNotFound(identifier);
         }
         return cluster;
+    }
+
+    /** The cluster's policy as it is shown and evaluated, null for none. */
+    public String policyOf(DsqlCluster cluster) {
+        return policyPrincipals.shown(cluster.getArn(), cluster.getPolicy());
     }
 
     /** Answers the version of the policy deleted, as DSQL does (measured). */
@@ -401,6 +419,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
             cluster.setPolicy(null);
             cluster.setPolicyVersion(null);
             clusters.put(key(region, identifier), cluster);
+            policyPrincipals.keep(cluster.getArn(), null);
             return version;
         }
     }
@@ -417,7 +436,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
             }
             return;
         }
-        if (!checkedPolicy(policy, cluster.getArn(), region, false).equals(cluster.getPolicy())) {
+        if (!checkedPolicy(policy, cluster.getArn(), region, false).equals(policyOf(cluster))) {
             putClusterPolicy(region, identifier, policy, null, false);
         }
     }
@@ -507,6 +526,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
                 dataPlane.deprovision(cluster, false,
                         roles -> savePendingRoles(accountId, region, identifier, roles), () -> {
                     clusters.deleteForAccount(accountId, key(region, identifier));
+                    policyPrincipals.keep(cluster.getArn(), null);
                     locks.remove(cluster.getArn());
                 });
             } else if (!FAILED.equals(cluster.getStatus())) {

@@ -51,6 +51,7 @@ import io.floci.aws.services.glue.schemaregistry.SchemaToColumnsConverter;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -249,6 +250,7 @@ public class GlueService {
     private final RegionResolver regionResolver;
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
     private final ConnectionPasswordKey passwordKey;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     public GlueService(StorageFactory storageFactory,
                        GlueSchemaRegistryService schemaRegistryService,
@@ -3401,6 +3403,11 @@ public class GlueService {
 
     // ---- Catalog resource policy and encryption settings -----------------------------------
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     /**
      * Sets the catalog's one resource policy. {@code PolicyExistsCondition} and
      * {@code PolicyHashCondition} are checked against the stored policy first and fail with
@@ -3436,6 +3443,7 @@ public class GlueService {
         policy.setCreateTime(existing.map(GluePolicy::getCreateTime).orElse(now));
         policy.setUpdateTime(now);
         resourcePolicyStore.put(CATALOG_KEY, policy);
+        policyPrincipals.keep(null, principalsKey(regionResolver.getRegion()), policyInJson);
         LOG.infov("Set Glue catalog resource policy (hash {0})", policy.getPolicyHash());
         return policy.getPolicyHash();
     }
@@ -3459,17 +3467,19 @@ public class GlueService {
         Optional<GluePolicy> policy = resourcePolicyStore instanceof RegionScopedStorage<GluePolicy> scoped
                 ? scoped.readInAccount(parsed.accountId(), parsed.region(), CATALOG_KEY)
                 : resourcePolicyStore.get(CATALOG_KEY);
-        return policy.map(GluePolicy::getPolicyInJson);
+        return policy.map(stored -> policyPrincipals.shown(parsed.accountId(), principalsKey(parsed.region()),
+                stored.getPolicyInJson()));
     }
 
     public GluePolicy getResourcePolicy() {
-        return resourcePolicyStore.get(CATALOG_KEY)
+        return resourcePolicyStore.get(CATALOG_KEY).map(this::shown)
                 .orElseThrow(() -> new AwsException("EntityNotFoundException", "Policy not found", 400));
     }
 
     /** The catalog policy is the only entry; RAM-granted per-resource policies are not emulated. */
     public Page<GluePolicy> getResourcePolicies(Integer maxResults, String nextToken) {
-        List<GluePolicy> policies = new ArrayList<>(resourcePolicyStore.get(CATALOG_KEY).stream().toList());
+        List<GluePolicy> policies = new ArrayList<>(
+                resourcePolicyStore.get(CATALOG_KEY).stream().map(this::shown).toList());
         return paginate(policies, maxResults, nextToken);
     }
 
@@ -3480,7 +3490,23 @@ public class GlueService {
         }
         checkPolicyHashCondition(policyHashCondition, existing);
         resourcePolicyStore.delete(CATALOG_KEY);
+        policyPrincipals.keep(null, principalsKey(regionResolver.getRegion()), null);
         LOG.info("Deleted Glue catalog resource policy");
+    }
+
+    /** The catalog's policy as it is shown, whose hash is the one of the policy as it was put. */
+    private GluePolicy shown(GluePolicy stored) {
+        GluePolicy shown = new GluePolicy();
+        shown.setPolicyInJson(policyPrincipals.shown(null, principalsKey(regionResolver.getRegion()),
+                stored.getPolicyInJson()));
+        shown.setPolicyHash(stored.getPolicyHash());
+        shown.setCreateTime(stored.getCreateTime());
+        shown.setUpdateTime(stored.getUpdateTime());
+        return shown;
+    }
+
+    private static String principalsKey(String region) {
+        return "glue:" + region + ":" + CATALOG_KEY;
     }
 
     /** Before anything is put, a catalog reports both blocks with encryption off. */

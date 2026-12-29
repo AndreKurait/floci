@@ -5,6 +5,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.sagemaker.model.SageMakerNamedEntities.ModelPackageGroup;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -36,6 +37,7 @@ public class SageMakerModelPackageGroupService extends SageMakerNamedResourceSer
     private final SageMakerNamedResources<ModelPackageGroup> groups;
     private final IamPolicyEvaluator policies;
     private final ObjectMapper mapper;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public SageMakerModelPackageGroupService(StorageFactory storage, IamPolicyEvaluator policies,
@@ -50,6 +52,11 @@ public class SageMakerModelPackageGroupService extends SageMakerNamedResourceSer
                 ModelPackageGroup.class, regions, mapper, clock);
         this.policies = policies;
         this.mapper = mapper;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     @Override
@@ -79,7 +86,9 @@ public class SageMakerModelPackageGroupService extends SageMakerNamedResourceSer
     }
 
     public synchronized ObjectNode deleteGroup(JsonNode request, String region) {
-        groups.delete(group("DeleteModelPackageGroup", request, region));
+        ModelPackageGroup group = group("DeleteModelPackageGroup", request, region);
+        groups.delete(group);
+        policyPrincipals.keep(group.arn, null);
         return mapper.createObjectNode();
     }
 
@@ -101,6 +110,7 @@ public class SageMakerModelPackageGroupService extends SageMakerNamedResourceSer
         }
         group.policy = policy;
         groups.changed(group);
+        policyPrincipals.keep(group.arn, policy);
         return mapper.createObjectNode().put(ARN, group.arn);
     }
 
@@ -109,13 +119,31 @@ public class SageMakerModelPackageGroupService extends SageMakerNamedResourceSer
         if (group.policy == null) {
             throw SageMakerService.validation("Cannot find Model Package Group Policy of " + group.arn);
         }
-        return mapper.createObjectNode().put("ResourcePolicy", group.policy);
+        return mapper.createObjectNode().put("ResourcePolicy", policyOf(group));
+    }
+
+    /** The group's resource policy as it is shown and evaluated, null for none. */
+    synchronized String policyOf(ModelPackageGroup group) {
+        return policyPrincipals.shown(group.arn, group.policy);
+    }
+
+    @Override
+    public synchronized Object stored(String arn) {
+        return ofArn(arn).<Object>map(group -> mapper.<ObjectNode>valueToTree(group).put("policy", policyOf(group)))
+                .orElse(null);
+    }
+
+    @Override
+    public synchronized void restore(JsonNode stored) {
+        super.restore(stored);
+        policyPrincipals.keep(SageMakerService.text(stored, "arn"), SageMakerService.text(stored, "policy"));
     }
 
     public synchronized ObjectNode deletePolicy(JsonNode request, String region) {
         ModelPackageGroup group = group("DeleteModelPackageGroupPolicy", request, region);
         group.policy = null;
         groups.changed(group);
+        policyPrincipals.keep(group.arn, null);
         return mapper.createObjectNode();
     }
 

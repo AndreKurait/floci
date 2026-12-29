@@ -12,6 +12,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -109,6 +110,11 @@ public class KinesisService implements ResourceProvider {
     // concurrent deleteStream can win the lock first, exercising the in-lock re-resolve guard.
     // Default no-op in production.
     Runnable putRecordBeforeLockHook = () -> {};
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        resourcePolicies.principals(policyPrincipals);
+    }
 
     @Inject
     public KinesisService(StorageFactory factory, RegionResolver regionResolver, EmulatorConfig config) {

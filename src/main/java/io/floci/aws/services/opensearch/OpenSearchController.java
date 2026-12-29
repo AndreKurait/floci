@@ -194,8 +194,8 @@ public class OpenSearchController {
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
                     ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun,
                     caller(headers, uriInfo));
-            String deploymentType = dryRun ? OpenSearchDeploymentTypes.of(objectMapper, domain, engineVersion,
-                    clusterConfig, ebsOptions, accessPolicies, options) : null;
+            String deploymentType = dryRun ? OpenSearchDeploymentTypes.of(objectMapper, domain,
+                    service.policyOf(domain), engineVersion, clusterConfig, ebsOptions, accessPolicies, options) : null;
 
             long epochSeconds = domain.getCreatedAt() != null ? domain.getCreatedAt().getEpochSecond() : 0;
             ObjectNode response = objectMapper.createObjectNode();
@@ -747,7 +747,7 @@ public class OpenSearchController {
             node.putObject("Endpoints").put("vpc", endpoint);
         }
         if (domain.getAccessPolicies() != null) {
-            node.put("AccessPolicies", domain.getAccessPolicies());
+            node.put("AccessPolicies", service.policyOf(domain));
         }
         node.set("ClusterConfig", toClusterConfigNode(domain.getClusterConfig()));
         node.set("EBSOptions", toEbsOptionsNode(domain.getEbsOptions()));
@@ -787,7 +787,7 @@ public class OpenSearchController {
     private void attachDomainOptionConfigs(ObjectNode domainConfig, Domain domain, long epochSeconds) {
         if (domain.getAccessPolicies() != null) {
             ObjectNode section = domainConfig.putObject("AccessPolicies");
-            section.put("Options", domain.getAccessPolicies());
+            section.put("Options", service.policyOf(domain));
             section.set("Status", configStatusNode(epochSeconds));
         }
         if (domain.getVpcOptions() != null) {

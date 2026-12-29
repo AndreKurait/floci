@@ -26,6 +26,7 @@ public class SageMakerResourcePolicyProvider implements ResourcePolicyProvider {
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String resourceArn) {
         return groups.ofArn(resourceArn)
-                .map(group -> ResourcePolicyProvider.attached(mapper, resourceArn, group.policy)).orElse(List.of());
+                .map(group -> ResourcePolicyProvider.attached(mapper, resourceArn, groups.policyOf(group)))
+                .orElse(List.of());
     }
 }

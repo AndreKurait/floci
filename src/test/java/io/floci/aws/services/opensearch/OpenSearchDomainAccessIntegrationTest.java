@@ -1,6 +1,7 @@
 package io.floci.aws.services.opensearch;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -10,6 +11,7 @@ import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -288,6 +290,91 @@ class OpenSearchDomainAccessIntegrationTest {
                 .body("DomainStatus.DomainName", equalTo(name));
     }
 
+    /**
+     * IAM User Guide, "AWS JSON policy elements: Principal": AWS keeps a principal's unique ID "when you save the
+     * policy", so one made again under the name isn't the one the policy names.
+     */
+    @Test
+    void aUserMadeAgainUnderItsNameIsNotLetInByThePolicyThatNamedTheOneBefore() throws Exception {
+        String user = userName();
+        Signer before = userNamed(user);
+        String id = userId(user);
+        String policy = readsAs(user);
+        domain(policy);
+        assertEquals(201, send(before, "GET", "/").status());
+        assertEquals(userArn(user), policyPrincipal());
+
+        EnforcementFixtures.removeUser(baseUri.getPort(), auth(ACCOUNT, "iam"), user);
+        Signer again = userNamed(user);
+
+        assertEquals(403, send(again, "GET", "/").status());
+        assertEquals(id, policyPrincipal());
+        setPolicy(policy);
+        assertEquals(201, send(again, "GET", "/").status());
+        assertEquals(userArn(user), policyPrincipal());
+    }
+
+    @Test
+    void aStacksRollbackPutsBackThePolicyThatNamesTheUserOfBefore() throws Exception {
+        String user = userName();
+        userNamed(user);
+        String id = userId(user);
+        String authorization = auth(ACCOUNT, "cloudformation");
+        CfnRequests.deploy("CreateStack", name, stack(readsAs(user), ""), authorization, "CREATE_COMPLETE");
+        cleanup.register(() -> EnforcementFixtures.query(baseUri.getPort(), authorization, "DeleteStack",
+                "StackName", name).statusCode(200));
+        EnforcementFixtures.removeUser(baseUri.getPort(), auth(ACCOUNT, "iam"), user);
+        userNamed(user);
+
+        CfnRequests.deploy("UpdateStack", name, stack(allow("\"*\"", "es:ESHttpHead", arn + "/*", ""), """
+                ,"Fails":{"Type":"AWS::SecretsManager::Secret","DependsOn":"Domain","Properties":{
+                  "SecretString":"x","GenerateSecretString":{"PasswordLength":8}}}"""), authorization,
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(id, policyPrincipal());
+    }
+
+    private String stack(String accessPolicies, String more) {
+        return """
+                {"Resources":{"Domain":{"Type":"AWS::OpenSearchService::Domain","Properties":{
+                  "DomainName":"%s","EngineVersion":"OpenSearch_2.11","AccessPolicies":%s}}%s}}"""
+                .formatted(name, accessPolicies, more);
+    }
+
+    private String readsAs(String user) {
+        return allow("{\"AWS\":\"" + userArn(user) + "\"}", "es:ESHttpGet", arn + "/*", "");
+    }
+
+    private static String userName() {
+        return "os-access-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private static String userArn(String user) {
+        return "arn:aws:iam::" + ACCOUNT + ":user/" + user;
+    }
+
+    /** Signs as a new user of that name, whose own policies allow nothing. */
+    private Signer userNamed(String user) {
+        UserCredentials key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user);
+        return (method, uri, body) -> AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "es")
+                .headersFor(method, uri, Map.of(), body);
+    }
+
+    private String userId(String user) {
+        return EnforcementFixtures.query(baseUri.getPort(), auth(ACCOUNT, "iam"), "GetUser", "UserName", user)
+                .statusCode(200).extract().xmlPath().getString("GetUserResponse.GetUserResult.User.UserId");
+    }
+
+    /** The principal the domain's policy names, the same in both answers that show the policy. */
+    private String policyPrincipal() {
+        String path = "/2021-01-01/opensearch/domain/" + name;
+        String status = given().header("Authorization", auth(ACCOUNT, "es")).when().get(path)
+                .then().statusCode(200).extract().path("DomainStatus.AccessPolicies");
+        given().header("Authorization", auth(ACCOUNT, "es")).when().get(path + "/config")
+                .then().statusCode(200).body("DomainConfig.AccessPolicies.Options", equalTo(status));
+        return JsonPath.from(status).getString("Statement[0].Principal.AWS");
+    }
+
     private void domain(String accessPolicies) {
         String policies = accessPolicies == null ? "" : ",\"AccessPolicies\":" + quoted(accessPolicies);
         host = given().header("Authorization", auth(ACCOUNT, "es")).contentType("application/json")
@@ -332,7 +419,7 @@ class OpenSearchDomainAccessIntegrationTest {
     }
 
     private UserCredentials userKey(String account, String policy) {
-        String userName = "os-access-" + UUID.randomUUID().toString().substring(0, 8);
+        String userName = userName();
         String authorization = auth(account, "iam");
         UserCredentials key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), authorization,
                 userName);

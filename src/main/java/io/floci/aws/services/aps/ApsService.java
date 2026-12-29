@@ -28,6 +28,7 @@ import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -158,6 +159,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
     private final Set<TenantNamespace> unsettledNamespaces = new HashSet<>();
     /** Tenants whose alert manager definition Cortex failed a change of, settled as namespaces are. */
     private final Set<String> unsettledDefinitions = new HashSet<>();
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     /** A tenant's rule groups namespace as Cortex holds it. */
     private record TenantNamespace(String tenant, String name) {
@@ -487,6 +489,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         logging.logging().delete(key(region, workspaceId));
         logging.queryLogging().delete(key(region, workspaceId));
         policyStorage.delete(key(region, workspaceId));
+        policyPrincipals.keep(workspace.getArn(), null);
         // Their evaluations find them gone and stop; what they wrote goes with the tenant's samples.
         detectors.deleteWorkspace(region, workspaceId);
         String receiptPrefix = key(region, workspaceId) + "::";
@@ -1407,6 +1410,11 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
 
     // ── Resource policy ──
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     /**
      * Attaches {@code policyDocument}, a JSON object, to the workspace under a new revision. A retry of a put, by its
      * {@code clientToken}, answers the revision that put made and changes nothing; the token reused with another
@@ -1416,7 +1424,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
      */
     public synchronized RequestReceipt putResourcePolicy(String region, String workspaceId, String policyDocument,
                                                          String revisionId, String clientToken) {
-        describeWorkspace(region, workspaceId);
+        String workspaceArn = describeWorkspace(region, workspaceId).getArn();
         if (!JsonDocuments.isObject(policyDocument)) {
             throw invalid("policyDocument", "The policy document must be a JSON object.");
         }
@@ -1432,14 +1440,17 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
             policy.setRevisionId(UUID.randomUUID().toString());
             policy.setStatus(ACTIVE);
             policyStorage.put(key, policy);
+            policyPrincipals.keep(workspaceArn, policyDocument);
             LOG.infov("Put the AMP resource policy of workspace {0}", workspaceId);
             return new RequestReceipt(policy.getStatus(), null, policy.getRevisionId());
         });
     }
 
     public WorkspacePolicy describeResourcePolicy(String region, String workspaceId) {
-        describeWorkspace(region, workspaceId);
+        String workspaceArn = describeWorkspace(region, workspaceId).getArn();
         return policyStorage.get(key(region, workspaceId))
+                .map(stored -> stored.withPolicyDocument(
+                        policyPrincipals.shown(workspaceArn, stored.getPolicyDocument())))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Resource policy not found for workspace " + workspaceId, 404));
     }
@@ -1456,6 +1467,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
                 requireRevision(workspaceId, policy.getRevisionId(), revisionId);
             }
             policyStorage.delete(key(region, workspaceId));
+            policyPrincipals.keep(describeWorkspace(region, workspaceId).getArn(), null);
             LOG.infov("Deleted the AMP resource policy of workspace {0}", workspaceId);
             return new RequestReceipt();
         });
@@ -2200,7 +2212,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
         return AccountAwareStorageBackend.readInAccount(policyStorage, parsed.accountId(),
                         key(parsed.region(), resourceIds(parsed.resource()).getFirst()))
-                .map(WorkspacePolicy::getPolicyDocument);
+                .map(stored -> policyPrincipals.shown(workspaceArn, stored.getPolicyDocument()));
     }
 
     /**

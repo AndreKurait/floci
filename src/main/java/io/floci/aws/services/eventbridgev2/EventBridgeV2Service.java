@@ -25,6 +25,7 @@ import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import io.floci.core.lifecycle.Resettable;
@@ -132,6 +133,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
     private final Object invocationsLock = new Object();
     private final WebhookDeduplication serviceEventDeduplication;
     private final DeduplicationWindow<EventIds, PutEventsResult> putEventsDeduplication;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public EventBridgeV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -161,6 +163,11 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         this.enabled = enabled;
         this.serviceEventDeduplication = new WebhookDeduplication(clock);
         this.putEventsDeduplication = new DeduplicationWindow<>(clock);
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     /** Drops the deduplication keys past their window, which the buses and event sources hold. */
@@ -348,6 +355,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
             subscribers.delete(subscriberKey(region, bus.getName(), orphan.getName()));
         }
         buses.delete(storageKey(region, bus.getName()));
+        policyPrincipals.keep(bus.getArn(), null);
         retained.forget(bus.getArn());
         deliveriesByBus.remove(bus.getArn());
         serviceEventDeduplication.forget(bus.getArn());
@@ -392,6 +400,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         changed.setPolicyDocument(kept);
         changed.setPolicyRevisionId(UUID.randomUUID().toString());
         buses.put(storageKey(region, bus.getName()), changed);
+        policyPrincipals.keep(bus.getArn(), kept);
         return new BusPolicy(bus.getArn(), DEFAULT_POLICY, kept, changed.getPolicyRevisionId());
     }
 
@@ -403,7 +412,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
             throw new AwsException("ResourceNotFoundException",
                     "No '" + policyName + "' resource policy is attached to this event bus", 404);
         }
-        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, bus.getPolicyDocument(), bus.getPolicyRevisionId());
+        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, policyOf(bus), bus.getPolicyRevisionId());
     }
 
     public List<BusPolicy> listResourcePolicies(JsonNode request, String region) {
@@ -413,8 +422,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         if (bus.getPolicyDocument() == null) {
             return List.of();
         }
-        return List.of(new BusPolicy(bus.getArn(), DEFAULT_POLICY, bus.getPolicyDocument(),
-                bus.getPolicyRevisionId()));
+        return List.of(new BusPolicy(bus.getArn(), DEFAULT_POLICY, policyOf(bus), bus.getPolicyRevisionId()));
     }
 
     public synchronized String deleteResourcePolicy(JsonNode request, String region) {
@@ -440,6 +448,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         changed.setPolicyDocument(null);
         changed.setPolicyRevisionId(null);
         buses.put(storageKey(region, bus.getName()), changed);
+        policyPrincipals.keep(bus.getArn(), null);
         return bus.getPolicyRevisionId();
     }
 
@@ -449,7 +458,12 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(eventBusArn);
-        return findEventBus(eventBusArn, arn.region(), arn.accountId()).map(EventBusV2::getPolicyDocument);
+        return findEventBus(eventBusArn, arn.region(), arn.accountId()).map(this::policyOf);
+    }
+
+    /** The bus's policy as it is shown and evaluated, null for none. */
+    private String policyOf(EventBusV2 bus) {
+        return policyPrincipals.shown(bus.getArn(), bus.getPolicyDocument());
     }
 
     private static String policyName(JsonNode request) {

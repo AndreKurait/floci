@@ -68,6 +68,7 @@ class EcrWorkloadImagePullTest {
         repository = new Repository();
         repository.getTags().put("purpose", "workload");
         when(ecr.registryRepository("image", ACCOUNT, REGION)).thenReturn(Optional.of(repository));
+        when(ecr.shownRepositoryPolicy(any())).thenCallRealMethod();
         clock = mock(Clock.class);
         started = Instant.parse("2026-11-19T00:00:00Z");
         when(clock.instant()).thenReturn(started);

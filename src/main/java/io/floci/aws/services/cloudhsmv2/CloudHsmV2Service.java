@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudhsmv2.model.ClusterState;
 import io.floci.aws.services.cloudhsmv2.model.Hsm;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -70,6 +71,7 @@ public class CloudHsmV2Service {
     private final StorageBackend<String, Backup> backups;
     private final Ec2Service ec2Service;
     private final CertificateGenerator certificateGenerator;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public CloudHsmV2Service(StorageFactory storageFactory, Ec2Service ec2Service,
@@ -87,6 +89,11 @@ public class CloudHsmV2Service {
         this.backups = backups;
         this.ec2Service = ec2Service;
         this.certificateGenerator = certificateGenerator;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     // ──────────────────────────── CreateCluster ────────────────────────────
@@ -730,6 +737,7 @@ public class CloudHsmV2Service {
         }
         backup.setResourcePolicy(policy);
         backups.put(regionKey(region, id), backup);
+        policyPrincipals.keep(null, principalsKey(region, id), policy);
     }
 
     /**
@@ -742,23 +750,32 @@ public class CloudHsmV2Service {
                 .filter(resource -> resource.startsWith(CloudHsmResourceType.BACKUP.resource("backup-")))
                 .flatMap(resource -> {
                     AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    String id = resource.substring(CloudHsmResourceType.BACKUP.prefix().length());
                     return AccountAwareStorageBackend.readInAccount(backups, parsed.accountId(),
-                            regionKey(parsed.region(), resource.substring(CloudHsmResourceType.BACKUP.prefix().length())));
-                })
-                .map(Backup::getResourcePolicy);
+                                    regionKey(parsed.region(), id))
+                            .map(backup -> policyPrincipals.shown(parsed.accountId(),
+                                    principalsKey(parsed.region(), id), backup.getResourcePolicy()));
+                });
     }
 
     public String getResourcePolicy(String resourceArn, String region) {
-        return getBackup(backupIdOf(resourceArn, region), region).getResourcePolicy();
+        String id = backupIdOf(resourceArn, region);
+        return policyPrincipals.shown(null, principalsKey(region, id), getBackup(id, region).getResourcePolicy());
     }
 
     public String deleteResourcePolicy(String resourceArn, String region) {
         String id = backupIdOf(resourceArn, region);
         Backup backup = getBackup(id, region);
-        String oldPolicy = backup.getResourcePolicy();
+        String oldPolicy = policyPrincipals.shown(null, principalsKey(region, id), backup.getResourcePolicy());
         backup.setResourcePolicy(null);
         backups.put(regionKey(region, id), backup);
+        policyPrincipals.keep(null, principalsKey(region, id), null);
         return oldPolicy;
+    }
+
+    /** Of a backup's own Region and id, as the ARN a request names it by may give another account. */
+    private String principalsKey(String region, String id) {
+        return "cloudhsm:" + regionKey(region, id);
     }
 
     /** The id of the backup an ARN of the Region names, {@code backup/<id>}, the one form a request gives its ARN in. */

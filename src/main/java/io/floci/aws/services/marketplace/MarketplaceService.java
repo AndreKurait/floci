@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.marketplace.model.MarketplaceChangeSetRequest;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -81,6 +82,7 @@ public class MarketplaceService implements Resettable {
     private final AccountAwareStorageBackend<JsonNode> assessments;
     private final RequestContext requestContext;
     private final MarketplaceSellerTesting sellerTesting;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public MarketplaceService(StorageFactory factory, ObjectMapper mapper, RequestContext requestContext,
@@ -110,6 +112,11 @@ public class MarketplaceService implements Resettable {
         this.assessments = assessments;
         this.requestContext = requestContext;
         this.sellerTesting = sellerTesting;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     private static TypeReference<Map<String, JsonNode>> type() {
@@ -334,6 +341,7 @@ public class MarketplaceService implements Resettable {
             throw validation("Policy must be valid JSON.");
         }
         resourcePolicies.put(arn, mapper.getNodeFactory().textNode(policy));
+        policyPrincipals.keep(arn, policy);
         return mapper.createObjectNode();
     }
 
@@ -351,7 +359,7 @@ public class MarketplaceService implements Resettable {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(resourcePolicies, parsed.accountId(), arn)
-                .map(JsonNodes::asText);
+                .map(policy -> policyPrincipals.shown(arn, JsonNodes.asText(policy)));
     }
 
     /**
@@ -399,7 +407,7 @@ public class MarketplaceService implements Resettable {
         }
         ensureEntity(arn);
         JsonNode policy = resourcePolicies.get(arn).orElseThrow(() -> notFound("Resource policy", arn));
-        return mapper.createObjectNode().put("Policy", JsonNodes.asText(policy));
+        return mapper.createObjectNode().put("Policy", policyPrincipals.shown(arn, JsonNodes.asText(policy)));
     }
 
     public ObjectNode deleteResourcePolicy(String arn, String region) {
@@ -412,6 +420,7 @@ public class MarketplaceService implements Resettable {
             throw notFound("Resource policy", arn);
         }
         resourcePolicies.delete(arn);
+        policyPrincipals.keep(arn, null);
         return mapper.createObjectNode();
     }
 

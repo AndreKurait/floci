@@ -16,6 +16,16 @@ public class WorkspacePolicy {
     public WorkspacePolicy() {
     }
 
+    /** This policy at its revision, its document given as {@code policyDocument}. */
+    public WorkspacePolicy withPolicyDocument(String policyDocument) {
+        WorkspacePolicy copy = new WorkspacePolicy();
+        copy.workspaceId = workspaceId;
+        copy.policyDocument = policyDocument;
+        copy.revisionId = revisionId;
+        copy.status = status;
+        return copy;
+    }
+
     public String getWorkspaceId() { return workspaceId; }
     public void setWorkspaceId(String workspaceId) { this.workspaceId = workspaceId; }
 

@@ -1,6 +1,8 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -11,11 +13,14 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -346,6 +351,72 @@ class ApiGatewayResourcePolicyIntegrationTest {
                 .body("Message", startsWith(refusalOfTheOtherAccounts(caller, apiId)));
     }
 
+    /**
+     * AWS keeps the unique ID of the role a policy names when the policy is saved
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html), whichever request
+     * gave it, so a role made again under the same name is another one until the policy is put again.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateRestApi", "UpdateRestApi", "PutRestApi"})
+    void aRoleMadeAgainUnderItsNameIsNotTheOneThePolicyAllows(String operation) throws Exception {
+        String role = role("policy-role-k", NO_EXECUTE_API_GRANT);
+        String policy = allowing(role, "x");
+        String apiId = api("CreateRestApi".equals(operation) ? policy : null);
+        if ("UpdateRestApi".equals(operation)) {
+            patch(apiId, "/policy", policy);
+        } else if ("PutRestApi".equals(operation)) {
+            merge(apiId, policy, "").statusCode(200);
+        }
+        signedGet(apiId, "x", session(role)).statusCode(200);
+        assertEquals(role, allowedBy(apiId));
+
+        String id = madeAgain(role);
+
+        assertEquals(id, allowedBy(apiId));
+        signedGet(apiId, "x", session(role)).statusCode(403);
+        patch(apiId, "/description", "changed");
+        assertEquals(id, allowedBy(apiId));
+        signedGet(apiId, "x", session(role)).statusCode(403);
+        patch(apiId, "/policy", policy);
+        signedGet(apiId, "x", session(role)).statusCode(200);
+    }
+
+    @Test
+    void anImportThatFailsLeavesThePolicyWithTheRoleItNamed() throws Exception {
+        String role = role("policy-role-k", NO_EXECUTE_API_GRANT);
+        String policy = allowing(role, "x");
+        String apiId = api(policy);
+        String id = madeAgain(role);
+
+        merge(apiId, policy, ",\"x-amazon-apigateway-minimum-compression-size\":-5").statusCode(400);
+
+        assertEquals(id, allowedBy(apiId));
+        signedGet(apiId, "x", session(role)).statusCode(403);
+    }
+
+    @Test
+    void aStacksRollbackPutsBackThePolicyThatNamesTheRoleOfBefore() {
+        String role = role("policy-role-k", NO_EXECUTE_API_GRANT);
+        String stack = EnforcementFixtures.uniqueName("rest-policy-");
+        String authorization = auth(ACCOUNT, REGION, "cloudformation");
+        String template = """
+                {"Resources":{"Api":{"Type":"AWS::ApiGateway::RestApi","Properties":{"Name":"%s","Policy":%s}}%s}}""";
+        CfnRequests.deploy("CreateStack", stack, template.formatted(stack, allowing(role, "x"), ""), authorization,
+                "CREATE_COMPLETE");
+        int port = RestAssured.port;
+        cleanup.register(() -> EnforcementFixtures.query(port, authorization, "DeleteStack", "StackName", stack)
+                .statusCode(200));
+        String apiId = CfnRequests.physicalId(stack, "Api", authorization);
+        String id = madeAgain(role);
+
+        CfnRequests.deploy("UpdateStack", stack, template.formatted(stack, allowing(ACCOUNT, "x"), """
+                ,"Fails":{"Type":"AWS::SecretsManager::Secret","DependsOn":"Api","Properties":{
+                  "SecretString":"x","GenerateSecretString":{"PasswordLength":8}}}"""), authorization,
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(id, allowedBy(apiId));
+    }
+
     @Test
     void anAnyMethodIsCheckedByTheVerbOfTheRequest() {
         String apiId = api("""
@@ -439,6 +510,36 @@ class ApiGatewayResourcePolicyIntegrationTest {
     private String role(String account, String name, String policy) {
         return EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/",
                 name + "-" + UUID.randomUUID().toString().substring(0, 8), policy);
+    }
+
+    /** Deletes {@code roleArn}, makes another role under its name, and returns the unique ID of the one before. */
+    private String madeAgain(String roleArn) {
+        String authorization = auth(ACCOUNT, "iam");
+        String id = EnforcementFixtures.roleId(RestAssured.port, authorization, roleName(roleArn));
+        EnforcementFixtures.removeRole(RestAssured.port, authorization, roleName(roleArn));
+        EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/", roleName(roleArn),
+                NO_EXECUTE_API_GRANT);
+        return id;
+    }
+
+    /** The one principal the first statement of the API's policy names, as {@code GetRestApi} shows it. */
+    private static String allowedBy(String apiId) {
+        String escaped = apiGateway().get("/restapis/" + apiId).then().statusCode(200).extract().path("policy");
+        String policy = JacksonConfig.jsonMapper().readValue('"' + escaped + '"', String.class);
+        return JsonPath.from(policy).getString("Statement[0].Principal.AWS[0]");
+    }
+
+    private static void patch(String apiId, String path, String value) {
+        apiGateway().body(Map.of("patchOperations", List.of(Map.of("op", "replace", "path", path, "value", value))))
+                .patch("/restapis/" + apiId).then().statusCode(200);
+    }
+
+    /** Merges a definition into the API that gives it {@code policy} and the {@code extensions} behind it. */
+    private static ValidatableResponse merge(String apiId, String policy, String extensions) {
+        return apiGateway().body("""
+                {"openapi":"3.0.1","info":{"title":"merged","version":"1"},"paths":{},
+                 "x-amazon-apigateway-policy":%s%s}""".formatted(policy, extensions))
+                .put("/restapis/" + apiId + "?mode=merge").then();
     }
 
     private static String roleName(String roleArn) {

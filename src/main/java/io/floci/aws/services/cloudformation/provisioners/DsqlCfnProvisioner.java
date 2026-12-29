@@ -192,9 +192,12 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
     /** Only what an update changes: a cluster also keeps the secret of its database. */
     @Override
     Object held(String resourceType, String physicalId, String region) {
-        return take(MAPPER.valueToTree(dsqlService.getCluster(region, physicalId)), "identifier",
+        DsqlCluster cluster = dsqlService.getCluster(region, physicalId);
+        ObjectNode held = take(MAPPER.valueToTree(cluster), "identifier",
                 "deletionProtectionEnabled", "kmsEncryptionKey", "witnessRegion", "linkedClusterArns", "metricGroups",
-                "recoveryPeriodInDays", "tags", "policy", "policyVersion");
+                "recoveryPeriodInDays", "tags", "policyVersion");
+        String policy = dsqlService.policyOf(cluster);
+        return policy == null ? held : held.put("policy", policy);
     }
 
     @Override

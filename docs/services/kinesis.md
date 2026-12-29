@@ -345,7 +345,8 @@ service:
 
 `PutResourcePolicy`, `GetResourcePolicy`, and `DeleteResourcePolicy` store resource policy
 documents on streams and registered consumers. Put replaces the document and Get preserves
-its original string, including whitespace. Get on an existing resource without a policy
+its original string, including whitespace, while IAM holds every principal it names. Get on an
+existing resource without a policy
 returns `Policy: "{}"`; Delete without a policy returns `ResourceNotFoundException`.
 The document must contain statements with valid Allow/Deny effects, principals, and actions.
 The local size ceiling is 20,480 UTF-8 bytes, including submitted whitespace, as an
@@ -356,6 +357,12 @@ federated, canonical-user and unknown principal types are rejected.
 Rejected replacements preserve the previous document and do not migrate legacy rows.
 This validates the supported policy structure, not the full IAM policy language or service
 action catalog.
+
+A policy keeps each role, user or role session its `Principal` elements name by the principal's
+unique ID, as [a queue's policy does](sqs.md#queue-policies-under-iam-enforcement):
+`GetResourcePolicy` shows the ID once IAM holds the principal no more, and a role or user made
+again under the same name is neither granted nor denied by what the policy said of the one before.
+A policy put by an earlier Floci version names its principals by their ARNs until it is put again.
 
 The three policy APIs require the exact stream or consumer ARN in the caller's account,
 Region, and partition. With IAM enforcement enabled, each API checks its own action on that ARN and
