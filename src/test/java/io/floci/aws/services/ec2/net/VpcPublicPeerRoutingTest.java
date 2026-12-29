@@ -8,6 +8,7 @@ import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.ListContainersCmd;
+import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
@@ -61,6 +62,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -1921,6 +1923,152 @@ class VpcPublicPeerRoutingTest {
 
         assertEquals(written, scripts.get("first").size(), "A pass that did not write to it does not close it");
         assertTrue(latest("first").contains("accept"));
+    }
+
+    /**
+     * Catches: a namespace whose turn had not come keeps a route that the pass withdraws, as the batch ends with the first
+     * failure and only the one that failed is closed.
+     */
+    @Test
+    void whatAPassWithdrawsIsGoneEverywhereWhenOneNamespaceRefusesItsRoutes() {
+        when(config.network().securityGroupEnforcement().policyWriteConcurrency()).thenReturn(1);
+        admit("first", 2, true);
+        admit("second", 3, true);
+        admit("third", 4, true);
+        assertTrue(latest("third").contains("via 240.0.0.3"));
+        refuses("first", script -> script.contains("ip -4 route show"));
+        gateway.setAttachments(List.of());
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, manager::reconcile);
+
+        assertTrue(failure.getMessage().contains("first"), failure.getMessage());
+        assertFalse(latest("first").contains("accept"), "The namespace that refused its routes is closed");
+        for (String helper : List.of("second", "third")) {
+            assertTrue(latest(helper).contains("accept"), helper + " keeps its connections");
+            assertFalse(latest(helper).contains("via 240.0.0."), helper + " keeps a route that was withdrawn");
+        }
+        verify(docker, never()).stopContainerCmd("first");
+    }
+
+    @Test
+    void aNamespaceThatRefusedItsRoutesIsRoutedAgainWithoutAnotherChange() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        AtomicBoolean refuses = refuses("first", script -> script.contains("ip -4 route show"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        int written = scripts.get("second").size();
+        assertFalse(latest("first").contains("accept"));
+        refuses.set(false);
+
+        routeOthers();
+
+        assertTrue(latest("first").contains("via 240.0.0.3"));
+        assertEquals(written, scripts.get("second").size(), "The other namespace had its routes already");
+    }
+
+    @Test
+    void aNamespaceThatRefusesItsRoutesFailsNoStartButItsOwn() {
+        admit("first", 2, true);
+        refuses("first", script -> script.contains("ip -4 route show"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile, "Who changes a route hears of it");
+        prepareNamespace("second", 3, true);
+
+        assertDoesNotThrow(() -> manager.register(identity("second", 3), "second", List.of()));
+
+        assertTrue(latest("second").contains("accept"));
+        assertFalse(latest("first").contains("accept"));
+        prepareNamespace("third", 4, true);
+        refuses("third", script -> script.contains("ip -4 route show"));
+        assertThrows(IllegalStateException.class,
+                () -> manager.register(identity("third", 4), "third", List.of()));
+    }
+
+    /** One that takes no guard either is stopped, and no other namespace leads to its address any more. */
+    @Test
+    void aNamespaceThatCannotBeClosedIsStoppedAndLeftOut() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        refuses("first", script -> true);
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(docker.stopContainerCmd("first")).thenReturn(stop);
+        when(stop.exec()).thenAnswer(invocation -> {
+            stopped("first");
+            return null;
+        });
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+
+        assertDoesNotThrow(manager::reconcile);
+
+        assertEquals(Set.of("172.18.0.3"), manager.publicInstanceAddresses());
+        assertTrue(latest("second").contains("accept"));
+        assertFalse(latest("second").contains("via 240.0.0.2"), latest("second"));
+    }
+
+    @Test
+    void aNamespaceThatCanBeNeitherClosedNorStoppedClosesAll() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        refuses("first", script -> true);
+        when(docker.stopContainerCmd("first")).thenThrow(new ConflictException("Docker cannot stop it"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+
+        assertThrows(IllegalStateException.class, manager::reconcile);
+
+        assertFalse(latest("second").contains("accept"));
+    }
+
+    /** What the script does after that is not known, so its namespace may open again behind its guard. */
+    @Test
+    void aWriteThatDidNotFinishClosesAll() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        ExecCreateCmd ordinary = docker.execCreateCmd("first");
+        AtomicBoolean once = new AtomicBoolean();
+        when(docker.execCreateCmd("first")).thenAnswer(invocation -> {
+            if (once.compareAndSet(false, true)) {
+                throw new RuntimeException("Command timed out in first");
+            }
+            return ordinary;
+        });
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+
+        assertThrows(RuntimeException.class, manager::reconcile);
+
+        assertFalse(latest("first").contains("accept"));
+        assertFalse(latest("second").contains("accept"));
+    }
+
+    @Test
+    void aGatewayThatRefusesItsRoutesClosesAll() throws Exception {
+        admit("first", 2, true);
+        installUnrelatedNat();
+        refuses("nat-helper", script -> script.contains("ip -4 route show"));
+
+        assertThrows(IllegalStateException.class, manager::reconcile);
+
+        assertFalse(latest("first").contains("accept"));
+        assertFalse(latest("nat-helper").contains("accept"));
+    }
+
+    /** The helper runs commands, but fails each script that {@code refused} takes, as long as the answer is true. */
+    private AtomicBoolean refuses(String helper, Predicate<String> refused) {
+        AtomicBoolean refuses = new AtomicBoolean(true);
+        AtomicReference<String> last = new AtomicReference<>("");
+        ExecCreateCmd create = docker.execCreateCmd(helper);
+        doAnswer(invocation -> {
+            String[] argv = (String[]) invocation.getRawArguments()[0];
+            boolean script = "sh".equals(argv[0]);
+            last.set(script ? argv[argv.length - 1] : null);
+            if (script) {
+                scripts.get(helper).add(argv[argv.length - 1]);
+            }
+            return create;
+        }).when(create).withCmd(any(String[].class));
+        when(docker.inspectExecCmd(helper + "-exec").exec().getExitCodeLong()).thenAnswer(invocation ->
+                refuses.get() && last.get() != null && refused.test(last.get()) ? 1L : 0L);
+        return refuses;
     }
 
     @Test

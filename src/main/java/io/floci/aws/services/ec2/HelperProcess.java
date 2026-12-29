@@ -38,4 +38,14 @@ public final class HelperProcess {
         }
         return System.nanoTime() < deadline;
     }
+
+    /** Whether Docker runs a command in {@code helper} now. False also when it leaves the question open. */
+    public static boolean runsCommands(DockerClient docker, String helper) {
+        try {
+            ContainerExec.Result answer = ContainerExec.run(docker, helper, new String[]{"true"}, ANSWER_SECONDS);
+            return !answer.timedOut() && answer.exitCode() == 0;
+        } catch (RuntimeException refused) {
+            return false;
+        }
+    }
 }
