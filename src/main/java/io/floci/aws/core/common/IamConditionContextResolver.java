@@ -937,6 +937,22 @@ public class IamConditionContextResolver {
         return keys;
     }
 
+    /**
+     * The keys the request-resource table reads from what a service holds of {@code resource}, but for those a request
+     * for {@code action} gives itself: one the resource holds nothing for, a request for the action does not have.
+     */
+    public static List<String> heldKeys(String action, String resource) {
+        if (!AwsArnUtils.isArn(resource)) {
+            return List.of();
+        }
+        Set<String> requested = EksAccessEntryUpdateConditions.requestOnlyKeys(action);
+        return typeKeys(AwsArnUtils.parse(resource).service(), resource).entrySet().stream()
+                .filter(key -> key.getValue().member() != null && !key.getValue().asked().containsKey(action))
+                .map(Map.Entry::getKey)
+                .filter(key -> !requested.contains(key) && !RequestConditionKeys.takes(action, key))
+                .toList();
+    }
+
     /** The keys the request-resource table gives the types whose format the ARN {@code resource} fits. */
     private static Map<String, RequestResourceMembers.ResourceKey> typeKeys(String namespace, String resource) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();

@@ -246,15 +246,16 @@ public class RoleResourceAccessAuthorizer {
      * Floci knows in part: each check of the action the request gives is decided by {@code decision} on the resource it
      * names, one of those held where that is the only one the rest of the ARN can be, and otherwise with the rest open
      * ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of the service's own, or of a resource nothing holds,
-     * is open unless it is known: a tag that a resource its service holds does not have is absent. What the request
-     * makes ({@link RequestChecks#makes}) has the request's tags as its own: {@code aws:ResourceTag/<key>} is known,
-     * open and absent where {@code aws:RequestTag/<key>} is, the service's own key for them too
-     * ({@link RequestChecks#madeTagKeys}), and what may be there already is checked both ways, as for the request made
-     * directly. A resource whose type doesn't take the request's tags has no {@code aws:RequestTag/<key>}
-     * ({@link RequestChecks#tagKeysNotTaken}). An operation AWS gives no resource type is checked on {@code *}, and
-     * one AWS is recorded to refuse on every resource of a type on those ({@link RequestResources#recordedOn}), as the
-     * request made directly is. What the request passes by its name, as a Glue connection, needs the action passing it
-     * too ({@link IamAuthorizedActions.Companion#named}).
+     * is open unless it is known: a tag that a resource its service holds does not have is absent, and so is a key read
+     * from that resource alone, as the function rotating a secret, where it holds nothing for it
+     * ({@link IamConditionContextResolver#heldKeys}). What the request makes ({@link RequestChecks#makes}) has the
+     * request's tags as its own: {@code aws:ResourceTag/<key>} is known, open and absent where
+     * {@code aws:RequestTag/<key>} is, the service's own key for them too ({@link RequestChecks#madeTagKeys}), and what
+     * may be there already is checked both ways, as for the request made directly. A resource whose type doesn't take
+     * the request's tags has no {@code aws:RequestTag/<key>} ({@link RequestChecks#tagKeysNotTaken}). An operation AWS
+     * gives no resource type is checked on {@code *}, and one AWS is recorded to refuse on every resource of a type on
+     * those ({@link RequestResources#recordedOn}), as the request made directly is. What the request passes by its
+     * name, as a Glue connection, needs the action passing it too ({@link IamAuthorizedActions.Companion#named}).
      */
     public Optional<String> neededRefusal(Needed needed, SentRequest request, String partition, String region,
                                           String accountId, CheckDecision decision) {
@@ -327,6 +328,10 @@ public class RoleResourceAccessAuthorizer {
                 } else if (!anyResource) {
                     conditionContext.resourceTagPrefixes(action, resource)
                             .forEach(prefix -> open.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*"));
+                    if (!makes.orElse(true)) {
+                        IamConditionContextResolver.heldKeys(action, resource)
+                                .forEach(key -> open.add(IamPolicyEvaluator.NOT_OPEN + key));
+                    }
                 }
                 for (Set<String> without : notTaken) {
                     for (List<String> given : ways) {
