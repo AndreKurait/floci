@@ -114,6 +114,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private final StorageBackend<String, StackSetAutoDeploymentTarget> autoDeploymentTargets;
     private final OrganizationsService organizationsService;
     private final RegionResolver regionResolver;
+    private final CloudFormationServiceRole administrationRoles;
     private final ExecutorService accountPlacementExecutor = newAccountPlacementExecutor();
 
     private static ExecutorService newAccountPlacementExecutor() {
@@ -127,9 +128,10 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     }
     private final Clock clock;
 
-    StackSetService(CloudFormationService cfnService, StorageFactory storageFactory) {
+    StackSetService(CloudFormationService cfnService, StorageFactory storageFactory,
+                    CloudFormationServiceRole administrationRoles) {
         this(cfnService, storageFactory, null, new RegionResolver("us-east-1", "000000000000"), // partition-literal: test-shaped constructor default
-                Clock.systemUTC());
+                administrationRoles, Clock.systemUTC());
     }
 
     /**
@@ -138,15 +140,18 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
      * Region, is the default Region's. Trusted access with Organizations is the organization's, so its store is not.
      */
     public StackSetService(CloudFormationService cfnService, StorageFactory storageFactory,
-                           OrganizationsService organizationsService, RegionResolver regionResolver) {
-        this(cfnService, storageFactory, organizationsService, regionResolver, Clock.systemUTC());
+                           OrganizationsService organizationsService, RegionResolver regionResolver,
+                           CloudFormationServiceRole administrationRoles) {
+        this(cfnService, storageFactory, organizationsService, regionResolver, administrationRoles,
+                Clock.systemUTC());
     }
 
     @Inject
     public StackSetService(CloudFormationService cfnService, StorageFactory storageFactory,
                            OrganizationsService organizationsService, RegionResolver regionResolver,
-                           Clock clock) {
+                           CloudFormationServiceRole administrationRoles, Clock clock) {
         this.clock = clock;
+        this.administrationRoles = administrationRoles;
         this.cfnService = cfnService;
         this.stackSets = new RegionScopedStorage<>(storageFactory, regionResolver, "cloudformation",
                 "cloudformation-stacksets.json", new TypeReference<Map<String, StackSet>>() {});
@@ -214,8 +219,9 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     /**
      * Creates a stack set, or gives the one there is where {@code request} is the request that made it, sent again.
      * The administration role ARN and the execution role name are kept and returned as
-     * DescribeStackSet gives them; neither is assumed or applied, so a stack set deploys as the default
-     * execution role of the target account whichever it names.
+     * DescribeStackSet gives them; neither is applied, so a stack set deploys as the default execution role of the
+     * target account whichever it names. With IAM enforcement on CloudFormation has to be able to assume the
+     * administration role, as for an update that names one.
      */
     public synchronized StackSet createStackSet(String name, String templateBody, Map<String, String> parameters,
                                                 List<String> capabilities, Map<String, String> tags, String description,
@@ -267,6 +273,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         StackSet ss = new StackSet();
         ss.setStackSetName(name);
         ss.setStackSetId(name + ":" + UUID.randomUUID());
+        requireAssumable(administrationRoleArn, ss);
         ss.setTemplateBody(templateBody);
         ss.setDescription(description);
         ss.setPermissionModel(resolvedPermissionModel);
@@ -561,6 +568,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
     }
 
+    private void requireAssumable(String administrationRoleArn, StackSet stackSet) {
+        administrationRoles.requireAssumable(administrationRoleArn, regionResolver.getAccountId(),
+                stackSetArn(stackSet, regionResolver.getRegion()));
+    }
+
     private StackSetOperation updateStackSet(String name, String templateBody, Map<String, String> parameters,
                                              List<String> capabilities, Map<String, String> tags, String description,
                                              IdentifiedRequest request, Boolean autoDeploymentEnabled,
@@ -574,6 +586,10 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             return started.get();
         }
         requireValidRoles(administrationRoleArn, executionRoleName);
+        // A stack's update names the role again, which refuses nothing that the stack set has already.
+        if (!replaceSettings || !Objects.equals(administrationRoleArn, ss.getAdministrationRoleArn())) {
+            requireAssumable(administrationRoleArn, ss);
+        }
         requireValidPreferences(preferences);
         if (!targets.all()) {
             requireTargets(ss, targets);

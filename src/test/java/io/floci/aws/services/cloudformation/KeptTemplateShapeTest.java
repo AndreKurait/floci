@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -42,7 +43,7 @@ class KeptTemplateShapeTest {
 
     private final CloudFormationService service = CloudFormationServiceFixture.create(new TestResources());
     private final StackSetService stackSets = new StackSetService(service, new InMemoryStorageFactory(ACCOUNT), null,
-            new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
+            new RegionResolver(REGION, ACCOUNT), AllowingAuthorizers.allowStackRoles(), Clock.systemUTC());
 
     @ParameterizedTest
     @ValueSource(strings = {OLDER, TEMPLATE + "Conditions: {A: {Condition: B}, B: {'Fn::Equals': [a, a]}}\n"

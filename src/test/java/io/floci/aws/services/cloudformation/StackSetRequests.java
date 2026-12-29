@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ManualClock;
 import io.restassured.path.xml.XmlPath;
@@ -39,6 +40,10 @@ final class StackSetRequests {
     private final CloudFormationQueryHandler handler;
 
     StackSetRequests() {
+        this(AllowingAuthorizers.allowStackRoles());
+    }
+
+    StackSetRequests(CloudFormationServiceRole administrationRoles) {
         when(stacks.deletedStackRetention()).thenReturn(Duration.ofSeconds(30));
         when(stacks.resolveTemplateBody(any(), any(), anyString())).thenAnswer(call -> call.getArgument(0));
         when(stacks.executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
@@ -50,7 +55,8 @@ final class StackSetRequests {
         deployed.setStackId("stack-id");
         deployed.setStatus("CREATE_COMPLETE");
         when(stacks.describeStacks(anyString(), anyString(), anyString())).thenReturn(List.of(deployed));
-        service = new StackSetService(stacks, new InMemoryStorageFactory(ADMINISTRATOR), null, regions, clock);
+        service = new StackSetService(stacks, new InMemoryStorageFactory(ADMINISTRATOR), null, regions,
+                administrationRoles, clock);
         handler = new CloudFormationQueryHandler(stacks, service);
     }
 

@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,7 +71,8 @@ class StackSetServiceTest {
 
     private StackSetService start() {
         StackSetService started = new StackSetService(cfnService, storage, null,
-                new RegionResolver("us-east-1", "000000000000"), clock);
+                new RegionResolver("us-east-1", "000000000000"), AllowingAuthorizers.allowStackRoles(),
+                clock);
         started.endInterruptedOperations();
         return started;
     }

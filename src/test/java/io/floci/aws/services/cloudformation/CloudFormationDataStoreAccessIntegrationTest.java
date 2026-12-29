@@ -54,7 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationDataStoreAccessIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
-    /** The role the rows give their resources, which Lambda may assume. */
+    /** The role the rows give their resources, which Lambda and CloudFormation may assume. */
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/store-access";
     /** What a stack needs for what the rows are not about: its own requests and the roles it passes. */
     private static final List<String> STACKS = Stream.concat(Stream.of("iam:PassRole"), Stream.of("CreateStack",
@@ -260,7 +260,9 @@ class CloudFormationDataStoreAccessIntegrationTest {
     @BeforeEach
     void clients() {
         EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", "store-access",
-                IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+                IamTestPolicies.LAMBDA_TRUST_POLICY.replace("\"lambda.amazonaws.com\"",
+                        "[\"lambda.amazonaws.com\", \"cloudformation.amazonaws.com\"]"),
+                IamTestPolicies.EMPTY_POLICY_DOCUMENT);
         String key = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(ACCOUNT, "iam"), user)
                 .accessKeyId();
         deployer = AwsTestClients.create(CloudFormationClient.builder(), key, Region.US_EAST_1);
@@ -450,6 +452,6 @@ class CloudFormationDataStoreAccessIntegrationTest {
         List<String> reasons = root.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
                 .filter(event -> status.equals(event.resourceStatusAsString()))
                 .map(event -> String.valueOf(event.resourceStatusReason())).toList();
-        assertTrue(reasons.stream().anyMatch(reason -> reason.contains(action)), reasons::toString);
+        assertTrue(reasons.stream().anyMatch(reason -> reason.contains(CfnStackWaits.spelled(action))), reasons::toString);
     }
 }

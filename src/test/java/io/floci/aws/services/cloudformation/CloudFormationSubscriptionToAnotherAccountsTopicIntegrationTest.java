@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -165,7 +166,7 @@ class CloudFormationSubscriptionToAnotherAccountsTopicIntegrationTest extends Cl
         send("UpdateStack", caller, template(theirTopic, secondQueue, ""), null);
         CfnStackWaits.awaitTerminal(stack, root.get("Authorization"));
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + UNSUBSCRIBE));
+        assertThat(stackEvents(), containsString(refusalOf(UNSUBSCRIBE)));
         assertTrue(subscriptions(theirs, theirTopic).contains(firstQueue), "the old subscription is still there");
     }
 
@@ -213,7 +214,7 @@ class CloudFormationSubscriptionToAnotherAccountsTopicIntegrationTest extends Cl
         cfn("DeleteStack", caller).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + UNSUBSCRIBE));
+        assertThat(stackEvents(), containsString(refusalOf(UNSUBSCRIBE)));
         assertEquals(List.of(firstQueue), subscriptions(theirs, theirTopic));
 
         callerMay(EVERYTHING);
@@ -242,7 +243,7 @@ class CloudFormationSubscriptionToAnotherAccountsTopicIntegrationTest extends Cl
 
         deploy("CreateStack", caller, failing, "ROLLBACK_FAILED");
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + UNSUBSCRIBE));
+        assertThat(stackEvents(), containsString(refusalOf(UNSUBSCRIBE)));
         assertEquals(List.of(firstQueue), subscriptions(theirs, theirTopic));
 
         callerMay(EVERYTHING);
@@ -284,7 +285,7 @@ class CloudFormationSubscriptionToAnotherAccountsTopicIntegrationTest extends Cl
 
     private void assertRefused(String action) {
         String reason = CfnStackWaits.failedResourceReason(stack, root.get("Authorization"));
-        assertThat(reason, containsString("is not authorized to perform: " + action));
+        assertThat(reason, containsString(refusalOf(action)));
         assertThat(reason, containsString(theirTopic));
     }
 

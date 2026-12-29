@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -163,9 +164,9 @@ abstract class CloudFormationEnforcementFixture {
         send("UpdateStack", caller, failingAfter(logicalId, template), null);
         String status = terminal();
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: sns:CreateTopic"));
+                containsString(refusalOf("sns:CreateTopic")));
         assertEquals("UPDATE_ROLLBACK_FAILED", status);
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+        assertThat(stackEvents(), containsString(refusalOf(action)));
     }
 
     void continueRollback(Map<String, String> caller, String expectedStatus) {
@@ -177,7 +178,7 @@ abstract class CloudFormationEnforcementFixture {
         createAs(caller, template, null);
         assertEquals("ROLLBACK_COMPLETE", terminal());
         String reason = CfnStackWaits.failedResourceReason(stack, root.get("Authorization"));
-        assertThat(reason, containsString("is not authorized to perform: " + action));
+        assertThat(reason, containsString(refusalOf(action)));
         assertThat(reason, containsString(part));
     }
 
@@ -186,7 +187,7 @@ abstract class CloudFormationEnforcementFixture {
         createAs(caller, template, null);
         assertEquals("ROLLBACK_FAILED", terminal());
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: " + action));
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + delete));
+                containsString(refusalOf(action)));
+        assertThat(stackEvents(), containsString(refusalOf(delete)));
     }
 }

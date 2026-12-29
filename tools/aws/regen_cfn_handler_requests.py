@@ -6,7 +6,8 @@ the services behind their resources, from vendored sources. Cloud Control API ru
   type's primary identifier;
 - tools/aws/sources/iam-action-levels.json, which of those actions change something (fetch_iam_action_levels.py);
 - tools/aws/sources/cloudcontrol-handler-calls.json, the calls AWS's emulator says each handler makes, with the
-  resource type's properties and primary identifier (tools/aws/fetch_cloudcontrol_handler_calls.py);
+  resource type's properties and primary identifier, and how it words a refused call
+  (tools/aws/fetch_cloudcontrol_handler_calls.py);
 - src/main/resources/aws/iam-request-resources.json, the members a request for the call names its resource by;
 - src/main/resources/aws/request-condition-keys.json, the members a request for the call gives its condition keys by;
 - src/main/resources/aws/iam-tag-on-create.json, what a request for the call needs for the tags it gives;
@@ -23,11 +24,12 @@ The table answers two questions, each from what its sources can say:
 
     "<resource type>": {
       "client": "<the SDK client the handler relays a refusal of, where it relays one>",
+      "account": {"client": "<the SDK client of the account it gives of a withheld call>", "status": <its status>},
       "identifier": ["<property>", ...],
-      "operations": {"<create, read, update or delete>": {"call": "<service>:<Operation>",
-                                                          "members": {"<request member>": "<property>"},
-                                                          "conditions": {"<request member>": "<property>"},
-                                                          "generated": ["<property>", ...]}},
+      "operations": {"<create, read, update, delete or list>": {"call": "<service>:<Operation>",
+                                                                "members": {"<request member>": "<property>"},
+                                                                "conditions": {"<request member>": "<property>"},
+                                                                "generated": ["<property>", ...]}},
       "needs": {"<create, update, delete, tag or untag>": [{"action": "<service>:<Action>",
                                                             "call": "<service>:<Operation>",
                                                             "members": {"<request member>": "<property>"},
@@ -201,8 +203,11 @@ values (`keyValues`), that is its value (`fixed`): the `Engine` of the DocDB and
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
 given a generated name.
 
-`members` is empty for a call the Service Reference gives no resource type, which is checked on `*`. A listing names no
-resource, and none of the sources says what its call is checked on, so it is not given.
+`members` is empty for a call the Service Reference gives no resource type, which is checked on `*`: a listing's call
+mostly. A listing's members are read as any other operation's but a create's, from the properties of the primary
+identifier its request's resource model gives (`logGroupName`, by `LogGroupName`).
+
+`refusals` is how AWS's emulator words a refused handler call, as the handler calls source has it.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_cfn_handler_requests.py            # rewrite the table from the vendored sources
@@ -237,7 +242,6 @@ AUTHORIZED = AWS / "iam-authorized-actions.json"
 ROUTES = AWS / "rest-routes.json"
 SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE, AUTHORIZED, ROUTES)
 CREATE, UPDATE, DELETE = "create", "update", "delete"
-OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 LISTED = "[]"
 # A step into each entry of a list or a map, with where its shape names what the entries are.
 ENTRIES = {"*": ("list", "member"), "{}": ("map", "value")}
@@ -2589,9 +2593,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
     for resource_type, entry in calls["types"].items():
         handlers = permissions["types"][resource_type]["handlers"]
         found = {}
-        for operation in OPERATIONS:
-            if operation not in entry["calls"]:
-                continue
+        for operation in entry["calls"]:
             made = request(operation, entry, handlers.get(operation, []), requests["operations"])
             if isinstance(made, str):
                 left_out[f"{resource_type} {operation}"] = made
@@ -2606,6 +2608,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
                                 **({"generated": sorted(optional)} if optional else {})}
         if found:
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
+                                    **({"account": entry["account"]} if "account" in entry else {}),
                                     "identifier": entry["identifier"], "operations": found}
     needs = Needs(permissions, levels, requests, condition_keys, tag_on_create, authorized, routes, properties, members,
                   shapes or {})
@@ -2659,6 +2662,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         "types": dict(sorted(types.items())),
         "leftOut": dict(sorted(left_out.items())),
         "unasked": dict(sorted(unasked.items())),
+        "refusals": calls["refusals"],
     }
 
 

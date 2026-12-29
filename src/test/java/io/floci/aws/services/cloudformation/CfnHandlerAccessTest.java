@@ -19,6 +19,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftStoredResourceArns;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.WafV2StoredResourceArns;
+import io.floci.aws.testing.CfnStackWaits;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1050,8 +1051,7 @@ class CfnHandlerAccessTest {
         for (String action : List.of(creates, tags)) {
             String ofRed = deny.formatted(action, "StringEquals", "red");
             AwsException refused = assertRefused(() -> create(ofRed, resource, red, Set.of()));
-            assertTrue(refused.getMessage().contains("is not authorized to perform: " + action),
-                    refused.getMessage());
+            assertTrue(refused.getMessage().contains(CfnStackWaits.refusalOf(action)), refused.getMessage());
             assertDoesNotThrow(() -> create(ofRed, resource, blue, Set.of()));
             assertDoesNotThrow(() -> create(ofRed, resource, untagged, Set.of("team")));
         }
@@ -1305,7 +1305,7 @@ class CfnHandlerAccessTest {
 
         assertDoesNotThrow(() -> create(other, resource, properties));
         AwsException refused = assertRefused(() -> createNamed(other, resource, properties, "stack-one"));
-        assertTrue(refused.getMessage().contains("is not authorized to perform: " + action + " on resource: " + made
+        assertTrue(refused.getMessage().contains(CfnStackWaits.refusalOf(action) + " on resource: " + made
                 + "stack-one"), refused.getMessage());
         assertDoesNotThrow(() -> createNamed(beside + on("Allow", action, made + "stack-one" + end), resource,
                 properties, "stack-one"));
@@ -1907,7 +1907,7 @@ class CfnHandlerAccessTest {
     void aChangedPropertyNeedsAnActionThatWritesIt(String type, String property, String needed, String other) {
         assertDoesNotThrow(() -> write(needed, type, Grant.GIVE, property));
         AwsException refused = assertRefused(() -> write(other, type, Grant.GIVE, property));
-        assertTrue(refused.getMessage().contains(needed), refused.getMessage());
+        assertTrue(refused.getMessage().contains(CfnStackWaits.spelled(needed)), refused.getMessage());
         assertDoesNotThrow(() -> write(other, type, Grant.GIVE, "NamedInNoTable"));
         assertRefused(() -> write(other, type, Grant.GIVE, "NamedInNoTable", property));
     }

@@ -325,10 +325,14 @@
 # tools/aws/fetch_error_message_members.py vendors, and botocore, by tools/aws/regen_error_message_members.py
 # (make error-message-members-sync).
 # src/main/resources/aws/cfn-handler-requests.json, the requests CloudFormation's resource handlers make and the actions
-# they cannot do without, is generated from the calls AWS's emulator publishes, which
-# tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the vendored handler permissions, the action levels
+# they cannot do without, is generated from the calls AWS's emulator publishes and how it words a refused one, and the
+# refusal of a role AWS's evaluation suite records, which tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the
+# vendored handler permissions, the action levels
 # tools/aws/fetch_iam_action_levels.py vendors, the request tables, and botocore, whose requests say what an update
 # writes, by tools/aws/regen_cfn_handler_requests.py (make cfn-handler-requests-sync).
+# src/main/resources/aws/cfn-handler-refusals.json, how CloudFormation reports a stack resource whose handler's call was
+# refused, is vendored from AWS's emulator of CloudFormation and what AWS's evaluation suite records on AWS by
+# tools/aws/fetch_cfn_handler_refusals.py (make cfn-handler-refusals-fetch).
 # src/main/resources/aws/iot-policy-variables.json, the policy variables AWS IoT Core gives a connection
 # and where the connection carries each, is generated from the IoT developer guide's pages, which
 # tools/aws/fetch_iot_policy_variables.py vendors, and botocore's IoT model by
@@ -378,6 +382,7 @@ PREFIX ?= $(HOME)/.local
         cfn-handler-permissions-test cfn-property-gaps-sync \
         cfn-handler-requests-sync cfn-handler-requests-check \
         cfn-handler-requests-verify cfn-handler-requests-test \
+        cfn-handler-refusals-fetch cfn-handler-refusals-verify cfn-handler-refusals-test \
         iam-authorized-actions-verify iam-authorized-actions-test iam-passed-roles-sync iam-passed-roles-check \
         iam-passed-roles-verify iam-passed-roles-test iam-passed-network-connectors-sync \
         iam-passed-network-connectors-check iam-passed-network-connectors-verify \
@@ -2758,12 +2763,21 @@ cfn-handler-requests-sync: ## Regenerate src/main/resources/aws/cfn-handler-requ
 cfn-handler-requests-check: ## CI gate (offline): the CloudFormation handler requests must be what their vendored sources and the pinned botocore give
 	@$(PYTHON) tools/aws/regen_cfn_handler_requests.py --check
 
-cfn-handler-requests-verify: ## CI gate (online): the vendored handler calls and action levels must still be what AWS's emulator and Service Reference publish
+cfn-handler-requests-verify: ## CI gate (online): the vendored handler calls and action levels must still be what AWS's emulator, evaluation suite and Service Reference publish
 	@$(PYTHON) tools/aws/fetch_cloudcontrol_handler_calls.py --verify
 	@$(PYTHON) tools/aws/fetch_iam_action_levels.py --verify
 
 cfn-handler-requests-test: ## Run the unit tests of the handler call and action level fetchers and the handler request generator
 	$(PYTHON) -m pytest tools/aws/test_fetch_cloudcontrol_handler_calls.py tools/aws/test_fetch_iam_action_levels.py tools/aws/test_regen_cfn_handler_requests.py -q
+
+cfn-handler-refusals-fetch: ## Read how CloudFormation reports a resource whose handler's call was refused, from AWS's emulator and evaluation suite, into src/main/resources/aws/cfn-handler-refusals.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_cfn_handler_refusals.py
+
+cfn-handler-refusals-verify: ## CI gate (online): src/main/resources/aws/cfn-handler-refusals.json must still be what AWS's emulator and evaluation suite give
+	@$(PYTHON) tools/aws/fetch_cfn_handler_refusals.py --verify
+
+cfn-handler-refusals-test: ## Run the unit tests of the CloudFormation handler refusal fetcher
+	$(PYTHON) -m pytest tools/aws/test_fetch_cfn_handler_refusals.py -q
 
 .PHONY: dynamodb-condition-keys-sync dynamodb-condition-keys-check dynamodb-condition-keys-verify \
 	dynamodb-condition-keys-test

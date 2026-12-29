@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.cloudformation.model.StackSet;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 
@@ -19,7 +20,7 @@ class StackSetArnTest {
     @Test
     void aStackSetsArnIsInTheRegionOfTheRequestNamingIt() {
         StackSetService service = new StackSetService(mock(CloudFormationService.class),
-                new InMemoryStorageFactory("000000000000"));
+                new InMemoryStorageFactory("000000000000"), AllowingAuthorizers.allowStackRoles());
         StackSet set = service.createStackSet("regional", "{\"Resources\":{}}", null, null, Map.of(), null);
         String arn = "arn:aws:cloudformation:eu-west-1:000000000000:stackset/" + set.getStackSetId();
 

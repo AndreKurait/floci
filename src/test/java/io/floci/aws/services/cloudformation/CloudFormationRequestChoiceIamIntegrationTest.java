@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -99,7 +100,7 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
         for (String action : makes) {
             deploy("UpdateStack", caller(allow("*"), statement("Deny", action, "*")), changed,
                     "UPDATE_ROLLBACK_COMPLETE");
-            assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+            assertThat(stackEvents(), containsString(refusalOf(action)));
         }
         Map<String, String> updates = caller(STACKS_ONLY, allow(needed.split(" ")));
         List<String> undoes = List.of(undoing.split(" "));
@@ -112,7 +113,7 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
         if (makes.containsAll(undoes)) {
             deploy("UpdateStack", updates, failingAfter("Resource", changed), "UPDATE_ROLLBACK_COMPLETE");
             assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                    containsString("is not authorized to perform: sns:CreateTopic"));
+                    containsString(refusalOf("sns:CreateTopic")));
         }
 
         deploy("UpdateStack", updates, changed, "UPDATE_COMPLETE");
@@ -151,7 +152,7 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
     void aCreateNeedsTheActionOfWhatItGives(String type, String properties, String more, String needed) {
         String template = template(type, properties, more);
         deploy("CreateStack", caller(allow("*"), statement("Deny", needed, "*")), template, "ROLLBACK_COMPLETE");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + needed));
+        assertThat(stackEvents(), containsString(refusalOf(needed)));
         deleteStack(root);
 
         deploy("CreateStack", caller(allow("*")), template, "CREATE_COMPLETE");

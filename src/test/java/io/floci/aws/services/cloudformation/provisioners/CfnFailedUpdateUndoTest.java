@@ -381,7 +381,7 @@ class CfnFailedUpdateUndoTest {
         leaves = true;
         run("refused", "CREATE", type, "{\"Description\": \"1\"}");
 
-        failure = new CfnRequestRefusedException("It may not.");
+        failure = new CfnRequestRefusedException("AWS::SQS::Queue", null, "It may not.");
         afterTheWrite = allow();
         run("refused", "UPDATE", type, "{\"Description\": \"2\"}");
 

@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.testing.CfnStackWaits;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -272,7 +273,7 @@ class CfnResourceDispatcherHandlerAccessTest {
         if (refused == null) {
             assertAllowed(updated);
         } else {
-            assertRefused(updated, "sqs:" + refused);
+            assertRefused(updated, CfnStackWaits.spelled("sqs:" + refused));
             assertEquals(List.of(), done);
         }
     }
@@ -298,7 +299,7 @@ class CfnResourceDispatcherHandlerAccessTest {
             rollback(access, updated);
         } else {
             AwsException denied = assertThrows(AwsException.class, () -> rollback(access, updated));
-            assertTrue(denied.getMessage().contains("sqs:" + refused), denied.getMessage());
+            assertTrue(denied.getMessage().contains(CfnStackWaits.spelled("sqs:" + refused)), denied.getMessage());
         }
     }
 

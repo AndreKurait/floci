@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -65,7 +66,7 @@ class KeptParameterValuesTest {
     @BeforeEach
     void createStackSets() {
         stackSets = new StackSetService(service, new InMemoryStorageFactory(ACCOUNT), null,
-                new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
+                new RegionResolver(REGION, ACCOUNT), AllowingAuthorizers.allowStackRoles(), Clock.systemUTC());
     }
 
     @ParameterizedTest

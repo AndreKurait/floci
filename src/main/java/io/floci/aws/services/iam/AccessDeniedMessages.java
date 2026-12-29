@@ -201,19 +201,20 @@ public final class AccessDeniedMessages {
         return message.startsWith(USER) && end > 0 ? USER + callerArn + message.substring(end) : message;
     }
 
-    /** {@code message}, a {@link #notAuthorized} message, writing the action it names as {@code spelling} gives it. */
-    public static String withAction(String message, UnaryOperator<String> spelling) {
+    /** The action {@code message} names, or empty where it is no {@link #notAuthorized} message. */
+    public static Optional<String> action(String message) {
         int start = message.indexOf(NOT_AUTHORIZED);
         if (!message.startsWith(USER) || start < 0) {
-            return message;
+            return Optional.empty();
         }
         start += NOT_AUTHORIZED.length();
         int end = message.indexOf(" on resource: ", start);
-        if (end < 0) {
-            return message;
-        }
-        String action = message.substring(start, end);
-        return message.replace(action, spelling.apply(action));
+        return end < 0 ? Optional.empty() : Optional.of(message.substring(start, end));
+    }
+
+    /** {@code message}, a {@link #notAuthorized} message, writing the action it names as {@code spelling} gives it. */
+    public static String withAction(String message, UnaryOperator<String> spelling) {
+        return action(message).map(action -> message.replace(action, spelling.apply(action))).orElse(message);
     }
 
     /**
