@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssoportal;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -27,6 +28,7 @@ import java.util.function.Predicate;
 
 @ApplicationScoped
 public class SsoPortalService {
+    private static final String ACCOUNT_ACCESS_SCOPE = "sso:account:access";
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String UPPER_ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private static final String SECRET_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -49,7 +51,7 @@ public class SsoPortalService {
 
     public PaginatedResult<PortalAccountInfo> listAccounts(
             String accessToken, String maxResults, String nextToken) {
-        TokenSession session = requirePortalSession(accessToken);
+        TokenSession session = requireAccountAccess(accessToken);
         Map<String, PortalAccountInfo> accounts = new LinkedHashMap<>();
         ssoAdminService.portalAssignmentsForUser(session.principalId()).forEach(assignment -> {
             if (accounts.containsKey(assignment.accountId())) {
@@ -68,7 +70,7 @@ public class SsoPortalService {
 
     public PaginatedResult<PortalRoleInfo> listAccountRoles(
             String accessToken, String accountId, String maxResults, String nextToken) {
-        TokenSession session = requirePortalSession(accessToken);
+        TokenSession session = requireAccountAccess(accessToken);
         if (accountId == null || !accountId.matches("\\d{12}")) {
             throw new AwsException("InvalidRequestException", "accountId must be a 12-digit AWS account identifier.", 400);
         }
@@ -87,7 +89,7 @@ public class SsoPortalService {
     }
 
     public PortalRoleCredentials getRoleCredentials(String accessToken, String accountId, String roleName) {
-        String userId = requirePortalSession(accessToken).principalId();
+        String userId = requireAccountAccess(accessToken).principalId();
         if (accountId == null || !accountId.matches("\\d{12}")) {
             throw new AwsException("InvalidRequestException", "accountId must be a 12-digit AWS account identifier.", 400);
         }
@@ -136,6 +138,22 @@ public class SsoPortalService {
     public void logout(String accessToken) {
         requirePortalSession(accessToken);
         oidcService.revokeAccessTokenSession(accessToken);
+    }
+
+    /**
+     * The session of a token its user's accounts are open to. An application "can access all accounts and roles
+     * available for an authenticated user" once it has the scope {@code sso:account:access} (IAM Identity Center User
+     * Guide, "Enable AWS account access for customer managed applications"). A client's registered scopes are "used to
+     * restrict permissions when granting an access token" ({@code RegisterClient}), so one that registered none, as the
+     * AWS CLI does for a profile without an {@code sso-session}, is not restricted.
+     */
+    private TokenSession requireAccountAccess(String accessToken) {
+        TokenSession session = requirePortalSession(accessToken);
+        boolean unrestricted = session.scopes().isEmpty() && !AwsArnUtils.looksLikeArn(session.clientId());
+        if (!unrestricted && !session.scopes().contains(ACCOUNT_ACCESS_SCOPE)) {
+            throw unauthorized("The access token does not have the scope " + ACCOUNT_ACCESS_SCOPE + ".");
+        }
+        return session;
     }
 
     public TokenSession requirePortalSession(String accessToken) {

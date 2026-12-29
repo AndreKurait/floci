@@ -21,6 +21,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.blankOrNullString;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
@@ -186,6 +187,27 @@ class SsoOidcJwtBearerIntegrationTest {
         response.statusCode(400).header("x-amzn-ErrorType", "UnauthorizedClientException")
                 .body("error", equalTo("unauthorized_client"))
                 .body("error_description", equalTo("The application is disabled"));
+    }
+
+    /** "After you enable account access, the application can programmatically call Identity portal API operations". */
+    @Test
+    void anApplicationsTokenOpensThePortalOnceItsApplicationHasTheScope() throws Exception {
+        accounts(token(assertion())).statusCode(401).body("__type", containsString("UnauthorizedException"));
+
+        ssoAdminService.putApplicationAccessScope(mapper.createObjectNode().put("ApplicationArn", applicationArn)
+                .put("Scope", "sso:account:access"));
+        accounts(token(assertion())).statusCode(200);
+        accounts(exchange(issuer.sign(claims().toString()))).statusCode(401);
+    }
+
+    private ObjectNode assertion() throws Exception {
+        return mapper.createObjectNode().put("clientId", applicationArn).put("grantType", GRANT_TYPE)
+                .put("assertion", issuer.sign(claims().toString()));
+    }
+
+    private static ValidatableResponse accounts(ValidatableResponse token) {
+        String accessToken = token.statusCode(200).extract().path("accessToken");
+        return given().header("x-amz-sso_bearer_token", accessToken).when().get("/assignment/accounts").then();
     }
 
     @Test
