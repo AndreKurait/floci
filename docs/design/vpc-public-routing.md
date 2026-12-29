@@ -321,14 +321,15 @@ refuses to discard records for endpoints whose owners have not retired them.
 An endpoint namespace that runs commands but refuses its new policy is closed by itself,
 at once and with all of its interfaces. The pass still writes to every other one, so
 each of them has the complete new policy and nothing that was withdrawn stays open. The
-pass counts as failed, and a later one that waits for no change writes to the closed
-namespace again, at most five times. A closed namespace gets its rules only once all its
-routes are written, so no such repeat opens it unless it succeeds. A namespace that takes
+pass counts as failed. A closed namespace gets its rules only once all its routes are
+written, so no repeat opens it unless it succeeds. A namespace that takes
 no guard either is stopped, and the others are planned again without it. Floci closes all
 namespaces when it cannot tell what one of them enforces or cannot plan the whole: after a
 command that did not finish or that Docker refused, a failure while it reads the
 topology, one of a NAT gateway or of the AWS API bridge, and when a namespace can be
 neither closed nor stopped.
+A pass that failed is repeated without a change, after pauses that grow from one second to
+30, until every namespace has its routes.
 Routing failures reach the AWS API caller that changes routes or gateways, so a deployment
 cannot mistake an unapplied route for success. A single closed namespace fails such a call
 only if it has an interface in the VPC that the call changes. A workload that gets its first

@@ -125,6 +125,7 @@ class VpcResolverContinuityTest {
 
     @Test
     void failedTopologyStillQuarantinesResolverTraffic() {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         when(ec2.describeRouteTables(REGION, List.of(), Map.of()))
                 .thenThrow(new IllegalStateException("Topology unavailable"));
 
