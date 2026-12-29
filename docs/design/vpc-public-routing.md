@@ -318,8 +318,19 @@ and a pass it started before then ends at its next helper. The other namespaces
 keep the policy they have; a helper whose own write failed is still quarantined.
 Reset resumes routing afterwards, including after a failed storage wipe, and
 refuses to discard records for endpoints whose owners have not retired them.
-Routing failures reach the AWS API caller after quarantining
-managed forwarding, so a deployment cannot mistake an unapplied route for success.
+An endpoint namespace that runs commands but refuses its new policy is closed by itself,
+at once and with all of its interfaces. The pass still writes to every other one, so
+each of them has the complete new policy and nothing that was withdrawn stays open. The
+pass counts as failed, and a later one that waits for no change writes to the closed
+namespace again, at most five times. A namespace that takes no guard either is stopped, and the
+others are planned again without it. Floci closes all namespaces when it cannot tell what
+one of them enforces or cannot plan the whole: after a command that did not finish or that
+Docker refused, a failure while it reads the topology, one of a NAT gateway or of the AWS
+API bridge, and when a namespace can be neither closed nor stopped.
+Routing failures reach the AWS API caller that changes routes or gateways, whichever
+namespace refused them, so a deployment cannot mistake an unapplied route for success. A
+workload that gets its first routes or its public address needs only its own namespace to
+have its policy.
 
 `ElbClassicPublicNatPacketIntegrationTest` uses AWS SDK management calls,
 independently observed client addresses, real connection failures, ingress
