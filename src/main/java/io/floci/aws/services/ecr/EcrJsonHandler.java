@@ -266,6 +266,7 @@ public class EcrJsonHandler {
             response.put("upstreamRepositoryPrefix", rule.getUpstreamRepositoryPrefix());
         }
         response.put("isValid", true);
+        response.put("failure", "");
         return Response.ok(response).build();
     }
 

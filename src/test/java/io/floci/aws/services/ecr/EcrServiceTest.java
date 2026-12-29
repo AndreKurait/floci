@@ -84,6 +84,8 @@ class EcrServiceTest {
 
     private EcrService service;
     private EcrRegistryManager registryManager;
+    private static final String HUB_SECRET =
+            "arn:aws:secretsmanager:us-east-1:000000000000:secret:ecr-pullthroughcache/docker-hub";
     private InMemoryStorage<String, PullThroughCacheRule> pullThroughCacheRuleStore;
 
     @BeforeEach
@@ -126,7 +128,7 @@ class EcrServiceTest {
     void createPullThroughCacheRule_roundTripsDefaults() {
         PullThroughCacheRule rule = service.createPullThroughCacheRule(
                 "docker-hub/", "registry-1.docker.io", null, null,
-                null, null, null, REGION);
+                HUB_SECRET, null, null, REGION);
 
         assertEquals("docker-hub", rule.getEcrRepositoryPrefix());
         assertEquals("registry-1.docker.io", rule.getUpstreamRegistryUrl());
@@ -169,11 +171,11 @@ class EcrServiceTest {
     @Test
     void createPullThroughCacheRule_duplicate_throwsAlreadyExists() {
         service.createPullThroughCacheRule("docker-hub", "registry-1.docker.io", null,
-                null, null, null, null, REGION);
+                null, HUB_SECRET, null, null, REGION);
 
         AwsException exception = assertThrows(AwsException.class,
                 () -> service.createPullThroughCacheRule("docker-hub/", "registry-1.docker.io", null,
-                        null, null, null, null, REGION));
+                        null, HUB_SECRET, null, null, REGION));
 
         assertEquals("PullThroughCacheRuleAlreadyExistsException", exception.getErrorCode());
     }
@@ -181,7 +183,7 @@ class EcrServiceTest {
     @Test
     void describePullThroughCacheRules_filtersAndPaginates() {
         service.createPullThroughCacheRule("cache/alpha", "registry-1.docker.io", null,
-                "docker-hub", null, null, "library", REGION);
+                "docker-hub", HUB_SECRET, null, "library", REGION);
         service.createPullThroughCacheRule("cache/beta", "quay.io", null,
                 null, null, null, null, REGION);
         service.createPullThroughCacheRule("cache/gamma", "registry.k8s.io", null,
@@ -208,7 +210,7 @@ class EcrServiceTest {
         service.createPullThroughCacheRule("shared/cache", "registry.k8s.io", otherAccount,
                 null, null, null, null, REGION);
         service.createPullThroughCacheRule("shared/cache", "ghcr.io", null,
-                null, null, null, null, "eu-west-1");
+                null, HUB_SECRET, null, null, "eu-west-1");
 
         assertEquals("quay.io", service.describePullThroughCacheRules(
                 null, null, null, null, REGION).items().getFirst().getUpstreamRegistryUrl());
@@ -317,6 +319,55 @@ class EcrServiceTest {
         assertEquals("UnsupportedUpstreamRegistryException", assertThrows(AwsException.class,
                 () -> service.createPullThroughCacheRule("ecr-up-bad", "123456789012.dkr.ecr.us-east-1.example.com",
                         null, null, null, null, null, REGION)).getErrorCode());
+    }
+
+    // Catches: a rule that AWS refuses because it can't read the upstream registry without a secret.
+    @ParameterizedTest
+    @ValueSource(strings = {"registry-1.docker.io", "ghcr.io", "registry.gitlab.com", "team.azurecr.io", "cgr.dev"})
+    void aRuleForARegistryThatAsksForCredentialsNamesASecret(String upstream) {
+        AwsException refused = assertThrows(AwsException.class, () -> service.createPullThroughCacheRule(
+                "needs-secret", upstream, null, null, null, null, null, REGION));
+
+        assertEquals("UnsupportedUpstreamRegistryException", refused.getErrorCode());
+        assertEquals("The specified upstream registry requires authentication. Specify a valid Secrets Manager ARN "
+                + "containing the upstream registry credentials and try again.", refused.getMessage());
+        assertEquals(HUB_SECRET, service.createPullThroughCacheRule("needs-secret", upstream, null, null, HUB_SECRET,
+                null, null, REGION).getCredentialArn());
+    }
+
+    // Catches: a registry that is to cache from itself.
+    @Test
+    void aRuleForTheRegistryItselfIsRefusedAndOneForAnotherRegionTaken() {
+        AwsException refused = assertThrows(AwsException.class, () -> service.createPullThroughCacheRule(
+                "own", ACCOUNT + ".dkr.ecr.us-east-1.amazonaws.com", null, "ecr", null, null, null, REGION));
+
+        assertEquals("UnsupportedUpstreamRegistryException", refused.getErrorCode());
+        assertEquals("Upstream registry URL cannot be the same as the cache registry.", refused.getMessage());
+        assertEquals("ecr", service.createPullThroughCacheRule("own", ACCOUNT + ".dkr.ecr.us-west-2.amazonaws.com",
+                null, "ecr", null, null, null, REGION).getUpstreamRegistry());
+    }
+
+    @Test
+    void aRuleForARegistryWithoutCredentialsGetsNone() {
+        String role = "arn:aws:iam::000000000000:role/EcrPullThroughCache";
+        service.createPullThroughCacheRule("open", "quay.io", null, null, null, null, null, REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.updatePullThroughCacheRule("open", null, null, role, REGION));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("Invalid input: Please create an authenticated pull through cache rule to update the credentials",
+                refused.getMessage());
+        assertNull(service.validatePullThroughCacheRule("open", null, REGION).getCustomRoleArn());
+    }
+
+    @Test
+    void aRuleThatIsNotThereIsNamedAsAsked() {
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.deletePullThroughCacheRule("absent/", null, REGION));
+
+        assertEquals("A pull-through cache rule with repository prefix 'absent/' does not exist in the registry with "
+                + "id '" + ACCOUNT + "'", missing.getMessage());
     }
 
     @Test

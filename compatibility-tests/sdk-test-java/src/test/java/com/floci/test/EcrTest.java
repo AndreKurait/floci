@@ -215,10 +215,13 @@ class EcrTest {
     void pullThroughCacheRuleLifecycle() {
         String firstPrefix = "sdk-docker-hub";
         String secondPrefix = "sdk-kubernetes";
+        String firstSecret =
+                TestFixtures.arn("secretsmanager", "000000000000", "secret:ecr-pullthroughcache/first");
         try {
             CreatePullThroughCacheRuleResponse created = ecr.createPullThroughCacheRule(builder -> builder
                     .ecrRepositoryPrefix(firstPrefix)
-                    .upstreamRegistryUrl("registry-1.docker.io"));
+                    .upstreamRegistryUrl("registry-1.docker.io")
+                    .credentialArn(firstSecret));
             ecr.createPullThroughCacheRule(builder -> builder
                     .ecrRepositoryPrefix(secondPrefix)
                     .upstreamRegistryUrl("registry.k8s.io"));

@@ -35,7 +35,6 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrStorageNames;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -58,6 +57,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -83,29 +83,25 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     private static final Logger LOG = Logger.getLogger(EcrService.class);
     private static final String NAME_PART = "[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*";
     /** The pattern of a repository's name in ECR's API model, but for its length. */
-    private static final String REPOSITORY_NAME = NAME_PART + "(?:/" + NAME_PART + ")*";
-    private static final Pattern REPO_NAME = Pattern.compile(REPOSITORY_NAME);
-    private static final Pattern PULL_THROUGH_CACHE_PREFIX = Pattern.compile("(?:" + REPOSITORY_NAME + "/?|ROOT)");
-    private static final Pattern REGISTRY_ID = Pattern.compile("[0-9]{12}");
+    private static final Pattern REPO_NAME = Pattern.compile(NAME_PART + "(?:/" + NAME_PART + ")*");
     private static final String REPOSITORY_RESOURCE = EcrResourceType.REPOSITORY.prefix();
     private static final Pattern LAYER_DIGEST = Pattern.compile("[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern ECR_IMAGE_TAG = Pattern.compile("[a-zA-Z0-9_.-]{1,300}");
     /** The OCI distribution spec's tag grammar, which the backing registry's manifest URL takes. */
     private static final Pattern REGISTRY_IMAGE_TAG = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9._-]{0,127}");
-    private static final Pattern CREDENTIAL_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":secretsmanager:[a-zA-Z0-9-:]+:"
-                    + SecretsManagerResourceType.SECRET.prefix() + "ecr-pullthroughcache/"
-                    + "[a-zA-Z0-9/_+=.@-]+");
     private static final Set<String> UPSTREAM_REGISTRIES = Set.of(
             "ecr", "ecr-public", "quay", "k8s", "docker-hub",
             "github-container-registry", "azure-container-registry",
             "gitlab-container-registry", "chainguard");
+    /** The upstream registries ECR reads with the credentials of a secret, and those it reads without any. */
+    private static final Set<String> SECRET_UPSTREAMS = Set.of("docker-hub", "github-container-registry",
+            "azure-container-registry", "gitlab-container-registry", "chainguard");
+    private static final Set<String> OPEN_UPSTREAMS = Set.of("ecr-public", "quay", "k8s");
     private static final ObjectReader SINGLE_JSON_VALUE =
             MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final int MAX_REPO_NAME_LENGTH = 256;
     private static final int MAX_PULL_TIME_EXCLUSIONS = 100;
-    private static final int MAX_PULL_THROUGH_CACHE_PREFIX_LENGTH = 30;
     private static final int MIN_LIFECYCLE_POLICY_LENGTH = 100;
     private static final int MAX_LIFECYCLE_POLICY_LENGTH = 30720;
     private static final Map<String, String> ACCOUNT_SETTING_DEFAULTS = Map.of(
@@ -226,27 +222,33 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                                                            String customRoleArn,
                                                            String upstreamRepositoryPrefix,
                                                            String region) {
-        String prefix = normalizePullThroughCachePrefix(ecrRepositoryPrefix);
-        validatePullThroughCachePrefix(prefix, "ecrRepositoryPrefix");
+        String prefix = cachePrefix(ecrRepositoryPrefix);
         validateUpstreamRegistryUrl(upstreamRegistryUrl);
-        validateCredentialArn(credentialArn);
-        validateCustomRoleArn(customRoleArn);
+        requireRuleMember("credentialArn", credentialArn);
+        requireRuleMember("customRoleArn", customRoleArn);
         String upstreamPrefix = upstreamRepositoryPrefix == null || upstreamRepositoryPrefix.isBlank()
                 ? "ROOT"
                 : normalizePullThroughCachePrefix(upstreamRepositoryPrefix);
-        validatePullThroughCachePrefix(upstreamPrefix, "upstreamRepositoryPrefix");
+        requireRuleMember("upstreamRepositoryPrefix", upstreamPrefix);
         if ("ROOT".equals(prefix) && !"ROOT".equals(upstreamPrefix)) {
             throw new AwsException("InvalidParameterException",
                     "upstreamRepositoryPrefix must be ROOT when ecrRepositoryPrefix is ROOT", 400);
         }
         String account = effectiveAccount(registryId);
-        validateRegistryId(account);
+        requireRuleMember("registryId", account);
         String resolvedUpstreamRegistry = resolveUpstreamRegistry(upstreamRegistry, upstreamRegistryUrl);
+        if (credentialArn == null && SECRET_UPSTREAMS.contains(resolvedUpstreamRegistry)) {
+            throw unsupportedUpstreamRegistry("The specified upstream registry requires authentication. Specify a "
+                    + "valid Secrets Manager ARN containing the upstream registry credentials and try again.");
+        }
+        if (upstreamHost(upstreamRegistryUrl).startsWith(account + ".dkr.ecr." + region + ".")) {
+            throw unsupportedUpstreamRegistry("Upstream registry URL cannot be the same as the cache registry.");
+        }
         String key = pullThroughCacheRuleKey(region, account, prefix);
         if (pullThroughCacheRuleStore.get(key).isPresent()) {
             throw new AwsException("PullThroughCacheRuleAlreadyExistsException",
-                    "A pull through cache rule with repository prefix '" + prefix
-                            + "' already exists in registry '" + account + "'", 400);
+                    "A pull-through cache rule with repository prefix '" + ecrRepositoryPrefix
+                            + "' already exists in the registry with id '" + account + "'", 400);
         }
 
         Instant now = Instant.now();
@@ -274,39 +276,32 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             String nextToken,
             String region) {
         String account = effectiveAccount(registryId);
-        validateRegistryId(account);
+        requireRuleMember("registryId", account);
+        EcrRequestShapes.checkMember("DescribePullThroughCacheRules", "maxResults", maxResults);
         List<PullThroughCacheRule> rules;
         if (ecrRepositoryPrefixes == null) {
             String keyPrefix = region + "::" + account + "::";
             rules = pullThroughCacheRuleStore.scan(key -> key.startsWith(keyPrefix));
         } else {
-            if (ecrRepositoryPrefixes.isEmpty() || ecrRepositoryPrefixes.size() > 100) {
-                throw new AwsException("InvalidParameterException",
-                        "ecrRepositoryPrefixes must contain between 1 and 100 items", 400);
-            }
+            EcrRequestShapes.checkMember("DescribePullThroughCacheRules", "ecrRepositoryPrefixes",
+                    ecrRepositoryPrefixes);
             rules = new ArrayList<>();
-            for (String requestedPrefix : ecrRepositoryPrefixes) {
-                String prefix = normalizePullThroughCachePrefix(requestedPrefix);
-                validatePullThroughCachePrefix(prefix, "ecrRepositoryPrefixes");
-                rules.add(pullThroughCacheRuleStore.get(pullThroughCacheRuleKey(region, account, prefix))
-                        .orElseThrow(() -> pullThroughCacheRuleNotFound(prefix, account)));
+            for (String prefix : ecrRepositoryPrefixes) {
+                rules.add(requireRule(prefix, account, region));
             }
         }
         return Pagination.paginate(rules, PullThroughCacheRule::getEcrRepositoryPrefix,
-                maxResults, nextToken, 100, 1000, "InvalidParameterException");
+                maxResults == null ? 100 : maxResults, nextToken,
+                "ecr-pull-through-cache-rules:" + region + ":" + account, token -> invalidNextToken());
     }
 
     public PullThroughCacheRule deletePullThroughCacheRule(String ecrRepositoryPrefix,
                                                            String registryId,
                                                            String region) {
-        String prefix = normalizePullThroughCachePrefix(ecrRepositoryPrefix);
-        validatePullThroughCachePrefix(prefix, "ecrRepositoryPrefix");
         String account = effectiveAccount(registryId);
-        validateRegistryId(account);
-        String key = pullThroughCacheRuleKey(region, account, prefix);
-        PullThroughCacheRule rule = pullThroughCacheRuleStore.get(key)
-                .orElseThrow(() -> pullThroughCacheRuleNotFound(prefix, account));
-        pullThroughCacheRuleStore.delete(key);
+        requireRuleMember("registryId", account);
+        PullThroughCacheRule rule = requireRule(ecrRepositoryPrefix, account, region);
+        pullThroughCacheRuleStore.delete(pullThroughCacheRuleKey(region, account, cachePrefix(ecrRepositoryPrefix)));
         return rule;
     }
 
@@ -315,16 +310,17 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                                                            String credentialArn,
                                                            String customRoleArn,
                                                            String region) {
-        String prefix = normalizePullThroughCachePrefix(ecrRepositoryPrefix);
-        validatePullThroughCachePrefix(prefix, "ecrRepositoryPrefix");
         String account = effectiveAccount(registryId);
-        validateRegistryId(account);
-        validateCredentialArn(credentialArn);
-        validateCustomRoleArn(customRoleArn);
+        requireRuleMember("registryId", account);
+        requireRuleMember("credentialArn", credentialArn);
+        requireRuleMember("customRoleArn", customRoleArn);
 
-        String key = pullThroughCacheRuleKey(region, account, prefix);
-        PullThroughCacheRule rule = pullThroughCacheRuleStore.get(key)
-                .orElseThrow(() -> pullThroughCacheRuleNotFound(prefix, account));
+        PullThroughCacheRule rule = requireRule(ecrRepositoryPrefix, account, region);
+        if ((credentialArn != null || customRoleArn != null)
+                && OPEN_UPSTREAMS.contains(rule.getUpstreamRegistry())) {
+            throw new AwsException("InvalidParameterException", "Invalid input: Please create an authenticated pull "
+                    + "through cache rule to update the credentials", 400);
+        }
         if (credentialArn != null) {
             rule.setCredentialArn(credentialArn);
         }
@@ -332,19 +328,24 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             rule.setCustomRoleArn(customRoleArn);
         }
         rule.setUpdatedAt(Instant.now());
-        pullThroughCacheRuleStore.put(key, rule);
+        pullThroughCacheRuleStore.put(pullThroughCacheRuleKey(region, account, cachePrefix(ecrRepositoryPrefix)), rule);
         return rule;
     }
 
     public PullThroughCacheRule validatePullThroughCacheRule(String ecrRepositoryPrefix,
                                                              String registryId,
                                                              String region) {
-        String prefix = normalizePullThroughCachePrefix(ecrRepositoryPrefix);
-        validatePullThroughCachePrefix(prefix, "ecrRepositoryPrefix");
         String account = effectiveAccount(registryId);
-        validateRegistryId(account);
-        return pullThroughCacheRuleStore.get(pullThroughCacheRuleKey(region, account, prefix))
-                .orElseThrow(() -> pullThroughCacheRuleNotFound(prefix, account));
+        requireRuleMember("registryId", account);
+        return requireRule(ecrRepositoryPrefix, account, region);
+    }
+
+    /** The rule stored for {@code asked}, a prefix as a request gives it. */
+    private PullThroughCacheRule requireRule(String asked, String account, String region) {
+        return pullThroughCacheRuleStore.get(pullThroughCacheRuleKey(region, account, cachePrefix(asked)))
+                .orElseThrow(() -> new AwsException("PullThroughCacheRuleNotFoundException",
+                        "A pull-through cache rule with repository prefix '" + asked
+                                + "' does not exist in the registry with id '" + account + "'", 400));
     }
 
     /**
@@ -801,12 +802,12 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000.", 400);
         }
         if (nextToken != null && nextToken.isEmpty()) {
-            throw new AwsException("InvalidParameterException", "Invalid nextToken.", 400);
+            throw invalidNextToken();
         }
         return Pagination.paginate(describeRepositories(repositoryNames, registryId, region),
                 Repository::getRepositoryName, maxResults == null ? 100 : maxResults, nextToken,
                 "ecr-describe-repositories:" + region + ":" + effectiveAccount(registryId),
-                token -> new AwsException("InvalidParameterException", "Invalid nextToken.", 400));
+                token -> invalidNextToken());
     }
 
     public record ScanningConfigurationFailure(String repositoryName, String failureCode, String failureReason) {}
@@ -1066,7 +1067,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     }
 
     private static AwsException invalidNextToken() {
-        return new AwsException("InvalidParameterException", "Invalid nextToken", 400);
+        return invalidParameter("NextToken", "Invalid next token provided");
     }
 
     /** A reference naming an untagged image is its digest; a tag cannot contain a colon, so the two never clash. */
@@ -1981,7 +1982,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                     .map(RegistrySettings.PullTimeUpdateExclusion::principalArn).toList();
             return Pagination.paginate(principals, Function.identity(), maxResults == null ? 100 : maxResults,
                     nextToken, "ecr-pull-time:" + registrySettingsKey(region),
-                    token -> new AwsException("InvalidParameterException", "Invalid nextToken.", 400));
+                    token -> invalidNextToken());
         }
     }
 
@@ -3633,19 +3634,15 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
         return prefix.endsWith("/") ? prefix.substring(0, prefix.length() - 1) : prefix;
     }
 
-    private static void validatePullThroughCachePrefix(String prefix, String fieldName) {
-        if (prefix == null || prefix.length() < 2 || prefix.length() > MAX_PULL_THROUGH_CACHE_PREFIX_LENGTH
-                || !PULL_THROUGH_CACHE_PREFIX.matcher(prefix).matches()) {
-            throw new AwsException("InvalidParameterException",
-                    fieldName + " must match the ECR pull through cache repository prefix pattern", 400);
-        }
+    /** A rule's prefix without the slash ECR assumes behind it. */
+    private static String cachePrefix(String asked) {
+        String prefix = normalizePullThroughCachePrefix(asked);
+        requireRuleMember("ecrRepositoryPrefix", prefix == null ? "" : prefix);
+        return prefix;
     }
 
-    private static void validateRegistryId(String registryId) {
-        if (!REGISTRY_ID.matcher(registryId).matches()) {
-            throw new AwsException("InvalidParameterException",
-                    "registryId must be a 12 digit account ID", 400);
-        }
+    private static void requireRuleMember(String member, String value) {
+        EcrRequestShapes.checkMember("CreatePullThroughCacheRule", member, value);
     }
 
     private static void validateUpstreamRegistryUrl(String upstreamRegistryUrl) {
@@ -3655,40 +3652,14 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
         }
     }
 
-    private static void validateCredentialArn(String credentialArn) {
-        if (credentialArn == null) {
-            return;
-        }
-        if (credentialArn.length() < 50 || credentialArn.length() > 612
-                || !CREDENTIAL_ARN.matcher(credentialArn).matches()) {
-            throw new AwsException("InvalidParameterException",
-                    "credentialArn does not match the ECR pull through cache secret ARN pattern", 400);
-        }
-    }
-
-    private static void validateCustomRoleArn(String customRoleArn) {
-        if (customRoleArn != null && customRoleArn.length() > 2048) {
-            throw new AwsException("InvalidParameterException",
-                    "customRoleArn exceeds 2048 characters", 400);
-        }
-    }
-
     private static String resolveUpstreamRegistry(String upstreamRegistry, String upstreamRegistryUrl) {
         if (upstreamRegistry != null && !upstreamRegistry.isBlank()) {
             if (!UPSTREAM_REGISTRIES.contains(upstreamRegistry)) {
-                throw unsupportedUpstreamRegistry(upstreamRegistry);
+                throw unsupportedUpstreamRegistry("The upstream registry '" + upstreamRegistry + "' is not supported");
             }
             return upstreamRegistry;
         }
-        String host = upstreamRegistryUrl.toLowerCase();
-        if (host.startsWith("https://")) {
-            host = host.substring("https://".length());
-        } else if (host.startsWith("http://")) {
-            host = host.substring("http://".length());
-        }
-        while (host.endsWith("/")) {
-            host = host.substring(0, host.length() - 1);
-        }
+        String host = upstreamHost(upstreamRegistryUrl);
         if (host.equals("registry-1.docker.io")) {
             return "docker-hub";
         }
@@ -3716,18 +3687,25 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
         if (ECR_UPSTREAM_HOST.matcher(host).matches()) {
             return "ecr";
         }
-        throw unsupportedUpstreamRegistry(upstreamRegistryUrl);
+        throw unsupportedUpstreamRegistry("The upstream registry URL " + upstreamRegistryUrl
+                + " is invalid. Specify a valid upstream registry URL and try again");
     }
 
-    private static AwsException unsupportedUpstreamRegistry(String value) {
-        return new AwsException("UnsupportedUpstreamRegistryException",
-                "The upstream registry '" + value + "' is not supported", 400);
+    private static String upstreamHost(String upstreamRegistryUrl) {
+        String host = upstreamRegistryUrl.toLowerCase(Locale.ROOT);
+        if (host.startsWith("https://")) {
+            host = host.substring("https://".length());
+        } else if (host.startsWith("http://")) {
+            host = host.substring("http://".length());
+        }
+        while (host.endsWith("/")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        return host;
     }
 
-    private static AwsException pullThroughCacheRuleNotFound(String prefix, String account) {
-        return new AwsException("PullThroughCacheRuleNotFoundException",
-                "The pull through cache rule with repository prefix '" + prefix
-                        + "' does not exist in registry '" + account + "'", 400);
+    private static AwsException unsupportedUpstreamRegistry(String message) {
+        return new AwsException("UnsupportedUpstreamRegistryException", message, 400);
     }
 
     private static void validateRepoName(String name) {

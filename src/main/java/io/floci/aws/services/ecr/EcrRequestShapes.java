@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestConstraintCheck.ViolationOrder;
 import io.floci.aws.core.common.SmithyValidationErrors.Violations;
@@ -48,6 +49,11 @@ final class EcrRequestShapes {
 
     static void checkFilters(JsonNode filters) {
         refuse(CHECK.violations("CreateRepository", "imageTagMutabilityExclusionFilters", filters));
+    }
+
+    /** Refuses a {@code value} that {@code operation}'s top-level {@code member} doesn't take; null is one left out. */
+    static void checkMember(String operation, String member, Object value) {
+        refuse(CHECK.violations(operation, member, JacksonConfig.jsonMapper().valueToTree(value)));
     }
 
     static void check(String operation, JsonNode request) {
