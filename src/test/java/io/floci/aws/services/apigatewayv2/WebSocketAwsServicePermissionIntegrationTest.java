@@ -125,7 +125,7 @@ class WebSocketAwsServicePermissionIntegrationTest {
 
     @Test
     void topicPolicyGrantingTheRouteLetsAnIntegrationWithoutARolePublish() throws Exception {
-        allowPublishFrom(WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, apiId, "dev/$default"));
+        allowPublishFrom(EnforcementFixtures.executeApiArn(REGION, ACCOUNT, apiId, "dev/$default"));
         publishRoute(null);
 
         assertSucceeded("<PublishResponse");
@@ -133,7 +133,7 @@ class WebSocketAwsServicePermissionIntegrationTest {
 
     @Test
     void topicPolicyGrantingAnotherApiRefusesAnIntegrationWithoutARole() throws Exception {
-        allowPublishFrom(WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, "otherapi", "*"));
+        allowPublishFrom(EnforcementFixtures.executeApiArn(REGION, ACCOUNT, "otherapi", "*"));
         publishRoute(null);
 
         assertRefused();
@@ -141,7 +141,7 @@ class WebSocketAwsServicePermissionIntegrationTest {
 
     @Test
     void callerPassthroughCredentialsAreDecidedByTheTopicPolicy() throws Exception {
-        allowPublishFrom(WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, apiId, "dev/$default"));
+        allowPublishFrom(EnforcementFixtures.executeApiArn(REGION, ACCOUNT, apiId, "dev/$default"));
         publishRoute(PASSTHROUGH);
 
         assertSucceeded("<PublishResponse");
