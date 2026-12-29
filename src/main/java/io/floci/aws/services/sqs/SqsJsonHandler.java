@@ -62,13 +62,21 @@ public class SqsJsonHandler {
 
     private Response handle(String action, JsonNode request, String region, Caller caller) throws Exception {
         try {
-            return dispatch(action, request, region, caller);
+            return withoutEmptyMembers(dispatch(action, request, region, caller));
         } catch (AwsException e) {
             // The words the service has for GetQueueUrl are the Query protocol's.
             AwsException refused = "GetQueueUrl".equals(action)
                     && "AWS.SimpleQueueService.NonExistentQueue".equals(e.getErrorCode()) ? SqsService.nonExistentQueue() : e;
             throw SqsService.addressed(refused, JsonNodes.asText(request.path("QueueUrl"), null));
         }
+    }
+
+    /** SQS leaves an empty list or map out of its JSON answers. */
+    private static Response withoutEmptyMembers(Response response) {
+        if (response.getStatus() == 200 && response.getEntity() instanceof ObjectNode body) {
+            body.removeIf(member -> member.isContainer() && member.isEmpty());
+        }
+        return response;
     }
 
     private Response dispatch(String action, JsonNode request, String region, Caller caller) throws Exception {
@@ -344,6 +352,9 @@ public class SqsJsonHandler {
         if (msg.getMd5OfMessageAttributes() != null) {
             response.put("MD5OfMessageAttributes", msg.getMd5OfMessageAttributes());
         }
+        if (msg.getAwsTraceHeader() != null) {
+            response.put("MD5OfMessageSystemAttributes", SqsSystemAttributes.md5(msg.getAwsTraceHeader()));
+        }
         if (msg.getSequenceNumber() > 0) {
             response.put("SequenceNumber", String.valueOf(msg.getSequenceNumber()));
         }
@@ -557,6 +568,9 @@ public class SqsJsonHandler {
                 success.put("MD5OfMessageBody", msg.getMd5OfBody());
                 if (msg.getMd5OfMessageAttributes() != null) {
                     success.put("MD5OfMessageAttributes", msg.getMd5OfMessageAttributes());
+                }
+                if (msg.getAwsTraceHeader() != null) {
+                    success.put("MD5OfMessageSystemAttributes", SqsSystemAttributes.md5(msg.getAwsTraceHeader()));
                 }
                 if (msg.getSequenceNumber() > 0) {
                     success.put("SequenceNumber", String.valueOf(msg.getSequenceNumber()));

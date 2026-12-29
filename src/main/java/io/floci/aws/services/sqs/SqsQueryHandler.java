@@ -317,6 +317,9 @@ public class SqsQueryHandler {
         if (msg.getMd5OfMessageAttributes() != null) {
             xml.elem("MD5OfMessageAttributes", msg.getMd5OfMessageAttributes());
         }
+        if (msg.getAwsTraceHeader() != null) {
+            xml.elem("MD5OfMessageSystemAttributes", SqsSystemAttributes.md5(msg.getAwsTraceHeader()));
+        }
         if (msg.getSequenceNumber() > 0) {
             xml.elem("SequenceNumber", msg.getSequenceNumber());
         }
@@ -491,6 +494,9 @@ public class SqsQueryHandler {
                    .elem("MD5OfMessageBody", msg.getMd5OfBody());
                 if (msg.getMd5OfMessageAttributes() != null) {
                     xml.elem("MD5OfMessageAttributes", msg.getMd5OfMessageAttributes());
+                }
+                if (msg.getAwsTraceHeader() != null) {
+                    xml.elem("MD5OfMessageSystemAttributes", SqsSystemAttributes.md5(msg.getAwsTraceHeader()));
                 }
                 if (msg.getSequenceNumber() > 0) {
                     xml.elem("SequenceNumber", msg.getSequenceNumber());
