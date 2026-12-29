@@ -1351,6 +1351,12 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Perm1234!", "Permanent": true}
+                """.formatted(pool, user))
+                .then()
+                .statusCode(200);
+
         cognitoAction("ForgotPassword", """
                 {
                   "ClientId": "%s",
@@ -1400,6 +1406,12 @@ class CognitoIntegrationTest {
                   ]
                 }
                 """.formatted(pool, email, email, phone))
+                .then()
+                .statusCode(200);
+
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Perm1234!", "Permanent": true}
+                """.formatted(pool, email))
                 .then()
                 .statusCode(200);
 

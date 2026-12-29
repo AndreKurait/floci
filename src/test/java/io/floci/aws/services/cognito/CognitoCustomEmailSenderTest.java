@@ -611,6 +611,7 @@ class CognitoCustomEmailSenderTest {
         UserPoolClient client = client(pool);
         service.adminCreateUser(pool.getId(), "alice",
                 Map.of("email", "alice@example.com", "email_verified", "true"), null);
+        service.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
         when(lambda.invoke(anyString(), eq(SENDER), any(byte[].class), eq(InvocationType.Event)))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Function not found: " + SENDER, 404));
 

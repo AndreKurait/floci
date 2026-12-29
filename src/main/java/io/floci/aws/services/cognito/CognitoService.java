@@ -3779,6 +3779,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /** An invited user has no password of their own to reset: the temporary one comes first. */
+    private static void requireResettablePassword(CognitoUser user) {
+        if ("FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
+            throw new AwsException("NotAuthorizedException", "User password cannot be reset in the current state.",
+                    400);
+        }
+    }
+
     /**
      * Issues the code before the password is cleared, so a refused issuance (a code sent less than
      * 30 seconds ago) leaves the user able to sign in. The code is sent once the lock is released, since a
@@ -3787,10 +3795,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private PasswordResetSending adminResetUserPasswordUnderUserLock(String userPoolId, String username) {
         CognitoUser user = adminGetUser(userPoolId, username);
         UserPool pool = describeUserPool(userPoolId);
-        if ("FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
-            throw new AwsException("NotAuthorizedException", "User password cannot be reset in the current state.",
-                    400);
-        }
+        requireResettablePassword(user);
         // AWS sends the reset code where ForgotPassword would, so a user with no verified contact cannot be reset.
         DeliveryTarget deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
         ensureVerificationWiring();
@@ -6035,6 +6040,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (user == null) {
             deliveryTarget = simulatedPasswordResetDeliveryTarget(pool, username);
         } else {
+            requireResettablePassword(user);
             deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
             sendPasswordResetCode(pool, client, user, deliveryTarget, clientMetadata);
         }
