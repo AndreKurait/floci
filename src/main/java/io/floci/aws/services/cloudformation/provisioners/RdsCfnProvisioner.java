@@ -245,10 +245,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * template declares them:
      * https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
      */
-    private static final List<String> DB_CLUSTER_COMPARED = List.of("EnableIAMDatabaseAuthentication",
-            "EnableLocalWriteForwarding", "ManageMasterUserPassword", "MasterUserAuthenticationType",
-            "MasterUserPassword", "PreferredBackupWindow", "PreferredMaintenanceWindow",
-            "ServerlessV2ScalingConfiguration", "VpcSecurityGroupIds");
+    private static final List<String> DB_CLUSTER_COMPARED = List.of("EnableCloudwatchLogsExports",
+            "EnableIAMDatabaseAuthentication", "EnableLocalWriteForwarding", "ManageMasterUserPassword",
+            "MasterUserAuthenticationType", "MasterUserPassword", "PreferredBackupWindow",
+            "PreferredMaintenanceWindow", "ServerlessV2ScalingConfiguration", "VpcSecurityGroupIds");
 
     /**
      * The instance properties that an update changes without ModifyDBInstance, each by actions of its own: one that
@@ -2478,7 +2478,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         boolean changesPassword = !created && !unsent.contains("MasterUserPassword");
         DbClusterInPlaceState stateBefore = cluster == null ? null
-                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, unsent, apiSettings, move != null),
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, notUndone(modifies, unsent),
+                                apiSettings, move != null),
                         apiSettings.heldBy(cluster), ctx, region, modifies, changesPassword, setsHttpEndpoint);
         String passwordReference = changesPassword ? previousPasswordReference(ctx) : null;
         // the role changes the update made and has not undone, so a failed update puts them back
@@ -2679,6 +2680,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         return DB_CLUSTER_COMPARED.stream().filter(name -> ctx.leaves(resourceType, props, name))
                 .filter(name -> !"ManageMasterUserPassword".equals(name) || !Boolean.TRUE.equals(managesPassword))
                 .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /**
+     * The settings that the rollback of an update leaves: the {@code unsent} ones, and all of ModifyDBCluster where the
+     * update sends none of them, as one of the tags alone. A deletion protection that was turned on since stays then.
+     */
+    private static Set<String> notUndone(boolean modifies, Set<String> unsent) {
+        return modifies ? unsent : Stream.concat(DB_CLUSTER_COMPARED.stream(),
+                DbClusterInPlaceState.DECLARED_RESTORED.stream()).collect(Collectors.toUnmodifiableSet());
     }
 
     private static ObjectNode clusterNamed(String id) {
