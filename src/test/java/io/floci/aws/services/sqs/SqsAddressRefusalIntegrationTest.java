@@ -7,12 +7,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
+
 import static io.floci.aws.core.common.AwsJsonController.CONTENT_TYPE_AWS_JSON_1_0;
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.equalTo;
 
-/** A queue URL without an account ID is no address of SQS, one with it names a queue that may be missing. */
+/** SQS's answers for a URL without an account ID, which is no address of it, and for what is empty. */
 @QuarkusTest
 class SqsAddressRefusalIntegrationTest {
 
@@ -43,6 +46,24 @@ class SqsAddressRefusalIntegrationTest {
             .statusCode(404)
             .body("ErrorResponse.Error.Code", equalTo("InvalidAddress"))
             .body("ErrorResponse.Error.Message", equalTo(ADDRESS));
+    }
+
+    @Test
+    void whatIsEmptyIsLeftOutOfAJsonAnswer() {
+        String queueUrl = awsAction("AmazonSQS", "CreateQueue", "{\"QueueName\":\"empty-answers\"}",
+                CONTENT_TYPE_AWS_JSON_1_0).then().statusCode(200).extract().path("QueueUrl");
+        String request = "{\"QueueUrl\":\"" + queueUrl + "\",\"AttributeNames\":[\"Policy\"]}";
+        for (String action : List.of("ListQueueTags", "GetQueueAttributes", "ReceiveMessage",
+                "ListDeadLetterSourceQueues")) {
+            awsAction("AmazonSQS", action, request, CONTENT_TYPE_AWS_JSON_1_0)
+                .then()
+                .statusCode(200)
+                .body("$", anEmptyMap());
+        }
+        awsAction("AmazonSQS", "ListQueues", "{\"QueueNamePrefix\":\"no-such-prefix\"}", CONTENT_TYPE_AWS_JSON_1_0)
+            .then()
+            .statusCode(200)
+            .body("$", anEmptyMap());
     }
 
     @Test

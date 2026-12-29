@@ -1,10 +1,13 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.services.sqs.model.MessageAttributeValue;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 public final class SqsSystemAttributes {
@@ -36,6 +39,12 @@ public final class SqsSystemAttributes {
             throw new AwsException("AWS.SimpleQueueService.BatchRequestTooLong", totalBytes + " bytes sent. Message system attributes of "
                     + "batch requests must not be longer than " + MAX_BYTES + " bytes.", 400);
         }
+    }
+
+    /** The MD5OfMessageSystemAttributes of a message sent with {@code traceHeader}, the one attribute a sender gives. */
+    static String md5(String traceHeader) {
+        return Message.computeMessageAttributesMd5(
+                Map.of(TRACE_HEADER, new MessageAttributeValue(traceHeader, "String")));
     }
 
     public static int size(List<Attribute> attributes) {
