@@ -34,7 +34,9 @@ import io.floci.aws.services.efs.EfsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PolicyDocument;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.lambda.DestinationConfigurationAccess.Setting;
 import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.Encryption;
@@ -285,6 +287,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final CustomResourceLiveness customResourceLiveness;
     private final DurableExecutionService durableExecutionService;
     private final ObjectMapper objectMapper;
+    /** Holds the principals resource policies name; null where nothing does, as in tests of the functions alone. */
+    private IamService iamService;
     // Floci's ECR, which an image function's tag is resolved to a digest through; null in a test without it.
     private final EcrService ecrService;
     // null in unit tests, which check no execution role
@@ -5849,7 +5853,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
             List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
             next.add(statement);
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, List.of(statement));
             LOG.infov("Added permission {0} to function {1}", statementId, functionName);
             return statement;
         });
@@ -5926,7 +5930,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                             "Function not found: " + functionName, 404));
             List<Map<String, Object>> statements = fn.getPolicies().stream()
                     .filter(statement -> scopedTo(statement, fn, ref.qualifier()))
-                    .<Map<String, Object>>map(LinkedHashMap::new)
+                    .map(statement -> shownStatement(fn, statement))
                     .toList();
             if (statements.isEmpty()) {
                 throw new AwsException("ResourceNotFoundException",
@@ -5956,7 +5960,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             // Read in place, as getPolicy does: the lookup above has migrated any legacy record.
             return functionStore.getReadOnlyForAccount(accountId, region, functionName, "$LATEST")
                     .map(fn -> fn.getPolicies().stream()
-                            .<Map<String, Object>>map(LinkedHashMap::new)
+                            .map(statement -> shownStatement(fn, statement))
                             .toList())
                     .orElse(List.of());
         }
@@ -5972,7 +5976,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         synchronized (lockForPolicyMutation(observed.get().getFunctionArn())) {
             return functionStore.getReadOnlyForAccount(accountId, region, functionName, "$LATEST")
                     .map(fn -> fn.getPolicies().stream()
-                            .<Map<String, Object>>map(LinkedHashMap::new)
+                            .map(statement -> shownStatement(fn, statement))
                             .toList())
                     .orElse(List.of());
         }
@@ -6057,7 +6061,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 next.removeIf(existing -> statementId.equals(existing.get("Sid")) && scopedTo(existing, fn, null));
             }
             next.add(statement);
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, List.of(statement));
             LOG.infov("Restored permission {0} on function {1}", statementId, functionName);
         });
     }
@@ -6074,7 +6078,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 throw new AwsException("ResourceNotFoundException",
                         "Statement " + statementId + " not found in function " + functionName, 404);
             }
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, List.of());
             LOG.infov("Removed permission {0} from function {1}", statementId, functionName);
         });
     }
@@ -6083,17 +6087,62 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * Publishes {@code next} as the function's whole statement list and stores the function. The list is never changed
      * in place, and when the store refuses the write the list the store holds is put back, so the policy IAM evaluates
      * is always one the store accepted. Call it holding {@link #lockForPolicyMutation}, which every reader of the list
-     * and every writer of it takes, so nothing reads or stores the new list while it is being committed.
+     * and every writer of it takes, so nothing reads or stores the new list while it is being committed. The statements
+     * {@code written} among them get the unique ids of the principals they name, and the others keep theirs.
      */
-    private void commitPolicies(String region, LambdaFunction fn, List<Map<String, Object>> next) {
+    private void commitPolicies(String region, LambdaFunction fn, List<Map<String, Object>> next,
+                                List<Map<String, Object>> written) {
         List<Map<String, Object>> previous = fn.getPolicies();
+        Map<String, Map<String, String>> previousIds = fn.getPolicyPrincipalIds();
+        Map<String, Map<String, String>> ids = new HashMap<>();
+        for (Map<String, Object> statement : next) {
+            Map<String, String> kept = written.contains(statement)
+                    ? PolicyPrincipalIds.keptBy(iamService, policyOf(statement)) : principalIds(fn, statement);
+            if (kept != null) {
+                ids.computeIfAbsent(statementKey(statement), key -> new HashMap<>()).putAll(kept);
+            }
+        }
         fn.setPolicies(Collections.unmodifiableList(next));
+        fn.setPolicyPrincipalIds(ids.isEmpty() ? null : ids);
         try {
             functionStore.save(region, fn);
         } catch (RuntimeException | Error failure) {
             fn.setPolicies(previous);
+            fn.setPolicyPrincipalIds(previousIds);
             throw failure;
         }
+    }
+
+    @Inject
+    void policyPrincipals(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /** What tells a statement from the others of its function: the function, version or alias it is of, and its Sid. */
+    private static String statementKey(Map<String, Object> statement) {
+        return statement.get("Resource") + " " + Objects.toString(statement.get("Sid"), "");
+    }
+
+    private static Map<String, String> principalIds(LambdaFunction fn, Map<String, Object> statement) {
+        Map<String, Map<String, String>> ids = fn.getPolicyPrincipalIds();
+        return ids == null ? null : ids.get(statementKey(statement));
+    }
+
+    private String policyOf(Map<String, Object> statement) {
+        return objectMapper.writeValueAsString(Map.of("Statement", statement));
+    }
+
+    /** A copy of a stored statement as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). */
+    private Map<String, Object> shownStatement(LambdaFunction fn, Map<String, Object> statement) {
+        Map<String, String> ids = principalIds(fn, statement);
+        if (ids == null) {
+            return new LinkedHashMap<>(statement);
+        }
+        String policy = policyOf(statement);
+        String shown = PolicyPrincipalIds.shownBy(iamService, policy, ids);
+        return shown.equals(policy) ? new LinkedHashMap<>(statement)
+                : objectMapper.convertValue(objectMapper.readTree(shown).get("Statement"),
+                        new TypeReference<LinkedHashMap<String, Object>>() {});
     }
 
     /**
@@ -6198,7 +6247,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
             next.removeIf(existing -> scopedTo(existing, fn, ref.qualifier()));
             next.addAll(statements);
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, statements);
             LOG.infov("Put resource policy ({0} statements) on {1}", statements.size(), targetArn);
             return targetArn;
         });
@@ -6224,7 +6273,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 throw new AwsException("ResourceNotFoundException",
                         "The resource you requested does not exist.", 404);
             }
-            commitPolicies(region, fn, next);
+            commitPolicies(region, fn, next, List.of());
             LOG.infov("Deleted resource policy on {0}", targetArn);
         });
     }
@@ -6254,7 +6303,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         List<Map<String, Object>> next = new ArrayList<>(fn.get().getPolicies());
         if (next.removeIf(statement -> scopedTo(statement, fn.get(), qualifier))) {
-            commitPolicies(region, fn.get(), next);
+            commitPolicies(region, fn.get(), next, List.of());
         }
     }
 

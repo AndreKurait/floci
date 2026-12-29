@@ -46,6 +46,12 @@ public class LambdaFunction {
     private Map<String, String> environment = new HashMap<>();
     private volatile Map<String, String> tags = new HashMap<>();
     private List<Map<String, Object>> policies = new ArrayList<>();
+    /**
+     * The unique id of each role, user and role session a statement of {@link #policies} names, by the ARN it names it
+     * by, for each statement that names one: statements of one function can be of different times.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, Map<String, String>> policyPrincipalIds;
     private long lastModified;
     private String revisionId;
     /**
@@ -180,6 +186,11 @@ public class LambdaFunction {
 
     public List<Map<String, Object>> getPolicies() { return policies; }
     public void setPolicies(List<Map<String, Object>> policies) { this.policies = policies; }
+
+    public Map<String, Map<String, String>> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, Map<String, String>> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public long getLastModified() { return lastModified; }
     public void setLastModified(long lastModified) { this.lastModified = lastModified; }

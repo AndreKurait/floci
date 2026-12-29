@@ -276,6 +276,12 @@ part in authorizing calls to the function:
   `lambda-permission-conditions.json` gives each member's operator and key, generated from those
   examples.
 
+- A statement keeps each role, user or role session its `Principal` names by the unique ID the
+  principal has when the statement is added, as
+  [a queue's policy does](sqs.md#queue-policies-under-iam-enforcement): `GetPolicy` shows the ID once
+  IAM holds the principal no more, and a role or user made again under the same name is not granted
+  what the statement granted the one before. A statement added by an earlier Floci version names its
+  principal by the ARN until it is added again.
 - An invoke of a function named by a full or partial ARN runs the function in the account in the
   ARN. An invoke of another account's function needs its function policy to allow the caller as
   well as the caller's own identity policy.

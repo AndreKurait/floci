@@ -5,6 +5,8 @@ import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.Session;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -70,7 +72,7 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
     private enum Guarded {
         SECRET {
             @Override
-            String create(Caller owner, String name) {
+            String create(Caller owner, String name, PartitionCleanup cleanup) {
                 return done(owner.json("secretsmanager", "secretsmanager.CreateSecret",
                         "{'Name':'%s','SecretString':'v'}".formatted(name))).path("ARN");
             }
@@ -99,10 +101,49 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
                 done(owner.json("secretsmanager", "secretsmanager.DeleteSecret",
                         "{'SecretId':'%s','ForceDeleteWithoutRecovery':true}".formatted(arn)));
             }
+        },
+        FUNCTION {
+            @Override
+            String create(Caller owner, String name, PartitionCleanup cleanup) {
+                String role = EnforcementFixtures.createLambdaRole(cleanup, owner.port(), owner.accessKeyId());
+                return done(owner.signed("lambda").contentType("application/json").body("""
+                        {"FunctionName":"%s","Runtime":"nodejs22.x","Handler":"index.handler","Role":"%s",
+                         "Code":{"ZipFile":"%s"}}""".formatted(name, role,
+                        LambdaCodeFixtures.nodeJsZipBase64(LambdaFunctionFixtures.OK_HANDLER)))
+                        .when().post("/2015-03-31/functions")).path("FunctionArn");
+            }
+
+            @Override
+            void grant(Caller owner, String arn, String principal) {
+                owner.signed("lambda").when().delete("/2015-03-31/functions/{function}/policy/read", arn);
+                done(owner.signed("lambda").contentType("application/json").body("""
+                        {"StatementId":"read","Action":"lambda:GetFunctionConfiguration","Principal":"%s"}"""
+                        .formatted(principal)).when().post("/2015-03-31/functions/{function}/policy", arn));
+            }
+
+            @Override
+            String policy(Caller owner, String arn) {
+                return done(owner.signed("lambda").when().get("/2015-03-31/functions/{function}/policy", arn))
+                        .path("Policy");
+            }
+
+            @Override
+            Response use(Caller caller, String arn) {
+                return caller.signed("lambda").when()
+                        .get("/2015-03-31/functions/{function}/configuration", arn);
+            }
+
+            @Override
+            void delete(Caller owner, String arn) {
+                done(owner.signed("lambda").when().delete("/2015-03-31/functions/{function}", arn));
+            }
         };
 
-        /** Creates the resource, with no policy of its own, and returns its ARN. */
-        abstract String create(Caller owner, String name);
+        /**
+         * Creates the resource, with no policy of its own, and returns its ARN. {@code cleanup} takes what the resource
+         * needs beside itself.
+         */
+        abstract String create(Caller owner, String name, PartitionCleanup cleanup);
 
         /** Gives the resource a policy whose one statement allows {@code principal} the request {@link #use} makes. */
         abstract void grant(Caller owner, String arn, String principal);
@@ -146,7 +187,7 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
         Caller owner = owner();
         String name = EnforcementFixtures.uniqueName("kept-");
         String principal = principalForm.formatted(name);
-        String arn = guarded.create(owner, name);
+        String arn = guarded.create(owner, name, cleanup);
         cleanup.register(() -> guarded.delete(owner, arn));
         Caller before = roleSession(name);
         String id = roleId(name);
@@ -169,7 +210,7 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
     void aStacksRollbackPutsBackAPolicyThatNamesTheRoleOfBefore() {
         Caller owner = owner();
         String name = EnforcementFixtures.uniqueName("kept-");
-        String arn = Guarded.SECRET.create(owner, name);
+        String arn = Guarded.SECRET.create(owner, name, cleanup);
         cleanup.register(() -> Guarded.SECRET.delete(owner, arn));
         roleSession(name);
         String id = roleId(name);
