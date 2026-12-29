@@ -687,7 +687,7 @@ public class ElbV2QueryHandler {
         String listenerArn = p.getFirst("ListenerArn");
         Integer priority = parseIntOrNull(p.getFirst("Priority"));
         if (priority == null) {
-            throw new AwsException("ValidationError", "Priority is required.", 400);
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("priority"));
         }
         List<RuleCondition> conditions = parseConditions(p);
         List<Action> actions = parseActions(p, "Actions");

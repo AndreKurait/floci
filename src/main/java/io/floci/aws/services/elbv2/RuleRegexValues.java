@@ -82,7 +82,8 @@ public final class RuleRegexValues {
         };
     }
 
-    private static int matchEvaluations(RuleCondition condition) {
+    /** How many values or regular expressions of {@code condition} a request is compared with. */
+    static int matchEvaluations(RuleCondition condition) {
         return condition.regexValues().isEmpty() ? globCount(condition) : condition.regexValues().size();
     }
 

@@ -105,6 +105,8 @@ final class EksAutoModeIngresses {
     private static final String USE_ANNOTATION = "use-annotation";
     /** The longest host or path pattern a rule takes. */
     private static final int LONGEST_CONDITION = 128;
+    /** The most wildcards a rule takes in its host and paths together. */
+    private static final int MOST_WILDCARDS = 6;
     private static final String PARAMS_GROUP = "eks.amazonaws.com"; // partition-literal: a Kubernetes API group
     private static final String DEFAULT_CLASS_ANNOTATION = "ingressclass.kubernetes.io/is-default-class";
     /** What Ingress names hash besides the Ingress, so a Service of the same name gets another name. */
@@ -889,17 +891,20 @@ final class EksAutoModeIngresses {
     }
 
     /**
-     * The route as a rule ELBv2 takes. One whose host or path is too long for a rule becomes one of no backend for
-     * all that begins as it does, so a wider route doesn't take its requests. Null, and left out, when ELBv2 refuses
-     * that too: a host without a dot fits no rule.
+     * The route as a rule ELBv2 takes. One whose host or path is too long for a rule, or has too many wildcards,
+     * becomes one of no backend for all that begins as it does, so a wider route doesn't take its requests. Null, and
+     * left out, when ELBv2 refuses that too: a host without a dot fits no rule.
      */
     private Route taken(Cluster cluster, AlbIngress ingress, Route route) {
         String refusal = refusalOf(route);
         if (refusal == null) {
             return route;
         }
-        Route shortened = new Route(shortened(route.host()),
-                route.paths().stream().map(EksAutoModeIngresses::shortened).distinct().toList(), null);
+        // An Ingress host has one wildcard at most, and gets a second one where it is cut.
+        String host = shortened(route.host(), 2);
+        int wildcards = Math.max(1, (MOST_WILDCARDS - (host == null ? 0 : wildcards(host))) / route.paths().size());
+        Route shortened = new Route(host, route.paths().stream().map(path -> shortened(path, wildcards)).distinct()
+                .toList(), null);
         if (refusalOf(shortened) == null) {
             if (warnOnce(cluster, ingress, "refused " + route.host() + " " + route.paths())) {
                 LOG.warnv("Ingress {0} of EKS cluster {1} answers 503 for host {2} on {3}: {4}", ingress.stack(),
@@ -925,10 +930,26 @@ final class EksAutoModeIngresses {
         }
     }
 
-    /** A pattern a rule takes for every value {@code pattern} matches: itself, or its beginning when it is too long. */
-    private static String shortened(String pattern) {
-        return pattern == null || pattern.length() <= LONGEST_CONDITION ? pattern
+    /**
+     * A pattern a rule takes for every value {@code pattern} matches: itself, or its beginning when it is too long or
+     * has more than {@code most} wildcards.
+     */
+    private static String shortened(String pattern, int most) {
+        if (pattern == null) {
+            return null;
+        }
+        String fitting = pattern.length() <= LONGEST_CONDITION ? pattern
                 : pattern.substring(0, LONGEST_CONDITION - 1) + "*";
+        while (wildcards(fitting) > most) {
+            int last = Math.max(fitting.lastIndexOf('*'), fitting.lastIndexOf('?'));
+            String before = fitting.substring(0, last);
+            fitting = before.substring(0, Math.max(before.lastIndexOf('*'), before.lastIndexOf('?'))) + "*";
+        }
+        return fitting;
+    }
+
+    private static int wildcards(String pattern) {
+        return (int) pattern.chars().filter(character -> character == '*' || character == '?').count();
     }
 
     private static List<RuleCondition> conditions(Route route) {

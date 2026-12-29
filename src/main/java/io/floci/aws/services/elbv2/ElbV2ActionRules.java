@@ -43,13 +43,19 @@ final class ElbV2ActionRules {
 
     /** Refuses what the service model does not allow in {@code actions}, the request's member {@code list}. */
     static void requireModel(List<Action> actions, String list) {
+        List<String> violations = violations(actions, list);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+    }
+
+    /** What the service model does not allow in {@code actions}, for a request whose other members are checked too. */
+    static List<String> violations(List<Action> actions, String list) {
         List<String> violations = new ArrayList<>();
         for (int i = 0; actions != null && i < actions.size(); i++) {
             addViolations(violations, actions.get(i), list + "." + (i + 1) + ".member.");
         }
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationError(violations);
-        }
+        return violations;
     }
 
     private static void addViolations(List<String> violations, Action action, String path) {

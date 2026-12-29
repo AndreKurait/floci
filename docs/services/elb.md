@@ -462,6 +462,10 @@ no blank lines, and its comments start with `#` and hold no `-`.
 - They also refuse a value that AWS doesn't take: a `source-ip` block without a prefix length, a host name without a dot, a
   method that isn't in capitals, the header name `Host`, a value that is too long, and `Values` for a field other than
   `host-header` and `path-pattern`. Floci doesn't check the characters of a path pattern.
+- A rule needs a condition, and as on AWS it has at most five of them, one each on `host-header`, `http-request-method`,
+  `path-pattern` and `source-ip`, with
+  [five values and six wildcards](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html)
+  together. A listener's default rule can't be modified, moved or deleted: `ModifyListener` changes its actions.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
 - `CreateListener`, `ModifyListener`, `CreateRule` and `ModifyRule` refuse
   [actions that AWS doesn't take](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-action-types.html)

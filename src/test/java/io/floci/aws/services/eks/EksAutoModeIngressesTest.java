@@ -30,6 +30,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -837,6 +838,50 @@ class EksAutoModeIngressesTest {
         assertEquals(List.of("Ingress shop/store of EKS cluster prod answers 503 for host shop.example.com on " + path + ", "
                 + beginning + ": Condition value for 'path-pattern' cannot contain more than 128 characters"),
                 LogCapture.warnings(logged));
+    }
+
+    // Without its own rule the requests of such a host would go to the route for every host.
+    @Test
+    void aWildcardHostTooLongForARuleAnswers503ForAllThatBeginsAsItDoes() throws Exception {
+        Cluster cluster = cluster();
+        String host = "*." + "a".repeat(60) + "." + "b".repeat(60) + ".example.com";
+        String web = """
+                "http": {"paths": [{"path": "/", "pathType": "Prefix",
+                  "backend": {"service": {"name": "web", "port": {"number": 80}}}}]}""";
+        objects(cluster, """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store"},
+                  "spec": {"ingressClassName": "alb", "rules": [{"host": "%s", %s}, {%s}]}}]}""".formatted(
+                host, web, web));
+        holdElb();
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class,
+                () -> ingresses.reconcile(cluster, REGION, node(), podPrefixes));
+
+        String beginning = host.substring(0, 127) + "*";
+        Rule first = Collections.min(rules, Comparator.comparingInt(rule -> Integer.parseInt(rule.getPriority())));
+        assertEquals(List.of(beginning), first.getConditions().getFirst().getValues());
+        assertEquals("503", first.getActions().getFirst().getFixedResponseStatusCode());
+        assertEquals(List.of("Ingress shop/store of EKS cluster prod answers 503 for host " + beginning
+                + " on /*: Condition value for 'host-header' cannot contain more than 128 characters"),
+                LogCapture.warnings(logged));
+    }
+
+    // A rule takes at most six wildcards in all, and a prefix is two patterns.
+    @ParameterizedTest
+    @CsvSource({
+        "/a/*/b/*/c/*/d, '/a/*/b/*/c/*/d, /a/*/b/*/c/*'",
+        "/a/*/b/?/c/*/d/*/e, /a/*/b/?/c/*"})
+    void aPathWithTooManyWildcardsAnswers503ForAllThatBeginsAsItDoes(String path, String patterns) throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, store(path, "'service': {'name': 'api', 'port': {'number': 8080}}"));
+        holdElb();
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class,
+                () -> ingresses.reconcile(cluster, REGION, node(), podPrefixes));
+
+        assertEquals(List.of("shop.example.com [" + patterns + "] 503", "shop.example.com [/*] forward"), routing());
+        assertEquals(List.of("Ingress shop/store of EKS cluster prod answers 503 for host shop.example.com on "
+                + patterns + ": A rule can only have '6' condition wildcards"), LogCapture.warnings(logged));
     }
 
     /** An Ingress of one host with this path's backend, {@code '} standing for a double quote, and web for the rest. */

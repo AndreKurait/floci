@@ -1688,7 +1688,7 @@ class ElbV2ServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.setRulePriorities(REGION, Map.of(first.getRuleArn(), 50, second.getRuleArn(), 50)));
 
-        assertEquals("PriorityInUse", e.getErrorCode());
+        assertEquals("ValidationError", e.getErrorCode());
         assertEquals("10", service.describeRules(REGION, null, List.of(first.getRuleArn())).getFirst().getPriority());
         assertEquals("20", service.describeRules(REGION, null, List.of(second.getRuleArn())).getFirst().getPriority());
     }
