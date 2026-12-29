@@ -1022,7 +1022,7 @@ detach, then the versions, then the policy.
 | Action | Description |
 |--------|-------------|
 | CreateAccessKey | Creates access-key credentials for a user. |
-| GetAccessKeyLastUsed | Returns when an access key was last used, with the service and Region of that request. |
+| GetAccessKeyLastUsed | Returns when an access key was last used, with the service and Region of that request. A key the calling account does not hold is refused with `AccessDenied`. |
 | ListAccessKeys | Lists access keys for a user. |
 | UpdateAccessKey | Updates an access key's status. |
 | DeleteAccessKey | Deletes an access key from a user. |
