@@ -519,10 +519,10 @@ class CognitoIntegrationTest {
         JsonNode policy = described.path("UserPool").path("Policies").path("PasswordPolicy");
         assertEquals(7, policy.path("MinimumLength").asInt());
         assertEquals(7, policy.path("TemporaryPasswordValidityDays").asInt());
-        assertFalse(policy.has("RequireUppercase"), "RequireUppercase must not be defaulted on");
-        assertFalse(policy.has("RequireLowercase"), "RequireLowercase must not be defaulted on");
-        assertFalse(policy.has("RequireNumbers"), "RequireNumbers must not be defaulted on");
-        assertFalse(policy.has("RequireSymbols"), "RequireSymbols must not be defaulted on");
+        assertFalse(policy.path("RequireUppercase").asBoolean(true), "RequireUppercase must not be defaulted on");
+        assertFalse(policy.path("RequireLowercase").asBoolean(true), "RequireLowercase must not be defaulted on");
+        assertFalse(policy.path("RequireNumbers").asBoolean(true), "RequireNumbers must not be defaulted on");
+        assertFalse(policy.path("RequireSymbols").asBoolean(true), "RequireSymbols must not be defaulted on");
     }
 
     @Test

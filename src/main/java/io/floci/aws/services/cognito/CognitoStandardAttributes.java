@@ -82,6 +82,11 @@ final class CognitoStandardAttributes {
         return name != null && DEFAULT_NAMES.contains(name);
     }
 
+    /** The standard attribute {@code name} as a pool has it that says nothing about it, or an empty map. */
+    static Map<String, Object> defaultOf(Object name) {
+        return DEFAULTS.stream().filter(attr -> attr.get("Name").equals(name)).findFirst().orElse(Map.of());
+    }
+
     /**
      * Merges standard attributes with any pool-defined schema.
      * Custom attributes (name starts with "custom:") are appended after standard ones.

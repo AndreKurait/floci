@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -289,7 +291,7 @@ class CognitoJsonHandlerTest {
     }
 
     @Test
-    void describeUserPoolWithNoSchemaReturnsAllTwentyStandardAttributes() {
+    void describeUserPoolWithNoSchemaReturnsAllStandardAttributesAndIdentities() {
         ObjectNode create = mapper.createObjectNode();
         create.put("PoolName", "no-schema-pool");
         JsonNode created = (JsonNode) handler.handle("CreateUserPool", create, "us-east-1").getEntity();
@@ -300,7 +302,7 @@ class CognitoJsonHandlerTest {
         JsonNode body = (JsonNode) handler.handle("DescribeUserPool", describe, "us-east-1").getEntity();
         JsonNode schema = body.get("UserPool").get("SchemaAttributes");
 
-        assertEquals(20, schema.size());
+        assertEquals(21, schema.size());
         Set<String> names = schemaNames(body.get("UserPool"));
         List.of("sub", "name", "given_name", "family_name", "middle_name", "nickname",
                 "preferred_username", "profile", "picture", "website", "email",
@@ -326,7 +328,7 @@ class CognitoJsonHandlerTest {
         JsonNode body = (JsonNode) handler.handle("DescribeUserPool", describe, "us-east-1").getEntity();
         JsonNode schemaNode = body.get("UserPool").get("SchemaAttributes");
 
-        assertEquals(21, schemaNode.size(), "20 standard + 1 custom");
+        assertEquals(22, schemaNode.size(), "20 standard, identities and 1 custom");
         Set<String> names = schemaNames(body.get("UserPool"));
         assertTrue(names.contains("custom:tenant_id"));
         assertTrue(names.contains("sub"));
@@ -353,7 +355,7 @@ class CognitoJsonHandlerTest {
         JsonNode body = (JsonNode) handler.handle("DescribeUserPool", describe, "us-east-1").getEntity();
         JsonNode schemaNode = body.get("UserPool").get("SchemaAttributes");
 
-        assertEquals(20, schemaNode.size(), "override should not add a duplicate entry");
+        assertEquals(21, schemaNode.size(), "override should not add a duplicate entry");
         JsonNode emailAttr = StreamSupport.stream(Spliterators.spliteratorUnknownSize(
                 schemaNode.values().iterator(), 0), false)
                 .filter(n -> "email".equals(n.get("Name").asString()))
@@ -515,10 +517,119 @@ class CognitoJsonHandlerTest {
 
         assertFalse(createClient.has("AnalyticsConfiguration"),
                 "CreateUserPoolClient must not return AnalyticsConfiguration when not set");
-        assertFalse(createClient.has("TokenValidityUnits"),
-                "CreateUserPoolClient must not return TokenValidityUnits when not set");
         assertFalse(createClient.has("RefreshTokenRotation"),
                 "CreateUserPoolClient must not return RefreshTokenRotation when not set");
+    }
+
+    /** AWS's recorded answers for a pool and a client of which only the names are given. */
+    @Test
+    void anUnconfiguredPoolAndClientReportWhatAwsReports() {
+        ObjectNode created = pool("CreateUserPool", "{'PoolName': 'minimal-pool'}");
+        String poolId = created.path("Id").asString();
+        ObjectNode described = pool("DescribeUserPool", "{'UserPoolId': '" + poolId + "'}");
+
+        assertEquals(20, created.path("SchemaAttributes").size());
+        assertEquals(json("{'Name': 'identities', 'AttributeDataType': 'String', 'DeveloperOnlyAttribute': false,"
+                + "'Mutable': true, 'Required': false, 'StringAttributeConstraints': {}}"),
+                described.path("SchemaAttributes").path(20));
+        for (ObjectNode pool : List.of(created, described)) {
+            // Below are the caller's names and what Floci sets for each pool; the policies have their own case.
+            pool.remove(List.of("Id", "Name", "Arn", "Status", "CreationDate", "LastModifiedDate", "SchemaAttributes",
+                    "UserPoolTags", "Policies"));
+            assertEquals(json("""
+                    {'AccountRecoverySetting': {'RecoveryMechanisms': [{'Name': 'verified_email', 'Priority': 1},
+                       {'Name': 'verified_phone_number', 'Priority': 2}]},
+                     'AcrConfiguration': {'Level1': {'AcrValue': 'urn:cognito:loa:1'},
+                       'Level2': {'AcrValue': 'urn:cognito:loa:2'}, 'Level3': {'AcrValue': 'urn:cognito:loa:3'},
+                       'Level4': {'AcrValue': 'urn:cognito:loa:4'}},
+                     'AdminCreateUserConfig': {'AllowAdminCreateUserOnly': false, 'UnusedAccountValidityDays': 7},
+                     'DeletionProtection': 'INACTIVE', 'EmailConfiguration': {'EmailSendingAccount': 'COGNITO_DEFAULT'},
+                     'EstimatedNumberOfUsers': 0, 'IssuerConfiguration': {'Type': 'ORIGINAL'},
+                     'KeyConfiguration': {'KeyType': 'AWS_OWNED_KEY'}, 'LambdaConfig': {}, 'MfaConfiguration': 'OFF',
+                     'UserAttributeUpdateSettings': {'AttributesRequireVerificationBeforeUpdate': []},
+                     'UserPoolTier': 'ESSENTIALS',
+                     'VerificationMessageTemplate': {'DefaultEmailOption': 'CONFIRM_WITH_CODE'}}"""), pool);
+        }
+
+        // AWS reports no SupportedIdentityProviders here; Floci keeps the provider its managed login then offers.
+        ObjectNode client = (ObjectNode) answer("CreateUserPoolClient",
+                "{'UserPoolId': '" + poolId + "', 'ClientName': 'minimal-client'}").path("UserPoolClient");
+        client.remove(List.of("ClientId", "ClientName", "UserPoolId", "CreationDate", "LastModifiedDate",
+                "GenerateSecret"));
+        assertEquals(json("""
+                {'AllowedOAuthFlowsUserPoolClient': false, 'AuthSessionValidity': 3, 'ClientType': 'REGULAR',
+                 'EnablePropagateAdditionalUserContextData': false, 'EnableTokenRevocation': true,
+                 'RefreshTokenValidity': 30, 'TokenValidityUnits': {},
+                 'SupportedIdentityProviders': ['COGNITO']}"""), client);
+    }
+
+    /** What a pool was given in part is reported whole, and what it was given stays. */
+    @Test
+    void aSettingGivenInPartReportsTheRestAsAwsDoes() {
+        ObjectNode pool = pool("CreateUserPool", """
+                {'PoolName': 'partial-pool', 'UserPoolAddOns': {'AdvancedSecurityMode': 'ENFORCED'},
+                 'UserPoolTier': 'PLUS', 'AdminCreateUserConfig': {'AllowAdminCreateUserOnly': true},
+                 'VerificationMessageTemplate': {'EmailSubject': 'Your code'},
+                 'Policies': {'PasswordPolicy': {'MinimumLength': 10, 'RequireNumbers': true}},
+                 'AccountRecoverySetting': {'RecoveryMechanisms': [{'Name': 'admin_only', 'Priority': 1}]},
+                 'Schema': [{'Name': 'email', 'Required': true, 'AttributeDataType': 'String'},
+                   {'Name': 'tier', 'AttributeDataType': 'Number'}, {'Name': 'member', 'AttributeDataType': 'Boolean'}]}
+                """);
+
+        assertEquals(json("{'AdvancedSecurityMode': 'ENFORCED',"
+                + "'AdvancedSecurityAdditionalFlows': {'CustomAuthMode': 'AUDIT'}}"), pool.path("UserPoolAddOns"));
+        assertEquals(json("{'AllowAdminCreateUserOnly': true, 'UnusedAccountValidityDays': 7}"),
+                pool.path("AdminCreateUserConfig"));
+        assertEquals(json("{'DefaultEmailOption': 'CONFIRM_WITH_CODE', 'EmailSubject': 'Your code'}"),
+                pool.path("VerificationMessageTemplate"));
+        assertEquals(json("{'MinimumLength': 10, 'RequireNumbers': true, 'RequireLowercase': false,"
+                + "'RequireSymbols': false, 'RequireUppercase': false, 'TemporaryPasswordValidityDays': 7}"),
+                pool.path("Policies").path("PasswordPolicy"));
+        assertEquals(json("{'RecoveryMechanisms': [{'Name': 'admin_only', 'Priority': 1}]}"),
+                pool.path("AccountRecoverySetting"));
+        JsonNode schema = pool.path("SchemaAttributes");
+        assertEquals(json("{'Name': 'email', 'AttributeDataType': 'String', 'DeveloperOnlyAttribute': false,"
+                + "'Mutable': true, 'Required': true,"
+                + "'StringAttributeConstraints': {'MinLength': '0', 'MaxLength': '2048'}}"), schema.path(10));
+        assertEquals(json("{'Name': 'custom:tier', 'AttributeDataType': 'Number', 'DeveloperOnlyAttribute': false,"
+                + "'Mutable': true, 'Required': false, 'NumberAttributeConstraints': {}}"), schema.path(20));
+        assertEquals(json("{'Name': 'custom:member', 'AttributeDataType': 'Boolean', 'DeveloperOnlyAttribute': false,"
+                + "'Mutable': true, 'Required': false}"), schema.path(21));
+    }
+
+    /** The policy's days count before UnusedAccountValidityDays, so the default of the older setting isn't reported. */
+    @Test
+    void aPoolWithDaysOfItsOwnForTemporaryPasswordsReportsNoOtherDays() {
+        ObjectNode pool = pool("CreateUserPool", "{'PoolName': 'three-days', 'Policies': {'PasswordPolicy': "
+                + "{'MinimumLength': 8, 'TemporaryPasswordValidityDays': 3}}}");
+
+        assertEquals(json("{'AllowAdminCreateUserOnly': false}"), pool.path("AdminCreateUserConfig"));
+    }
+
+    /** The policy's check takes a whole number in every form, and it is stored as given. */
+    @ParameterizedTest
+    @ValueSource(strings = {"7.0", "'7'", "0"})
+    void aPoolWhoseDaysAreWrittenAnotherWayReportsThem(String days) {
+        ObjectNode pool = pool("CreateUserPool", "{'PoolName': 'seven-days', 'Policies': {'PasswordPolicy': "
+                + "{'MinimumLength': 8, 'TemporaryPasswordValidityDays': " + days + "}}}");
+
+        assertEquals(json("{'AllowAdminCreateUserOnly': false, 'UnusedAccountValidityDays': 7}"),
+                pool.path("AdminCreateUserConfig"));
+        assertEquals(pool.path("AdminCreateUserConfig"), pool("DescribeUserPool",
+                "{'UserPoolId': '" + pool.path("Id").asString() + "'}").path("AdminCreateUserConfig"));
+    }
+
+    private ObjectNode pool(String operation, String request) {
+        return (ObjectNode) answer(operation, request).path("UserPool");
+    }
+
+    private JsonNode answer(String operation, String request) {
+        return mapper.readTree(((JsonNode) handler.handle(operation, json(request), "us-east-1").getEntity())
+                .toString());
+    }
+
+    private JsonNode json(String text) {
+        return mapper.readTree(text.replace('\'', '"'));
     }
 
     // Issue #1563 — AdminLinkProviderForUser

@@ -134,7 +134,7 @@ import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
 @ApplicationScoped
 public class CognitoService implements ResourceProvider, StoredResourceArns {
-    private static final int DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS = 30;
+    static final int DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS = 30;
     private static final List<String> OIDC_PROFILE_ATTRIBUTES = List.of("name", "family_name", "given_name",
             "middle_name", "nickname", "preferred_username", "profile", "picture", "website", "gender", "birthdate",
             "zoneinfo", "locale");
@@ -151,7 +151,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final List<String> DELIVERY_MEDIUMS = List.of("SMS", "EMAIL");
     // JVM-local stripes bound lock memory without retaining one lock for every user key.
     private static final int USER_LOCK_STRIPES = 512;
-    private static final int DEFAULT_TEMPORARY_PASSWORD_DAYS = 7;
+    static final int DEFAULT_TEMPORARY_PASSWORD_DAYS = 7;
     // A Cognito email attribute is one address, not an SES display-name or recipient list.
     private static final Pattern EMAIL_ATTRIBUTE_PATTERN =
             Pattern.compile("[^\\s\\p{Cntrl}@<>,;]+@[^\\s\\p{Cntrl}@<>,;]+");
@@ -818,8 +818,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * documents explicitly).
      *
      * <p>RequireUppercase, RequireLowercase, RequireNumbers and RequireSymbols are deliberately
-     * left alone: absence means "not required", matching live Cognito and avoiding Terraform
-     * plan drift.
+     * left alone: absence means "not required", which {@link CognitoReportedSettings#policies} reports
+     * as false.
      *
      * <p>Deliberately does not fabricate a {@code PasswordPolicy} for a pool that supplies none
      * at all — every other test and fixture in this codebase creates pools that way, relying on
@@ -7760,7 +7760,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         user.setPasswordHistory(history.stream().limit(Math.max(0, retain)).toList());
     }
 
-    private int policyInt(Map<String, Object> policy, String key) {
+    static int policyInt(Map<String, Object> policy, String key) {
         Object value = policy.get(key);
         if (value instanceof Number number) {
             return number.intValue();

@@ -33,6 +33,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -207,7 +208,9 @@ public class CognitoJsonHandler {
     private Response handleDescribeUserPool(JsonNode request) {
         UserPool pool = service.describeUserPool(JsonNodes.asText(request.path("UserPoolId")));
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("UserPool", userPoolToFullNode(pool));
+        ObjectNode described = userPoolToFullNode(pool);
+        described.withArray("SchemaAttributes").add(objectMapper.valueToTree(CognitoReportedSettings.IDENTITIES));
+        response.set("UserPool", described);
         return Response.ok(response).build();
     }
 
@@ -1383,19 +1386,21 @@ public class CognitoJsonHandler {
             node.put("CustomDomain", domains.customDomain());
         }
 
-        node.set("Policies", objectMapper.valueToTree(p.getPolicies() != null ? p.getPolicies() : new HashMap<>()));
+        node.set("Policies", objectMapper.valueToTree(CognitoReportedSettings.policies(p)));
         node.put("DeletionProtection", p.getDeletionProtection() != null ? p.getDeletionProtection() : "INACTIVE");
         node.set("LambdaConfig", objectMapper.valueToTree(p.getLambdaConfig() != null ? p.getLambdaConfig() : new HashMap<>()));
-        node.set("SchemaAttributes", objectMapper.valueToTree(CognitoStandardAttributes.merge(p.getSchemaAttributes())));
-        node.set("AutoVerifiedAttributes", objectMapper.valueToTree(p.getAutoVerifiedAttributes() != null ? p.getAutoVerifiedAttributes() : new ArrayList<>()));
-        node.set("AliasAttributes", objectMapper.valueToTree(p.getAliasAttributes() != null ? p.getAliasAttributes() : new ArrayList<>()));
-        node.set("UsernameAttributes", objectMapper.valueToTree(p.getUsernameAttributes() != null ? p.getUsernameAttributes() : new ArrayList<>()));
+        node.set("SchemaAttributes", objectMapper.valueToTree(CognitoReportedSettings.schema(p)));
+        // AWS leaves a list or structure that has nothing in it out of the answer.
+        setUnlessEmpty(node, "AutoVerifiedAttributes", p.getAutoVerifiedAttributes());
+        setUnlessEmpty(node, "AliasAttributes", p.getAliasAttributes());
+        setUnlessEmpty(node, "UsernameAttributes", p.getUsernameAttributes());
 
         if (p.getSmsVerificationMessage() != null) node.put("SmsVerificationMessage", p.getSmsVerificationMessage());
         if (p.getEmailVerificationMessage() != null) node.put("EmailVerificationMessage", p.getEmailVerificationMessage());
         if (p.getEmailVerificationSubject() != null) node.put("EmailVerificationSubject", p.getEmailVerificationSubject());
 
-        node.set("VerificationMessageTemplate", objectMapper.valueToTree(p.getVerificationMessageTemplate() != null ? p.getVerificationMessageTemplate() : new HashMap<>()));
+        node.set("VerificationMessageTemplate", objectMapper.valueToTree(
+                CognitoReportedSettings.verificationMessageTemplate(p)));
 
         if (p.getSmsAuthenticationMessage() != null) node.put("SmsAuthenticationMessage", p.getSmsAuthenticationMessage());
 
@@ -1405,31 +1410,27 @@ public class CognitoJsonHandler {
         // DescribeUserPool, which never writes the key when unset). An empty object here (the
         // prior bug) made a re-planning Terraform see one block with false/false the first time
         // and no block at all the next, reporting perpetual drift.
-        if (p.getDeviceConfiguration() != null && !p.getDeviceConfiguration().isEmpty()) {
-            node.set("DeviceConfiguration", objectMapper.valueToTree(p.getDeviceConfiguration()));
-        }
+        setUnlessEmpty(node, "DeviceConfiguration", p.getDeviceConfiguration());
         node.put("EstimatedNumberOfUsers", p.getEstimatedNumberOfUsers());
         Map<String, Object> emailConfig = p.getEmailConfiguration() != null
                 ? new HashMap<>(p.getEmailConfiguration()) : new HashMap<>();
         emailConfig.putIfAbsent("EmailSendingAccount", "COGNITO_DEFAULT");
         node.set("EmailConfiguration", objectMapper.valueToTree(emailConfig));
-        node.set("SmsConfiguration", objectMapper.valueToTree(p.getSmsConfiguration() != null ? p.getSmsConfiguration() : new HashMap<>()));
+        setUnlessEmpty(node, "SmsConfiguration", p.getSmsConfiguration());
         node.set("UserPoolTags", objectMapper.valueToTree(p.getUserPoolTags() != null ? p.getUserPoolTags() : new HashMap<>()));
-        node.set("AdminCreateUserConfig", objectMapper.valueToTree(p.getAdminCreateUserConfig() != null ? p.getAdminCreateUserConfig() : new HashMap<>()));
+        node.set("AdminCreateUserConfig", objectMapper.valueToTree(CognitoReportedSettings.adminCreateUserConfig(p)));
         // Same reasoning as DeviceConfiguration above: an unconfigured pool omits the
         // UserPoolAddOns key entirely, it isn't present with AdvancedSecurityMode filled in or
         // as a JSON null - confirmed by re-planning Terraform, which otherwise saw the block
         // appear at apply (captured into state) and disappear on the next refresh.
-        if (p.getUserPoolAddOns() != null && !p.getUserPoolAddOns().isEmpty()) {
-            node.set("UserPoolAddOns", objectMapper.valueToTree(p.getUserPoolAddOns()));
-        }
-        node.set("UsernameConfiguration", objectMapper.valueToTree(p.getUsernameConfiguration() != null ? p.getUsernameConfiguration() : new HashMap<>()));
-        node.set("AccountRecoverySetting", objectMapper.valueToTree(p.getAccountRecoverySetting() != null ? p.getAccountRecoverySetting() : new HashMap<>()));
-        // Same reasoning as UserPoolAddOns above: an unconfigured pool omits this optional
-        // member entirely rather than returning an empty object.
-        if (p.getUserAttributeUpdateSettings() != null && !p.getUserAttributeUpdateSettings().isEmpty()) {
-            node.set("UserAttributeUpdateSettings", objectMapper.valueToTree(p.getUserAttributeUpdateSettings()));
-        }
+        setUnlessEmpty(node, "UserPoolAddOns", CognitoReportedSettings.addOns(p));
+        setUnlessEmpty(node, "UsernameConfiguration", p.getUsernameConfiguration());
+        node.set("AccountRecoverySetting", objectMapper.valueToTree(CognitoReportedSettings.accountRecovery(p)));
+        // AWS reports the empty list, which Terraform reads as no block.
+        node.set("UserAttributeUpdateSettings", objectMapper.valueToTree(CognitoReportedSettings.attributeUpdates(p)));
+        // Floci keeps neither from a request: its tokens have the original issuer and no acr claim of their own.
+        node.set("IssuerConfiguration", objectMapper.valueToTree(CognitoReportedSettings.ORIGINAL_ISSUER));
+        node.set("AcrConfiguration", objectMapper.valueToTree(CognitoReportedSettings.ACR_LEVELS));
         node.put("UserPoolTier", p.getUserPoolTier() != null ? p.getUserPoolTier() : "ESSENTIALS");
         ObjectNode key = node.putObject("KeyConfiguration");
         if (p.getAtRestKeyArn() == null) {
@@ -1442,9 +1443,13 @@ public class CognitoJsonHandler {
     }
 
 
-    @SuppressWarnings("unchecked")
-
-
+    private void setUnlessEmpty(ObjectNode node, String member, Object setting) {
+        boolean empty = setting instanceof Collection<?> list ? list.isEmpty()
+                : !(setting instanceof Map<?, ?> structure) || structure.isEmpty();
+        if (!empty) {
+            node.set(member, objectMapper.valueToTree(setting));
+        }
+    }
 
     private ObjectNode clientToDescriptionNode(UserPoolClient c) {
         ObjectNode node = objectMapper.createObjectNode();
@@ -1465,41 +1470,33 @@ public class CognitoJsonHandler {
         }
         node.put("GenerateSecret", c.isGenerateSecret());
         node.put("AllowedOAuthFlowsUserPoolClient", c.isAllowedOAuthFlowsUserPoolClient());
-        ArrayNode flows = node.putArray("AllowedOAuthFlows");
-        c.getAllowedOAuthFlows().forEach(flows::add);
-        ArrayNode scopes = node.putArray("AllowedOAuthScopes");
-        c.getAllowedOAuthScopes().forEach(scopes::add);
+        setUnlessEmpty(node, "AllowedOAuthFlows", c.getAllowedOAuthFlows());
+        setUnlessEmpty(node, "AllowedOAuthScopes", c.getAllowedOAuthScopes());
         Optional.ofNullable(c.getAnalyticsConfiguration())
                 .ifPresent(it -> node.set("AnalyticsConfiguration", objectMapper.valueToTree(it)));
-        ArrayNode callbackUrls = node.putArray("CallbackURLs");
-        c.getCallbackURLs().forEach(callbackUrls::add);
+        setUnlessEmpty(node, "CallbackURLs", c.getCallbackURLs());
         if (c.getDefaultRedirectURI() != null) {
             node.put("DefaultRedirectURI", c.getDefaultRedirectURI());
         }
-        ArrayNode explicitAuthFlows = node.putArray("ExplicitAuthFlows");
-        c.getExplicitAuthFlows().forEach(explicitAuthFlows::add);
+        setUnlessEmpty(node, "ExplicitAuthFlows", c.getExplicitAuthFlows());
         if (c.getAccessTokenValidity() != null) {
             node.put("AccessTokenValidity", c.getAccessTokenValidity());
         }
         if (c.getIdTokenValidity() != null) {
             node.put("IdTokenValidity", c.getIdTokenValidity());
         }
-        ArrayNode logoutUrls = node.putArray("LogoutURLs");
-        c.getLogoutURLs().forEach(logoutUrls::add);
+        setUnlessEmpty(node, "LogoutURLs", c.getLogoutURLs());
         if (c.getPreventUserExistenceErrors() != null) {
             node.put("PreventUserExistenceErrors", c.getPreventUserExistenceErrors());
         }
-        ArrayNode readAttributes = node.putArray("ReadAttributes");
-        c.getReadAttributes().forEach(readAttributes::add);
-        if (c.getRefreshTokenValidity() != null) {
-            node.put("RefreshTokenValidity", c.getRefreshTokenValidity());
-        }
-        ArrayNode supportedIdentityProviders = node.putArray("SupportedIdentityProviders");
-        c.getSupportedIdentityProviders().forEach(supportedIdentityProviders::add);
-        Optional.ofNullable(c.getTokenValidityUnits())
-                .ifPresent(it -> node.set("TokenValidityUnits", objectMapper.valueToTree(it)));
-        ArrayNode writeAttributes = node.putArray("WriteAttributes");
-        c.getWriteAttributes().forEach(writeAttributes::add);
+        setUnlessEmpty(node, "ReadAttributes", c.getReadAttributes());
+        node.put("RefreshTokenValidity", c.getRefreshTokenValidity() != null
+                ? c.getRefreshTokenValidity() : CognitoService.DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS);
+        setUnlessEmpty(node, "SupportedIdentityProviders", c.getSupportedIdentityProviders());
+        node.set("TokenValidityUnits", objectMapper.valueToTree(
+                c.getTokenValidityUnits() != null ? c.getTokenValidityUnits() : Map.of()));
+        node.put("ClientType", "REGULAR");
+        setUnlessEmpty(node, "WriteAttributes", c.getWriteAttributes());
         Optional.ofNullable(c.getRefreshTokenRotation())
                 .ifPresent(it -> node.set("RefreshTokenRotation", objectMapper.valueToTree(it)));
         if (c.getEnableTokenRevocation() != null) {

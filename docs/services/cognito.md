@@ -97,7 +97,7 @@ format. Validation runs before pool or client lookup.
 | Action | Description |
 |--------|-------------|
 | CreateUserPool | Creates a local user pool, applying supported `floci:*` creation-time overrides from tags. |
-| DescribeUserPool | Returns the stored user pool configuration. |
+| DescribeUserPool | Returns the user pool configuration, with [AWS's value for a setting that was never given](#settings-that-were-never-given). |
 | ListUserPools | Lists local user pools visible in the request region, ordered by pool id. Returns up to `MaxResults` pools (1 to 60, required) and a `NextToken` while more remain. |
 | UpdateUserPool | Updates mutable user pool settings and persisted user-pool tags. |
 | DeleteUserPool | Deletes a local user pool and everything it owns: users, groups, app clients, resource servers, identity providers, revoked tokens and verification codes. Refused with `InvalidParameterException` while `DeletionProtection` is `ACTIVE` (switch it to `INACTIVE` with `UpdateUserPool` first, as on AWS) or while a domain is still configured. |
@@ -201,12 +201,38 @@ rollback puts back the former key without asking. Floci does not encrypt the use
 | UntagResource | Removes tags from a user pool's persisted tag map. |
 | ListTagsForResource | Returns the persisted user-pool tags. |
 
+### Settings that were never given {#settings-that-were-never-given}
+
+The answers that show a user pool or an app client report the value AWS does for a setting the caller left out, as
+recorded in [AWS's evaluation
+suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/cognito-idp/user-pool-minimal-create-defaults-and-mfa-off.json):
+
+| Setting | Reported |
+|---|---|
+| `AccountRecoverySetting` | `verified_email`, then `verified_phone_number` |
+| `AdminCreateUserConfig` | `AllowAdminCreateUserOnly` `false`, `UnusedAccountValidityDays` `7` unless the password policy has days of its own |
+| `VerificationMessageTemplate` | `DefaultEmailOption` `CONFIRM_WITH_CODE` |
+| `UserAttributeUpdateSettings` | an empty `AttributesRequireVerificationBeforeUpdate` |
+| `Policies.PasswordPolicy`, given without them | `RequireUppercase`, `RequireLowercase`, `RequireNumbers`, `RequireSymbols` `false`, `TemporaryPasswordValidityDays` `7` |
+| `UserPoolAddOns`, with threat protection on | `AdvancedSecurityAdditionalFlows.CustomAuthMode` `AUDIT` |
+| `SchemaAttributes` | every flag and the constraints of each attribute, and `identities` in `DescribeUserPool` |
+| `IssuerConfiguration`, `AcrConfiguration` | `ORIGINAL` and `urn:cognito:loa:1` to `4`; Floci keeps neither from a request |
+| App client: `RefreshTokenValidity`, `TokenValidityUnits`, `ClientType` | `30`, an empty structure, `REGULAR` |
+
+A list or structure with nothing in it (`AliasAttributes`, `UsernameAttributes`, `AutoVerifiedAttributes`,
+`SmsConfiguration`, `UsernameConfiguration`, an app client's lists) is left out, as on AWS. What is stored stays as the
+caller gave it. Two answers differ from AWS's: a user pool made without a `PasswordPolicy` reports none and enforces
+none, where AWS gives it one of eight characters of all four kinds, and an app client made without
+`SupportedIdentityProviders` reports `COGNITO`, the provider its managed login offers. A pool that was never given
+`AccountRecoverySetting` still asks for a second factor by email where MFA is required; once the reported value is sent
+in `UpdateUserPool`, email is the pool's primary recovery and no second factor.
+
 ### User Pool Clients
 
 | Action | Description |
 |--------|-------------|
 | CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. |
-| DescribeUserPoolClient | Returns the stored app client configuration. |
+| DescribeUserPoolClient | Returns the app client configuration, with [AWS's value for a setting that was never given](#settings-that-were-never-given). |
 | ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
