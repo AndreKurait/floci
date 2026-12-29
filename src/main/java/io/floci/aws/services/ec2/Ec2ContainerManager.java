@@ -281,6 +281,7 @@ public class Ec2ContainerManager {
     private final Clock clock;
     private final LongSupplier nanoTime;
     private volatile Consumer<Instance> guestShutdownHandler = instance -> { };
+    private volatile Consumer<Instance> guestRebootHandler = this::reboot;
     private volatile NamespaceListener namespaceListener;
     /** Containers Floci itself is stopping or restarting while their instance stays running. */
     private final Set<String> flociStoppedContainers = ConcurrentHashMap.newKeySet();
@@ -1793,6 +1794,9 @@ public class Ec2ContainerManager {
         }
         options.ulimits().forEach((name, limit) -> specBuilder.withUlimit(name, limit.soft(), limit.hard()));
         options.mounts().forEach(specBuilder::withMount);
+        if (image.dockerRuntime() != null) {
+            specBuilder.withRuntime(image.dockerRuntime());
+        }
         if (!mounts.isEmpty()) {
             specBuilder.withCapAdd("SYS_RESOURCE");
             Set<String> devices = new HashSet<>();
@@ -2103,6 +2107,15 @@ public class Ec2ContainerManager {
                         instance.getInstanceId());
                 return;
             }
+        } else if (Ec2GuestReboots.isRebootExit(exitCode)) {
+            LOG.infov("EC2 instance {0} rebooted from its guest", instance.getInstanceId());
+            try {
+                guestRebootHandler.accept(instance);
+            } catch (Exception e) {
+                LOG.warnv("Could not reboot EC2 instance {0} as its guest asked: {1}",
+                        instance.getInstanceId(), e.getMessage());
+            }
+            return;
         }
         LOG.infov("EC2 instance {0} shut down from its guest (container exit code {1})",
                 instance.getInstanceId(), String.valueOf(exitCode));
@@ -2117,6 +2130,11 @@ public class Ec2ContainerManager {
     /** Called when an instance's guest shuts itself down, so its shutdown behavior can be applied. */
     void setGuestShutdownHandler(Consumer<Instance> guestShutdownHandler) {
         this.guestShutdownHandler = guestShutdownHandler;
+    }
+
+    /** Called when an instance's guest reboots itself, so its container starts again as after RebootInstances. */
+    void setGuestRebootHandler(Consumer<Instance> guestRebootHandler) {
+        this.guestRebootHandler = guestRebootHandler;
     }
 
     void setPersister(Consumer<Instance> persister) {

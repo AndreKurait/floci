@@ -2766,6 +2766,30 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void aGuestThatRebootsItselfIsStartedAgainAndNotShutDown() throws Exception {
+        LaunchHarness harness = launchHarness();
+        List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
+        List<Instance> shutDown = new CopyOnWriteArrayList<>();
+        harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+        RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        when(restart.exec()).thenAnswer(invocation -> {
+            liveness.set(ContainerLiveness.RUNNING);
+            return null;
+        });
+        Instance instance = launchRunningInstance(harness, "i-guestreboot", exitWatches);
+
+        liveness.set(ContainerLiveness.NOT_RUNNING);
+        exitWatches.getLast().onNext(exitStatus(129));
+        awaitUntil(() -> exitWatches.size() == 2, Duration.ofSeconds(5));
+
+        verify(restart).exec();
+        assertEquals("running", instance.getState().getName());
+        assertEquals(List.of(), shutDown);
+    }
+
+    @Test
     void aGuestShutdownIsReportedWhenDockerAnswersOnlyOnASecondCheck() throws Exception {
         LaunchHarness harness = launchHarness();
         List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
@@ -7979,6 +8003,17 @@ class Ec2ContainerManagerTest {
         assertEquals(Set.of(Capability.NET_ADMIN, Capability.NET_RAW, Capability.SYS_PTRACE),
                 Set.of(host.getCapDrop()));
         assertEquals("container:firewall-helper", host.getNetworkMode());
+    }
+
+    @Test
+    void onlyAnImageThatNamesADockerRuntimeGetsIt() throws Exception {
+        ContainerSpec named = launchConfiguredGuest(new ResolvedAmiImage("example/guest:1", ResolvedAmiImage.IMAGE_RUNTIME,
+                false, null, List.of(), 0, null, 0, List.of(), "own-clock"), Map.of(), false, true, false);
+        assertEquals("own-clock", createGuestHostConfig(named).getRuntime());
+
+        ContainerSpec other = launchConfiguredGuest(new ResolvedAmiImage("example/guest:1", ResolvedAmiImage.IMAGE_RUNTIME,
+                false, null), Map.of(), false, true, false);
+        assertNull(createGuestHostConfig(other).getRuntime());
     }
 
     @ParameterizedTest
