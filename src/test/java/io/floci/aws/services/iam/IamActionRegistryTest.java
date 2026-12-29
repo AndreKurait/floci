@@ -933,6 +933,7 @@ class IamActionRegistryTest {
     @Test
     void s3VersionedObjectRequestsResolveToTheVersionActions() {
         assertEquals("s3:GetObjectVersion", s3Action("GET", "/bucket/key", "versionId=v1"));
+        assertEquals("s3:GetObjectVersion", s3Action("HEAD", "/bucket/key", "versionId=v1"));
         assertEquals("s3:DeleteObjectVersion", s3Action("DELETE", "/bucket/key", "versionId=v1"));
         assertEquals("s3:GetObjectVersionAcl", s3Action("GET", "/bucket/key", "acl", "versionId=v1"));
         assertEquals("s3:PutObjectVersionAcl", s3Action("PUT", "/bucket/key", "acl", "versionId=v1"));

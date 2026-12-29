@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.QueryRequests.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -607,7 +608,8 @@ class IamRestRoutesTest {
 
     /**
      * A request two operations' routes take alike, none outranking the other, is ambiguous: one naming two of S3's
-     * sub-resources. One a route requiring more takes over one requiring less is not.
+     * sub-resources, also when one of them takes a parameter more. One a route requiring more takes over one requiring
+     * less is not.
      */
     @Test
     void aRequestTwoOperationsRoutesTakeAlikeIsAmbiguous() {
@@ -622,6 +624,18 @@ class IamRestRoutesTest {
         part.add("partNumber", "1");
         part.add("uploadId", "u");
         assertFalse(IamRestRoutes.vendored().ambiguous("s3", "PUT", "/bucket/key", part, false, null));
+
+        assertTrue(IamRestRoutes.vendored().ambiguous("s3", "GET", "/bucket",
+                params("policy", "", "metrics", "", "id", "1"), false, null));
+        assertTrue(IamRestRoutes.vendored().ambiguous("s3", "GET", "/bucket/key",
+                params("acl", "", "uploadId", "u"), false, null));
+        assertTrue(IamRestRoutes.vendored().ambiguous("s3", "GET", "/bucket/key",
+                params("tagging", "", "annotation", "", "annotationName", "n"), false, null));
+        assertTrue(IamRestRoutes.vendored().ambiguous("s3", "POST", "/bucket/key",
+                params("restore", "", "select", "", "select-type", "2"), false, null));
+        // GetPart's request names the uploadId ListParts needs, so it is no request of both.
+        assertFalse(IamRestRoutes.vendored().ambiguous("s3", "GET", "/bucket/key",
+                params("part", "", "partNumber", "1", "uploadId", "u"), false, null));
     }
 
     @ParameterizedTest

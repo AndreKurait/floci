@@ -5,6 +5,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -66,6 +67,15 @@ class S3UnservedObjectPutIntegrationTest {
                 "A header you provided implies functionality that is not implemented",
                 "Header", "x-amz-rename-source");
         given().when().get("/" + bucket + "/source.txt").then().statusCode(200).body(equalTo("source"));
+    }
+
+    /** GetObjectTorrent and GetPart, which Floci does not serve, get neither the object nor the list of its parts. */
+    @ParameterizedTest
+    @CsvSource({"torrent,torrent", "torrent&versionId=null,torrent", "part&partNumber=1&uploadId=u1,part"})
+    void aGetOfAnUnservedSubResourceIsNotAnsweredAsAnother(String query, String named) {
+        given().when().get("/" + bucket + "/" + KEY + "?" + query).then().statusCode(501)
+                .body("Error.Code", equalTo("NotImplemented"))
+                .body("Error.QueryParameter", equalTo(named));
     }
 
     /** Asserts the refusal for a key that is there, which keeps its object, and for one that isn't, which gets none. */

@@ -241,6 +241,19 @@ def test_operations_sharing_a_route_carry_the_query_parameters_and_headers_botoc
                                                         "headers": ["x-amz-copy-source"]}
 
 
+def test_an_operation_requiring_what_tells_the_bare_paths_operations_apart_carries_it():
+    s3 = model("rest-xml", "2006-03-01", GetObject=("GET", "/{Bucket}/{Key+}"), ListParts=("GET", "/{Bucket}/{Key+}"),
+               GetPart=("GET", "/{Bucket}/{Key+}?part"), GetObjectAcl=("GET", "/{Bucket}/{Key+}?acl"),
+               GetOther=("GET", "/{Bucket}/{Key+}?other"))
+    shaped(s3, "ListParts", {"UploadId": ("querystring", "uploadId")})
+    shaped(s3, "GetPart", {"PartNumber": ("querystring", "partNumber"), "UploadId": ("querystring", "uploadId")})
+    shaped(s3, "GetOther", {"Id": ("querystring", "id")})
+    operations = r.build({"s3": s3}, "botocore test")["models"]["s3"]["operations"]
+    assert operations["GetPart"]["requires"] == {"query": ["partNumber", "uploadId"]}
+    assert "requires" not in operations["GetObjectAcl"]
+    assert "requires" not in operations["GetOther"]
+
+
 def test_what_any_two_operations_of_a_route_require_together_must_be_what_one_of_them_requires():
     # A request carrying both `a` and `b` would satisfy both operations, and none requires all it carries.
     route = model("rest-xml", "2006-03-01", WithA=("PUT", "/{Bucket}/{Key+}"), WithB=("PUT", "/{Bucket}/{Key+}"))
