@@ -255,6 +255,10 @@ class SchedulerUniversalSdkActionIntegrationTest {
             "route53:changeTagsForResource | {\"ResourceType\":\"hostedzone\",\"ResourceId\":\"Z0123456789ABCDEFGHIJ\","
                     + "\"AddTags\":[{\"Key\":\"a\",\"Value\":\"b\"}]} | NoSuchHostedZone",
             "s3:deleteBucket | {\"Bucket\":\"usdk-missing\"} | NoSuchBucket",
+            // A bucket may have the name of a path another service shares with S3, here Amplify.
+            "s3:deleteObject | {\"Bucket\":\"webhooks\",\"Key\":\"item\"} | NoSuchBucket",
+            // The path of an API Gateway stage, which would get the request.
+            "s3:deleteObject | {\"Bucket\":\"execute-api\",\"Key\":\"api/stage/item\"} | InvalidBucketName",
             "s3control:deleteAccessPoint | {\"AccountId\":\"000000000000\",\"Name\":\"usdk-missing\"} | NoSuchAccessPoint",
             "iam:deleteUser | {\"UserName\":\"usdk-missing\"} | NoSuchEntity",
             "sns:setTopicAttributes | {\"TopicArn\":\"arn:aws:sns:us-east-1:000000000000:usdk-missing\","
