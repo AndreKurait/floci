@@ -47,6 +47,18 @@ public final class ContainerFiles {
         }
     }
 
+    /** Whether container {@code containerId} holds anything at {@code path}: a file, a folder or a link, wherever it leads. */
+    public static boolean exists(DockerClient docker, String containerId, String path) {
+        try (InputStream archive = docker.copyArchiveFromContainerCmd(containerId, path).exec()) {
+            return true;
+        } catch (NotFoundException expected) {
+            return false;
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not look for " + path + " in container " + containerId + ": "
+                    + e.getMessage(), e);
+        }
+    }
+
     /**
      * Copies the file at {@code path}, an absolute one, in container {@code from} to the same path in container
      * {@code to}, the folders it is in made where missing, with {@code mode}. Whether {@code from} held a file there;

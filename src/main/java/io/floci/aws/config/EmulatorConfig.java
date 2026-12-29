@@ -6201,6 +6201,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean hotAttachAcrossAddressSpaces();
 
         /**
+         * With {@link #hotAttachAcrossAddressSpaces}, loads the IPv4 rules that the guest's own
+         * {@code /etc/sysconfig/iptables} has for an attached interface, before traffic passes by its device. On EC2
+         * the guest's {@code iptables} service loads them; a guest under security-group enforcement may not. The
+         * file's {@code ethN} means the interface with device index N. Rules for the primary interface are not
+         * loaded, and none is where the guest does not enable that service. An interface whose rules cannot be loaded
+         * gets no device: AttachNetworkInterface's attachment ends then, and one of a launch or a start is record-only.
+         * Env: {@code FLOCI_SERVICES_EC2_VPC_NETWORKS_GUEST_IPTABLES_FOR_ATTACHED}.
+         */
+        @WithDefault("false")
+        boolean guestIptablesForAttached();
+
+        /**
          * On Docker Desktop, publish the SSH host port of an instance placed on its own VPC network. Docker Desktop
          * publishes a port only for a container created on its default bridge, so the instance is then on that
          * bridge as well, where every container on it, instances of other VPCs included, can reach it. Off by

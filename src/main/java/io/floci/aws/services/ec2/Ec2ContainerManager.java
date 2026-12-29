@@ -28,6 +28,7 @@ import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -3446,10 +3447,15 @@ public class Ec2ContainerManager {
             }
             if (isolatedHotAttach()) {
                 String primary = primaryInterfaceId(instance);
+                Optional<String> device = Optional.empty();
                 if (primary != null) {
+                    device = firewallManager.attachedDevice(primary, eni.getNetworkInterfaceId());
                     firewallManager.detachDevice(primary, eni.getNetworkInterfaceId());
                 }
                 removeProtectedDevice(instance, eni, helper, primary);
+                if (device.isPresent()) {
+                    unloadGuestIptables(helper, device.get());
+                }
             } else {
                 vpcNetworkManager.detachInterface(interfaceAccount(instance, eni), instance.getRegion(), eni.getVpcId(), networkContainerOf(instance),
                         eni.getPrivateIpAddress(), eni.getMacAddress());
@@ -3480,6 +3486,7 @@ public class Ec2ContainerManager {
                     eni.getMacAddress(), interfaceAccount(instance, eni));
             if (device.isPresent()) {
                 String name = device.get();
+                loadGuestIptables(instance, eni, helper, name);
                 enforceHeld(instance, eni, groups, prefixLists, (held, lists) -> firewallManager.attachDevice(primary,
                         attachedIdentity(instance, eni, held), name, lists));
                 return null;
@@ -3491,6 +3498,7 @@ public class Ec2ContainerManager {
             try {
                 if (device.isPresent()) {
                     removeProtectedDevice(instance, eni, helper, primary);
+                    unloadGuestIptables(helper, device.get());
                 } else {
                     firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
                 }
@@ -3501,6 +3509,48 @@ public class Ec2ContainerManager {
         }
         firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
         return "its address is not on a native VPC network Floci created";
+    }
+
+    /**
+     * Gives {@code device}, the one of the attached interface {@code eni}, the rules that the guest's own service would
+     * load for it. The device is still closed then, and does not open when they cannot be loaded. A guest that does not
+     * enable the service gets none, as on EC2, and loses those that an earlier device of this name left.
+     */
+    private void loadGuestIptables(Instance instance, InstanceNetworkInterface eni, String helper, String device) {
+        String guest = instance.getDockerContainerId();
+        if (!config.services().ec2().vpcNetworks().guestIptablesForAttached()) {
+            return;
+        }
+        if (GuestIptables.ENABLED.stream().noneMatch(link -> ContainerFiles.exists(dockerClient, guest, link))) {
+            LOG.infov("EC2 instance {0} does not enable its iptables service, so interface {1} has its security groups only",
+                    instance.getInstanceId(), eni.getNetworkInterfaceId());
+            unloadGuestIptables(helper, device);
+            return;
+        }
+        Optional<byte[]> file = ContainerFiles.read(dockerClient, guest, GuestIptables.FILE, GuestIptables.MAX_BYTES + 1);
+        if (file.isEmpty()) {
+            throw new IllegalStateException("The guest enables iptables, but its " + GuestIptables.FILE + " is no file");
+        }
+        if (file.get().length > GuestIptables.MAX_BYTES) {
+            throw new IllegalStateException("The guest's " + GuestIptables.FILE + " is too large");
+        }
+        runGuestIptables(helper, GuestIptables.load(new String(file.get(), StandardCharsets.UTF_8), eni.getDeviceIndex(),
+                device), "loaded");
+    }
+
+    /** Takes the rules of a device that is gone away, because Docker can give its name to another one. */
+    private void unloadGuestIptables(String helper, String device) {
+        if (config.services().ec2().vpcNetworks().guestIptablesForAttached()) {
+            runGuestIptables(helper, GuestIptables.unload(device), "removed");
+        }
+    }
+
+    private void runGuestIptables(String helper, String script, String done) {
+        ContainerExec.Result result = firewallManager.runInNamespace(helper, script, 60);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("The guest's " + GuestIptables.FILE + " could not be " + done + ": "
+                    + (result.stdout() + result.stderr()).strip());
+        }
     }
 
     /**
@@ -3533,6 +3583,7 @@ public class Ec2ContainerManager {
                 || instance.getDockerContainerId() == null) {
             return;
         }
+        Optional<String> device = Optional.empty();
         try {
             String helper = networkContainerOf(instance);
             String primary = primaryInterfaceId(instance);
@@ -3542,20 +3593,25 @@ public class Ec2ContainerManager {
                 removeProtectedDevice(instance, eni, helper, primary);
                 return;
             }
-            Optional<String> device = vpcNetworkManager.restoreInterfaceAcrossAddressSpaces(instance.getRegion(),
+            device = vpcNetworkManager.restoreInterfaceAcrossAddressSpaces(instance.getRegion(),
                     eni.getVpcId(), eni.getSubnetId(), helper, eni.getPrivateIpAddress(), eni.getMacAddress(),
                     interfaceAccount(instance, eni));
             if (device.isEmpty()) {
                 plugNetworkInterface(instance, eni, groups, prefixLists);
                 return;
             }
+            String name = device.get();
+            loadGuestIptables(instance, eni, helper, name);
             enforceHeld(instance, eni, groups, prefixLists, (held, lists) -> firewallManager.attachDevice(primary,
-                    attachedIdentity(instance, eni, held), device.get(), lists));
+                    attachedIdentity(instance, eni, held), name, lists));
         } catch (RuntimeException failure) {
             LOG.warnv("Could not restore interface {0} attached to EC2 instance {1}: {2}",
                     eni.getNetworkInterfaceId(), instance.getInstanceId(), failure.getMessage());
             try {
                 removeProtectedDevice(instance, eni, networkContainerOf(instance), primaryInterfaceId(instance));
+                if (device.isPresent()) {
+                    unloadGuestIptables(networkContainerOf(instance), device.get());
+                }
             } catch (RuntimeException cleanup) {
                 LOG.warnv("Could not remove the device of interface {0}: {1}", eni.getNetworkInterfaceId(),
                         cleanup.getMessage());
