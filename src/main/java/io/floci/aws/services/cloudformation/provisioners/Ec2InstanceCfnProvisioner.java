@@ -472,7 +472,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 requireNoneBesideInterfaces(request);
             }
             if (securityGroupIds.isEmpty()) {
-                securityGroupIds = taken.getSecurityGroupIds();
+                securityGroupIds = taken.getSecurityGroups().isEmpty() ? taken.getSecurityGroupIds()
+                        : ec2Service.templateSecurityGroupIds(region, taken, primaryInterface != null
+                                || !ltData.getNetworkInterfaces().isEmpty(), request.getFirst("SubnetId"));
             }
             LaunchTemplateData.NetworkInterface placed = taken.primaryNetworkInterface();
             if (placed != null) {

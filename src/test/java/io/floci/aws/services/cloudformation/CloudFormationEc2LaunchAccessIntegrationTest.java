@@ -259,6 +259,30 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         assertEquals(Stream.concat(open.stream(), Stream.of(web)).collect(Collectors.toSet()), groupsHeld());
     }
 
+    /** A launch template of a stack names groups too, or refers to them, and its instance is launched with them. */
+    @Test
+    void aTemplateOfAStackGivesItsInstanceTheGroupsItNames() {
+        String web = ec2.createSecurityGroup(request -> request.groupName(named("web")).description("web")).groupId();
+        String made = """
+                {"Resources":{"Open":{"Type":"AWS::EC2::SecurityGroup","Properties":{"GroupDescription":"open"}},
+                 "Of":{"Type":"AWS::EC2::LaunchTemplate","Properties":{"LaunchTemplateData":{"ImageId":"%s",
+                   "SecurityGroups":["%s"%s]}}},
+                 "Own":{"Type":"AWS::EC2::Instance","Properties":{"LaunchTemplate":{"LaunchTemplateId":{"Ref":"Of"},
+                   "Version":{"Fn::GetAtt":["Of","LatestVersionNumber"]}}}}}}
+                """;
+        deploy("CreateStack", root, made.formatted(IMAGE, named("web"), ""), "CREATE_COMPLETE");
+        assertEquals(Set.of(web), groupsHeld());
+        deploy("UpdateStack", root, made.formatted(IMAGE, named("web"), ",{\"Ref\":\"Open\"}"), "UPDATE_COMPLETE");
+        assertThat(groupsHeld(), hasItem(web));
+        assertEquals(2, groupsHeld().size());
+        deleteStack(root);
+
+        String own = arn("security-group/" + web);
+        assertCreateRefused(launcher(allow("ec2:CreateLaunchTemplate", "ec2:DeleteLaunchTemplate", "ec2:CreateTags",
+                "ec2:CreateSecurityGroup", "ec2:DeleteSecurityGroup", "ec2:DescribeSecurityGroups"),
+                statement("Deny", RUN, own)), made.formatted(IMAGE, named("web"), ""), RUN, own);
+    }
+
     private Set<String> groupsHeld() {
         return ec2.describeInstances(request -> request.instanceIds(instances())).reservations().getFirst()
                 .instances().getFirst().securityGroups().stream().map(GroupIdentifier::groupId)

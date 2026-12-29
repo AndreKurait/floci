@@ -295,8 +295,21 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
         request.forEach(sent::putSingle);
         return ec2.heldLaunchTemplateData(region, names.get("LaunchTemplateId"), names.get("LaunchTemplateName"),
-                names.get("Version")).map(data -> MAPPER.valueToTree(Ec2LaunchTemplateInputs.taken(data,
-                        Ec2LaunchTemplateInputs.primaryFirst(sent))));
+                names.get("Version")).map(data -> MAPPER.valueToTree(groupsById(Ec2LaunchTemplateInputs.taken(data,
+                        Ec2LaunchTemplateInputs.primaryFirst(sent)), region)));
+    }
+
+    /**
+     * {@code taken} with the security groups it gives by name among those by ID, each the one the launch then takes
+     * ({@link Ec2Service#authorizationGroupIdByName}). A name of none is left out: the launch refuses it.
+     */
+    private LaunchTemplateData groupsById(LaunchTemplateData taken, String region) {
+        List<String> groups = new ArrayList<>(taken.getSecurityGroupIds());
+        taken.getSecurityGroups().forEach(name ->
+                ec2.authorizationGroupIdByName(region, name).ifPresent(groups::add));
+        taken.setSecurityGroupIds(groups.stream().distinct().toList());
+        taken.setSecurityGroups(List.of());
+        return taken;
     }
 
     /**
@@ -328,7 +341,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             putIfSent(names, "LaunchTemplateName", config.launchTemplateName());
             putIfSent(names, "Version", config.version());
             for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
-                JsonNode parameters = MAPPER.valueToTree(Ec2LaunchTemplateInputs.fleetTaken(data.get(), override));
+                JsonNode parameters = MAPPER.valueToTree(groupsById(
+                        Ec2LaunchTemplateInputs.fleetTaken(data.get(), override), region));
                 launches.add(reached.containsKey(launches.size())
                         ? using(Map.copyOf(names), parameters, reached.get(launches.size()), region)
                         : new StoredResourceArns.Launch(Map.copyOf(names), parameters));
@@ -360,7 +374,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         made.put("network-interface", madeInterfaces(placement, launch.template().effectiveAssociatePublicIpAddress(),
                 further, region));
         Set<String> defaults = new LinkedHashSet<>(furtherDefaultGroups(further, placement, region));
-        if (Ec2LaunchTemplateInputs.fleetTaken(launch.template(), launch.override()).getSecurityGroupIds().isEmpty()) {
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(launch.template(), launch.override());
+        if (taken.getSecurityGroupIds().isEmpty() && taken.getSecurityGroups().isEmpty()) {
             ec2.launchDefaultSecurityGroupId(region, placed.subnetId(), placed.availabilityZone(), null)
                     .ifPresent(defaults::add);
         }
@@ -418,7 +433,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         Ec2LaunchTemplateInputs.requestSecurityGroupNames(launch.sent()).forEach(name ->
                 ec2.authorizationGroupIdByName(region, name).ifPresent(groups::add));
         if (launch.existingInterface() == null && !Ec2LaunchTemplateInputs.givesSecurityGroups(launch.sent())
-                && (launch.taken() == null || launch.taken().getSecurityGroupIds().isEmpty())) {
+                && (launch.taken() == null || launch.taken().getSecurityGroupIds().isEmpty()
+                && launch.taken().getSecurityGroups().isEmpty())) {
             ec2.launchDefaultSecurityGroupId(region, launch.subnetId(),
                     launch.sent().getFirst("Placement.AvailabilityZone"), launch.sent().getFirst("Placement.HostId"))
                     .ifPresent(groups::add);

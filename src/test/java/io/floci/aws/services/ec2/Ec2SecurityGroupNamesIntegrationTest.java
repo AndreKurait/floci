@@ -13,6 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.CreateFleetRequest;
+import software.amazon.awssdk.services.ec2.model.DefaultTargetCapacityType;
+import software.amazon.awssdk.services.ec2.model.FleetType;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterfaceSpecification;
@@ -20,6 +23,7 @@ import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.RunInstancesRequest;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -32,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class Ec2SecurityGroupNamesIntegrationTest {
+
+    private static final String IMAGE = "ami-1234567890abcdef0";
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -86,6 +92,52 @@ class Ec2SecurityGroupNamesIntegrationTest {
                 .networkInterfaces(InstanceNetworkInterfaceSpecification.builder().deviceIndex(0).build())));
     }
 
+    /** A template keeps the names it is given, and each launch from it looks them up. */
+    @Test
+    void aTemplateGivesALaunchTheGroupsItNames() throws Exception {
+        String template = admin.createLaunchTemplate(r -> r.launchTemplateName(web).launchTemplateData(data ->
+                data.imageId(IMAGE).instanceType(InstanceType.T3_MICRO).securityGroups(web))).launchTemplate()
+                .launchTemplateId();
+        cleanup.register(() -> admin.deleteLaunchTemplate(r -> r.launchTemplateId(template)));
+        admin.createLaunchTemplateVersion(r -> r.launchTemplateId(template).sourceVersion("1")
+                .launchTemplateData(data -> data.keyName("other")));
+        assertEquals(List.of(List.of(web), List.of(web)), admin.describeLaunchTemplateVersions(r ->
+                r.launchTemplateId(template)).launchTemplateVersions().stream()
+                .map(version -> version.launchTemplateData().securityGroups()).toList());
+
+        Consumer<RunInstancesRequest.Builder> from = r -> r.launchTemplate(named -> named.launchTemplateId(template)
+                .version("1"));
+        assertEquals(Set.of(webId), launched(from));
+        String other = group("group-names-" + UUID.randomUUID(), vpc);
+        assertEquals(Set.of(other), launched(from.andThen(r -> r.securityGroupIds(other))));
+        String subnet = admin.describeSubnets(r -> r.filters(filter -> filter.name("vpc-id").values(vpc))).subnets()
+                .getFirst().subnetId();
+        assertAwsError("InvalidParameterCombination", 400, () -> launch(admin, from.andThen(r -> r.subnetId(subnet))));
+
+        String fleet = admin.createFleet(fleet(template).build()).instances().getFirst().instanceIds().getFirst();
+        cleanup.register(() -> admin.terminateInstances(r -> r.instanceIds(fleet)));
+        assertEquals(Set.of(webId), groups(fleet));
+
+        as(denying(webId), caller -> {
+            assertAwsError("UnauthorizedOperation", 403, () -> launch(caller, from));
+            assertAwsError("DryRunOperation", 412, () -> launch(caller, from.andThen(r -> r.securityGroupIds(other))));
+            assertAwsError("UnauthorizedOperation", 403, () -> caller.createFleet(fleet(template).dryRun(true)
+                    .build()));
+        });
+        as(denying(Ec2Requests.defaultSecurityGroupId(admin, vpc)), caller -> {
+            assertAwsError("DryRunOperation", 412, () -> launch(caller, from));
+            assertAwsError("DryRunOperation", 412, () -> caller.createFleet(fleet(template).dryRun(true).build()));
+        });
+    }
+
+    private static CreateFleetRequest.Builder fleet(String template) {
+        return CreateFleetRequest.builder().type(FleetType.INSTANT)
+                .targetCapacitySpecification(capacity -> capacity.totalTargetCapacity(1)
+                        .defaultTargetCapacityType(DefaultTargetCapacityType.ON_DEMAND))
+                .launchTemplateConfigs(config -> config.launchTemplateSpecification(named ->
+                        named.launchTemplateId(template).version("1")));
+    }
+
     @Test
     void aLaunchIsCheckedOnTheGroupsItNames() throws Exception {
         String usual = Ec2Requests.defaultSecurityGroupId(admin, vpc);
@@ -109,7 +161,8 @@ class Ec2SecurityGroupNamesIntegrationTest {
 
     private static String denying(String group) {
         return """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":["ec2:RunInstances","ec2:CreateFleet"],"Resource":"*"},
                 {"Effect":"Deny","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:*:*:security-group/%s"}]}"""
                 .formatted(group);
     }
@@ -119,7 +172,7 @@ class Ec2SecurityGroupNamesIntegrationTest {
     }
 
     private static RunInstancesRequest.Builder request(Consumer<RunInstancesRequest.Builder> with) {
-        RunInstancesRequest.Builder request = RunInstancesRequest.builder().imageId("ami-1234567890abcdef0")
+        RunInstancesRequest.Builder request = RunInstancesRequest.builder().imageId(IMAGE)
                 .instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1);
         with.accept(request);
         return request;
@@ -129,8 +182,12 @@ class Ec2SecurityGroupNamesIntegrationTest {
     private Set<String> launched(Consumer<RunInstancesRequest.Builder> with) {
         String id = admin.runInstances(request(with).build()).instances().getFirst().instanceId();
         cleanup.register(() -> admin.terminateInstances(r -> r.instanceIds(id)));
-        Instance instance = admin.describeInstances(r -> r.instanceIds(id)).reservations().getFirst().instances()
-                .getFirst();
+        return groups(id);
+    }
+
+    private Set<String> groups(String instanceId) {
+        Instance instance = admin.describeInstances(r -> r.instanceIds(instanceId)).reservations().getFirst()
+                .instances().getFirst();
         return instance.securityGroups().stream().map(GroupIdentifier::groupId).collect(Collectors.toSet());
     }
 

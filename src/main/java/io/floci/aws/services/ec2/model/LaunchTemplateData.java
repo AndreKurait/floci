@@ -51,6 +51,7 @@ public class LaunchTemplateData {
     private InstanceMarketOptions instanceMarketOptions;
     private InstanceRequirements instanceRequirements;
     private List<String> securityGroupIds = new ArrayList<>();
+    private List<String> securityGroups = new ArrayList<>();
     private List<BlockDeviceMapping> blockDeviceMappings = new ArrayList<>();
     private List<NetworkInterface> networkInterfaces = new ArrayList<>();
     private List<TagSpecification> tagSpecifications = new ArrayList<>();
@@ -84,6 +85,7 @@ public class LaunchTemplateData {
         this.instanceMarketOptions = source.instanceMarketOptions;
         this.instanceRequirements = source.instanceRequirements;
         this.securityGroupIds = new ArrayList<>(source.securityGroupIds);
+        this.securityGroups = new ArrayList<>(source.securityGroups);
         this.blockDeviceMappings = new ArrayList<>(source.blockDeviceMappings);
         this.networkInterfaces = new ArrayList<>(source.networkInterfaces);
         this.tagSpecifications = new ArrayList<>(source.tagSpecifications);
@@ -168,6 +170,9 @@ public class LaunchTemplateData {
         }
         if (!override.securityGroupIds.isEmpty()) {
             merged.securityGroupIds = new ArrayList<>(override.securityGroupIds);
+        }
+        if (!override.securityGroups.isEmpty()) {
+            merged.securityGroups = new ArrayList<>(override.securityGroups);
         }
         if (!override.blockDeviceMappings.isEmpty()) {
             merged.blockDeviceMappings = new ArrayList<>(override.blockDeviceMappings);
@@ -277,6 +282,12 @@ public class LaunchTemplateData {
         this.securityGroupIds = securityGroupIds != null ? new ArrayList<>(securityGroupIds) : new ArrayList<>();
     }
 
+    /** The security groups given by name, which a launch looks up in the default VPC. */
+    public List<String> getSecurityGroups() { return securityGroups; }
+    public void setSecurityGroups(List<String> securityGroups) {
+        this.securityGroups = securityGroups != null ? new ArrayList<>(securityGroups) : new ArrayList<>();
+    }
+
     public List<LicenseSpecification> getLicenseSpecifications() { return licenseSpecifications; }
     public void setLicenseSpecifications(List<LicenseSpecification> licenseSpecifications) {
         this.licenseSpecifications = licenseSpecifications != null ? new ArrayList<>(licenseSpecifications)
@@ -340,7 +351,8 @@ public class LaunchTemplateData {
     }
 
     /**
-     * The security groups a launch from this template applies. On AWS, top-level
+     * The security groups a launch from this template applies, beside those it gives by name
+     * ({@link #getSecurityGroups}). On AWS, top-level
      * {@code SecurityGroupIds} and {@code NetworkInterfaces[].Groups} are mutually exclusive, so at
      * most one of the two is populated. Resolving them here — rather than folding the interface
      * groups into the stored top-level list — is what keeps a NetworkInterfaces block readable back

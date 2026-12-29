@@ -1502,7 +1502,7 @@ public class Ec2QueryHandler {
                 iamInstanceProfileArn = service.iamInstanceProfileArn(launchTemplateData);
             }
             if (sgIds.isEmpty()) {
-                sgIds = new ArrayList<>(taken.getSecurityGroupIds());
+                sgIds = service.templateSecurityGroupIds(region, taken, anyInterfaces, p.getFirst("SubnetId"));
             }
             instanceTags = withTemplateTags(taken.getInstanceTags(), instanceTags);
             // Template interface tags are validated and applied only to newly created interfaces below.
@@ -8041,6 +8041,11 @@ public class Ec2QueryHandler {
             }
             xml.end("securityGroupIdSet");
         }
+        if (!data.getSecurityGroups().isEmpty()) {
+            xml.start("securityGroupSet");
+            data.getSecurityGroups().forEach(name -> xml.elem("item", name));
+            xml.end("securityGroupSet");
+        }
 
         if (!data.getTagSpecifications().isEmpty()) {
             xml.start("tagSpecificationSet");
@@ -8155,8 +8160,8 @@ public class Ec2QueryHandler {
                     isSet(profileName) ? profileName : null));
         }
 
-        // SecurityGroups, the groups by name, is not read here; see docs/services/ec2.md's launch-template section.
         data.setSecurityGroupIds(getList(p, prefix + ".SecurityGroupId"));
+        data.setSecurityGroups(getList(p, prefix + ".SecurityGroup"));
         data.setBlockDeviceMappings(Ec2LaunchTemplateInputs.blockDeviceMappings(p, prefix));
         data.setNetworkInterfaces(Ec2LaunchTemplateInputs.networkInterfaces(p, prefix + "."));
         data.setTagSpecifications(parseLaunchTemplateTagSpecifications(p, prefix));
