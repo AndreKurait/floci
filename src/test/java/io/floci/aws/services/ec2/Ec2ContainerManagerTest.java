@@ -2864,6 +2864,23 @@ class Ec2ContainerManagerTest {
         awaitUntil(() -> !harness.manager.isExitUnhandled(instance), Duration.ofSeconds(5));
     }
 
+    /** RebootInstances' own stop of the guest is no shutdown, but the guest's end right after it is. */
+    @Test
+    void aGuestShutdownBeforeRebootInstancesIsOverIsReportedOnce() throws Exception {
+        LaunchHarness harness = launchHarness();
+        RestartableGuest guest = new RestartableGuest(harness);
+        guest.onStart = () -> guest.end(0);
+        Instance instance = launchRunningInstance(harness, "i-endsinreboot", guest.watches);
+
+        harness.manager.reboot(instance);
+
+        awaitUntil(() -> !guest.shutDown.isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of(instance), guest.shutDown);
+        assertEquals(1, guest.starts.get());
+        assertEquals(2, guest.watches.size());
+        assertEquals(List.of(), guest.givenUp);
+    }
+
     @Test
     void aGuestThatRunsForAWhileBetweenItsRebootsIsNeverGivenUp() throws Exception {
         LaunchHarness harness = launchHarness();
