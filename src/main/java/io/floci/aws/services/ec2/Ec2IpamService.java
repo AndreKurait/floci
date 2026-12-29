@@ -780,7 +780,7 @@ public class Ec2IpamService {
         if (ipamPoolIds != null && !ipamPoolIds.isEmpty()) {
             candidates = new ArrayList<>();
             for (String id : ipamPoolIds) {
-                candidates.add(requirePool(region, id));
+                candidates.add(describedPool(region, id));
             }
         } else {
             candidates = new ArrayList<>();
@@ -1664,11 +1664,24 @@ public class Ec2IpamService {
 
     private static AwsException scopeNotFound(String ipamScopeId) {
         return new AwsException("InvalidIpamScopeId.NotFound",
-                "IPAM scope " + ipamScopeId + " does not exist.", 400);
+                "The IPAM scope (" + ipamScopeId + ") does not exist.", 400);
     }
 
     private static AwsException ipamNotFound(String ipamId) {
-        return new AwsException("InvalidIpamId.NotFound", "IPAM " + ipamId + " does not exist.", 400);
+        return new AwsException("InvalidIpamId.NotFound", "The IPAM (" + ipamId + ") does not exist.", 400);
+    }
+
+    /** As {@link #requirePool}, refused in the words of DescribeIpamPools, which the other actions don't use. */
+    private IpamPool describedPool(String region, String ipamPoolId) {
+        try {
+            return requirePool(region, ipamPoolId);
+        } catch (AwsException refusal) {
+            if ("InvalidIpamPoolId.NotFound".equals(refusal.getErrorCode())) {
+                throw new AwsException(refusal.getErrorCode(),
+                        "The IPAM pool (" + ipamPoolId + ") does not exist.", 400);
+            }
+            throw refusal;
+        }
     }
 
     /** The caller's pool {@code ipamPoolId}, or one that is shared with it; refused when there is none. */
@@ -1775,7 +1788,7 @@ public class Ec2IpamService {
 
     private static AwsException poolNotFound(String ipamPoolId) {
         return new AwsException("InvalidIpamPoolId.NotFound",
-                "IPAM pool " + ipamPoolId + " does not exist.", 400);
+                "The ipam-pool ID '" + ipamPoolId + "' does not exist", 400);
     }
 
     private record OwnedPool(String accountId, IpamPool pool) {}

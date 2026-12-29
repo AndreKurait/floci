@@ -85,7 +85,7 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
             return ec2.describeDhcpOptions(ctx.region(), List.of(ctx.priorPhysicalId()), List.of(), 0, null)
                     .items().stream().findFirst().orElse(null);
         } catch (AwsException failure) {
-            if ("InvalidDhcpOptionsID.NotFound".equals(failure.getErrorCode())) {
+            if ("InvalidDhcpOptionID.NotFound".equals(failure.getErrorCode())) {
                 return null;
             }
             throw failure;

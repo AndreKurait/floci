@@ -74,7 +74,7 @@ class Ec2DhcpOptionsIntegrationTest {
             .header("Authorization", AUTH_HEADER)
         .when().post("/").then()
             .statusCode(400)
-            .body(containsString("InvalidDhcpOptionsID.NotFound"));
+            .body(containsString("InvalidDhcpOptionID.NotFound"));
     }
 
     @Test
