@@ -5491,6 +5491,45 @@ class IamEnforcementFilterTest {
         verify(request).abortWith(any());
     }
 
+    /**
+     * What a session reads as a role is decided by that role's permissions alone, as no call a service makes for its
+     * caller; the rest, a write among it, by the caller's.
+     */
+    @Test
+    void whatItReadsAsARoleIsThatRolesRequest() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String readsData = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:*\",\"Resource\":\"arn:aws:s3:::data/*\"},{\"Effect\":\"Deny\",\"Action\":\"*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"Bool\":{\"aws:ViaAWSService\":\"true\"}}}]}";
+        String nothing = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        record Case(String action, String object, String caller, String role, boolean allowed) {
+        }
+        for (Case asked : List.of(
+                new Case("s3:GetObject", "data/vended/p1.csv", nothing, readsData, true),
+                new Case("s3:GetObject", "data/vended/p1.csv", FULL_AWS_ACCESS, nothing, false),
+                new Case("s3:GetObject", "data/events/p1.csv", nothing, FULL_AWS_ACCESS, false),
+                new Case("s3:GetObject", "data/events/p1.csv", FULL_AWS_ACCESS, nothing, true),
+                new Case("s3:PutObject", "data/written/p1.csv", nothing, FULL_AWS_ACCESS, false),
+                new Case("s3:PutObject", "data/vended/p1.csv", FULL_AWS_ACCESS, FULL_AWS_ACCESS, false))) {
+            ContainerRequestContext request = forwardedRequest("s3", asked.action(),
+                    List.of("arn:aws:s3:::" + asked.object()), asked.caller());
+            requestContext.setAccessKeyId("ASIAFORWARD");
+            requestContext.setForwardedVia(null);
+            when(iamService.forwardAccess("ASIAFORWARD")).thenReturn(Optional.of(new IamService.ForwardAccess(
+                    "AKIACALLER", "athena.amazonaws.com", List.of("data/events/", "data/vended/"),
+                    List.of("data/written/"), Map.of("data/vended/", "ASIAROLE", "data/written/", "ASIAROLE"))));
+            when(iamService.isKnownAccessKey("ASIAROLE")).thenReturn(true);
+            when(iamService.resolveCallerContext(eq("ASIAROLE"), any()))
+                    .thenReturn(CallerContext.of(List.of(asked.role())));
+
+            filterWithResourcePolicy(null, "000000000000", false).filter(request);
+
+            verify(request, asked.allowed() ? never() : times(1)).abortWith(any());
+            boolean asRole = asked.object().startsWith("data/vended/") && asked.action().equals("s3:GetObject");
+            assertEquals(asRole ? "ASIAROLE" : "ASIAFORWARD", requestContext.getAccessKeyId(), asked.toString());
+        }
+    }
+
     // ─── Service-call keys ────────────────────────────────────────────────────
 
     private static final String WORKSPACE_A = "arn:aws:aps:us-east-1:000000000000:workspace/ws-a";

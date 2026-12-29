@@ -14,6 +14,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lakeformation.CatalogGrants;
 import io.floci.aws.services.lakeformation.CatalogGrants.CatalogObject;
 import io.floci.aws.services.lakeformation.LakeFormationStorage;
+import io.floci.aws.services.lakeformation.model.ResourceInfo;
 import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -23,7 +24,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.stream.Stream;
 
 /**
  * Whether the caller of a request to the Data Catalog on a table bucket, a catalog federated from Amazon S3 Tables, may
@@ -40,10 +43,21 @@ import java.util.function.BiPredicate;
  * request signed for Glue then needs {@code lakeformation:GetDataAccess} instead, as the Amazon S3 user guide's policy
  * for Glue's Iceberg REST endpoint has it
  * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-glue-endpoint.html">user
- * guide</a>), and the role S3 Tables' permissions ({@link #vendsCredentials}). The Glue guide's page
+ * guide</a>), and the role S3 Tables' permissions ({@link #registeredRole}). The Glue guide's page
  * has "AWS Lake Formation grants determine which catalog resources (databases, tables, columns, rows) the principal can
  * access" there, so the request needs the grant Lake Formation's reference has beside Glue's action too
  * ({@link IamAuthorizedActions#catalogGrant}).
+ *
+ * <p>Athena asks for the same there, with the caller's permissions of Glue beside, and reads a table's files with
+ * credentials Lake Formation vends ({@link #reader}): "If the principal has access, Lake Formation vends temporary
+ * credentials to Athena"
+ * (<a href="https://docs.aws.amazon.com/athena/latest/ug/lf-athena-access.html">Athena user guide</a>). It has no such
+ * credentials for a statement that changes a table: "DDL operations on Iceberg tables require the user to have direct
+ * Amazon S3 access to the Iceberg table location"
+ * (<a href="https://docs.aws.amazon.com/athena/latest/ug/lf-athena-limitations.html">Athena user guide</a>), and Lake
+ * Formation "doesn't support managing permissions on write operations"
+ * (<a href="https://docs.aws.amazon.com/lake-formation/latest/dg/athena-lf.html">Lake Formation guide</a>), so its
+ * caller needs the permissions of S3 Tables too.
  */
 @ApplicationScoped
 public class S3TablesCatalogAccess {
@@ -52,8 +66,15 @@ public class S3TablesCatalogAccess {
     private static final String LAKE_FORMATION = "lakeformation";
     private static final String TABLE = "table";
     private static final String DESCRIBE = "DESCRIBE";
+    private static final String S3_TABLES = "s3tables:";
+    /** Lake Formation's permissions on a table that let their holder read its data. */
+    private static final List<String> DATA_PERMISSIONS = List.of("SELECT", "INSERT", "DELETE");
     private static final String NAMESPACE_KEY = "s3tables:namespace";
     private static final String TABLE_NAME_KEY = "s3tables:tableName";
+    private static final String LOAD_TABLE = "GetTableMetadataLocation";
+    private static final String COMMIT = "UpdateTableMetadataLocation";
+    /** The operations that make, change or drop a table, which Athena has no vended credentials for. */
+    private static final Set<String> TABLE_CHANGES = Set.of("CreateTable", COMMIT, "DeleteTable");
 
     private final IamEnforcementFilter enforcement;
     private final RequestContext requestContext;
@@ -99,13 +120,8 @@ public class S3TablesCatalogAccess {
             return Allowed.EVERYTHING;
         }
         String service = requestContext.getForwardedVia();
-        String asking = service != null ? service.split("\\.", 2)[0]
-                : vendsCredentials(bucket, operation, namespace, name) ? LAKE_FORMATION : GLUE;
-        List<IamAuthorizedActions.CatalogAction> needed = IamAuthorizedActions.catalogActions(asking, operation);
-        if (needed.isEmpty()) {
-            throw refused("No action permits " + operation + " of S3 Tables through " + asking);
-        }
-        for (IamAuthorizedActions.CatalogAction use : needed) {
+        boolean vends = registeredRole(bucket, operation, namespace, name).isPresent();
+        for (IamAuthorizedActions.CatalogAction use : needed(service, operation, vends)) {
             Map<String, List<String>> keys = requestKeys(use.action(), namespace, name);
             try {
                 enforcement.authorizeDelegatedResource(use.action(), arn(bucket, use.type(), namespace, name),
@@ -115,7 +131,68 @@ public class S3TablesCatalogAccess {
                 throw refused(e.getMessage());
             }
         }
-        return LAKE_FORMATION.equals(asking) ? requireGrant(bucket, operation, namespace, name) : Allowed.EVERYTHING;
+        return vends ? requireGrant(bucket, operation, namespace, name) : Allowed.EVERYTHING;
+    }
+
+    /**
+     * The actions the caller needs for {@code operation}, asked by {@code service} or, where it is null, of Glue
+     * itself. Where Lake Formation vends the credentials its own stands for those of S3 Tables, but for a change of a
+     * table through a service.
+     */
+    private static List<IamAuthorizedActions.CatalogAction> needed(String service, String operation, boolean vends) {
+        String asking = service == null ? GLUE : service.split("\\.", 2)[0];
+        List<IamAuthorizedActions.CatalogAction> needed = IamAuthorizedActions.catalogActions(asking, operation);
+        List<IamAuthorizedActions.CatalogAction> vending = vends
+                ? IamAuthorizedActions.catalogActions(LAKE_FORMATION, operation) : List.of();
+        if (needed.isEmpty() || vends && vending.isEmpty()) {
+            throw refused("No action permits " + operation + " of S3 Tables through " + asking);
+        }
+        if (!vends) {
+            return needed;
+        }
+        boolean direct = service != null && TABLE_CHANGES.contains(operation);
+        return Stream.concat(vending.stream(),
+                needed.stream().filter(use -> direct || !use.action().startsWith(S3_TABLES))).toList();
+    }
+
+    /**
+     * Who reads the files of a table for a query: its caller, the role {@code roleArn} whose credentials Lake Formation
+     * vends, or nobody.
+     */
+    public record Reader(boolean allowed, String roleArn) {
+
+        public static final Reader CALLER = new Reader(true, null);
+        public static final Reader NOBODY = new Reader(false, null);
+    }
+
+    /**
+     * Who reads the files of the table {@code name} for the query of this request's caller. Under Lake Formation's
+     * access control that is the registered role, for a caller with a permission on the table's data: whoever has
+     * {@code SELECT} "can query the underlying data in Amazon S3 at the location specified by the table", and with
+     * {@code INSERT} or {@code DELETE} "can insert, update, and read" it
+     * (<a href="https://docs.aws.amazon.com/lake-formation/latest/dg/lf-permissions-reference.html">reference</a>).
+     * Nobody does for a caller without. Anywhere else, and for the account's root, it is the caller.
+     */
+    public Reader reader(GlueCatalogService.FederatedBucket bucket, String namespace, String name) {
+        if (!enforcement.enforces()) {
+            return Reader.CALLER;
+        }
+        String role = registeredRole(bucket, LOAD_TABLE, namespace, name).orElse(null);
+        Optional<IamService.CallerArns> caller = iam.resolveCallerArns(requestContext.getAccessKeyId());
+        if (role == null || caller.isEmpty() || isRoot(caller.get())) {
+            return Reader.CALLER;
+        }
+        String region = regionResolver.getRegion();
+        String principal = caller.get().principalArn();
+        CatalogGrants.Held held = grants.of(principal, regionResolver.getAccountId(), region, catalog(bucket));
+        CatalogObject table = new CatalogObject(namespace, name);
+        return DATA_PERMISSIONS.stream().anyMatch(permission -> held.permits(permission, table))
+                || s3Tables.isCatalogCreator(bucket.bucketArn(), namespace, name, principal, region)
+                ? new Reader(true, role) : Reader.NOBODY;
+    }
+
+    private static boolean isRoot(IamService.CallerArns caller) {
+        return IamService.CallerArns.TYPE_ACCOUNT.equals(caller.principalType());
     }
 
     /**
@@ -123,15 +200,16 @@ public class S3TablesCatalogAccess {
      * the namespace or the table. Who created a namespace or a table through the catalog has every permission on it
      * (<a href="https://docs.aws.amazon.com/lake-formation/latest/dg/implicit-permissions.html">implicit
      * permissions</a>). That a table isn't there is answered to whoever sees its namespace. The account's root is no
-     * principal Lake Formation grants to, and as anywhere under IAM enforcement it may do everything.
+     * principal Lake Formation grants to, and as anywhere under IAM enforcement it may do everything. A commit a service
+     * makes for a query is a change of the table's data, not of its definition: whoever may see the table and has the
+     * permissions of S3 Tables may make it, as Lake Formation manages none on such a write.
      */
     private Allowed requireGrant(GlueCatalogService.FederatedBucket bucket, String operation, String namespace,
                                  String name) {
         String key = requestContext.getAccessKeyId();
         Optional<IamService.CallerArns> caller = iam.resolveCallerArns(key);
         // Without a caller only the root's own key counts: any other is a service's, or has ended since the check above.
-        if (caller.map(found -> IamService.CallerArns.TYPE_ACCOUNT.equals(found.principalType()))
-                .orElseGet(() -> isRootKey(key))) {
+        if (caller.map(S3TablesCatalogAccess::isRoot).orElseGet(() -> isRootKey(key))) {
             return Allowed.EVERYTHING;
         }
         String region = regionResolver.getRegion();
@@ -148,7 +226,8 @@ public class S3TablesCatalogAccess {
                     || table == null
                             && s3Tables.isCatalogCreatorWithin(bucket.bucketArn(), database, principal, region);
         };
-        IamAuthorizedActions.catalogGrant(operation).ifPresent(needed -> {
+        boolean change = COMMIT.equals(operation) && requestContext.getForwardedVia() != null;
+        IamAuthorizedActions.catalogGrant(change ? LOAD_TABLE : operation).ifPresent(needed -> {
             CatalogObject object = named(needed.on(), namespace, name);
             boolean missing = TABLE.equals(needed.on())
                     && s3Tables.tableArn(bucket.bucketArn(), namespace, name, region).isEmpty();
@@ -197,10 +276,10 @@ public class S3TablesCatalogAccess {
      * missing, or where what the operation is on is left to IAM ({@link CatalogGrants#leftToIam}), the caller needs
      * them. A registration of the bucket itself decides before the one for every bucket.
      */
-    private boolean vendsCredentials(GlueCatalogService.FederatedBucket bucket, String operation, String namespace,
-                                     String name) {
+    private Optional<String> registeredRole(GlueCatalogService.FederatedBucket bucket, String operation,
+                                            String namespace, String name) {
         if (!bucket.vendsCredentials()) {
-            return false;
+            return Optional.empty();
         }
         String region = regionResolver.getRegion();
         List<ServiceRoleAuthorizer.Permission> needed = IamAuthorizedActions.catalogActions(GLUE, operation).stream()
@@ -210,17 +289,20 @@ public class S3TablesCatalogAccess {
         CatalogObject object = IamAuthorizedActions.catalogGrant(operation)
                 .map(grant -> named(grant.on(), namespace, name)).orElse(null);
         if (object != null && grants.leftToIam(regionResolver.getAccountId(), region, catalog(bucket), object)) {
-            return false;
+            return Optional.empty();
+        }
+        if (needed.isEmpty()) {
+            return Optional.empty();
         }
         String everyBucket = regionResolver.buildArn("s3tables", region, S3TablesResourceType.BUCKET.resource("*"));
-        return !needed.isEmpty() && lakeFormation.describeResource(region, bucket.bucketArn())
+        return lakeFormation.describeResource(region, bucket.bucketArn())
                 .or(() -> lakeFormation.describeResource(region, everyBucket))
                 .filter(registered -> registered.getRoleArn() != null
                         && Boolean.TRUE.equals(registered.getWithFederation())
                         && !Boolean.TRUE.equals(registered.getHybridAccessEnabled()))
-                .filter(registered -> serviceRoles.refusal(registered.getRoleArn(), regionResolver.getAccountId(),
-                        ServicePrincipals.of(LAKE_FORMATION), null, needed).isEmpty())
-                .isPresent();
+                .map(ResourceInfo::getRoleArn)
+                .filter(role -> serviceRoles.refusal(role, regionResolver.getAccountId(),
+                        ServicePrincipals.of(LAKE_FORMATION), null, needed).isEmpty());
     }
 
     /** The condition keys of S3 Tables that {@code action} takes, of a request on {@code namespace} and {@code name}. */
