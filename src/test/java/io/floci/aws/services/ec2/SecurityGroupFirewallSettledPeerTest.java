@@ -41,6 +41,34 @@ class SecurityGroupFirewallSettledPeerTest extends SecurityGroupFirewallPeerFixt
         }
     }
 
+    /** As a load balancer does whose address type goes from ipv4 to dualstack and back. */
+    @Test
+    void aPeersIpv6AddressThatEntersDnsIsRefusedByEveryClientUntilItLeaves() {
+        String refused = " egress ip6 daddr fd00::9 meta l4proto tcp reject with tcp reset\n";
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroup outbound = outboundOnly("sg-functions");
+        manager.register(member(0, outbound), helper(0), Map.of());
+        manager.register(node(1, outbound, false), helper(1), Map.of());
+        assertFalse(installed.get(helper(0)).contains(refused));
+
+        manager.register(node(1, outbound, true), helper(1), Map.of());
+        assertTrue(installed.get(helper(0)).contains(refused), "a client that was there before");
+        manager.register(member(2, outbound), helper(2), Map.of());
+        assertTrue(installed.get(helper(2)).contains(refused), "a client that came later");
+        assertFalse(installed.get(helper(1)).contains(refused), "the node itself");
+
+        manager.register(node(1, outbound, false), helper(1), Map.of());
+        assertFalse(installed.get(helper(0)).contains(refused));
+        assertFalse(installed.get(helper(2)).contains(refused));
+    }
+
+    private SecurityGroupNftCompiler.Endpoint node(int index, SecurityGroup group, boolean ipv6InDns) {
+        SecurityGroupNftCompiler.Endpoint member = member(index, group);
+        return new SecurityGroupNftCompiler.Endpoint(member.accountId(), member.region(), member.vpcId(),
+                member.eniId(), member.logicalAddress(), List.of(), member.transportAddress(), "fd00::9",
+                member.groupIds(), member.groups(), List.of(), false, Set.of(), List.of(), Map.of(), ipv6InDns);
+    }
+
     @Test
     void aPeerWhoseRuleNamesTheNewEndpointIsStillWritten() {
         SecurityGroupFirewallManager manager = manager();

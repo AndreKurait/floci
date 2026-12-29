@@ -226,8 +226,10 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 .orElse(List.of());
     }
 
+    /** An internet-facing name has the same public answer inside a VPC as outside; whether the caller can reach IPv6 is up to its own routes. */
     List<String> externalIpv6Addresses(LoadBalancer balancer, ClientVpc origin) {
-        return frontendsEnabled() && origin == null ? frontends.externalIpv6Addresses(balancer) : List.of();
+        return frontendsEnabled() && (origin == null || "internet-facing".equals(balancer.getScheme()))
+                ? frontends.externalIpv6Addresses(balancer) : List.of();
     }
 
     private void retireFrontend(String eni) {
@@ -408,14 +410,14 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             Attachment attachment = live.remove(eni.getNetworkInterfaceId());
             zones.add(eni.getNetworkInterfaceId());
             if (attachment == null) {
-                launches.add(new Launch(arn, eni, groups));
+                launches.add(new Launch(arn, eni, groups, ipv6InDns(balancer)));
                 // An interface this call created has no earlier helper to clear.
                 if (!created) {
                     recovered.add(eni.getNetworkInterfaceId());
                 }
             } else {
                 SecurityGroupFirewallManager.Protection protection =
-                        protection(account, region, new Launch(arn, eni, groups), attachment);
+                        protection(account, region, new Launch(arn, eni, groups, ipv6InDns(balancer)), attachment);
                 firewall.register(protection.endpoint(), protection.helperId(), protection.prefixLists());
                 if (frontendsEnabled()) {
                     frontends.reconcile(List.of(eni.getNetworkInterfaceId()), balancer);
@@ -528,8 +530,20 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         return none;
     }
 
-    /** An interface to start a network process for, the load balancer it serves and the groups that protect it. */
-    record Launch(String balancer, NetworkInterface eni, List<String> groups) {
+    private boolean ipv6InDns(LoadBalancer balancer) {
+        return frontendsEnabled() && "internet-facing".equals(balancer.getScheme())
+                && "dualstack".equals(balancer.getIpAddressType());
+    }
+
+    /**
+     * An interface to start a network process for, the load balancer it serves, the groups that protect it, and whether
+     * the load balancer's name has its IPv6 address.
+     */
+    record Launch(String balancer, NetworkInterface eni, List<String> groups, boolean ipv6InDns) {
+        Launch(String balancer, NetworkInterface eni, List<String> groups) {
+            this(balancer, eni, groups, false);
+        }
+
         String eniId() {
             return eni.getNetworkInterfaceId();
         }
@@ -699,7 +713,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 Set.copyOf(groupIds), groups, frontendsEnabled() ? List.of(
                         new SecurityGroupNftCompiler.ControlConnection(attachment.controllerAddress(),
                                 config.tls().httpsPort())) : List.of(), false, Set.of(eni.getPrivateIpAddress()),
-                List.of(new SecurityGroupNftCompiler.ControlListener(attachment.controllerAddress(), PROXY_PORT))),
+                List.of(new SecurityGroupNftCompiler.ControlListener(attachment.controllerAddress(), PROXY_PORT)),
+                Map.of(), launch.ipv6InDns()),
                 attachment.helperId(), prefixLists);
     }
 
