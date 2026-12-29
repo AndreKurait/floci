@@ -731,10 +731,7 @@ public class CodeDeployService {
 
     public Application createApplication(String region, String name, String computePlatform,
                                           List<Map<String, String>> tags) {
-        if (name == null || name.isEmpty()) {
-            throw new AwsException("ApplicationNameRequiredException",
-                    "The minimum number of required characters for applicationName is 1.", 400);
-        }
+        requireApplicationName(name);
         if (!APPLICATION_NAME.matcher(name).matches()) {
             throw new AwsException("InvalidApplicationNameException",
                     "The application name was specified in an invalid format.", 400);
@@ -764,11 +761,14 @@ public class CodeDeployService {
         return app;
     }
 
-    public Application getApplication(String region, String name) {
+    private static void requireApplicationName(String name) {
         if (name == null || name.isEmpty()) {
-            throw new AwsException("ApplicationNameRequiredException",
-                    "The minimum number of required characters for applicationName is 1.", 400);
+            throw new AwsException("ApplicationNameRequiredException", "Application name is missing", 400);
         }
+    }
+
+    public Application getApplication(String region, String name) {
+        requireApplicationName(name);
         if (name.isBlank()) {
             throw new AwsException("InvalidApplicationNameException",
                     "The application name was specified in an invalid format.", 400);
@@ -781,8 +781,9 @@ public class CodeDeployService {
     }
 
     public synchronized void updateApplication(String region, String currentName, String newName) {
-        if (currentName == null || currentName.isEmpty()) {
-            throw new AwsException("ApplicationNameRequiredException", "Application name is missing", 400);
+        requireApplicationName(currentName);
+        if (newName != null) {
+            requireApplicationName(newName);
         }
         Map<String, Application> store = applicationsFor(region);
         Application app = store.get(currentName);
@@ -832,6 +833,10 @@ public class CodeDeployService {
     }
 
     public synchronized void deleteApplication(String region, String name) {
+        // An application renamed to "" while that was taken can still be deleted.
+        if (name == null || !applicationsFor(region).containsKey(name)) {
+            requireApplicationName(name);
+        }
         // AWS: DeleteApplication on an unknown name succeeds (no not-found error in its model).
         applicationsFor(region).remove(name);
         persistRegion(applications, region);
@@ -882,11 +887,18 @@ public class CodeDeployService {
 
     // ---- Deployment Groups ----
 
+    private static void requireDeploymentGroupName(String name) {
+        if (name == null || name.isEmpty()) {
+            throw new AwsException("DeploymentGroupNameRequiredException", "Deployment Group name is missing", 400);
+        }
+    }
+
     public synchronized DeploymentGroup createDeploymentGroup(String region, String appName, String groupName,
                                                               String deploymentConfigName, String serviceRoleArn,
                                                               Map<String, Object> fields,
                                                               List<Map<String, String>> tags) {
         Application application = getApplication(region, appName);
+        requireDeploymentGroupName(groupName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.computeIfAbsent(appName, a -> new ConcurrentHashMap<>());
         synchronized (groupStore) {
@@ -937,6 +949,7 @@ public class CodeDeployService {
 
     public DeploymentGroup getDeploymentGroup(String region, String appName, String groupName) {
         getApplication(region, appName);
+        requireDeploymentGroupName(groupName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.get(appName);
         DeploymentGroup group = groupStore != null ? groupStore.get(groupName) : null;
@@ -972,6 +985,9 @@ public class CodeDeployService {
                                                                                 Map<String, Object> fields,
                                                                                 boolean replaceSettings) {
         DeploymentGroup previous = getDeploymentGroup(region, appName, currentGroupName);
+        if (newGroupName != null) {
+            requireDeploymentGroupName(newGroupName);
+        }
         if (!replaceSettings && deploymentConfigName != null) {
             getDeploymentConfig(region, deploymentConfigName);
         }
@@ -1114,9 +1130,11 @@ public class CodeDeployService {
         getApplication(region, appName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.get(appName);
-        DeploymentGroup group = groupStore == null ? null : groupStore.get(groupName);
-        // AWS: DeleteDeploymentGroup on an unknown group succeeds (no not-found error in its model).
+        DeploymentGroup group = groupStore == null || groupName == null ? null : groupStore.get(groupName);
+        // AWS: DeleteDeploymentGroup on an unknown group succeeds (no not-found error in its model). A group renamed
+        // to "" while that was taken can still be deleted.
         if (group == null) {
+            requireDeploymentGroupName(groupName);
             return List.of();
         }
         AgentGroupScope scope = new AgentGroupScope(regionResolver.getAccountId(), region, group.getDeploymentGroupId());
@@ -1240,14 +1258,18 @@ public class CodeDeployService {
 
     // ---- Deployment Configs ----
 
+    private static void requireDeploymentConfigName(String name) {
+        if (name == null || name.isEmpty()) {
+            throw new AwsException("DeploymentConfigNameRequiredException", "Deployment Config name is missing", 400);
+        }
+    }
+
     public synchronized DeploymentConfig createDeploymentConfig(String region, String name,
                                                                 Map<String, Object> minimumHealthyHosts,
                                                                 String computePlatform,
                                                                 Map<String, Object> trafficRoutingConfig,
                                                                 Map<String, Object> zonalConfig) {
-        if (name == null || name.isEmpty()) {
-            throw new AwsException("DeploymentConfigNameRequiredException", "Deployment Config name is missing", 400);
-        }
+        requireDeploymentConfigName(name);
         Map<String, DeploymentConfig> store = deploymentConfigsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("DeploymentConfigAlreadyExistsException",
@@ -1320,6 +1342,7 @@ public class CodeDeployService {
     }
 
     public DeploymentConfig getDeploymentConfig(String region, String name) {
+        requireDeploymentConfigName(name);
         DeploymentConfig cfg = deploymentConfigsFor(region).get(name);
         if (cfg == null) {
             throw new AwsException("DeploymentConfigDoesNotExistException",
@@ -1329,6 +1352,10 @@ public class CodeDeployService {
     }
 
     public synchronized void deleteDeploymentConfig(String region, String name) {
+        // A configuration created as "" while that was taken can still be deleted.
+        if (name == null || !deploymentConfigsFor(region).containsKey(name)) {
+            requireDeploymentConfigName(name);
+        }
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidOperationException",
                     "Can not delete a predefined deployment configuration", 400);
@@ -1689,7 +1716,14 @@ public class CodeDeployService {
         return deploymentId;
     }
 
+    private static void requireDeploymentId(String deploymentId) {
+        if (deploymentId == null || deploymentId.isEmpty()) {
+            throw new AwsException("DeploymentIdRequiredException", "DeploymentId is required", 400);
+        }
+    }
+
     public Deployment getDeployment(String region, String deploymentId) {
+        requireDeploymentId(deploymentId);
         Deployment d = deploymentsFor(region).get(deploymentId);
         if (d == null) {
             throw deploymentNotFound(deploymentId);
@@ -1819,13 +1853,10 @@ public class CodeDeployService {
     }
 
     public String putLifecycleEventHookExecutionStatus(String deploymentId, String executionId, String status) {
-        if (deploymentId == null || deploymentId.isEmpty()) {
-            throw new AwsException("DeploymentIdRequiredException", "DeploymentId is required", 400);
-        }
+        requireDeploymentId(deploymentId);
         if (executionId == null || executionId.isEmpty()) {
             throw new AwsException("InvalidLifecycleEventHookExecutionIdException",
-                    "A lifecycle event hook is invalid. Review the hooks section in your AppSpec file to ensure the "
-                            + "lifecycle events and hooks functions are valid.", 400);
+                    "The lifecycleEventHookExecutionId is invalid", 400);
         }
         CompletableFuture<String> future = hookFutures.get(executionId);
         if (future != null && !future.isDone()) {

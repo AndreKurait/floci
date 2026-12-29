@@ -3,6 +3,7 @@ package io.floci.aws.services.codedeploy;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -583,5 +584,104 @@ class CodeDeployIntegrationTest {
             .statusCode(400)
             .body("__type", containsString("InvalidOperationException"))
             .body("message", equalTo("Can not delete a predefined deployment configuration"));
+    }
+
+    /**
+     * A request without the name or ID it needs is refused as CodeDeploy refuses it, and changes nothing. APP and
+     * GROUP stand for an application and a deployment group that exist.
+     *
+     * <p>For an empty name, the API Reference is the reason where no answer of AWS is recorded: the pages
+     * API_CreateDeploymentGroup, API_CreateDeploymentConfig, API_DeleteDeploymentConfig, API_DeleteApplication and
+     * API_UpdateApplication give the name a minimum length of 1 and list the error for a missing one.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+            "UpdateApplication|{}|Application",
+            "UpdateApplication|{'applicationName':'','newApplicationName':'renamed'}|Application",
+            "UpdateApplication|{'applicationName':'APP','newApplicationName':''}|Application",
+            "DeleteApplication|{}|Application",
+            "DeleteApplication|{'applicationName':''}|Application",
+            "GetDeploymentGroup|{'deploymentGroupName':'GROUP'}|Application",
+            "CreateDeploymentGroup|{'applicationName':'APP','serviceRoleArn':'ROLE'}|Deployment Group",
+            "CreateDeploymentGroup|{'applicationName':'APP','serviceRoleArn':'ROLE','deploymentGroupName':null}"
+                    + "|Deployment Group",
+            "CreateDeploymentGroup|{'applicationName':'APP','serviceRoleArn':'ROLE','deploymentGroupName':''}"
+                    + "|Deployment Group",
+            "GetDeploymentGroup|{'applicationName':'APP'}|Deployment Group",
+            "UpdateDeploymentGroup|{'applicationName':'APP'}|Deployment Group",
+            "UpdateDeploymentGroup|{'applicationName':'APP','currentDeploymentGroupName':''}|Deployment Group",
+            "UpdateDeploymentGroup|{'applicationName':'APP','currentDeploymentGroupName':'GROUP',"
+                    + "'newDeploymentGroupName':''}|Deployment Group",
+            "DeleteDeploymentGroup|{'applicationName':'APP'}|Deployment Group",
+            "DeleteDeploymentGroup|{'applicationName':'APP','deploymentGroupName':''}|Deployment Group",
+            "CreateDeploymentConfig|{'minimumHealthyHosts':{'type':'HOST_COUNT','value':1}}|Deployment Config",
+            "CreateDeploymentConfig|{'deploymentConfigName':null}|Deployment Config",
+            "CreateDeploymentConfig|{'deploymentConfigName':''}|Deployment Config",
+            "GetDeploymentConfig|{}|Deployment Config",
+            "DeleteDeploymentConfig|{}|Deployment Config",
+            "DeleteDeploymentConfig|{'deploymentConfigName':''}|Deployment Config"})
+    void aRequestWithoutTheNameItNeedsIsRefusedAndChangesNothing(String operation, String body, String missing) {
+        String app = "names-" + UUID.randomUUID();
+        call("CreateApplication", "{'applicationName':'" + app + "','computePlatform':'Lambda'}").statusCode(200);
+        try {
+            call("CreateDeploymentGroup", "{'applicationName':'" + app + "','deploymentGroupName':'production',"
+                    + "'serviceRoleArn':'arn:aws:iam::000000000000:role/codedeploy-role'}").statusCode(200);
+
+            call(operation, body.replace("APP", app).replace("GROUP", "production")
+                    .replace("ROLE", "arn:aws:iam::000000000000:role/codedeploy-role")).statusCode(400)
+                    .body("__type", equalTo(missing.replace(" ", "") + "NameRequiredException"))
+                    .body("message", equalTo(missing + " name is missing"));
+
+            call("GetApplication", "{'applicationName':'" + app + "'}").statusCode(200);
+            call("ListApplications", "{}").statusCode(200).body("applications", not(hasItem("")));
+            call("ListDeploymentGroups", "{'applicationName':'" + app + "'}").statusCode(200)
+                    .body("deploymentGroups", equalTo(List.of("production")));
+            call("ListDeploymentConfigs", "{}").statusCode(200).body("deploymentConfigsList", not(hasItem("")));
+        } finally {
+            call("DeleteApplication", "{'applicationName':'" + app + "'}").statusCode(200);
+        }
+    }
+
+    /** A new name of null is one left out, so the application and the group keep their names. */
+    @Test
+    void aNewNameOfNullIsNoRename() {
+        String app = "null-name-" + UUID.randomUUID();
+        call("CreateApplication", "{'applicationName':'" + app + "','computePlatform':'Lambda'}").statusCode(200);
+        try {
+            call("CreateDeploymentGroup", "{'applicationName':'" + app + "','deploymentGroupName':'production',"
+                    + "'serviceRoleArn':'arn:aws:iam::000000000000:role/codedeploy-role'}").statusCode(200);
+
+            call("UpdateDeploymentGroup", "{'applicationName':'" + app + "',"
+                    + "'currentDeploymentGroupName':'production','newDeploymentGroupName':null}").statusCode(200);
+            call("ListDeploymentGroups", "{'applicationName':'" + app + "'}").statusCode(200)
+                    .body("deploymentGroups", equalTo(List.of("production")));
+            call("UpdateApplication", "{'applicationName':'" + app + "','newApplicationName':null}").statusCode(200);
+            call("GetApplication", "{'applicationName':'" + app + "'}").statusCode(200);
+        } finally {
+            call("DeleteApplication", "{'applicationName':'" + app + "'}");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+            "GetDeployment|{}|DeploymentIdRequiredException|DeploymentId is required",
+            "GetDeployment|{'deploymentId':''}|DeploymentIdRequiredException|DeploymentId is required",
+            "StopDeployment|{}|DeploymentIdRequiredException|DeploymentId is required",
+            "PutLifecycleEventHookExecutionStatus|{'lifecycleEventHookExecutionId':'hook','status':'Succeeded'}"
+                    + "|DeploymentIdRequiredException|DeploymentId is required",
+            "PutLifecycleEventHookExecutionStatus|{'deploymentId':'d-1','status':'Succeeded'}"
+                    + "|InvalidLifecycleEventHookExecutionIdException|The lifecycleEventHookExecutionId is invalid"})
+    void aRequestWithoutTheIdItNeedsIsRefused(String operation, String body, String error, String message) {
+        call(operation, body).statusCode(400).body("__type", equalTo(error)).body("message", equalTo(message));
+    }
+
+    private static ValidatableResponse call(String operation, String body) {
+        return given()
+            .header("X-Amz-Target", "CodeDeploy_20141006." + operation)
+            .contentType(CONTENT_TYPE)
+            .body(body.replace('\'', '"'))
+        .when()
+            .post("/")
+        .then();
     }
 }
