@@ -197,11 +197,14 @@ class CloudFormationTransferServerIntegrationTest {
         describeServer(serverId).statusCode(404);
     }
 
+    // Catches: a banner, a log destination or a workflow that stays on the server once the template no longer has it,
+    // and a certificate, a security policy or an identity provider that goes with it although AWS leaves it.
     @Test
-    void settingsAreStoredChangedKeptWhenOmittedAndRestoredWhenALaterResourceFails() {
+    void settingsAreStoredChangedAndRestoredAndLeaveWithTheTemplateWhereAwsClearsThem() {
         String certificate = "arn:aws:acm:us-east-1:000000000000:certificate/c-1";
         cloudFormation(SETTINGS_STACK, "CreateStack", SETTINGS_TEMPLATE.formatted("""
                 "Certificate":"%s", "IpAddressType":"DUALSTACK", "PreAuthenticationLoginBanner":"first",
+                "PostAuthenticationLoginBanner":"welcome", "SecurityPolicyName":"TransferSecurityPolicy-2024-01",
                 "ProtocolDetails":{"PassiveIp":"10.0.0.1"}, "StructuredLogDestinations":["log-group-1"],
                 "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"role-1"}]},
                 "IdentityProviderType":"API_GATEWAY", "IdentityProviderDetails":{"Url":"https://idp.example.com"}
@@ -226,7 +229,22 @@ class CloudFormationTransferServerIntegrationTest {
         describeServer(serverId)
                 .body("Server.Certificate", equalTo(certificate))
                 .body("Server.PreAuthenticationLoginBanner", equalTo("first"))
+                .body("Server.PostAuthenticationLoginBanner", equalTo("welcome"))
+                .body("Server.StructuredLogDestinations[0]", equalTo("log-group-1"))
+                .body("Server.WorkflowDetails.OnUpload[0].WorkflowId", equalTo("w-1"))
                 .body("Server.IdentityProviderType", equalTo("API_GATEWAY"))
+                .body("Server.IdentityProviderDetails.Url", equalTo("https://idp.example.com"))
+                .body("Server.ProtocolDetails.PassiveIp", equalTo("10.0.0.1"));
+
+        cloudFormation(SETTINGS_STACK, "UpdateStack", SETTINGS_TEMPLATE.formatted(
+                "\"IdentityProviderType\":\"API_GATEWAY\",\"PreAuthenticationLoginBanner\":\"third\"", ""));
+        outputs(SETTINGS_STACK, "UPDATE_COMPLETE");
+        describeServer(serverId)
+                .body("Server.PreAuthenticationLoginBanner", equalTo("third"))
+                .body("Server.PostAuthenticationLoginBanner", nullValue())
+                .body("Server.StructuredLogDestinations", nullValue())
+                .body("Server.WorkflowDetails", nullValue())
+                .body("Server.SecurityPolicyName", equalTo("TransferSecurityPolicy-2024-01"))
                 .body("Server.IdentityProviderDetails.Url", equalTo("https://idp.example.com"))
                 .body("Server.ProtocolDetails.PassiveIp", equalTo("10.0.0.1"));
 
@@ -237,6 +255,7 @@ class CloudFormationTransferServerIntegrationTest {
         describeServer(serverId)
                 .body("Server.PreAuthenticationLoginBanner", equalTo("third"))
                 .body("Server.IdentityProviderType", equalTo("SERVICE_MANAGED"))
+                .body("Server.IdentityProviderDetails", nullValue())
                 .body("Server.ProtocolDetails.PassiveIp", equalTo("10.0.0.3"))
                 .body("Server.Certificate", equalTo(certificate));
 
@@ -244,7 +263,7 @@ class CloudFormationTransferServerIntegrationTest {
                 "\"IpAddressType\":\"DUALSTACK\"", ""));
         outputs(SETTINGS_STACK, "UPDATE_COMPLETE");
         describeServer(serverId)
-                .body("Server.PreAuthenticationLoginBanner", equalTo("third"))
+                .body("Server.PreAuthenticationLoginBanner", nullValue())
                 .body("Server.Certificate", equalTo(certificate));
 
         cloudFormation(SETTINGS_STACK, "DeleteStack", null);

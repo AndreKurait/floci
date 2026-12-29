@@ -96,7 +96,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         if (loggingRole != null && loggingRole.isBlank()) {
             loggingRole = null;
         }
-        String securityPolicyName = ctx.resolveOrDefault(props, "SecurityPolicyName", SECURITY_POLICY_DEFAULT);
+        String givenSecurityPolicy = ctx.resolveOptional(props, "SecurityPolicyName");
+        boolean givesSecurityPolicy = givenSecurityPolicy != null && !givenSecurityPolicy.isBlank();
+        String securityPolicyName = givesSecurityPolicy ? givenSecurityPolicy : SECURITY_POLICY_DEFAULT;
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         JsonNode resolvedProps = props != null ? ctx.engine().resolveNode(props) : MAPPER.createObjectNode();
         ServerSettings settings = ServerSettings.of(resolvedProps);
@@ -115,6 +117,13 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     existing.getSecurityPolicyName(), previousTags, new ArrayList<>(tags.keySet()),
                     previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()),
                     existing.getSettings());
+            // AWS's handler sends neither for a template that no longer has it, so the server keeps it.
+            if (!givesSecurityPolicy && existing.getSecurityPolicyName() != null) {
+                securityPolicyName = existing.getSecurityPolicyName();
+            }
+            if (identityProviderDetails == null && identityProviderType.equals(existing.getIdentityProviderType())) {
+                identityProviderDetails = existing.getIdentityProviderDetails();
+            }
             ObjectNode snapshot = MAPPER.valueToTree(previous);
             CfnRollback.noteTagsAlone(snapshot, resource, ctx);
             resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot.toString());
@@ -122,7 +131,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 server = ctx.changesTagsAlone(resource) ? existing
                         : transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
                                 endpointDetails, identityProviderType, identityProviderDetails, loggingRole,
-                                securityPolicyName, existing.getSettings().mergedWith(settings));
+                                securityPolicyName, existing.getSettings().updatedByTemplate(settings));
                 if (!ctx.leavesTags(resource)) {
                     reconcileTags(server.getArn(), MovedTags.dropped(managedTagKeys(previousTemplateTagKeys), tags),
                             ctx.givenTags(resource, tags));
