@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.testing.InMemoryStorageFactory;
 
 import java.util.Optional;
@@ -29,5 +30,14 @@ public final class ApiGatewayV2ServiceFixture {
     public static ApiGatewayV2Service service(InMemoryStorageFactory storageFactory, String region,
                                               String accountId) {
         return new ApiGatewayV2Service(storageFactory, config(), new RegionResolver(region, accountId));
+    }
+
+    /** Gives an API integrations with these IDs, for templates that name them in a route's target. */
+    public static void putIntegrations(ApiGatewayV2Service service, String region, String apiId, String... ids) {
+        for (String id : ids) {
+            Integration integration = new Integration();
+            integration.setIntegrationId(id);
+            service.restoreIntegration(region, apiId, integration);
+        }
     }
 }

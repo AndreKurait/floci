@@ -229,7 +229,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 case ROUTE -> apiGatewayV2Service.deleteRoute(region, apiId, id);
                 case INTEGRATION -> apiGatewayV2Service.deleteIntegration(region, apiId, id);
                 case STAGE -> apiGatewayV2Service.deleteStage(region, apiId, id);
-                case DEPLOYMENT -> apiGatewayV2Service.deleteDeployment(region, apiId, id);
+                case DEPLOYMENT -> apiGatewayV2Service.removeDeployment(region, apiId, id);
                 default -> throw new IllegalStateException("Unhandled child: " + resource.getResourceType());
             }
         }, "NotFoundException");

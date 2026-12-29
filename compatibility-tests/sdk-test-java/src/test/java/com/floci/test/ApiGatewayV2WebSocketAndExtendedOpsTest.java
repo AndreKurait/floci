@@ -160,13 +160,17 @@ class ApiGatewayV2WebSocketAndExtendedOpsTest {
     @DisplayName("UpdateRoute preserves unmodified fields")
     void updateRoute() {
         requireWsApi(); requireWsRoute();
+        String target = "integrations/" + gw.createIntegration(CreateIntegrationRequest.builder()
+                .apiId(wsApiId)
+                .integrationType(IntegrationType.MOCK)
+                .build()).integrationId();
         UpdateRouteResponse res = gw.updateRoute(UpdateRouteRequest.builder()
                 .apiId(wsApiId)
                 .routeId(wsRouteId)
-                .target("integrations/fake-id")
+                .target(target)
                 .build());
 
-        assertThat(res.target()).isEqualTo("integrations/fake-id");
+        assertThat(res.target()).isEqualTo(target);
         assertThat(res.routeKey()).isEqualTo("$default");
         assertThat(res.routeResponseSelectionExpression()).isEqualTo("$default");
     }

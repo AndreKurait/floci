@@ -44,9 +44,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
 
     private static final String LAMBDA_URI = "arn:aws:lambda:us-east-1:000000000000:function:auth";
+    private static final String TO_FIRST = "{\"Fn::Join\":[\"/\",[\"integrations\",{\"Ref\":\"First\"}]]}";
+    private static final String TO_SECOND = "{\"Fn::Join\":[\"/\",[\"integrations\",{\"Ref\":\"Second\"}]]}";
     private static final String ROUTE_SETTINGS =
             ",\"AuthorizationType\":\"CUSTOM\",\"AuthorizerId\":{\"Ref\":\"Authorizer\"},"
-                    + "\"Target\":\"integrations/int-1\"";
+                    + "\"Target\":" + TO_FIRST;
     private static final String AUTHORIZER_SETTINGS =
             ",\"AuthorizerResultTtlInSeconds\":300,\"EnableSimpleResponses\":true";
 
@@ -68,7 +70,7 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         Stack created = stack(cloudFormationService, stackName);
         Route route = route(apiGatewayV2Service, created);
-        assertEquals("integrations/int-1", route.getTarget());
+        assertEquals(target(created, "First"), route.getTarget());
         assertEquals(created.getResources().get("Authorizer").getPhysicalId(), route.getAuthorizerId());
 
         stackAction("UpdateStack", stackName, template("", ""));
@@ -97,7 +99,7 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         stackAction("UpdateStack", stackName, template(
                 ",\"AuthorizationType\":\"CUSTOM\","
                         + "\"AuthorizerId\":{\"Ref\":\"AWS::NoValue\"},"
-                        + "\"Target\":{\"Fn::If\":[\"Off\",{\"Ref\":\"AWS::NoValue\"},\"integrations/int-1\"]}", ""));
+                        + "\"Target\":{\"Fn::If\":[\"Off\",{\"Ref\":\"AWS::NoValue\"}," + TO_FIRST + "]}", ""));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         Stack updated = stack(cloudFormationService, stackName);
@@ -158,7 +160,7 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         String authorizerId = created.getResources().get("Authorizer").getPhysicalId();
         apiGatewayV2Service.updateRoute(REGION, created.getResources().get("HttpApi").getPhysicalId(),
                 created.getResources().get("Route").getPhysicalId(),
-                Map.of("target", "integrations/outside", "authorizerId", authorizerId));
+                Map.of("target", target(created, "Second"), "authorizerId", authorizerId));
 
         stackAction("UpdateStack", stackName, template(",\"AuthorizationType\":\"AWS_IAM\"", ""));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
@@ -166,25 +168,25 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         Stack updated = stack(cloudFormationService, stackName);
         Route route = route(apiGatewayV2Service, updated);
         assertEquals("AWS_IAM", route.getAuthorizationType());
-        assertEquals("integrations/outside", route.getTarget());
+        assertEquals(target(created, "Second"), route.getTarget());
         assertEquals(authorizerId, route.getAuthorizerId());
         getRouteResponse(updated)
-                .body("target", equalTo("integrations/outside"))
+                .body("target", equalTo(target(created, "Second")))
                 .body("authorizerId", equalTo(authorizerId));
     }
 
     @Test
     void aChangedRouteTargetIsApplied() {
         String stackName = "route-changed-stack";
-        stackAction("CreateStack", stackName, template(",\"Target\":\"integrations/int-1\"", ""));
+        stackAction("CreateStack", stackName, template(",\"Target\":" + TO_FIRST, ""));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        stackAction("UpdateStack", stackName, template(",\"Target\":\"integrations/int-2\"", ""));
+        stackAction("UpdateStack", stackName, template(",\"Target\":" + TO_SECOND, ""));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         Stack updated = stack(cloudFormationService, stackName);
-        assertEquals("integrations/int-2", route(apiGatewayV2Service, updated).getTarget());
-        getRouteResponse(updated).body("target", equalTo("integrations/int-2"));
+        assertEquals(target(updated, "Second"), route(apiGatewayV2Service, updated).getTarget());
+        getRouteResponse(updated).body("target", equalTo(target(updated, "Second")));
     }
 
     @Test
@@ -486,6 +488,11 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         return template.substring(0, end) + resource + template.substring(end);
     }
 
+    /** The target of a route to the integration {@code logicalId} of the stack. */
+    private static String target(Stack stack, String logicalId) {
+        return "integrations/" + stack.getResources().get(logicalId).getPhysicalId();
+    }
+
     /**
      * An HTTP API, a REQUEST authorizer, a JWT authorizer and a route, with no container involved.
      * {@code routeSettings} and {@code authorizerSettings} add properties to the route and the REQUEST
@@ -504,6 +511,12 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
                     "ApiId":{"Ref":"HttpApi"},"Name":"jwt","AuthorizerType":"JWT",
                     "IdentitySource":["$request.header.Authorization"],
                     "JwtConfiguration":{"Audience":["aud"],"Issuer":"https://issuer.example"}}},
+                  "First":{"Type":"AWS::ApiGatewayV2::Integration","Properties":{
+                    "ApiId":{"Ref":"HttpApi"},"IntegrationType":"HTTP_PROXY","IntegrationMethod":"GET",
+                    "IntegrationUri":"https://first.example","PayloadFormatVersion":"1.0"}},
+                  "Second":{"Type":"AWS::ApiGatewayV2::Integration","Properties":{
+                    "ApiId":{"Ref":"HttpApi"},"IntegrationType":"HTTP_PROXY","IntegrationMethod":"GET",
+                    "IntegrationUri":"https://second.example","PayloadFormatVersion":"1.0"}},
                   "Route":{"Type":"AWS::ApiGatewayV2::Route","Properties":{
                     "ApiId":{"Ref":"HttpApi"},"RouteKey":"GET /items"%s}}}}
                 """.formatted(LAMBDA_URI, authorizerSettings, routeSettings);

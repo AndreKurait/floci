@@ -84,6 +84,7 @@ class ApiGatewayV2SettingsTest {
         provisioner = provisioner(CfnResourceAccesses.unchecked());
         apiId = service.createApi(REGION, Map.of("name", "settings-api", "protocolType", "WEBSOCKET",
                 "routeSelectionExpression", "$request.body.action")).getApiId();
+        ApiGatewayV2ServiceFixture.putIntegrations(service, REGION, apiId, "int-1");
     }
 
     @Test
@@ -408,6 +409,27 @@ class ApiGatewayV2SettingsTest {
         assertEquals("list", service.getRoute(REGION, apiId, id).getOperationName());
         assertNull(goBack(null, null, keyed.replace("/items", "/again")).getStatusReason());
         assertEquals(List.of("GET /again", "GET /items"), routeKeys(apiId).stream().sorted().toList());
+    }
+
+    @Test
+    void aRouteTargetsAnIntegrationThatIsThereButKeepsAndGetsBackOneThatIsGone() throws Exception {
+        String gone = route(",\"Target\":\"integrations/gone\"");
+        StackResource created = create(ROUTE, route(""));
+        assertEquals("Unable to find route target of type integrations with ID gone",
+                update(created, route(""), gone).getStatusReason());
+        assertNull(service.getRoute(REGION, apiId, created.getPhysicalId()).getTarget());
+
+        // What an earlier version took.
+        assertNull(goBack(created, route(""), gone).getStatusReason());
+        String renamed = route(",\"Target\":\"integrations/gone\",\"OperationName\":\"list\"");
+        assertNull(update(created, gone, renamed).getStatusReason());
+        Route route = service.getRoute(REGION, apiId, created.getPhysicalId());
+        assertEquals("integrations/gone", route.getTarget());
+        assertEquals("list", route.getOperationName());
+
+        service.deleteRoute(REGION, apiId, created.getPhysicalId());
+        assertNull(goBack(null, null, gone).getStatusReason());
+        assertEquals("integrations/gone", service.getRoutes(REGION, apiId).getFirst().getTarget());
     }
 
     /** As RollbackStack provisions a resource, one that is gone too. */
