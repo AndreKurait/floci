@@ -235,7 +235,7 @@ class GlueIcebergIamIntegrationTest {
                 refused(send(user.signer("glue"), "GET", iceberg, null), "glue:GetTable");
                 glueJson(user.signer("glue"), "GetTable", getTable).then().statusCode(400)
                         .body("__type", equalTo("AccessDeniedException"))
-                        .body("message", containsString(glue + "database/" + under + "/sales"));
+                        .body("Message", containsString(glue + "database/" + under + "/sales"));
             }
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "glue-iceberg-", "glue",
                     policy(allow("glue:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"glue:GetTable\","

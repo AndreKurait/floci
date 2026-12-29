@@ -165,7 +165,16 @@ record SamEvent(Owner owner, String ownerId, String id, String type, JsonNode pr
     }
 
     AwsException invalid(String reason) {
+        return invalid(id, reason);
+    }
+
+    /** As {@link #invalid}, naming the resource the event becomes, as SAM does for its dead-letter queue. */
+    AwsException invalidResource(String reason) {
+        return invalid(resourceId(), reason);
+    }
+
+    private AwsException invalid(String named, String reason) {
         return SamTransformProcessor.invalidResource(ownerId,
-                "Event with id [" + id + "] is invalid. " + reason);
+                "Event with id [" + named + "] is invalid. " + reason);
     }
 }

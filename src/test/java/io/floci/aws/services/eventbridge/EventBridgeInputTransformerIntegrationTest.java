@@ -248,8 +248,7 @@ class EventBridgeInputTransformerIntegrationTest {
         assertRefused(Map.of("InputPathsMap", Map.of("v", path), "InputTemplate", "<v>"),
                 "1 validation error detected: Value '{v=" + path + "}' at "
                         + "'targets.1.member.inputTransformer.inputPathsMap' failed to satisfy constraint: Map value "
-                        + "must satisfy constraint: [Member must have length less than or equal to 256, "
-                        + "Member must have length greater than or equal to 0]");
+                        + "must satisfy constraint: [Member must have length less than or equal to 256]");
         Map<String, String> paths = IntStream.rangeClosed(0, 100).boxed()
                 .collect(Collectors.toMap(i -> "v" + i, i -> "$.detail"));
         String message = refusal(Map.of("InputPathsMap", paths, "InputTemplate", "<v1>"));

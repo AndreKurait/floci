@@ -154,7 +154,7 @@ class CloudHsmV2ResourceIamIntegrationTest {
 
     private void refused(String operation, String resource, String body) {
         call(caller, operation, body).statusCode(400).body("__type", containsString("AccessDeniedException"))
-                .body("message", containsString("on resource: " + ARNS + resource));
+                .body("Message", containsString("on resource: " + ARNS + resource));
     }
 
     private ValidatableResponse call(String principal, String operation, String body) {

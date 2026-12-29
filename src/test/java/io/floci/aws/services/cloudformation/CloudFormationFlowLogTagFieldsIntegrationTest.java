@@ -88,6 +88,7 @@ class CloudFormationFlowLogTagFieldsIntegrationTest {
                         "TrafficType": "ALL",
                         "LogDestinationType": "cloud-watch-logs",
                         "LogGroupName": "flow-tag-fields",
+                        "DeliverLogsPermissionArn": "arn:aws:iam::000000000000:role/flow-logs-role",
                         "DeliverCrossAccountRole": "%s",
                         "TagFieldSpecifications": [
                           {"ResourceType": "network-interface", "TagKeys": ["%s"]}

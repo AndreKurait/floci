@@ -294,7 +294,7 @@ class DynamoDbPartiQLDocumentedSyntaxIntegrationTest {
                 "UPDATE \"" + TABLE + "\" SET Touched=1 WHERE pk = 'x1' AND sk = '1'")
             .statusCode(400)
             .body("__type", equalTo("TransactionCanceledException"))
-            .body("message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons"
+            .body("Message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons"
                     + " [ConditionalCheckFailed, None]"))
             .body("CancellationReasons[0].Code", equalTo("ConditionalCheckFailed"))
             .body("CancellationReasons[0].Message", equalTo("The conditional request failed"))

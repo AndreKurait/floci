@@ -67,7 +67,10 @@ public class EcrJsonHandler {
             "PutLifecyclePolicy", "GetLifecyclePolicy", "DeleteLifecyclePolicy",
             "PutImage", "BatchGetImage", "BatchDeleteImage",
             "BatchCheckLayerAvailability", "GetDownloadUrlForLayer",
-            "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload");
+            "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
+            "CreatePullThroughCacheRule", "DescribePullThroughCacheRules", "UpdatePullThroughCacheRule",
+            "ValidatePullThroughCacheRule", "DeletePullThroughCacheRule",
+            "DescribeRepositories", "GetAuthorizationToken");
 
     /** As {@link #handle(String, JsonNode, String, Caller)}, for a request that names no caller. */
     public Response handle(String action, JsonNode request, String region) {
@@ -85,7 +88,7 @@ public class EcrJsonHandler {
             if ("UploadLayerPart".equals(action)) {
                 request = withPartDecoded(request);
             }
-            EcrRequestShapes.check(action, request);
+            EcrRequestShapes.check(action, "DescribeRepositories".equals(action) ? withoutNoNames(request) : request);
         }
         return switch (action) {
             case "GetAccountSetting" -> handleAccountSetting(request, region, false);
@@ -158,7 +161,6 @@ public class EcrJsonHandler {
     }
 
     private Response handleCreateRepository(JsonNode request, String region, Caller caller) {
-        EcrRequestShapes.checkCreateTagMutability(request);
         String repositoryName = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         String tagMutability = JsonNodes.asText(request.path("imageTagMutability"), null);
@@ -264,7 +266,14 @@ public class EcrJsonHandler {
             response.put("upstreamRepositoryPrefix", rule.getUpstreamRepositoryPrefix());
         }
         response.put("isValid", true);
+        response.put("failure", "");
         return Response.ok(response).build();
+    }
+
+    /** The request without an empty list of names, which the model refuses and Floci reads as every repository. */
+    private static JsonNode withoutNoNames(JsonNode request) {
+        return request instanceof ObjectNode object && request.path("repositoryNames").isArray()
+                && request.path("repositoryNames").isEmpty() ? object.deepCopy().without("repositoryNames") : request;
     }
 
     private Response handleDescribeRepositories(JsonNode request, String region) {

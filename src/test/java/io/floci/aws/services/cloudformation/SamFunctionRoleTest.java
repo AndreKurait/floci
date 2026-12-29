@@ -98,8 +98,9 @@ class SamFunctionRoleTest {
                 role.path("Tags"));
         assertEquals(json("[%s,%s,%s]".formatted(managed(BASIC), managed("AWSXrayWriteOnlyAccess"),
                 managed("service-role/AWSLambdaVPCAccessExecutionRole"))), role.path("ManagedPolicyArns"));
-        assertEquals(json("[{'PolicyDocument':{'Statement':[{'Action':'sns:Publish','Effect':'Allow',"
-                + "'Resource':{'Ref':'Topic'}}]},'PolicyName':'DeadLetterQueuePolicy'}]"), role.path("Policies"));
+        assertEquals(json("[{'PolicyDocument':{'Version':'2012-10-17','Statement':[{'Action':'sns:Publish',"
+                + "'Effect':'Allow','Resource':{'Ref':'Topic'}}]},'PolicyName':'DeadLetterQueuePolicy'}]"),
+                role.path("Policies"));
         assertEquals(json("[%s]".formatted(managed(BASIC))), role("'Tracing':'Disabled'").path("ManagedPolicyArns"));
     }
 
@@ -175,7 +176,7 @@ class SamFunctionRoleTest {
                 {'Transform':'AWS::Serverless-2016-10-31','Conditions':{'C':{'Fn::Equals':['a','a']}},
                  'Resources':{'Fn':{'Type':'AWS::Serverless::Function','Properties':{'Runtime':'python3.12',
                    'Handler':'index.handler','InlineCode':'x'%s}}%s}}
-                """.formatted(properties.isEmpty() ? "" : "," + properties, resources)), Map.of());
+                """.formatted(properties.isEmpty() ? "" : "," + properties, resources)), Map.of(), "aws");
     }
 
     private JsonNode json(String text) throws Exception {

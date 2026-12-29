@@ -33,6 +33,7 @@ import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.CfnStackWaits.FAILING_RESOURCE_REASON;
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
 import static io.floci.aws.testing.CfnStackWaits.failingResourceAfter;
 import static io.floci.aws.testing.CfnStackWaits.output;
@@ -73,7 +74,7 @@ class CloudFormationGoneParameterIntegrationTest {
 
         stack.update(template(LITERALS, failingResourceAfter("Clusters")), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
         assertHeld(created, "200", "IncomingBytes", "ddl");
         assertEquals(kept("200", "IncomingBytes", "ddl"), keptValues());
 
@@ -147,7 +148,7 @@ class CloudFormationGoneParameterIntegrationTest {
 
         stack.update(update, "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
         assertCredentials(created, "password123");
 
         CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
@@ -205,7 +206,7 @@ class CloudFormationGoneParameterIntegrationTest {
             stack.update(template.formatted(name("password"), "9", secret, name("url"), failingResourceAfter("Db")),
                     "UPDATE_ROLLBACK_COMPLETE");
 
-            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
             assertEquals(plain, keptValues());
             shown.add(storedStack());
         } finally {

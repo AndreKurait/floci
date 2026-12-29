@@ -551,7 +551,7 @@ class CognitoCustomEmailSenderTest {
         }
         AwsException staleCode = assertThrows(AwsException.class,
                 () -> service.verifyUserAttribute(token, "phone_number", oldCode));
-        assertEquals("CodeMismatchException", staleCode.getErrorCode());
+        assertEquals("ExpiredCodeException", staleCode.getErrorCode());
         assertEquals("false", service.adminGetUser(pool.getId(), "alice").getAttributes().get("phone_number_verified"));
 
         service.getUserAttributeVerificationCode(token, "phone_number");

@@ -199,7 +199,8 @@ class ApplicationConfigurationsIntegrationTest {
     }
 
     private void refused(String action, Map<String, Object> request, String type, String message) {
-        call(action, request).statusCode(400).body("__type", containsString(type)).body("message", equalTo(message));
+        call(action, request).statusCode(400).body("__type", containsString(type))
+                .body("ValidationException".equals(type) ? "message" : "Message", equalTo(message));
     }
 
     private ValidatableResponse call(String action, Map<String, Object> request) {

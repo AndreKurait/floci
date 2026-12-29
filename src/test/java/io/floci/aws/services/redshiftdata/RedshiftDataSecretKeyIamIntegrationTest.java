@@ -134,10 +134,10 @@ class RedshiftDataSecretKeyIamIntegrationTest {
 
         for (String operation : List.of("ExecuteStatement", "BatchExecuteStatement", "ListSchemas")) {
             send(withoutSecret, operation).statusCode(400).body("__type", containsString("AccessDeniedException"))
-                    .body("message", containsString("secretsmanager:GetSecretValue"));
+                    .body("Message", containsString("secretsmanager:GetSecretValue"));
             for (String refused : List.of(withoutKey, deniedKey)) {
                 send(refused, operation).statusCode(400).body("__type", containsString("AccessDeniedException"))
-                        .body("message", containsString("kms:Decrypt on resource: " + key));
+                        .body("Message", containsString("kms:Decrypt on resource: " + key));
             }
             send(allowed, operation).statusCode(200);
         }
@@ -153,8 +153,8 @@ class RedshiftDataSecretKeyIamIntegrationTest {
 
         send(user(allow), "ExecuteStatement").statusCode(200);
         send(user(deny), "ExecuteStatement").statusCode(400).body("__type", containsString("AccessDeniedException"))
-                .body("message", containsString("secretsmanager:GetSecretValue"))
-                .body("message", containsString(secret));
+                .body("Message", containsString("secretsmanager:GetSecretValue"))
+                .body("Message", containsString(secret));
         deliver(role(allow));
         assertSecretRefused(role(deny));
     }

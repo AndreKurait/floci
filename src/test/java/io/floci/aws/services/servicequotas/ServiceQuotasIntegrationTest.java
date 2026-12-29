@@ -617,7 +617,7 @@ class ServiceQuotasIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("IllegalArgumentException"))
-            .body("message", containsString("Invalid value for QuotaAppliedAtLevel"));
+            .body("Message", containsString("Invalid value for QuotaAppliedAtLevel"));
     }
 
     @Test

@@ -331,7 +331,7 @@ class SecretsManagerTest {
                 .kmsKeyId(TestFixtures.arn("kms", "000000000000", "key/does-not-exist"))
                 .build()))
                 .isInstanceOf(InvalidParameterException.class)
-                .hasMessageContaining("You can't access the KMS key");
+                .hasMessageContaining("The operation failed because of an invalid KMS key: ");
     }
 
     @Test

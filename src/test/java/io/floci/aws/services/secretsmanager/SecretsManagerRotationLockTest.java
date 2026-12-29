@@ -187,7 +187,8 @@ class SecretsManagerRotationLockTest {
         SecretsManagerJsonHandler handler = new SecretsManagerJsonHandler(service, JacksonConfig.jsonMapper(),
                 mock(IamEnforcementFilter.class), mock(RoleResourceAccessAuthorizer.class),
                 mock(ServiceCallAuthorizer.class), mock(IamConditionContextResolver.class),
-                mock(SecretKeyAuthorizer.class), mock(SecretsManagerEventPublisher.class));
+                mock(SecretKeyAuthorizer.class), mock(SecretsManagerEventPublisher.class),
+                new ResourcePolicyValidator(arn -> true));
         ParkingIterationVersions versions = new ParkingIterationVersions(secret.getVersions());
         secret.setVersions(versions);
         assertTrue(secret.getVersions() instanceof ConcurrentMap,

@@ -99,11 +99,11 @@ class CrossAccountAttachmentsIntegrationTest {
         call(OWNER, "DeleteCrossAccountAttachment", Map.of("AttachmentArn", arn)).statusCode(200);
         call(OWNER, "DescribeCrossAccountAttachment", Map.of("AttachmentArn", arn)).statusCode(400)
                 .body("__type", equalTo("AttachmentNotFoundException"))
-                .body("message", equalTo("Attachment " + arn + " not found"));
+                .body("Message", equalTo("Attachment " + arn + " not found"));
         String malformed = "arn:aws:globalaccelerator::" + OWNER + ":attachment/missing";
         call(OWNER, "DescribeCrossAccountAttachment", Map.of("AttachmentArn", malformed)).statusCode(400)
                 .body("__type", equalTo("InvalidArgumentException"))
-                .body("message", equalTo("Invalid Attachment Arn " + malformed));
+                .body("Message", equalTo("Invalid Attachment Arn " + malformed));
     }
 
     @Test
@@ -258,7 +258,7 @@ class CrossAccountAttachmentsIntegrationTest {
     }
 
     private static void refused(ValidatableResponse response, String type, String message) {
-        response.statusCode(400).body("__type", equalTo(type)).body("message", equalTo(message));
+        response.statusCode(400).body("__type", equalTo(type)).body("Message", equalTo(message));
     }
 
     private static String balancer(String account) {

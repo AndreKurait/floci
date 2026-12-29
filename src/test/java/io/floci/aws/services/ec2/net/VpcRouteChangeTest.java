@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -230,10 +231,39 @@ class VpcRouteChangeTest {
                 null, List.of());
     }
 
+    @Test
+    void theRulesOfAThousandCallersReachTheNamespaceWhole() throws Exception {
+        List<VpcRoutingCommands.Hop> callers = IntStream.range(0, 1000)
+                .mapToObj(i -> new VpcRoutingCommands.Hop("10.0." + i / 250 + "." + (i % 250 + 1), "100.64.0.2", "eth1", true))
+                .toList();
+        String script = VpcRoutingCommands.publicApi("192.0.2.1", "172.18.0.2", 4566, "172.18.0.2", 443, "eth1",
+                callers, "172.18.0.2", callers);
+
+        Run result = run(script, "", null);
+
+        assertEquals(0, result.exit());
+        assertEquals(List.of(SHOW, RULES, BATCH, RULES), result.commands());
+        List<String> rules = result.rulesInForce();
+        assertEquals(4000, rules.stream().filter(rule -> rule.contains("{ 80, 443 }")).count());
+        assertTrue(rules.getLast().contains("10.0.3.250"));
+        assertEquals(1000, result.calls().get(2).input().stream().filter(line -> line.startsWith("route replace")).count());
+    }
+
+    @Test
+    void aLongScriptEndsWithTheStatusOfTheCommandThatFails() throws Exception {
+        String script = "set -eu\n: '" + "x".repeat(3 * VpcRoutingCommands.ARGUMENT_LENGTH) + "'\nnft -f - <<EOF\nrule\nEOF\nip after\n";
+
+        Run result = run(script, "", "nft");
+
+        assertEquals(43, result.exit());
+        assertEquals(List.of(RULES), result.commands());
+    }
+
     /**
      * Runs {@code script} in a namespace that has {@code routes}, where {@code ip} refuses lines that begin with
      * {@code refused}, or {@code nft} everything. No program but these two starts: one that fails in front of a pipe
-     * would go unseen.
+     * would go unseen. Nor does the script {@code read} a list: BusyBox's shell forgets the part of a line that it has
+     * when a child ends while it waits for the rest, and goes on as if the line began there.
      */
     private Run run(String script, String routes, String refused) throws Exception {
         Path calls = directory.resolve("calls");
@@ -244,14 +274,14 @@ class VpcRouteChangeTest {
                     case "$*" in
                         "-4 route show table main proto 186") printf '%s' "$FLOCI_TEST_ROUTES" ;;
                         "-4 -batch -")
-                            while IFS= read -r line; do
+                            while IFS= command read -r line; do
                                 [ -n "$line" ] || continue
                                 printf '%s\\n' "$line" >> "$FLOCI_TEST_CALLS"
                                 case "$line" in "$FLOCI_TEST_REFUSED"*) return 42 ;; esac
                             done ;;
                         "-4 -force -batch -")
                             count=0 result=0
-                            while IFS= read -r line; do
+                            while IFS= command read -r line; do
                                 count=$((count + 1))
                                 printf '%s\\n' "$line" >> "$FLOCI_TEST_CALLS"
                                 case "$FLOCI_TEST_REFUSED" in
@@ -281,8 +311,12 @@ class VpcRouteChangeTest {
                     printf '> cat\\n' >> "$FLOCI_TEST_CALLS"
                     return 1
                 }
+                read() {
+                    printf '> read\\n' >> "$FLOCI_TEST_CALLS"
+                    command read "$@"
+                }
                 """;
-        ProcessBuilder builder = new ProcessBuilder("/bin/sh", "-c", stubs + script)
+        ProcessBuilder builder = new ProcessBuilder(VpcRoutingCommands.shell(stubs + script))
                 .redirectErrorStream(true).redirectOutput(directory.resolve("output").toFile());
         builder.environment().put("FLOCI_TEST_CALLS", calls.toString());
         builder.environment().put("FLOCI_TEST_ROUTES", routes);

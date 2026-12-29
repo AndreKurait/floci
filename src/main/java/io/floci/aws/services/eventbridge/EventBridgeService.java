@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
@@ -34,6 +35,7 @@ import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.ConnectionState;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.EventBus;
+import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
 import io.floci.aws.services.eventbridge.model.Replay;
 import io.floci.aws.services.eventbridge.model.ReplayState;
 import io.floci.aws.services.eventbridge.model.Rule;
@@ -68,6 +70,8 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -100,8 +104,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final int MAX_LIST_LIMIT = 100;
     private static final String ARCHIVE_KEY_PREFIX = "archive:";
     private static final String ARCHIVED_EVENTS_KEY_PREFIX = "archivedEvents:";
+    private static final List<String> REQUIRED_TEST_EVENT_FIELDS =
+            List.of("id", "detail-type", "source", "account", "time", "region");
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
-    /** AWS refuses a caller's entry whose source starts with {@code aws.}, so no such entry meets a managed rule. */
+    /** What the source of an AWS service's event starts with. AWS takes no such event of a caller. */
+    private static final String SERVICE_SOURCE = "aws.";
+    /** Marks an event a Floci service sends, which alone meets a managed rule. */
     private static final String SERVICE_EVENT = "ServiceEvent";
     /**
      * What a PutPermission naming no action permits, as botocore documents the operation: "permits the specified Amazon
@@ -115,10 +123,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final Map<String, String> ENVELOPE_FIELDS = Map.of("version", "Version", "id", "Id", "time", "Time");
     /** The fields {@link #matchesPattern} reads from an entry's own keys; it reads any other from {@link #OTHER_FIELDS}. */
     private static final Set<String> ENTRY_FIELDS = Stream.concat(ENVELOPE_FIELDS.keySet().stream(),
-            Stream.of("$or", "source", "detail-type", "account", "region", "resources", "detail"))
+            Stream.of("source", "detail-type", "account", "region", "resources", "detail"))
             .collect(Collectors.toUnmodifiableSet());
     /** Entry key of an object with the event's top-level fields that have no entry key of their own. */
     static final String OTHER_FIELDS = "OtherFields";
+    /** Entry key of the ARNs of the rules an entry goes to alone, as a replay's {@code FilterArns} name them. */
+    static final String ONLY_RULES = "OnlyRules";
+    /** The field of an event that names the replay it comes from. */
+    static final String REPLAY_NAME = "replay-name";
+    /** How the name of the rule begins that EventBridge manages for an archive. */
+    private static final String ARCHIVE_RULE = "Events-Archive-";
 
     private final StorageBackend<String, EventBus> busStore;
     private final StorageBackend<String, Rule> ruleStore;
@@ -421,6 +435,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         validateEventBusDescription(description);
         validateKeyIdentifier(kmsKeyIdentifier);
+        String deadLetterArn = deadLetterArn(deadLetterConfig);
+        if (deadLetterArn != null && !AwsArnUtils.isArn(deadLetterArn)) {
+            throw EventBridgeErrors.malformedArn(deadLetterArn);
+        }
         String key = busKey(region, name);
         String arn = regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.prefix() + name);
         if (busStore.get(key).isPresent()) {
@@ -555,10 +573,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             bus.setKmsKeyIdentifier(busKey);
             dirty = true;
         }
-        if (deadLetterConfig != null && !deadLetterConfig.isBlank()
-                && !deadLetterConfig.equals(bus.getDeadLetterConfig())) {
-            bus.setDeadLetterConfig(deadLetterConfig);
-            dirty = true;
+        if (deadLetterConfig != null && !deadLetterConfig.isBlank()) {
+            // An empty ARN takes the dead-letter queue away.
+            String kept = "".equals(deadLetterArn(deadLetterConfig)) ? null : deadLetterConfig;
+            if (!Objects.equals(kept, bus.getDeadLetterConfig())) {
+                bus.setDeadLetterConfig(kept);
+                dirty = true;
+            }
         }
         if (logConfig != null && !logConfig.isBlank()
                 && !logConfig.equals(bus.getLogConfig())) {
@@ -700,7 +721,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     "Parameter(s) EventPattern or ScheduleExpression must be specified.", 400);
         }
         if (eventPattern != null && !eventPattern.isBlank()) {
-            validateEventPattern(eventPattern);
+            EventPatternValidation.requireOfRule(name, eventPattern);
         }
         if (scheduleExpression != null && !scheduleExpression.isBlank()) {
             try {
@@ -854,6 +875,24 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (!legacyRuleOfBus) {
             validateRuleName(member, name);
         }
+    }
+
+    /**
+     * Whether a request that gives {@code name} in its member {@code member} names a rule, a target of the rule
+     * {@code ruleName}, an archive or a replay that is stored under exactly that name.
+     */
+    boolean isStored(String member, String name, String ruleName, String busName, String region) {
+        return switch (member) {
+            case "Name", "Rule" -> {
+                String bus = busNameHere(busName, region);
+                yield ruleOfBus(ruleKey(region, bus, name), bus).isPresent();
+            }
+            case "Ids" -> ruleName != null && targetStore.get(ruleKey(region, busNameHere(busName, region), ruleName))
+                    .orElse(List.of()).stream().anyMatch(target -> name.equals(target.getId()));
+            case "ArchiveName" -> archiveStore.get(archiveKey(region, name)).isPresent();
+            case "ReplayName" -> replayStore.get(replayKey(region, name)).isPresent();
+            default -> false;
+        };
     }
 
     private static List<String> nameViolations(String path, String value, int maxLength, Pattern pattern) {
@@ -1044,10 +1083,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public int putTargets(String ruleName, String busName, List<Target> newTargets, String region) {
         validateTargetSettings(newTargets);
         InputTransformerValidation.requireModel(newTargets);
+        TargetValidation.require(newTargets, regionResolver.getAccountId());
         newTargets.forEach(EventBridgeService::requireOneInput);
         newTargets.forEach(InputTransformerValidation::validate);
         newTargets.forEach(appSyncTargetValidator::validate);
-        return upsertTargets(ruleName, busName, newTargets, region);
+        return upsertTargets(ruleName, busName, newTargets, region, serviceRoles.enforces());
     }
 
     /**
@@ -1092,25 +1132,30 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      */
     public int restoreAcceptedTargets(String ruleName, String busName, List<Target> targets, String region) {
         validateTargetSettings(targets);
-        return upsertTargets(ruleName, busName, targets, region);
+        return upsertTargets(ruleName, busName, targets, region, false);
     }
 
-    private int upsertTargets(String ruleName, String busName, List<Target> newTargets, String region) {
+    private int upsertTargets(String ruleName, String busName, List<Target> newTargets, String region,
+                              boolean requiresRoles) {
         String effectiveBus = busNameHere(busName, region);
         validateRuleReference("rule", ruleName, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, ruleName);
         synchronized (ruleLock(region, effectiveBus, ruleName)) {
-            return upsertTargetsLocked(key, effectiveBus, ruleName, newTargets);
+            return upsertTargetsLocked(key, effectiveBus, ruleName, newTargets, requiresRoles);
         }
     }
 
-    private int upsertTargetsLocked(String key, String effectiveBus, String ruleName, List<Target> newTargets) {
+    private int upsertTargetsLocked(String key, String effectiveBus, String ruleName, List<Target> newTargets,
+                                    boolean requiresRoles) {
         Rule rule = ruleOfBus(key, effectiveBus)
                 .orElseThrow(() -> EventBridgeErrors.ruleNotFound(ruleName, effectiveBus));
         requireNotManaged(rule);
         List<Target> existing = new ArrayList<>(targetStore.get(key).orElse(new ArrayList<>()));
         for (Target newTarget : newTargets) {
             applyKeptValues(newTarget, rule, existing);
+            if (requiresRoles) {
+                TargetValidation.requireRole(newTarget, accountOf(rule));
+            }
             existing.removeIf(t -> t.getId().equals(newTarget.getId()));
             existing.add(newTarget);
         }
@@ -1124,6 +1169,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (target.getEcsParameters() != null) {
             target.getEcsParameters().applyDefaults();
         }
+        RedshiftDataParameters statement = target.getRedshiftDataParameters();
+        if (statement != null && statement.getWithEvent() == null) {
+            statement.setWithEvent(false);
+        }
         if (target.getRoleArn() == null && isCrossAccountEventBus(target.getArn(), rule)) {
             existing.stream().filter(t -> t.getId().equals(target.getId()) && target.getArn().equals(t.getArn()))
                     .findFirst().ifPresent(t -> target.setRoleArn(t.getRoleArn()));
@@ -1135,8 +1184,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
-        String accountId = rule.getAccountId() != null ? rule.getAccountId() : regionResolver.getAccountId();
-        return arn.resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix()) && AwsArnUtils.isForeignAccount(arn, accountId);
+        return arn.resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix())
+                && AwsArnUtils.isForeignAccount(arn, accountOf(rule));
+    }
+
+    private String accountOf(Rule rule) {
+        return rule.getAccountId() != null ? rule.getAccountId() : regionResolver.getAccountId();
     }
 
     private static void validateTargetSettings(List<Target> targets) {
@@ -1249,8 +1302,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 return;
             }
         }
-        throw new AwsException("ValidationException",
-                "Parameter " + arn + " is not valid. Reason: Provided Arn is not in correct format.", 400);
+        throw EventBridgeErrors.malformedArn(arn);
     }
 
     public record RemoveTargetsResult(int successfulCount, int failedCount) {}
@@ -1511,13 +1563,45 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     // ──────────────────────────── Permissions ────────────────────────────
 
+    /**
+     * Gives the bus the policy {@code policyJson}, or adds the statement that {@code principal} may put events on it.
+     *
+     * @param conditionJson the statement's IAM condition block, or null for none
+     * @throws AwsException {@code ValidationException} for both forms at once, for neither, and for another action
+     *                      than {@code events:PutEvents}, which a policy of its own may allow
+     */
     public void putPermission(String busName, String action, String principal,
                               String statementId, String conditionJson, String policyJson, String region) {
-        changePolicy(busName, statementId, region, bus -> {
-            if (policyJson != null && !policyJson.isBlank()) {
-                parseClientJson(policyJson, "Policy");
-                return policyJson;
+        if (policyJson == null || policyJson.isBlank()) {
+            requireGiven("Action", action);
+            requireGiven("Principal", principal);
+            requireGiven("StatementId", statementId);
+            if (!PUT_EVENTS.equals(action)) {
+                throw EventBridgeErrors.validation("Provided value in parameter 'action' is not supported.");
             }
+            restorePermission(busName, action, principal, statementId, conditionJson, region);
+            return;
+        }
+        if (Stream.of(action, principal, statementId, conditionJson).anyMatch(Objects::nonNull)) {
+            throw EventBridgeErrors.validation("Action, Principal, StatementId and Condition could not be combined "
+                    + "with Policy parameter.");
+        }
+        changePolicy(busName, statementId, region, bus -> {
+            parseClientJson(policyJson, "Policy");
+            return policyJson;
+        });
+    }
+
+    private static void requireGiven(String parameter, String value) {
+        if (value == null || value.isBlank()) {
+            throw EventBridgeErrors.validation("Parameter(s) " + parameter + " must be specified.");
+        }
+    }
+
+    /** {@link #putPermission} for a statement a bus had before, which a rollback puts back whatever it says. */
+    public void restorePermission(String busName, String action, String principal, String statementId,
+                                  String conditionJson, String region) {
+        changePolicy(busName, statementId, region, bus -> {
             ObjectNode statement = objectMapper.createObjectNode();
             statement.put("Sid", statementId);
             statement.put("Effect", "Allow");
@@ -1639,6 +1723,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public void removePermission(String busName, String statementId, boolean removeAll, String region) {
+        if (!removeAll) {
+            requireGiven("StatementId", statementId);
+        } else if (statementId != null) {
+            throw EventBridgeErrors.validation("StatementId could not be combined with All parameter.");
+        }
         String effectiveBus = nonPartnerBusName(busName);
         String key = busKey(region, effectiveBus);
         synchronized (busLock(region, effectiveBus)) {
@@ -1652,14 +1741,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (removeAll) {
                 newPolicy = null;
             } else {
-                if (statementId == null || statementId.isBlank()) {
-                    throw new AwsException("ValidationException", "StatementId is required.", 400);
-                }
                 try {
                     String currentPolicy = bus.getPolicy();
                     if (currentPolicy == null || currentPolicy.isBlank()) {
-                        throw new AwsException("ResourceNotFoundException",
-                                "Statement not found: " + statementId, 400);
+                        throw statementNotFound();
                     }
                     ObjectNode policy = (ObjectNode) objectMapper.readTree(currentPolicy);
                     ArrayNode statements = (ArrayNode) policy.get("Statement");
@@ -1672,8 +1757,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         }
                     }
                     if (!found) {
-                        throw new AwsException("ResourceNotFoundException",
-                                "Statement not found: " + statementId, 400);
+                        throw statementNotFound();
                     }
                     newPolicy = statements.isEmpty() ? null : objectMapper.writeValueAsString(policy);
                 } catch (AwsException e) {
@@ -1686,6 +1770,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             storePolicy(key, bus, newPolicy);
         }
         LOG.infov("Removed permission from bus {0}, statement {1}, removeAll {2}", effectiveBus, statementId, removeAll);
+    }
+
+    private static AwsException statementNotFound() {
+        return new AwsException("ResourceNotFoundException", "Statement with the provided id does not exist.", 400);
     }
 
     // ──────────────────────────── PutEvents ────────────────────────────
@@ -1747,7 +1835,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      *                  naming a bus of another account or Region than these by its ARN fails.
      */
     public PutEventsResult putEvents(List<Map<String, Object>> entries, String region, String accountId) {
-        return putEvents(entries, region, accountId, false);
+        return putEvents(entries, region, accountId, false, false);
     }
 
     /**
@@ -1764,6 +1852,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * which the caller has to have been allowed there; its event keeps the account and Region it was sent from.
      */
     public PutEventsResult putEventsFromRequest(List<Map<String, Object>> entries, String region) {
+        return putEventsFromRequest(entries, region, false);
+    }
+
+    /**
+     * {@link #putEventsFromRequest(List, String)} for the {@code PutEvents} request of a caller. With IAM enforcement
+     * on, an entry in the name of an AWS service, whose source starts with {@code aws.}, is refused as AWS refuses it.
+     * With it off it is published, so that a test can send a service's event itself.
+     */
+    PutEventsResult putEventsOfCaller(List<Map<String, Object>> entries, String region) {
+        return putEventsFromRequest(entries, region, serviceRoles.enforces());
+    }
+
+    private PutEventsResult putEventsFromRequest(List<Map<String, Object>> entries, String region,
+                                                 boolean refusesServiceSources) {
         long size = 0;
         for (Map<String, Object> entry : entries) {
             if (entry.get("Time") != null) {
@@ -1787,11 +1889,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         "Total size of the entries in the request is over the limit.", 400);
             }
         }
-        return putEvents(entries, region, null, true);
+        return putEvents(entries, region, null, true, refusesServiceSources);
     }
 
     private PutEventsResult putEvents(List<Map<String, Object>> entries, String callRegion,
-                                      String callAccountId, boolean fromRequest) {
+                                      String callAccountId, boolean fromRequest, boolean refusesServiceSources) {
         int failed = 0;
         List<Map<String, String>> resultEntries = new ArrayList<>();
 
@@ -1819,6 +1921,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 errorEntry.put("ErrorMessage",
                         "Parameter " + missingRequiredField +  " is not valid. Reason: " + missingRequiredField + " is a required argument.");
                 resultEntries.add(errorEntry);
+                failed++;
+                continue;
+            }
+            if (refusesServiceSources && ((String) entry.get("Source")).startsWith(SERVICE_SOURCE)) {
+                resultEntries.add(Map.of("ErrorCode", "NotAuthorizedForSourceException",
+                        "ErrorMessage", "Not authorized for the source."));
                 failed++;
                 continue;
             }
@@ -1900,6 +2008,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 if (rule.getManagedBy() != null && !Boolean.TRUE.equals(entry.get(SERVICE_EVENT))) {
                     continue;
                 }
+                if (entry.get(ONLY_RULES) instanceof List<?> only && !only.contains(rule.getArn())) {
+                    continue;
+                }
                 if (matchesPattern(entry, rule.getEventPattern())) {
                     dispatcher.ruleMatched(rule);
                     if (firstMatchedRule == null) {
@@ -1962,7 +2073,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String queueArn = null;
         if (bus.getDeadLetterConfig() != null && !bus.getDeadLetterConfig().isBlank()) {
             try {
-                queueArn = JsonNodes.asText(objectMapper.readTree(bus.getDeadLetterConfig()).path("Arn"), null);
+                queueArn = deadLetterArn(bus.getDeadLetterConfig());
             } catch (JacksonException e) {
                 LOG.warnv("Event bus {0} has a dead-letter configuration that cannot be read: {1}",
                         bus.getArn(), e.getMessage());
@@ -1970,6 +2081,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         dispatcher.deadLetterBusEvent(bus.getArn(), AwsArnUtils.parse(bus.getArn()).accountId(), queueArn, eventJson,
                 region, "EVENT_ENCRYPTION_FAILURE", refusal.error().getMessage());
+    }
+
+    /** The ARN in a bus's dead-letter configuration, or null where it gives none. */
+    private String deadLetterArn(String deadLetterConfig) {
+        return deadLetterConfig == null || deadLetterConfig.isBlank() ? null
+                : JsonNodes.asText(objectMapper.readTree(deadLetterConfig).path("Arn"), null);
     }
 
     private boolean isValidDetailJson(Map<String, Object> detail) {
@@ -2003,17 +2120,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             throw new AwsException("InvalidEventPatternException", "Event is required.", 400);
         }
         validateEventPattern(eventPattern);
-        JsonNode event;
-        try {
-            event = objectMapper.readTree(eventJson);
-        } catch (Exception e) {
-            throw new AwsException("InvalidEventPatternException",
-                    "Event is not valid JSON: " + e.getMessage(), 400);
-        }
-        if (event == null || !event.isObject()) {
-            throw new AwsException("InvalidEventPatternException",
-                    "Event must be a JSON object.", 400);
-        }
+        JsonNode event = readTestEvent(eventJson);
         Map<String, Object> entry = new HashMap<>();
         if (event.hasNonNull("source")) {
             entry.put("Source", JsonNodes.asText(event.get("source")));
@@ -2043,41 +2150,33 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return matchesPattern(entry, eventPattern);
     }
 
-    public void validateEventPattern(String eventPattern) {
-        JsonNode pattern;
+    /**
+     * The event of TestEventPattern. Amazon EventBridge API Reference, TestEventPattern, Event: "the following fields
+     * are mandatory: id, account, source, time, region, resources, detail-type". AWS takes one without resources.
+     */
+    private JsonNode readTestEvent(String eventJson) {
+        String invalid = "Parameter Event is not valid.";
+        JsonNode event;
         try {
-            pattern = objectMapper.readTree(eventPattern);
+            event = objectMapper.readTree(eventJson);
         } catch (JacksonException e) {
-            throw new AwsException("InvalidEventPatternException",
-                    "Event pattern is not valid JSON: " + e.getMessage(), 400);
+            LOG.debugv("The event of TestEventPattern is not JSON: {0}", e.getMessage());
+            throw new AwsException("ValidationException", invalid, 400);
         }
-        if (pattern == null || !pattern.isObject()) {
-            throw new AwsException("InvalidEventPatternException", "Event pattern must be a JSON object.", 400);
+        if (!event.isObject() || !REQUIRED_TEST_EVENT_FIELDS.stream().allMatch(event::hasNonNull)) {
+            throw new AwsException("ValidationException", invalid, 400);
         }
-        validateNumericPatterns(pattern);
+        try {
+            OffsetDateTime.parse(JsonNodes.asText(event.get("time")));
+        } catch (DateTimeParseException e) {
+            LOG.debugv("The time of TestEventPattern''s event is none: {0}", e.getMessage());
+            throw new AwsException("ValidationException", invalid + " Reason: Invalid time.", 400);
+        }
+        return event;
     }
 
-    private void validateNumericPatterns(JsonNode pattern) {
-        Iterator<Map.Entry<String, JsonNode>> fields = pattern.properties().iterator();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> field = fields.next();
-            JsonNode expected = field.getValue();
-            if ("$or".equals(field.getKey()) && expected.isArray()) {
-                for (JsonNode branch : expected) {
-                    validateNumericPatterns(branch);
-                }
-            } else if (expected.isObject()) {
-                validateNumericPatterns(expected);
-            } else if (expected.isArray()) {
-                for (JsonNode filter : expected) {
-                    if (filter.isObject() && filter.has("numeric") && !isValidNumericFilter(filter.get("numeric"))) {
-                        throw new AwsException("InvalidEventPatternException",
-                                "numeric must contain one comparison or a lower bound followed by an upper bound"
-                                        + " with a strictly greater endpoint.", 400);
-                    }
-                }
-            }
-        }
+    public void validateEventPattern(String eventPattern) {
+        EventPatternValidation.require(eventPattern);
     }
 
     boolean matchesPattern(Map<String, Object> event, String eventPattern) {
@@ -2086,8 +2185,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         try {
             JsonNode pattern = objectMapper.readTree(eventPattern);
-            JsonNode orClauses = pattern.get("$or");
-            if (orClauses != null && orClauses.isArray()) {
+            JsonNode orClauses = pattern.get(EventPatternValidation.OR);
+            if (EventPatternValidation.isOrRelationship(orClauses)) {
                 boolean anyMatches = false;
                 for (JsonNode subPattern : orClauses) {
                     if (matchesPattern(event, objectMapper.writeValueAsString(subPattern))) {
@@ -2182,11 +2281,15 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
     }
 
-    /** The top-level fields of an event or a pattern that are not {@link #ENTRY_FIELDS}. */
+    /**
+     * The top-level fields of an event or a pattern that are not {@link #ENTRY_FIELDS}, without the {@code $or} that
+     * joins a pattern's branches.
+     */
     static ObjectNode otherFields(JsonNode node) {
         ObjectNode others = JsonNodeFactory.instance.objectNode();
         for (Map.Entry<String, JsonNode> field : node.properties()) {
-            if (!ENTRY_FIELDS.contains(field.getKey())) {
+            if (!ENTRY_FIELDS.contains(field.getKey()) && !(EventPatternValidation.OR.equals(field.getKey())
+                    && EventPatternValidation.isOrRelationship(field.getValue()))) {
                 others.set(field.getKey(), field.getValue());
             }
         }
@@ -2212,8 +2315,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (pattern.isEmpty()) {
             return actual != null && actual.isObject();
         }
-        JsonNode orClauses = pattern.get("$or");
-        if (orClauses != null && orClauses.isArray()) {
+        JsonNode orClauses = pattern.get(EventPatternValidation.OR);
+        boolean orRelationship = EventPatternValidation.isOrRelationship(orClauses);
+        if (orRelationship) {
             boolean anyMatches = false;
             for (JsonNode subPattern : orClauses) {
                 if (matchesDetailNode(actual, subPattern)) {
@@ -2228,7 +2332,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         Iterator<Map.Entry<String, JsonNode>> fields = pattern.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
-            if ("$or".equals(field.getKey())) {
+            if (orRelationship && EventPatternValidation.OR.equals(field.getKey())) {
                 continue;
             }
             JsonNode expected = field.getValue();
@@ -2314,6 +2418,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             if (element.has("equals-ignore-case")) {
                 return value != null && value.equalsIgnoreCase(JsonNodes.documentText(element.get("equals-ignore-case")));
+            }
+            if (element.has("exactly")) {
+                return value != null && value.equals(JsonNodes.documentText(element.get("exactly")));
+            }
+            // As above, IP address matching: only a value that is written as an address and nothing else can match,
+            // and a mask of no bits takes the addresses of both families.
+            if (element.has("cidr")) {
+                String block = JsonNodes.documentText(element.get("cidr"));
+                return value != null && EventPatternValidation.isIpAddress(value)
+                        && (CidrCanonicalizer.contains(block, value) || block.endsWith("/0"));
             }
             if (element.has("numeric")) {
                 JsonNode comparisons = element.get("numeric");
@@ -2749,7 +2863,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     /**
      * The request constraints CreateArchive and UpdateArchive enforce before any other check, all
-     * violations reported together in AWS's order. A null argument is absent and not checked.
+     * violations reported together in AWS's order, then the event pattern. A null argument is absent and not checked.
      */
     private void requireArchiveFields(String description, String eventPattern, String kmsKeyIdentifier,
                                       Integer retentionDays) {
@@ -2763,6 +2877,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         addKeyIdentifierViolations(violations, kmsKeyIdentifier);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
+        }
+        if (eventPattern != null && !eventPattern.isBlank()) {
+            EventPatternValidation.require(eventPattern);
         }
     }
 
@@ -2855,6 +2972,24 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             archiveStore.put(key, archive);
             return archive;
+        }
+    }
+
+    /**
+     * Puts an archive back to the configuration it had before an update, an empty description, event pattern or key
+     * identifier as none. Nothing is checked: the archive may hold an event pattern from before Floci refused it.
+     */
+    public void restoreArchive(String archiveName, String description, String eventPattern, String kmsKeyIdentifier,
+                               int retentionDays, String region) {
+        String key = archiveKey(region, archiveName);
+        synchronized (archiveLock(null, key)) {
+            Archive archive = archiveStore.get(key)
+                    .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
+            archive.setDescription(description.isEmpty() ? null : description);
+            archive.setEventPattern(eventPattern.isEmpty() ? null : eventPattern);
+            archive.setKmsKeyIdentifier(kmsKeyIdentifier.isEmpty() ? null : kmsKeyIdentifier);
+            archive.setRetentionDays(retentionDays);
+            archiveStore.put(key, archive);
         }
     }
 
@@ -3533,6 +3668,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private void captureToArchives(Map<String, Object> entry, String busStoreKey,
                                    String eventId, String region, String accountId) {
+        // The rule AWS manages for an archive leaves out what a replay sends, or each replay would add to the archive.
+        if (entry.get(OTHER_FIELDS) instanceof ObjectNode fields && fields.has(REPLAY_NAME)) {
+            return;
+        }
         EventBus bus = getInAccount(busStore, accountId, busStoreKey).orElse(null);
         if (bus == null) {
             return;
@@ -3565,6 +3704,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 if (entry.get("Time") instanceof Instant time) {
                     ae.setEnvelopeTime(time);
                 }
+                if (entry.get("Resources") instanceof ArrayNode resources) {
+                    ae.setResources(resources.valueStream().map(JsonNodes::asText).toList());
+                }
                 stored.add(ae);
                 putInAccount(archivedEventStore, accountId, evKey, stored);
                 archive.setEventCount(archive.getEventCount() + 1);
@@ -3590,6 +3732,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public Replay startReplay(String replayName, String description, String eventSourceArn,
                               Instant eventStartTime, Instant eventEndTime,
                               String destinationArn, String region) {
+        return startReplay(replayName, description, eventSourceArn, eventStartTime, eventEndTime, destinationArn,
+                List.of(), region);
+    }
+
+    /** @param filterArns the rules of the event bus the events go to; empty for all of them */
+    public Replay startReplay(String replayName, String description, String eventSourceArn,
+                              Instant eventStartTime, Instant eventEndTime,
+                              String destinationArn, List<String> filterArns, String region) {
         if (replayName == null || replayName.isBlank()) {
             throw new AwsException("ValidationException", "ReplayName is required.", 400);
         }
@@ -3598,14 +3748,19 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             throw EventBridgeErrors.replayAlreadyExists(replayName);
         }
 
-        // resolve archive
         String archiveName = archiveNameFromArn(eventSourceArn);
         String accountId = regionResolver.getAccountId();
+        requireReplayBus(destinationArn, region, accountId);
         Archive archive = archiveStore.get(archiveKey(region, archiveName))
                 .filter(stored -> accountId.equals(AwsArnUtils.accountOrDefault(eventSourceArn, accountId))
                         && region.equals(AwsArnUtils.regionOrDefault(eventSourceArn, region)))
                 .orElseThrow(() -> EventBridgeErrors.replaySourceArchiveNotFound(archiveName));
         requireArchivedBus(destinationArn, archive, region, accountId);
+        if (eventStartTime != null && eventEndTime != null && !eventStartTime.isBefore(eventEndTime)) {
+            throw EventBridgeErrors.validation("Parameter EventEndTime is not valid. Reason: EventStartTime must be "
+                    + "before EventEndTime.");
+        }
+        filterArns.forEach(arn -> requireReplayRule(arn, archive.getEventSourceArn(), region));
 
         List<ArchivedEvent> events = archivedEventStore
                 .get(archivedEventKey(region, archiveName))
@@ -3617,6 +3772,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         replay.setDescription(description);
         replay.setEventSourceArn(eventSourceArn);
         replay.setDestinationArn(destinationArn);
+        replay.setFilterArns(filterArns.isEmpty() ? null : List.copyOf(filterArns));
         replay.setEventStartTime(eventStartTime);
         replay.setEventEndTime(eventEndTime);
         replay.setState(ReplayState.STARTING);
@@ -3636,14 +3792,41 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return replay;
     }
 
+    /** Checked before the archive, as AWS does. A bus elsewhere is left to {@link #requireArchivedBus}. */
+    private void requireReplayBus(String destinationArn, String region, String accountId) {
+        if (!isBusArn(destinationArn)) {
+            throw EventBridgeErrors.replayDestinationNotAllowed("Must contain an event bus ARN.");
+        }
+        AwsArnUtils.Arn bus = parseBusArn(destinationArn);
+        if (region.equals(bus.region()) && accountId.equals(bus.accountId())) {
+            ensureBusExists(resolvedBusName(destinationArn), region);
+        }
+    }
+
+    /** Refuses a {@code FilterArns} entry that is no rule a caller made on the event bus {@code busArn}. */
+    private void requireReplayRule(String ruleArn, String busArn, String region) {
+        if (!AwsArnUtils.isArnFor(ruleArn, "events", EventBridgeResourceType.RULE.stem())) {
+            throw EventBridgeErrors.replayFilterNotAllowed("Must contain rules ARNs.");
+        }
+        RuleRef named = parseRuleResource(AwsArnUtils.parse(ruleArn).resource());
+        String bus = resolvedBusName(busArn);
+        if (!ruleArn.equals(buildRuleArn(region, bus, named.ruleName()))) {
+            throw EventBridgeErrors.replayFilterNotAllowed("Rule must be on the destination event bus.");
+        }
+        Optional<Rule> rule = ruleOfBus(ruleKey(region, bus, named.ruleName()), bus);
+        if (named.ruleName().startsWith(ARCHIVE_RULE) || rule.filter(r -> r.getManagedBy() != null).isPresent()) {
+            throw EventBridgeErrors.replayFilterNotAllowed("Must not be service rule.");
+        }
+        if (rule.isEmpty()) {
+            throw EventBridgeErrors.ruleNotFound(named.ruleName(), bus);
+        }
+    }
+
     /**
      * The EventBridge API reference on {@code ReplayDestination}: "You can replay events only to the event bus
      * specified to create the archive", so another bus is refused, one of another account or Region too.
      */
     private void requireArchivedBus(String destinationArn, Archive archive, String region, String accountId) {
-        if (!isBusArn(destinationArn)) {
-            throw EventBridgeErrors.replayDestinationNotAllowed("Must contain an event bus ARN.");
-        }
         eventBusArn(destinationArn, regionResolver.partitionForRegion(region), region, accountId)
                 .filter(archive.getEventSourceArn()::equals)
                 .orElseThrow(() -> EventBridgeErrors.replayDestinationNotAllowed(

@@ -221,20 +221,27 @@ suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6
 
 A list or structure with nothing in it (`AliasAttributes`, `UsernameAttributes`, `AutoVerifiedAttributes`,
 `SmsConfiguration`, `UsernameConfiguration`, an app client's lists) is left out, as on AWS. What is stored stays as the
-caller gave it. Two answers differ from AWS's: a user pool made without a `PasswordPolicy` reports none and enforces
-none, where AWS gives it one of eight characters of all four kinds, and an app client made without
-`SupportedIdentityProviders` reports `COGNITO`, the provider its managed login offers. A pool that was never given
+caller gave it. One answer differs from AWS's: an app client made without `SupportedIdentityProviders` reports
+`COGNITO`, the provider its managed login offers. A pool that was never given
 `AccountRecoverySetting` still asks for a second factor by email where MFA is required; once the reported value is sent
 in `UpdateUserPool`, email is the pool's primary recovery and no second factor.
+
+A user pool made without a `PasswordPolicy` gets AWS's, and enforces it: eight characters with an uppercase and a
+lowercase letter, a number and a symbol. `SignUp`, `AdminCreateUser`, `AdminSetUserPassword`, `ChangePassword` and the
+others that set a password answer `InvalidPasswordException` with the first rule it breaks. For weaker passwords, give the
+pool a `PasswordPolicy` of its own, for example `MinimumLength=6` alone. A pool that an earlier Floci stored without a
+policy stays without until `UpdateUserPool` or its stack gives it one. `UpdateUserPool` with `Policies` but no
+`PasswordPolicy` keeps the pool's. A user whom a migration function brings may have a password outside the policy, as on
+AWS.
 
 ### User Pool Clients
 
 | Action | Description |
 |--------|-------------|
-| CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. |
+| CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. As on AWS, an `AllowedOAuthScopes` entry that no resource server of the pool defines fails with `ScopeDoesNotExistException`, and a `SupportedIdentityProviders` entry the pool does not have with `InvalidParameterException`, so create the resource server and the provider first (in a stack with `DependsOn`). |
 | DescribeUserPoolClient | Returns the app client configuration, with [AWS's value for a setting that was never given](#settings-that-were-never-given). |
 | ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
-| UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
+| UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. New scopes and providers have to exist as for `CreateUserPoolClient`; those the client has already stay. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
 | AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. While a client has two, each request that has to prove the client's secret can use either, as on AWS. A client created without a secret has one from then on, and its requests need it; AWS takes the call only for a client created with a secret. |
 | ListUserPoolClientSecrets | Lists an app client's client secrets, without their values. |
@@ -258,7 +265,7 @@ in `UpdateUserPool`, email is the pool's primary recovery and no second factor.
 | DescribeIdentityProvider | Returns a registered identity provider. |
 | ListIdentityProviders | Lists a user pool's providers as name/type/date summaries, ordered by provider name. Returns up to `MaxResults` providers (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
 | UpdateIdentityProvider | Updates a provider's details, attribute mapping or identifiers. |
-| DeleteIdentityProvider | Deletes an identity provider from a user pool. |
+| DeleteIdentityProvider | Deletes an identity provider from a user pool and, as on AWS, takes it out of the `SupportedIdentityProviders` of the app clients that name it. |
 
 Providers can be used for generic OIDC and Google authorization-code sign-in. Floci routes the
 AWS-shaped `/oauth2/authorize` and `/oauth2/idpresponse` endpoints to the configured local
@@ -561,12 +568,12 @@ passwordless pool generates a password.
 | Action | Description |
 |--------|-------------|
 | SignUp | Creates a self-service user for an app client. With `VerificationMessageTemplate.DefaultEmailOption` of `CONFIRM_WITH_LINK`, the confirmation email carries a link instead of a code. Fails with `NotAuthorizedException` in a pool whose `AdminCreateUserConfig.AllowAdminCreateUserOnly` is `true`. |
-| ConfirmSignUp | Confirms a pending self-service signup and returns a first sign-in session for eligible OTP users. |
-| ResendConfirmationCode | Issues a new sign-up confirmation to an unconfirmed user, replacing the previous one, and returns where it was sent. A `CONFIRM_WITH_LINK` pool sends another confirmation link. |
+| ConfirmSignUp | Confirms a pending self-service signup with the code it was sent and returns a first sign-in session for eligible OTP users. A user who was sent no code, as in a pool without `AutoVerifiedAttributes`, answers `ExpiredCodeException`, as on AWS: confirm such a user with `AdminConfirmSignUp` or a pre sign-up function that answers `autoConfirmUser`. |
+| ResendConfirmationCode | Issues a new sign-up confirmation to an unconfirmed user, replacing the previous one, and returns where it was sent. A `CONFIRM_WITH_LINK` pool sends another confirmation link. Fails with `NotAuthorizedException` in a pool without `AutoVerifiedAttributes`. |
 | GetUser | Returns attributes for the authenticated access-token user, filtered by the app client's `ReadAttributes` (`sub` is always returned; an unset or empty list returns every attribute; AdminGetUser and ListUsers return every attribute), and the MFA settings (`UserMFASettingList`, `PreferredMfaSetting`) once any is turned on. |
 | GetUserAuthFactors | Returns the authenticated access-token user's sign-in factors: `PASSWORD` when the user has a password, `EMAIL_OTP` and `SMS_OTP` when the email or phone number is verified, whatever the pool's `AllowedFirstAuthFactors` allows, as on AWS, `WEB_AUTHN` once the user has registered a passkey, and `SOFTWARE_TOKEN` once `VerifySoftwareToken` has confirmed an authenticator. The access token must carry the `aws.cognito.signin.user.admin` scope. `UserMFASettingList` and `PreferredMfaSetting` report the SMS, email and software-token MFA preferences set with `SetUserMFAPreference`. |
 | GetUserAttributeVerificationCode | Issues a verification code for the authenticated user's email or phone_number attribute. The CustomMessage trigger shapes its message, with triggerSource `CustomMessage_VerifyUserAttribute` and the request's `ClientMetadata`. |
-| VerifyUserAttribute | Verifies an email or phone_number attribute with its issued verification code. |
+| VerifyUserAttribute | Verifies an email or phone_number attribute with its issued verification code. Without a code outstanding it fails with `ExpiredCodeException`, as on AWS. |
 | UpdateUserAttributes | Updates attributes for the authenticated access-token user. A changed email or phone_number gets a verification code once the update is stored. The CustomMessage trigger shapes its message, with triggerSource `CustomMessage_UpdateUserAttribute`, the request's `ClientMetadata` and the user as stored. A message that cannot be sent fails the request with `CodeDeliveryFailureException` and leaves the update in place, as on AWS. |
 | DeleteUserAttributes | Deletes the named attributes from the authenticated access-token user. |
 | DeleteUser | Deletes the authenticated access-token user and removes them from their groups. An API Gateway Cognito authorizer rejects the user's existing tokens afterwards. |
@@ -579,7 +586,7 @@ passwordless pool generates a password.
 | ListWebAuthnCredentials | Lists the authenticated access-token user's passkeys, oldest first, up to 20 per page. `NextToken` is a cursor on the last passkey listed, so deleting a passkey between two pages skips none. |
 | DeleteWebAuthnCredential | Deletes one of the authenticated access-token user's passkeys. |
 | ForgotPassword | Starts the local forgot-password flow for a user. The message stays a code even when the pool's verification type is `CONFIRM_WITH_LINK`. Refused with `NotAuthorizedException` for a user still in `FORCE_CHANGE_PASSWORD`, as `AdminResetUserPassword` is. |
-| ConfirmForgotPassword | Completes the forgot-password flow by setting a replacement password. |
+| ConfirmForgotPassword | Completes the forgot-password flow by setting a replacement password. Without a code outstanding, or with one already used, it fails with `ExpiredCodeException`. A new password that the pool's policy refuses leaves the code usable, as on AWS. |
 
 For an app client with a secret, `SignUp`, `ConfirmSignUp`, `ResendConfirmationCode`,
 `ForgotPassword` and `ConfirmForgotPassword` need `SecretHash`:
@@ -830,11 +837,19 @@ the challenge responses and the trigger's session history keep the trigger's nam
 Floci clears the SRP verifier when an administrator resets the password.
 See [AWS's custom SRP sequence](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-challenge.html#user-pool-lambda-challenge-srp-authentication).
 
-The challenge `Session` of a `USER_SRP_AUTH`, `CUSTOM_AUTH` or `USER_AUTH` sign-in is valid for 3 minutes
-from when it was issued, the AWS default for the client's `AuthSessionValidity`. Answering the challenge with
-an older session fails with `NotAuthorizedException` (`Invalid session for the user, session is expired.`)
-and the sign-in has to start again. A per-client `AuthSessionValidity` is not supported yet, and the
-`NEW_PASSWORD_REQUIRED` challenge does not check its session.
+The challenge `Session` of a sign-in is valid for the client's `AuthSessionValidity`, 3 minutes by default,
+from when it was issued. Answering a `USER_SRP_AUTH`, `CUSTOM_AUTH` or `USER_AUTH` challenge with an older
+session fails with `NotAuthorizedException` (`Invalid session for the user, session is expired.`) and the
+sign-in has to start again. A `NEW_PASSWORD_REQUIRED` answer needs the session of its own challenge too.
+
+Wrong passwords lock a user out, [as on AWS](https://docs.aws.amazon.com/cognito/latest/developerguide/authentication-flow-things-to-know.html):
+from the fifth one on for 2^(n-5) seconds after n of them, 15 minutes at most. Until then every password of the
+user, the right one too, is refused with `NotAuthorizedException` (`Password attempts exceeded`), whichever flow
+sends it: `USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH`, `USER_SRP_AUTH`, `USER_AUTH`, the password step of
+`CUSTOM_AUTH`, or managed login. Such an attempt does not count. The first sign-in after the lock starts the count
+anew, and so do 15 minutes without an attempt. Tokens, refreshes and other users are not affected, nor does a
+wrong code or custom challenge answer count. A client with `PreventUserExistenceErrors` `ENABLED` gets the same
+answers for a username that does not exist. A restart of Floci ends every lock.
 
 An app client only accepts the flows in its `ExplicitAuthFlows`: `ALLOW_USER_PASSWORD_AUTH`,
 `ALLOW_USER_SRP_AUTH`, `ALLOW_CUSTOM_AUTH`, `ALLOW_USER_AUTH`, `ALLOW_ADMIN_USER_PASSWORD_AUTH` and
@@ -858,7 +873,8 @@ call for that username until Floci restarts, and the password proof then fails w
 `ForgotPassword` answers an unknown username with simulated `CodeDeliveryDetails` and sends no code:
 an email address or a `+`-prefixed phone number picks its own medium, and any other username the
 pool's first recovery mechanism, or email when the pool sets none. `ConfirmForgotPassword` answers an
-unknown username with `CodeMismatchException`, as a wrong code. With `LEGACY`, or when the setting is
+unknown username as it answers a known one: with `ExpiredCodeException` until `ForgotPassword` was
+called for it, and with `CodeMismatchException` afterwards. With `LEGACY`, or when the setting is
 omitted, an unknown username returns
 `UserNotFoundException`. See [AWS's user-existence error behavior](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-managing-errors.html).
 
@@ -1144,6 +1160,8 @@ client-credentials flow:
 - `GET /cognito-idp/oauth2/authorize` validates the app client and callback. With no
   `identity_provider`, or `identity_provider=COGNITO`, it starts managed login (below);
   with any other provider name it redirects to that OIDC provider with an opaque state and nonce.
+  The app client has to list the provider in its `SupportedIdentityProviders`, also still when the
+  provider answers; otherwise the request fails with `invalid_request`.
 - `GET /cognito-idp/oauth2/idpresponse` consumes the provider state, exchanges the provider
   code and redirects to the registered callback with a one-time Cognito authorization code.
 - `POST /cognito-idp/oauth2/token` redeems that authorization code once, checking its PKCE

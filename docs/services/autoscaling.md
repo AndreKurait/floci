@@ -33,7 +33,7 @@ format was used keeps its earlier ARN.
 |---|---|
 | `CreateAutoScalingGroup` | Creates a group with min/max/desired capacity, AZs, tags, launch configuration, `InstanceId`, launch template, or mixed instances policy; starts capacity reconciliation loop |
 | `DescribeAutoScalingGroups` | Filtered by name list and by `Filters` (`tag:<key>`, `tag-key`, `tag-value`; values ORed, filters ANDed); `MaxRecords`/`NextToken` paging; includes current instance list with lifecycle state and mixed instances policy shape when configured |
-| `UpdateAutoScalingGroup` | Updates capacity bounds, cooldown, launch source, AZs. A new minimum or maximum size without a `DesiredCapacity` becomes the desired capacity of a group that does not keep it |
+| `UpdateAutoScalingGroup` | Updates capacity bounds, cooldown, launch source, AZs. A new minimum or maximum size without a `DesiredCapacity` becomes the desired capacity of a group that does not keep it. Sizes that exclude each other are refused here and on create |
 | `DeleteAutoScalingGroup` | `ForceDelete=true` terminates all instances before deletion, except in an [EKS nodegroup's group](eks.md#auto-scaling-group) |
 | `DescribeTags` | Group tags; filters `auto-scaling-group`, `key`, `value`, `propagate-at-launch` (values ORed, filters ANDed); `MaxRecords`/`NextToken` paging |
 | `CreateOrUpdateTags` | Creates or updates group tags and their propagate-at-launch setting |
@@ -158,10 +158,10 @@ described below.
 | `DetachInstances` | Detaches instances from a group; optionally decrements desired capacity |
 | `EnterStandby` | Preserves membership while removing traffic and excluding the instances from active capacity; optionally decrements desired capacity within the group's minimum |
 | `ExitStandby` | Restores traffic and `InService` state; increments desired capacity within the group's maximum |
-| `TerminateInstanceInAutoScalingGroup` | Terminates a specific instance; optionally decrements desired capacity |
+| `TerminateInstanceInAutoScalingGroup` | Terminates a specific instance; optionally decrements desired capacity, refused with `ValidationError` for a group at its minimum size |
 | `EnterStandby` | Moves `InService` instances to `EnteringStandby` and returns one `InProgress` activity (progress 50) per instance; the reconciler deregisters them from the group's target groups and Classic Load Balancers and sets `Standby` within 10 s. `ShouldDecrementDesiredCapacity=true` lowers desired capacity by the number of instances, refused with `ValidationError` below `MinSize`; `false` keeps it, so the group launches replacements |
 | `ExitStandby` | Moves `Standby` instances to `Pending`, raises desired capacity by the number of instances (refused with `ValidationError` above `MaxSize`) and returns one `PreInService` activity (progress 30) per instance; the reconciler registers them with the group's load balancers and sets `InService` within 10 s |
-| `SuspendProcesses` | Records suspended scaling processes (empty list suspends all); reported back by `DescribeAutoScalingGroups` |
+| `SuspendProcesses` | Records suspended scaling processes (empty list suspends all); reported back by `DescribeAutoScalingGroups`. A name that is no process is refused with `ValidationError`, also by `ResumeProcesses` |
 | `ResumeProcesses` | Clears suspended processes (empty list resumes all) |
 
 Standby transitions complete asynchronously through the reconciler. Entering standby

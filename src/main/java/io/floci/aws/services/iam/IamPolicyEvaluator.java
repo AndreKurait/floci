@@ -2681,6 +2681,23 @@ public class IamPolicyEvaluator {
         }
     }
 
+    static boolean readsAsBinary(String value) {
+        return binary(value) != null;
+    }
+
+    static boolean readsAsNumber(String value) {
+        return compareNumeric(value, value, order -> true);
+    }
+
+    static boolean readsAsDate(String value) {
+        return compareDates(value, value, order -> true);
+    }
+
+    /** Whether {@code value} is an address or a block of addresses. */
+    static boolean readsAsIpAddress(String value) {
+        return CidrCanonicalizer.sameAddress(value, value) || CidrCanonicalizer.canonicalize(value).isPresent();
+    }
+
     /**
      * Compares exactly, so integers beyond a double's precision stay distinct. A value that
      * does not parse never satisfies the operator, so it cannot pass as equal.

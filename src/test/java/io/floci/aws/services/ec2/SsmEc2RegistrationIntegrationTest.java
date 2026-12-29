@@ -131,7 +131,7 @@ class SsmEc2RegistrationIntegrationTest {
 
         signed("RegisterManagedInstance", REGION, body, body, false).then().defaultParser(Parser.JSON).statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("Default Host Management Configuration"));
+                .body("Message", containsString("Default Host Management Configuration"));
     }
 
     @Test

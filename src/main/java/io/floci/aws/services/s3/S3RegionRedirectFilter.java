@@ -4,10 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.MemoizedSupplier;
+import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SigV4CredentialScope;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Instance;
@@ -17,7 +17,6 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
@@ -104,19 +103,11 @@ public class S3RegionRedirectFilter implements ContainerRequestFilter {
     }
 
     static Response redirect(String method, String bucket, String bucketRegion) {
-        Response.ResponseBuilder response = Response.status(301).header("x-amz-bucket-region", bucketRegion);
-        if ("HEAD".equals(method)) {
-            return response.build();
-        }
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                  .elem("Code", "PermanentRedirect")
-                  .elem("Message", MESSAGE)
-                  .elem("Bucket", bucket)
-                  .elem("Endpoint", AwsEndpoints.s3RegionalHost(bucket, bucketRegion))
-                .end("Error")
-                .build();
-        return response.entity(xml).type(MediaType.APPLICATION_XML).build();
+        Response.ResponseBuilder response = "HEAD".equals(method)
+                ? Response.status(301)
+                : ProtocolErrorResponses.s3Error(301, "PermanentRedirect", MESSAGE, xml -> xml
+                        .elem("Bucket", bucket)
+                        .elem("Endpoint", AwsEndpoints.s3RegionalHost(bucket, bucketRegion)));
+        return response.header("x-amz-bucket-region", bucketRegion).build();
     }
 }

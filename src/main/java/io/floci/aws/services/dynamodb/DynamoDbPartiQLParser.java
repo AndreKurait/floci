@@ -987,24 +987,14 @@ public class DynamoDbPartiQLParser {
         }
         for (int i = 1; i < cols.size(); i++) {
             for (int j = 0; j < i; j++) {
-                String clash = clash(cols.get(i).segments(), cols.get(j).segments());
+                String clash = ProjectionEvaluator.clash(cols.get(i).segments(), cols.get(j).segments(),
+                        segment -> !(segment instanceof Seg.Name));
                 if (clash != null) {
                     defer(ProjectionEvaluator.twoPathsMessage(clash, cols.get(i).display(), cols.get(j).display()));
                     return;
                 }
             }
         }
-    }
-
-    private static String clash(List<Seg> a, List<Seg> b) {
-        if (ProjectionEvaluator.overlap(a, b)) {
-            return "overlap";
-        }
-        int k = 0;
-        while (a.get(k).equals(b.get(k))) {
-            k++;
-        }
-        return a.get(k) instanceof Seg.Name != b.get(k) instanceof Seg.Name ? "conflict" : null;
     }
 
     private static final String STAR_WITH_OTHER_ITEMS =
@@ -1124,7 +1114,7 @@ public class DynamoDbPartiQLParser {
         return new PVal.Null();
     }
 
-    // UPDATE "Table" SET attr=val [, …] [REMOVE attr [, …]] WHERE …
+    // UPDATE "Table" SET attr=val [, …] [REMOVE attr] [REMOVE attr …] WHERE …
     private Stmt.Update parseUpdate() {
         consume(TType.UPDATE);
         requireSimplePathStart();
@@ -1138,7 +1128,8 @@ public class DynamoDbPartiQLParser {
         return new Stmt.Update(target.table(), target.index(), edits.sets(), edits.removes(), where, parseReturning());
     }
 
-    // FROM "Table" [WHERE …] SET attr=val [, …] [REMOVE attr [, …]], an UPDATE with the clauses in PartiQL's order
+    // FROM "Table" [WHERE …] SET attr=val [, …] [REMOVE attr] [REMOVE attr …], an UPDATE with the clauses in
+    // PartiQL's order
     private Stmt.Update parseFromFirstUpdate() {
         consume(TType.FROM);
         requireTermStart();
@@ -1169,7 +1160,9 @@ public class DynamoDbPartiQLParser {
             } else {
                 advance();
                 removes.add(parseSimplePath());
-                while (peek().type() == TType.COMMA) { advance(); removes.add(parseSimplePath()); }
+                if (peek().type() == TType.COMMA) {
+                    throw validationEx(UNEXPECTED_TOKEN);
+                }
             }
         }
         if (setOperators > MAX_SET_OPERATORS) {
@@ -1496,8 +1489,20 @@ public class DynamoDbPartiQLParser {
         }
     }
 
+    // PartiQL's grammar reads an expression in parentheses as the expression itself.
     private PVal parseConditionOperand() {
         requireTermStart();
+        if (peek().type() == TType.LPAREN && !peekNestedStatement()) {
+            Token parenthesis = advance();
+            enterNesting();
+            PVal operand = parseConditionOperand();
+            nesting--;
+            if (peek().type() != TType.RPAREN) {
+                throw validationEx("Expected value literal or ?, got: " + parenthesis.value());
+            }
+            advance();
+            return operand;
+        }
         if (peek().type() == TType.IDENT && !peekCall()) {
             return new PVal.Attribute(parseConditionPath());
         }
@@ -1646,14 +1651,15 @@ public class DynamoDbPartiQLParser {
             advance();
             requireRightHandSide();
             requireTermStart();
-            consume(TType.LBRACKET);
+            boolean sqlList = peek().type() == TType.LPAREN && !peekNestedStatement();
+            consume(sqlList ? TType.LPAREN : TType.LBRACKET);
             List<PVal> values = new ArrayList<>();
             values.add(parseConditionOperand());
             while (peek().type() == TType.COMMA) {
                 advance();
                 values.add(parseConditionOperand());
             }
-            consume(TType.RBRACKET);
+            consume(sqlList ? TType.RPAREN : TType.RBRACKET);
             values.forEach(value -> requireDistinct("IN", path, value));
             if (MAX_IN_OPERANDS < values.size()) {
                 deferExpression(tooManyInOperands(values.size()));
@@ -2579,7 +2585,12 @@ public class DynamoDbPartiQLParser {
             OpenCollection parent = open.peek();
             PVal value = nestedStatement ? parseNestedValue(parent, path) : switch (t.type()) {
                 case STRING   -> new PVal.Str(t.value());
-                case NUMBER   -> checkedNumber(new PVal.Num(t.value()), nested);
+                case NUMBER   -> {
+                    if (t.value().startsWith("-")) {
+                        checkNegativeZero(t.value().substring(1), t.start() + 1, nested);
+                    }
+                    yield checkedNumber(new PVal.Num(t.value()), nested);
+                }
                 case BOOL     -> new PVal.Bool(Boolean.parseBoolean(t.value()));
                 case NULL     -> new PVal.Null();
                 case QUESTION -> {
@@ -2593,7 +2604,7 @@ public class DynamoDbPartiQLParser {
                     termDepth++;
                     yield null;
                 }
-                case PLUS, MINUS -> checkedNumber(parseSignedNumber(t), nested);
+                case PLUS, MINUS -> checkedNumber(parseSignedNumber(t, nested), nested);
                 default -> parseCallValue(t, parent, path);
             };
             if (parent != null && parent.close == TType.RBAG) {
@@ -2880,11 +2891,23 @@ public class DynamoDbPartiQLParser {
         return number;
     }
 
-    private PVal.Num parseSignedNumber(Token sign) {
+    // DynamoDB refuses a negative zero written with a point or an exponent, and takes -0 and a parameter's -0.0. It
+    // names the position of the number after the sign.
+    private void checkNegativeZero(String number, int start, String literalPath) {
+        if (isDecimalLiteral(number) && new BigDecimal(number).signum() == 0) {
+            defer("Negative zero decimal is not supported under key " + literalPath + " at "
+                    + position(start, number.length()));
+        }
+    }
+
+    private PVal.Num parseSignedNumber(Token sign, String literalPath) {
         Token operand = advance();
+        if (sign.type() == TType.MINUS && operand.type() == TType.NUMBER) {
+            checkNegativeZero(operand.value(), operand.start(), literalPath);
+        }
         PVal.Num number = switch (operand.type()) {
             case NUMBER -> new PVal.Num(operand.value());
-            case PLUS, MINUS -> parseSignedNumber(operand);
+            case PLUS, MINUS -> parseSignedNumber(operand, literalPath);
             default -> throw validationEx("Unsupported operator in Condition Expression. Operator: " + sign.value());
         };
         if (sign.type() == TType.PLUS) {

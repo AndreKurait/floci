@@ -36,6 +36,11 @@ final class CognitoErrors {
         return new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
     }
 
+    /** Any password, the right one too, of a user who is locked out after wrong ones. */
+    static AwsException passwordAttemptsExceeded() {
+        return new AwsException("NotAuthorizedException", "Password attempts exceeded", 400);
+    }
+
     /** A threat-protection operation on a pool without threat protection (Plus tier, AUDIT or ENFORCED). */
     static AwsException threatProtectionNotEnabled() {
         return new AwsException("UserPoolAddOnNotEnabledException", "This is an add on feature. Please update "

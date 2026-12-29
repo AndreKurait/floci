@@ -137,7 +137,7 @@ class SecretsManagerRotationInvokeAuthorizationIntegrationTest {
     }
 
     @Test
-    void functionNamedByNameIsCheckedAsItsArn() {
+    void functionNamedByNameIsRefusedAndNotInvoked() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String functionName = "rotator-" + suffix;
         String functionArn = "arn:aws:lambda:" + REGION + ":" + ACCOUNT_ID + ":function:" + functionName;
@@ -153,11 +153,9 @@ class SecretsManagerRotationInvokeAuthorizationIntegrationTest {
 
         secretsManager(accessKeyId, "RotateSecret",
                 "{\"SecretId\":\"" + secretName + "\",\"RotationLambdaARN\":\"" + functionName + "\"}")
-                .statusCode(200);
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
 
-        Mockito.verify(lambdaService, Mockito.timeout(5000).atLeastOnce())
-                .invoke(any(), eq(functionArn), any(), any());
-        awaitRotationFinished(secretName);
+        Mockito.verify(lambdaService, Mockito.never()).invoke(any(), eq(functionArn), any(), any());
     }
 
     @Test

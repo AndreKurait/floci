@@ -77,11 +77,6 @@ class CognitoFederatedSignInIntegrationTest {
         String domain = "google-" + System.nanoTime() + ".teos.localhost.floci.io";
         String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"GoogleFederationPool\"}")
                 .path("UserPool").path("Id").asString();
-        String clientId = cognitoJson("CreateUserPoolClient", """
-                {"UserPoolId":"%s","ClientName":"google-client","AllowedOAuthFlowsUserPoolClient":true,
-                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email","profile"],
-                 "SupportedIdentityProviders":["Google"],"CallbackURLs":["https://client.example/callback"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         cognitoJson("CreateIdentityProvider", """
                 {"UserPoolId":"%s","ProviderName":"Google","ProviderType":"Google",
                  "ProviderDetails":{"client_id":"google-client","client_secret":"google-secret",
@@ -89,6 +84,11 @@ class CognitoFederatedSignInIntegrationTest {
                  "AttributeMapping":{"email":"email","email_verified":"email_verified","name":"name",
                  "given_name":"given_name","family_name":"family_name","picture":"picture"}}
                 """.formatted(poolId));
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"google-client","AllowedOAuthFlowsUserPoolClient":true,
+                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email","profile"],
+                 "SupportedIdentityProviders":["Google"],"CallbackURLs":["https://client.example/callback"]}
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         assertEquals(0, googleProvider.discoveryRequests());
         cognitoJson("CreateUserPoolDomain", customDomain(domain, poolId, requestCertificate(domain)));
 
@@ -172,16 +172,17 @@ class CognitoFederatedSignInIntegrationTest {
         try (MockOidcProvider provider = new MockOidcProvider()) {
             String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"FederatedPool\"}")
                     .path("UserPool").path("Id").asString();
-            JsonNode client = cognitoJson("CreateUserPoolClient", """
-                    {"UserPoolId":"%s","ClientName":"federated-client","AllowedOAuthFlowsUserPoolClient":true,
-                     "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid"],"CallbackURLs":["https://client.example/callback"]}
-                    """.formatted(poolId)).path("UserPoolClient");
-            String clientId = client.path("ClientId").asString();
             cognitoJson("CreateIdentityProvider", """
                     {"UserPoolId":"%s","ProviderName":"LocalOidc","ProviderType":"OIDC",
                      "ProviderDetails":{"authorize_url":"%s/authorize","token_url":"%s/token","attributes_url":"%s/userinfo","client_id":"provider-client","client_secret":"provider-secret"},
                      "AttributeMapping":{"email":"email","username":"sub"}}
                     """.formatted(poolId, provider.baseUrl(), provider.baseUrl(), provider.baseUrl()));
+            JsonNode client = cognitoJson("CreateUserPoolClient", """
+                    {"UserPoolId":"%s","ClientName":"federated-client","AllowedOAuthFlowsUserPoolClient":true,
+                     "SupportedIdentityProviders":["LocalOidc"],
+                     "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid"],"CallbackURLs":["https://client.example/callback"]}
+                    """.formatted(poolId)).path("UserPoolClient");
+            String clientId = client.path("ClientId").asString();
             cognitoJson("CreateUserPoolDomain", customDomain(DOMAIN, poolId, requestCertificate(DOMAIN)));
 
             Response authorizeResponse = given()
@@ -268,15 +269,16 @@ class CognitoFederatedSignInIntegrationTest {
         String domain = "federated-metadata-" + System.nanoTime() + ".teos.localhost.floci.io";
         String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"MetadataIdpPool\"}")
                 .path("UserPool").path("Id").asString();
-        String clientId = cognitoJson("CreateUserPoolClient", """
-                {"UserPoolId":"%s","ClientName":"metadata-client","AllowedOAuthFlowsUserPoolClient":true,
-                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid"],"CallbackURLs":["https://client.example/callback"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         cognitoJson("CreateIdentityProvider", """
                 {"UserPoolId":"%s","ProviderName":"MetadataIdp","ProviderType":"OIDC",
                  "ProviderDetails":{"authorize_url":"https://idp.example/authorize","token_url":"http://169.254.169.254/latest/meta-data/","attributes_url":"http://169.254.169.254/latest/meta-data/iam/","client_id":"provider-client"},
                  "AttributeMapping":{"username":"sub"}}
                 """.formatted(poolId));
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"metadata-client","AllowedOAuthFlowsUserPoolClient":true,
+                 "SupportedIdentityProviders":["MetadataIdp"],
+                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid"],"CallbackURLs":["https://client.example/callback"]}
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         cognitoJson("CreateUserPoolDomain", customDomain(domain, poolId, requestCertificate(domain)));
         String location = given()
                 .redirects().follow(false)

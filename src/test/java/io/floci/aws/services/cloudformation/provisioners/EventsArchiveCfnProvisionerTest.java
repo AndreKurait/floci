@@ -189,7 +189,7 @@ class EventsArchiveCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        verify(events).updateArchive("orders-archive", "", "", KEY, KeyUse.UNASKED, 0, REGION);
+        verify(events).restoreArchive("orders-archive", "", "", KEY, 0, REGION);
     }
 
     @Test
@@ -200,7 +200,7 @@ class EventsArchiveCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        verify(events).updateArchive("orders-archive", "", "", "", KeyUse.UNASKED, 0, REGION);
+        verify(events).restoreArchive("orders-archive", "", "", "", 0, REGION);
     }
 
     @Test
@@ -356,7 +356,7 @@ class EventsArchiveCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        verify(events).updateArchive("orders-archive", "orders", "", "", KeyUse.UNASKED, 5, REGION);
+        verify(events).restoreArchive("orders-archive", "orders", "", "", 5, REGION);
         assertFalse(resource.getAttributes().containsKey(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR));
     }
 

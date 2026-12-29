@@ -20,12 +20,18 @@ and IAM's character limits, each in a table, the size an entity's inline policie
     IAM doesn't count white space when calculating the size of a policy against these limits.
     https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html
 
+and the size of one managed policy:
+
+    The size of each managed policy can't exceed 6,144 characters.
+    IAM doesn't count white space when calculating the size of a policy against this limit.
+
 Every row of the user guide's three tables and of the General Reference's table of quotas is copied as it stands, the
 defaults of the latter as numbers; the General Reference's other table, of endpoints, holds no quota. From the
 character limits, the sentences giving each entity's inline policy size are read into `inlinePolicySizes`, by the
-entity they name, lower-cased, with the note saying whether white space counts. A sentence speaking of a policy size
-or of white space in other words is refused, as is an item of the list of sizes that gives none, or a table missing
-from its page, so a page reworded loses nothing unseen.
+entity they name, lower-cased, with the note saying whether white space counts, and the size of a managed policy with
+its note into `managedPolicySize`. A sentence speaking of a policy size or of white space in other words is refused,
+as is an item of the list of sizes that gives none, or a table missing from its page, so a page reworded loses
+nothing unseen.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_iam_quotas.py           # rewrite the vendored file
@@ -49,7 +55,8 @@ SOURCES = (GUIDE, REFERENCE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-quotas.json"
-FIELDS = ("accountQuotas", "automaticIncreases", "stsRequestQuotas", "characterLimits", "inlinePolicySizes")
+FIELDS = ("accountQuotas", "automaticIncreases", "stsRequestQuotas", "characterLimits", "inlinePolicySizes",
+          "managedPolicySize")
 # Each table the two pages give, by the field it is copied into: its page, its header row and the name of each of its
 # columns in the copy.
 TABLES = {
@@ -66,6 +73,10 @@ SIZE_RE = re.compile(r"^(?P<entity>[A-Z][a-z]+) policy size can['\u2019]t exceed
                      r"characters\.$")
 WHITE_SPACE_RE = re.compile(r"^IAM (?P<counts>doesn['\u2019]t count|counts) white space when calculating the size of a "
                             r"policy against these limits\.$")
+MANAGED_SIZE_RE = re.compile(r"^The size of each managed policy can['\u2019]t exceed "
+                             r"(?P<size>\d{1,3}(?:,\d{3})*) characters\.$")
+MANAGED_WHITE_SPACE_RE = re.compile(r"^IAM (?P<counts>doesn['\u2019]t count|counts) white space when calculating the "
+                                    r"size of a policy against this limit\.$")
 SIZE_MENTION_RE = re.compile(r"\bpolicy size can\b")
 WHITE_SPACE_MENTION = "white space"
 
@@ -114,6 +125,27 @@ def inline_policy_sizes(limits: list[list[str]]) -> dict:
     return read[0]
 
 
+def managed_policy_size(limits: list[list[str]]) -> dict:
+    """The size a managed policy can have, with the sentence giving it and the note saying whether white space
+    counts."""
+    read = []
+    for cells in limits:
+        said = sentences(cells[1])
+        sizes = [found for found in map(MANAGED_SIZE_RE.match, said) if found]
+        if not sizes:
+            continue
+        notes = [found for found in map(MANAGED_WHITE_SPACE_RE.match, said) if found]
+        if len(sizes) != 1 or len(notes) != 1:
+            raise ValueError(f"{GUIDE} gives the size of a managed policy as {said}: its wording changed")
+        read.append({"limit": text(cells[0]), "sentence": sizes[0].group(0),
+                     "size": int(sizes[0].group("size").replace(",", "")),
+                     "whiteSpace": {"sentence": notes[0].group(0), "counted": notes[0].group("counts") == "counts"}})
+    if len(read) != 1:
+        raise ValueError(f"{GUIDE} gives the size of a managed policy in {len(read)} character limits, not one: its "
+                         f"wording changed")
+    return read[0]
+
+
 def build(fetch) -> dict:
     pages = {url: fetch(url) for url in SOURCES}
     rows = {field: table(pages[url], url, header) for field, (url, header, _) in TABLES.items()}
@@ -129,10 +161,12 @@ def build(fetch) -> dict:
                     "(`automaticIncreases`), STS's request quotas (`stsRequestQuotas`) and IAM's character limits "
                     "(`characterLimits`), as they stand. `inlinePolicySizes` gives, by the entity the character "
                     "limits name, lower-cased, the size its inline policies can reach together, with the sentences "
-                    "giving them and the note saying whether white space counts in a size.",
+                    "giving them and the note saying whether white space counts in a size, and `managedPolicySize` "
+                    "the size of one managed policy with its sentence and its note.",
         },
         **copied,
         "inlinePolicySizes": inline_policy_sizes(rows["characterLimits"]),
+        "managedPolicySize": managed_policy_size(rows["characterLimits"]),
     }
 
 

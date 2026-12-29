@@ -210,6 +210,13 @@ class CognitoPasswordUserExistenceIntegrationTest {
                         .body("CodeDeliveryDetails.Destination",
                                 matchesPattern("SMS".equals(medium) ? "\\+\\*+0123" : "n\\*{3}@[a-z]\\*{3}"))
                         .extract().path("CodeDeliveryDetails.Destination");
+                assertRefusal(forgotPassword(clientId, username), "LimitExceededException",
+                        "Attempt limit exceeded, please try again later");
+                // Six wrong codes use the first one up, so the next is sent at once, to the same place.
+                for (int wrong = 0; wrong < 6; wrong++) {
+                    assertRefusal(confirmForgotPassword(clientId, username), "CodeMismatchException",
+                            "Invalid verification code provided, please try again.");
+                }
                 forgotPassword(clientId, username).then()
                         .statusCode(200)
                         .body("CodeDeliveryDetails.Destination", equalTo(destination));
@@ -268,18 +275,26 @@ class CognitoPasswordUserExistenceIntegrationTest {
             String setting = prevention.isEmpty() ? null : prevention;
             String clientId = createClient(poolId, "confirm-client", setting, List.of("ALLOW_USER_SRP_AUTH"));
             createUser(poolId, "alice", "Perm1234!");
-
-            confirmForgotPassword(clientId, "alice").then()
-                    .statusCode(400)
-                    .body("__type", equalTo("CodeMismatchException"))
-                    .body("message", equalTo("Invalid verification code provided, please try again."));
+            cognitoAction("AdminUpdateUserAttributes", """
+                    {"UserPoolId":"%s","Username":"alice","UserAttributes":[
+                      {"Name":"email","Value":"alice@example.com"},{"Name":"email_verified","Value":"true"}]}
+                    """.formatted(poolId)).then().statusCode(200);
 
             boolean hidden = "ENABLED".equals(setting);
-            confirmForgotPassword(clientId, "nobody").then()
-                    .statusCode(400)
-                    .body("__type", equalTo(hidden ? "CodeMismatchException" : "UserNotFoundException"))
-                    .body("message", equalTo(hidden ? "Invalid verification code provided, please try again."
-                            : "Username/client id combination not found."));
+            for (String username : List.of("alice", "nobody")) {
+                boolean named = hidden || "alice".equals(username);
+                assertRefusal(confirmForgotPassword(clientId, username), named ? "ExpiredCodeException" : null,
+                        "Invalid code provided, please request a code again.");
+                forgotPassword(clientId, username).then().statusCode(named ? 200 : 400);
+                for (int wrong = 0; wrong < 6; wrong++) {
+                    assertRefusal(confirmForgotPassword(clientId, username), named ? "CodeMismatchException" : null,
+                            "Invalid verification code provided, please try again.");
+                }
+                // Six wrong codes used the first one up, so the next is sent at once, and the one after it is not.
+                forgotPassword(clientId, username).then().statusCode(named ? 200 : 400);
+                assertRefusal(forgotPassword(clientId, username), named ? "LimitExceededException" : null,
+                        "Attempt limit exceeded, please try again later");
+            }
             confirmForgotPassword(clientId, "").then()
                     .statusCode(400)
                     .body("__type", equalTo("UserNotFoundException"))
@@ -345,6 +360,14 @@ class CognitoPasswordUserExistenceIntegrationTest {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> parameters(Map<String, Object> challenge) {
         return (Map<String, Object>) challenge.get("ChallengeParameters");
+    }
+
+    /** The refusal, or without a {@code type} the one a client that does not hide unknown users gives for them. */
+    private static void assertRefusal(Response response, String type, String message) {
+        response.then()
+                .statusCode(400)
+                .body("__type", equalTo(type == null ? "UserNotFoundException" : type))
+                .body("message", equalTo(type == null ? "Username/client id combination not found." : message));
     }
 
     private static Response confirmForgotPassword(String clientId, String username) {

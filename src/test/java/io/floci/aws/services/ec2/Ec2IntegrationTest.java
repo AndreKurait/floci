@@ -2781,7 +2781,7 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidUserData.Malformed"));
     }
 
     @Test
@@ -4495,7 +4495,7 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceID.Malformed"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceId.Malformed"));
     }
 
     // =========================================================================

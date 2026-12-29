@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
@@ -38,7 +39,7 @@ class AwsJsonCborServiceRoutingIntegrationTest {
             "timestream-influxdb");
     private static final Map<String, Operation> OPERATIONS = Map.ofEntries(
             operation("ssm", "DescribeParameters"),
-            operation("sqs", "ListQueues"),
+            operation("sqs", "CreateQueue", "{\"QueueName\":\"json-and-cbor\"}"),
             operation("dynamodb", "ListTables"),
             operation("sns", "ListTopics"),
             operation("memorydb", "DescribeClusters"),
@@ -163,6 +164,11 @@ class AwsJsonCborServiceRoutingIntegrationTest {
 
         assertEquals(json.statusCode(), cbor.statusCode(), service + " RPC v2 must reach its JSON handler");
         assertEquals("application/cbor", cbor.contentType());
+        if (operation.status() >= 400 && jsonBody.has("Message")) {
+            // Only the JSON protocols name an error's message as the service does on AWS.
+            ObjectNode error = (ObjectNode) jsonBody;
+            error.set("message", error.remove("Message"));
+        }
         assertEquals(jsonBody, CBOR.readTree(cbor.asByteArray()), service + " RPC v2 response");
     }
 

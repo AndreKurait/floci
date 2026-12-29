@@ -65,7 +65,7 @@ class KmsCrossAccountGrantIntegrationTest {
         // No grant yet: the grantee account is refused, as no key policy is evaluated here.
         kmsAs(GRANTEE, "DescribeKey", "{\"KeyId\":\"" + keyArn + "\"}")
                 .then().statusCode(400).body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("kms:DescribeKey"));
+                .body("Message", containsString("kms:DescribeKey"));
         // A bare key id names the caller's own key, never another account's.
         kmsAs(GRANTEE, "DescribeKey", "{\"KeyId\":\"" + keyId + "\"}")
                 .then().statusCode(400).body("__type", equalTo("NotFoundException"));

@@ -58,6 +58,9 @@ final class Ec2InstanceFilters {
 
         /** The spot request that launched the instance, or null for an instance no spot request launched. */
         String spotInstanceRequestId(Instance instance);
+
+        /** {@code attaching} or {@code attached}. */
+        String attachmentStatus(InstanceNetworkInterface eni);
     }
 
     /**
@@ -67,6 +70,7 @@ final class Ec2InstanceFilters {
     static final Set<String> NAMES_WITHOUT_VALUES = Set.of(
             "boot-mode",
             "current-instance-boot-mode",
+            "group-id",
             "metadata-options.http-protocol-ipv4",
             "network-interface.addresses.association.carrier-ip",
             "network-interface.addresses.association.customer-owned-ip",
@@ -146,6 +150,11 @@ final class Ec2InstanceFilters {
             @Override
             public String spotInstanceRequestId(Instance instance) {
                 return spotRequests.get().get(instance.getInstanceId());
+            }
+
+            @Override
+            public String attachmentStatus(InstanceNetworkInterface eni) {
+                return service.attachmentStatus(eni.getAttachmentId());
             }
         };
     }
@@ -382,7 +391,7 @@ final class Ec2InstanceFilters {
         v.put("network-interface.attachment.instance-id", s -> s.interfaces().map(eni -> s.instance().getInstanceId()));
         v.put("network-interface.attachment.instance-owner-id",
                 s -> s.interfaces().map(eni -> s.instance().getOwnerId()));
-        v.put("network-interface.attachment.status", s -> s.eni(eni -> "attached"));
+        v.put("network-interface.attachment.status", s -> s.eni(s.lookups()::attachmentStatus));
         v.put("network-interface.availability-zone", Subject::interfaceZones);
         v.put("network-interface.deny-all-igw-traffic", s -> s.eni(eni -> "false"));
         v.put("network-interface.description", s -> s.eni(InstanceNetworkInterface::getDescription));

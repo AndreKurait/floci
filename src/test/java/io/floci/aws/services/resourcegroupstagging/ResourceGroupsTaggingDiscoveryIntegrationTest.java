@@ -576,7 +576,7 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
             .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("Region in the ARN " + westArn
+            .body("Message", equalTo("Region in the ARN " + westArn
                     + " does not match with the region in which TagResources API is invoked"));
     }
 
@@ -708,7 +708,7 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
             .body("FailedResourcesMap['%s'].ErrorCode".formatted(foreignArn), equalTo("AccessDeniedException"))
             .body("FailedResourcesMap['%s'].StatusCode".formatted(foreignArn), equalTo(403));
         sqsQueueTags(queueUrl)
-            .body("Tags", anEmptyMap());
+            .body("$", not(hasKey("Tags")));
 
         sqs("DeleteQueue", """
                 {"QueueUrl": "%s"}

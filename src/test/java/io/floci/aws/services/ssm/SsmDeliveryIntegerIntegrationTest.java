@@ -52,7 +52,7 @@ class SsmDeliveryIntegerIntegrationTest extends SsmCommandIntegrationFixture {
                     () -> assertEquals(400, rejected.statusCode()),
                     () -> assertEquals("SerializationException", rejected.jsonPath().getString("__type")),
                     () -> assertEquals(expectedMessage,
-                            rejected.jsonPath().getString("message")),
+                            rejected.jsonPath().getString("Message")),
                     () -> assertTrue(RequestScopes.callAs(ACCOUNT, REGION,
                             () -> commandService.listCommands(null, instance, REGION)).isEmpty()),
                     () -> verifyNoInteractions(executor));

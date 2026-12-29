@@ -129,7 +129,7 @@ class SsmSourceSyncValidationIntegrationTest {
             List<ResourceDataSyncItem> actual = fixture.items();
             assertEquals(400, response.statusCode(), wire.toString());
             assertTrue(wire.path("__type").asString().endsWith(error), wire.toString());
-            assertNotNull(wire.get("message"));
+            assertNotNull(wire.get("ValidationException".equals(error) ? "message" : "Message"));
             assertEquals(before, actual);
         }
     }

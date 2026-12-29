@@ -8,6 +8,7 @@ import io.floci.aws.services.sqs.GuardedMessageQueue.HandleResult;
 import io.floci.aws.services.sqs.GuardedMessageQueue.MessageCounts;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageTestBackends;
 import io.floci.core.storage.InMemoryStorage;
@@ -26,6 +27,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -42,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -337,6 +340,62 @@ class GuardedMessageQueueTest {
         // All groups now have in-flight messages — second call returns empty
         ClaimResult second = queue.claimVisibleMessages(10, 30, true, -1, null);
         assertTrue(second.claimed().isEmpty());
+    }
+
+    /** AWS's suite sends the messages of three groups by turns, and each group comes back as one run. */
+    @Test
+    void aFifoReceiveReturnsEachGroupInOneRun() {
+        for (String body : List.of("a1", "b1", "c1", "a2", "b2", "c2")) {
+            queue.addMessage(ofGroup(body, Instant.now()));
+        }
+
+        assertEquals(List.of("a1", "a2", "b1", "b2", "c1"), receive(queue, 5));
+    }
+
+    /** The steps and answers of AWS's recording fifo-group-order-by-release-time-timeout-and-late-send. */
+    @Test
+    void theFifoGroupComesFirstThatHasWaitedLongest() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-12-29T12:00:00Z"));
+        GuardedMessageQueue queue = new GuardedMessageQueue(List.of(), null, null, ReceiptHandle.DEFAULT_SECRET, clock);
+        for (String body : List.of("a", "b", "c")) {
+            queue.addMessage(ofGroup(body, clock.instant()));
+            clock.advance(Duration.ofMillis(1));
+        }
+        assertEquals(List.of("a"), receive(queue, 1));
+        assertEquals(List.of("b"), receive(queue, 1));
+        assertEquals(List.of("c"), receive(queue, 1));
+
+        for (String released : List.of("c", "a", "b")) {
+            release(queue, released, 0);
+            clock.advance(Duration.ofMillis(1));
+        }
+        queue.addMessage(ofGroup("d", clock.instant()));
+
+        assertEquals(List.of("c", "a", "b", "d"),
+                IntStream.range(0, 4).mapToObj(turn -> receive(queue, 1).getFirst()).toList());
+
+        release(queue, "a", 1);
+        release(queue, "c", 0);
+        clock.advance(Duration.ofSeconds(1));
+        assertEquals(List.of("c"), receive(queue, 1));
+        assertEquals(List.of("a"), receive(queue, 1));
+    }
+
+    private static Message ofGroup(String body, Instant sentAt) {
+        Message message = new Message(body, sentAt);
+        message.setMessageGroupId("group-" + body.charAt(0));
+        return message;
+    }
+
+    private static List<String> receive(GuardedMessageQueue queue, int most) {
+        return queue.claimVisibleMessages(most, 60, true, -1, null).claimed().stream().map(Message::getBody).toList();
+    }
+
+    private static void release(GuardedMessageQueue queue, String body, int visibilityTimeout) {
+        String handle = queue.peekAll().stream().filter(message -> message.getBody().equals(body)).findFirst()
+                .orElseThrow().getReceiptHandle();
+        assertEquals(HandleResult.APPLIED,
+                queue.changeVisibility(ReceiptHandle.parse(handle), visibilityTimeout, true));
     }
 
     @Test

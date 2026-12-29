@@ -148,7 +148,7 @@ class TagComplianceReportIamIntegrationTest {
 
     private void refused(String action) {
         start().statusCode(400).body("__type", equalTo("InvalidParameterException"))
-                .body("message", containsString(action));
+                .body("Message", containsString(action));
     }
 
     private ValidatableResponse start() {

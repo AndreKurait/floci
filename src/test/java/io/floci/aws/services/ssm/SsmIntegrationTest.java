@@ -203,7 +203,7 @@ class SsmIntegrationTest {
             recursiveByPath("\"false\"").statusCode(200).body("Parameters.size()", equalTo(0));
             recursiveByPath("1").statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+                .body("Message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
         } finally {
             given()
                 .header("X-Amz-Target", "AmazonSSM.DeleteParameter")
@@ -1338,7 +1338,7 @@ class SsmIntegrationTest {
             .statusCode(400)
             // The body check refuses a scalar where the model gives a list, before the handler reads it.
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("Expected list or null"));
+            .body("Message", equalTo("Expected list or null"));
 
         // Nothing may have been shared — the scalar must not be silently treated as empty.
         given()
@@ -2578,7 +2578,7 @@ class SsmIntegrationTest {
                 """)
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("NUMBER_VALUE can not be converted to a String"));
+            .body("Message", equalTo("NUMBER_VALUE can not be converted to a String"));
     }
 
     private ValidatableResponse labelParameterVersion(String body) {
@@ -2694,13 +2694,13 @@ class SsmIntegrationTest {
                 """)
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("STRING_VALUE can not be converted to a Long"));
+            .body("Message", equalTo("STRING_VALUE can not be converted to a Long"));
         unlabel("""
                 { "Name": "/unlabel/errors", "ParameterVersion": 1, "Labels": [5] }
                 """)
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("NUMBER_VALUE can not be converted to a String"));
+            .body("Message", equalTo("NUMBER_VALUE can not be converted to a String"));
         unlabel("""
                 { "Name": "arn:aws:ssm:us-east-1:000000000000:parameter/unlabel/errors", "ParameterVersion": 1, "Labels": ["prod"] }
                 """)
@@ -2776,7 +2776,7 @@ class SsmIntegrationTest {
             assertAll("deserialization errors preserve parameter labels",
                     () -> assertEquals(400, rejected.statusCode()),
                     () -> assertEquals("SerializationException", rejected.jsonPath().getString("__type")),
-                    () -> assertEquals(expectedMessage, rejected.jsonPath().getString("message")),
+                    () -> assertEquals(expectedMessage, rejected.jsonPath().getString("Message")),
                     () -> assertEquals(200, history.statusCode()),
                     () -> assertEquals(List.of("prod"), history.jsonPath().getList("Parameters[0].Labels")));
             unlabel(valid).statusCode(200).body("RemovedLabels", contains("prod"));

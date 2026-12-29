@@ -396,6 +396,42 @@ class ProjectionEvaluatorTest {
         assertEquals("Invalid ProjectionExpression: " + message, ex.getMessage());
     }
 
+    /** wire/dynamodb of AWS's evaluation suite: "#n[3], a.b", "a.b, a[1]", "a.b[1], a[1]". */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            '#n[3], a.b' | [a, [3]]    | [a, b]
+            a.b, a[1]    | [a, b]      | [a, [1]]
+            a[1], a.b    | [a, [1]]    | [a, b]
+            a.b[1], a[1] | [a, b, [1]] | [a, [1]]
+            """)
+    void rejectsAPathThatReadsAsAListWhatAnotherReadsAsAMap(String expression, String one, String two) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> ProjectionEvaluator.validateExpression(expression, readValue("""
+                        {"#n": "a"}
+                        """)));
+        assertEquals("Invalid ProjectionExpression: Two document paths conflict with each other; "
+                + "must remove or rewrite one of these paths; path one: " + one + ", path two: " + two,
+                ex.getMessage());
+    }
+
+    @Test
+    void aPathHas32StepsAtMost() {
+        assertDoesNotThrow(() -> ProjectionEvaluator.validateExpression("d" + ".m".repeat(31), null));
+        AwsException ex = assertThrows(AwsException.class,
+                () -> ProjectionEvaluator.validateExpression("d" + ".m".repeat(32), null));
+        assertEquals("Invalid ProjectionExpression: The document path has too many nesting levels; "
+                + "nesting levels: 33", ex.getMessage());
+    }
+
+    @Test
+    void aStepIntoAScalarProjectsNothing() {
+        ObjectNode item = readValue("""
+                {"light": {"S": "on"}, "n": {"N": "1"}, "m": {"M": {"x": {"S": "y"}}}}
+                """);
+        assertEquals(readValue("{}"), ProjectionEvaluator.project(item, "light.S, n.N, m.x.S", null));
+        assertEquals(readValue("{}"), ProjectionEvaluator.project(item, "m.M.x", null));
+    }
+
     @Test
     void rejectsAListAndOneOfItsElements() {
         AwsException ex = assertThrows(AwsException.class,

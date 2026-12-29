@@ -26,7 +26,7 @@
 | `PutEvents` | Publish custom events to an event bus |
 | `TestEventPattern` | Test whether a sample event matches a given pattern (no targets fired) |
 | `ListTagsForResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
-| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does. A tag without its `Key` or `Value`, which AWS's model requires, answers 400 `ValidationException`, here and in `CreateEventBus` and `PutRule` |
+| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
@@ -51,9 +51,23 @@
 | `ListReplays` | List replays in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 <!-- floci:actions:end -->
 
-`ListRules`, `ListConnections`, `ListArchives` and `ListReplays` accept `NextToken` values of 1 to 2048
-characters. Empty or overlong tokens return `ValidationException`; unrecognized
-cursors within those bounds return `InvalidToken`.
+Every request is held to the constraints of EventBridge's API model: required members, lengths, ranges, patterns and
+enums. A request that breaks them changes nothing and is answered with a `ValidationException` that names each of them,
+such as "1 validation error detected: Value 'WARN' at 'logConfig.level' failed to satisfy constraint: Member must
+satisfy enum value set: [TRACE, ERROR, INFO, OFF]". A value of another JSON type than its member has is a
+`SerializationException` in the words other services answer with, as EventBridge's own were not measured. A rule, a
+target, an archive or a replay that an earlier version of Floci stored under a name outside the model is still
+described, changed and deleted by that name. Only a target stored under such an `Id` cannot be put again: remove it
+and put it under a new one.
+
+With IAM enforcement on, `PutEvents` answers an entry whose `Source` starts with `aws.` with
+`NotAuthorizedForSourceException` and publishes the others, as AWS always does. With it off, such an entry is published,
+so a test can send a service's event itself.
+
+`UpdateEventBus` with an empty `DeadLetterConfig.Arn` takes the event bus's dead-letter queue away.
+
+`ListRules`, `ListConnections`, `ListArchives` and `ListReplays` return `InvalidToken` for a `NextToken` they did not
+give out.
 
 `ListRules` for an `EventBusName`, given by name or ARN, that names no event bus answers
 `ResourceNotFoundException` (`Event bus <name> does not exist.`), as `ListRuleNamesByTarget` does.
@@ -93,7 +107,10 @@ cross-Region event buses through the APIs."
 `StartReplay` takes the caller's own archive and, as `Destination.Arn`, the event bus the archive was made on: "You can
 replay events only to the event bus specified to create the archive"
 ([API reference](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_ReplayDestination.html)). Any other is
-a `ValidationException`.
+a `ValidationException`. `Destination.FilterArns` names the rules of that bus the events go to; a rule elsewhere, or one
+a service manages, is refused, and without `FilterArns` the events go to every rule. A replayed event has the
+`resources` of the event it comes from and the name of its replay as `replay-name`, and [no archive takes it up
+again](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html#eb-archive-managed-rule).
 
 ## Find rules by target
 
@@ -129,7 +146,25 @@ A rule that another service manages, such as the rule of an EventBridge V2 AWS s
 So do `TagResource` and `UntagResource`. `DeleteRule` and `RemoveTargets` fail with it unless the request sets
 `Force` to `true`. A rule with targets still cannot be deleted. `ListTagsForResource` answers no tags.
 
-## Numeric event patterns
+## Event patterns
+
+`PutRule`, `CreateArchive`, `UpdateArchive` and `TestEventPattern` refuse a pattern EventBridge refuses with
+`InvalidEventPatternException`, and name the reason and its place in the pattern as EventBridge does. The grammar is
+that of AWS's open source [event-ruler](https://github.com/aws/event-ruler). Among what is refused: a value outside a
+list, an empty list or object, an unknown comparison, one with an operand of the wrong type, two comparisons in one
+object, consecutive `*` in a `wildcard`, a number a double does not hold exactly, an `$or` with fewer than two branches or with
+[more than 1,000 rule combinations](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-pattern-operators.html#eb-filtering-complex-example-or),
+and a rule's pattern of more than 2,048 characters. `PutRule` alone takes an `$or` that joins no branches, such as
+`{"$or":["a"]}`, as a field of that name. A rule or an archive stored by an earlier version keeps its pattern.
+
+`TestEventPattern` answers `ValidationException` for an event without `id`, `detail-type`, `source`, `account`, `time`
+or `region`, or with a `time` that is not a timestamp.
+
+A `cidr` filter matches a string that is an IPv4 or IPv6 address of its block and nothing else, so no address with a
+port or a prefix length. Its mask is at most `/31` or `/127`; `/0` takes the addresses of both families. See
+[IP address matching](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-pattern-operators.html#eb-filtering-ip-matching).
+
+### Numeric comparisons
 
 `TestEventPattern` and `PutEvents` rule routing support `numeric` comparisons on
 JSON number fields using `=`, `>`, `>=`, `<`, and `<=`. Both bounds of a range
@@ -212,14 +247,29 @@ one, an ECS tag key over 128 or value over 256 characters, or a malformed target
 or `Tags` that is not a list is refused with a `SerializationException`, whose wording was not measured on AWS.
 Role ARNs must identify an IAM role with a non-empty name; dead-letter ARNs must
 identify an SQS queue with a region. Both require a published AWS partition and a
-12-digit account ID. Queue names are limited to 80 characters, including a FIFO
-suffix when present. These checks do not verify resource existence or permissions.
+12-digit account ID. Queue names are limited to 80 characters. These checks do not
+verify resource existence or permissions.
 
 A target takes one of `Input`, `InputPath` and `InputTransformer`; `PutTargets` refuses a target with more, and an
 `Input` that is not JSON: text needs its quotes, `"order placed"`.
 `InputPath` gives the JSON at its path, so a string keeps its quotes: `"alice"`.
 `PutTargets` also refuses an `Arn` of more than 1,600 characters, an `Input` of more than 8,192, an `InputPath` of more
 than 256 and a `MessageGroupId` of more than 100.
+It refuses, with nothing of the request stored:
+
+- two targets under one `Id`, and an `Arn` that is no ARN
+- an ECS target that is not a cluster, and one of another account (`AccessDeniedException`)
+- `EcsParameters`, `HttpParameters` and `KinesisParameters` on a target other than an ECS cluster, an API Gateway API or
+  API destination, and a Kinesis stream
+- an ECS cluster without `EcsParameters`, with a `TaskCount` over 10, or with a `TaskDefinitionArn` that is not the ARN
+  of a task definition in the cluster's Region
+- the launch type `FARGATE` without a `NetworkConfiguration`, `EC2` with a `PlatformVersion` or a public IP address, and
+  fewer than 1 or more than 16 subnets
+- an Amazon SNS FIFO topic as the target, and an Amazon SQS FIFO queue as its dead-letter queue
+- a Batch `ArrayProperties.Size` outside 2 to 10,000 or `RetryStrategy.Attempts` outside 1 to 10
+- a Redshift target with both `Sql` and `Sqls`, or both `DbUser` and `SecretManagerArn`
+
+A target of another kind than these that EventBridge would refuse is stored and fails when the rule fires.
 
 ## Input Transformers
 
@@ -278,7 +328,7 @@ source name is accepted without one being created or activated first. Once creat
 like a custom bus: rules, targets, tags and `PutEvents` address it by name or ARN. A rule name
 can't contain a slash on any bus: `PutRule` rejects a name outside `[\.\-_A-Za-z0-9]+` or longer
 than 64 characters with `ValidationException`, as AWS does. It rejects a `ScheduleExpression` longer than
-256 characters, an `EventPattern` longer than 4,096, a `Description` longer than 512 and a `RoleArn` that is
+256 characters, a `Description` longer than 512 and a `RoleArn` that is
 empty or longer than 1,600 in the same way, and an existing rule stays as it was.
 
 Two calls differ from a custom bus. `PutPermission` and `RemovePermission` reject a partner bus
@@ -487,7 +537,9 @@ delivered to only when its `RoleArn` names a role of the rule's account that tru
 trust condition on `aws:SourceArn` or `aws:SourceAccount` matched against the rule. A delivery without such a role
 goes to the dead-letter queue without retrying, with the `ERROR_CODE` AWS gives a role it cannot assume,
 `FAILED_TO_ASSUME_ROLE`. The role's permissions are
-checked too, except for an EventBridge V2 bus, where only its existence and trust are. A rule
+checked too, except for an EventBridge V2 bus, where only its existence and trust are. `PutTargets` refuses such a
+target without a `RoleArn`, and so a Lambda function of another account, with a `ValidationException`, "RoleArn is
+required for target", and stores none of the request's targets. A rule
 an AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source puts on the default bus)
 needs no role for a bus of its own account, since the service, not the account, sets its targets. With enforcement
 off, none of this is checked. [AppSync targets](#appsync-targets) and
@@ -691,6 +743,10 @@ naming that account's root, `{"AWS": "arn:aws:iam::<account>:root"}`, and `*` st
 account a statement naming the caller's role or user, or `*`, can allow a call on its own, a statement
 naming only the account leaves it to the caller's identity policies, and an explicit `Deny` in either
 refuses it. Across accounts the bus policy and the caller's identity policies both have to allow it.
+
+`PutPermission` takes either a whole `Policy` or one statement: the `Action` `events:PutEvents`, a `Principal` and a
+`StatementId`, with a `Condition` if the grant has one. A policy may allow other actions. A stack's
+`AWS::Events::EventBusPolicy` with `Action` and `Principal` is held to the same.
 
 `PutPermission` writes over a statement with the same `StatementId`. A stack does not: an
 `AWS::Events::EventBusPolicy` whose `StatementId` the bus's policy has already, set outside the stack or by

@@ -157,7 +157,7 @@ class CloudFormationChangeSetTemplateIntegrationTest {
         cfn.deleteChangeSet(request -> request.changeSetName(arn));
         CloudFormationException missing = assertThrows(CloudFormationException.class,
                 () -> cfn.getTemplate(request -> request.stackName(stack).changeSetName(arn)));
-        assertEquals("ChangeSetNotFoundException", missing.awsErrorDetails().errorCode());
+        assertEquals("ChangeSetNotFound", missing.awsErrorDetails().errorCode());
         assertEquals(original, cfn.getTemplate(request -> request.stackName(stack)).templateBody());
     }
 

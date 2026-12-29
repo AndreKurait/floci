@@ -3,6 +3,7 @@ package io.floci.aws.services.amplifygen3;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.TrustingPostgres;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.testing.ParallelLocks;
 import io.quarkus.runtime.ShutdownEvent;
@@ -16,8 +17,10 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -31,7 +34,7 @@ import static org.mockito.Mockito.when;
 class Gen3DatabasesTest {
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null);
+            "dev", 0, Gen3Branch.READY, null, List.of());
     private final TrustingPostgres postgres = mock(TrustingPostgres.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
     private final Gen3Databases databases = new Gen3Databases(postgres, config);
@@ -91,5 +94,24 @@ class Gen3DatabasesTest {
 
         verify(postgres).givesUpForReset("amplifygen3", "b1", true);
         verify(postgres).stop("amplifygen3", "b1", true);
+    }
+
+    @Test
+    void anAccountsPurgeTriesEveryDatabaseBeforeItFails() {
+        Gen3BranchStore branches = new Gen3BranchStore(AccountAwareStorageBackend.inMemory("000000000000"),
+                AccountAwareStorageBackend.inMemory("000000000000"), databases, task -> { });
+        for (String name : List.of("a", "b", "c")) {
+            branches.put(new Gen3Branch("000000000000", "us-east-1", "shop", "preview", name, "arn:" + name, name, name,
+                    0, name.equals("b") ? Gen3Branch.FAILED_TO_CREATE : Gen3Branch.READY, null, List.of()));
+        }
+        doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", "a", true);
+        doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", "b", true);
+        when(postgres.givesUpForReset("amplifygen3", "b", false)).thenReturn(true);
+
+        IllegalStateException refused =
+                assertThrows(IllegalStateException.class, () -> branches.purgeAccount("000000000000"));
+
+        assertEquals("Could not remove the databases of the Amplify Gen 3 branches [arn:a]", refused.getMessage());
+        verify(postgres).stop("amplifygen3", "c", true);
     }
 }

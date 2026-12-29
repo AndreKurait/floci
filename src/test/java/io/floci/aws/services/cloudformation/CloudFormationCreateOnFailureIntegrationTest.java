@@ -109,7 +109,7 @@ class CloudFormationCreateOnFailureIntegrationTest {
             .statusCode(400)
             .body(containsString("<Code>ValidationError</Code>"))
             .body(containsString("onFailure"))
-            .body(containsString("[DO_NOTHING, ROLLBACK, DELETE]"));
+            .body(containsString("[ROLLBACK, DELETE, DO_NOTHING]"));
     }
 
     /** The delete of a kept create rolls nothing back, so it keeps what {@code RetainExceptOnCreate} marks. */

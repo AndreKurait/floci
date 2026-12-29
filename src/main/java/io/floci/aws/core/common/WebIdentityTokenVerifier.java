@@ -79,6 +79,13 @@ public class WebIdentityTokenVerifier {
         }
     }
 
+    /** Thrown when a token's signature isn't one of the issuer's key, which STS reports in a sentence of its own. */
+    public static class InvalidSignatureException extends InvalidTokenException {
+        public InvalidSignatureException(String message) {
+            super(message);
+        }
+    }
+
     /**
      * Thrown when a token is past its {@code exp} claim. STS reports this as
      * {@code ExpiredTokenException} rather than {@code InvalidIdentityToken}, so callers can tell
@@ -123,6 +130,12 @@ public class WebIdentityTokenVerifier {
     public boolean namesNoKey(String token) {
         return peekHeader(token).map(header -> header.path("kid"))
                 .filter(kid -> kid.isMissingNode() || kid.isNull()).isPresent();
+    }
+
+    /** Whether {@code token} is a JWT that says of itself that it isn't signed: its {@code alg} is {@code none}. */
+    public boolean isUnsigned(String token) {
+        return peekHeader(token).map(header -> JsonNodes.asText(header.path("alg"), null))
+                .filter("none"::equalsIgnoreCase).isPresent();
     }
 
     /** The header of {@code token}, read without verifying the signature; empty when it is not a JWT. */
@@ -190,7 +203,7 @@ public class WebIdentityTokenVerifier {
         }
 
         if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey, signatureAlgorithm)) {
-            throw new InvalidTokenException("The web identity token signature is invalid");
+            throw new InvalidSignatureException("The web identity token signature is invalid");
         }
 
         JsonNode claims = decodeJson(parts[1])

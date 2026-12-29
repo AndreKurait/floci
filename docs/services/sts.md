@@ -113,6 +113,18 @@ answering these for SAML; the two on `RoleArn` are Floci's reading for a web ide
 that does not let the identity in is `AccessDenied` with `Not authorized to perform
 sts:AssumeRoleWithSAML`, or the web identity action, which names neither the caller nor the role.
 
+A SAML assertion is refused as AWS's evaluation suite records it: with `InvalidIdentityToken` and
+`Invalid base64 SAMLResponse (Service: ...)` for one that is no base64, `Response (with optional
+signature) must contain an assertion with a mandatory signature (Service: ...)` for one without a
+signature, `Response signature invalid` for one whose signature does not match or that declares an XPath
+transform, and `SAML Assertion doesn't contain the requested Role and Metadata in the attributes` for one
+that names another role or provider; with `ExpiredTokenException` and `Token must be redeemed within 5
+minutes of issuance` for one whose `IssueInstant` is more than five minutes past, or else `Response has
+expired` once its `NotOnOrAfter` has passed. A response that holds no assertion is answered as one
+without a signature, which is Floci's reading. What the suite has no case for keeps Floci's own
+sentence, `The SAML assertion is invalid.`: another issuer, audience or recipient, or a `NotBefore`
+still to come. An assertion that gives no `IssueInstant` is not held to the five minutes.
+
 `AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
 with `AWSReservedSSO_`, whatever its trust policy says.
 
@@ -412,15 +424,15 @@ you can check for MFA in individual API operations made by the credentials". A c
 either one is a claim of MFA and has to make it good, a code naming no device and a device with no
 code both proving nothing, and the code is spent once it authenticates: RFC 6238 has a verifier
 "MUST NOT accept the second attempt of the OTP generated for the same time step", so one code mints
-one session rather than every session its window allows. A key IAM holds nowhere is the one caller
-whose claim is taken as made, there being no identity behind it whose devices could be checked,
-which is the reading Floci already takes of such a key everywhere else. A claim that fails is
-refused with `AccessDenied` (403),
+one session rather than every session its window allows. A key IAM does not hold, such as `test` or
+an account's ID, acts as the account root, whose devices Floci does not keep: with
+[IAM enforcement](iam.md#iam-enforcement-mode) on its claim is refused as one of a device that isn't the
+caller's, and with it off the claim is taken as made, so that an MFA profile works with the default
+credentials. A claim that fails is refused with `AccessDenied` (403),
 which is the outcome AWS documents ("an incorrect MFA code causes the API to return an access denied
 error", and for `AssumeRole` "if the role being assumed requires MFA and if the TokenCode value is
-missing or expired, the AssumeRole call returns an access denied error"). The sentence Floci writes
-with it is its own, the one the IAM actions already write for a code that does not match, since AWS
-publishes no message for this refusal.
+missing or expired, the AssumeRole call returns an access denied error"), in the sentences AWS is recorded
+answering, which [IAM](iam.md#multi-factor-authentication) lists.
 
 What the authentication then buys differs by operation, and AWS draws the line itself. A
 `GetSessionToken` session carries it onward: a request signed with it has
@@ -846,9 +858,11 @@ When the token's `iss` names a known Floci issuer, all of the following are enfo
 - `exp` / `nbf`, with 60s of clock-skew tolerance
 - the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing the token's claims under the keys described above (`<oidcProvider>:sub`, `<oidcProvider>:aud` and the rest of the IAM User Guide's Default mapping) and `sts:RoleSessionName` (the session's name, as described below) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
 
-The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
+The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), with "We don't accept unsigned JWTs" where its `alg` is `none` and "The web identity token provided could not be validated. See the AssumeRoleWithWebIdentity documentation for requirements." where its signature is not of the issuer's key, both as AWS's evaluation suite records them, an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
 
 By default, tokens from an issuer Floci does not host, or tokens that are not parseable JWTs, are treated as opaque and accepted for compatibility with existing workflows, provided the target role exists in IAM. Where the role does not exist, where the role trusts Amazon Cognito, and with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, what AWS reads first is told first: a `ProviderId` other than `www.amazon.com` and `graph.facebook.com`, the two OAuth 2.0 providers it is for, is `AccessDenied` (403) with "Unrecognized OAuth provider. Do not include a provider parameter when submitting OpenIDConnect ID tokens", and a token that is no JWT beside no `ProviderId` is `InvalidIdentityToken` (400) with "The ID Token provided is not a valid JWT. (You may see this error if you sent an Access Token)". See [EKS](eks.md) for the full IRSA walkthrough and the token-minting endpoint.
+
+A token that `GetWebIdentityToken` gave an account of the role's partition is for services outside AWS alone: it is refused with `InvalidIdentityToken` (400) and "AssumeRoleWithWebIdentity with STS-issued tokens is not yet supported.", with IAM enforcement on or off, as AWS's evaluation suite records it.
 
 ### Session name, duration and role claims
 

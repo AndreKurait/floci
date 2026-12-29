@@ -56,7 +56,7 @@ class CloudWatchResourceMetricsConfigurationIntegrationTest {
         json(region, "CreateResourceMetricsConfiguration", "{\"ResourceArn\":\"" + arn + "\"}")
                 .then().statusCode(409)
                 .body("__type", equalTo("ConflictException"))
-                .body("message", equalTo("This operation attempted to create a resource that already exists."));
+                .body("Message", equalTo("This operation attempted to create a resource that already exists."));
 
         json(region, "UpdateResourceMetricsConfiguration", "{\"ResourceArn\":\"" + arn + "\"}")
                 .then().statusCode(200)
@@ -73,7 +73,7 @@ class CloudWatchResourceMetricsConfigurationIntegrationTest {
                 .then().statusCode(404)
                 .header("x-amzn-query-error", "ResourceNotFoundException;Sender")
                 .body("__type", equalTo("ResourceNotFoundException"))
-                .body("message", equalTo("The named resource does not exist."));
+                .body("Message", equalTo("The named resource does not exist."));
     }
 
     /** The refusals AWS was recorded answering over JSON, its body naming the validation shape by its Coral id. */

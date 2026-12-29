@@ -75,9 +75,10 @@ class StackSetRefusalTest {
     @Test
     void targetsOfTheOtherPermissionModel() {
         for (String action : List.of("CreateStackInstances", "UpdateStackSet", "DeleteStackInstances")) {
-            requests.assertRefused(action, instances("DeploymentTargets.OrganizationalUnitIds.member.1",
-                    "ou-abcd-12345678"), VALIDATION, "Cannot specify both Accounts and DeploymentTargets");
-            requests.assertRefused(action, params("Regions.member.1", REGION,
+            requests.assertRefused(action, instances("RetainStacks", "false",
+                    "DeploymentTargets.OrganizationalUnitIds.member.1", "ou-abcd-12345678"), VALIDATION,
+                    "Cannot specify both Accounts and DeploymentTargets");
+            requests.assertRefused(action, params("Regions.member.1", REGION, "RetainStacks", "false",
                     "DeploymentTargets.OrganizationalUnitIds.member.1", "ou-abcd-12345678"), VALIDATION,
                     "StackSets with SELF_MANAGED permission model can only have accounts as target");
         }

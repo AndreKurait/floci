@@ -118,7 +118,7 @@ class EventBridgeListRulesPaginationIntegrationTest {
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", containsString("can not be converted to Integer"));
+                .body("Message", containsString("can not be converted to an Integer"));
     }
 
     @ParameterizedTest
@@ -152,7 +152,9 @@ class EventBridgeListRulesPaginationIntegrationTest {
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("NextToken must contain 1 to 2048 characters."));
+                .body("message", equalTo("1 validation error detected: Value '" + "a".repeat(length)
+                        + "' at 'nextToken' failed to satisfy constraint: Member must have length "
+                        + (length == 0 ? "greater than or equal to 1" : "less than or equal to 2048")));
     }
 
     @ParameterizedTest

@@ -93,7 +93,7 @@ class AwsProtocolLongPollIntegrationTest {
                     }
                     return call.callRealMethod();
                 }).when(spy).receiveMessage(anyString(), anyInt(), anyInt(), nullable(Integer.class),
-                        anyString()));
+                        nullable(String.class), anyString()));
 
                 List<CompletableFuture<HttpResponse<byte[]>>> receives = new ArrayList<>();
                 for (Scope scope : SCOPES) {

@@ -163,6 +163,24 @@ class CloudFormationSecretsManagerSecretIntegrationTest {
         assertThrows(AwsException.class, () -> secrets.describeSecret(name, REGION));
     }
 
+    /** Recorded by AWS: Ref and Fn::GetAtt Id are both the secret's ARN. */
+    @Test
+    void theIdOfASecretIsItsArn() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-secret-id-" + suffix;
+        String name = "cfn-secret-id/" + suffix;
+        deploy("CreateStack", stackName, """
+                {"Resources": {
+                  "Secret": {"Type": "AWS::SecretsManager::Secret", "Properties": {"Name": "%s"}},
+                  "Copy": {"Type": "AWS::SecretsManager::Secret", "Properties": {"Name": "%s-copy",
+                    "SecretString": {"Fn::Join": [" ", [{"Fn::GetAtt": ["Secret", "Id"]}, {"Ref": "Secret"}]]}}}}}
+                """.formatted(name, name), "CREATE_COMPLETE");
+
+        String arn = secrets.describeSecret(name, REGION).getArn();
+        assertEquals(arn + " " + arn, secrets.getSecretValue(name + "-copy", null, null, REGION).getSecretString());
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+    }
+
     private static void deploy(String action, String stackName, String template, String expectedStatus) {
         CfnRequests.deploy(action, stackName, template, CFN_AUTH, expectedStatus);
     }

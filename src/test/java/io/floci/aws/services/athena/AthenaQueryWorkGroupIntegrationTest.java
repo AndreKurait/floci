@@ -65,7 +65,7 @@ class AthenaQueryWorkGroupIntegrationTest {
         call("StartQueryExecution", "{ \"QueryString\": \"SELECT 1\", \"WorkGroup\": \"query-wg-missing\" }")
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", equalTo("WorkGroup is not found."))
+            .body("Message", equalTo("WorkGroup is not found."))
             .body("AthenaErrorCode", equalTo("INVALID_INPUT"));
     }
 
@@ -74,7 +74,7 @@ class AthenaQueryWorkGroupIntegrationTest {
     void theWorkGroupIsCheckedBeforeTheStatement() {
         call("StartQueryExecution", "{ \"QueryString\": \"SELECT 1; SELECT 2\", \"WorkGroup\": \"query-wg-missing\" }")
             .statusCode(400)
-            .body("message", equalTo("WorkGroup is not found."))
+            .body("Message", equalTo("WorkGroup is not found."))
             .body("AthenaErrorCode", equalTo("INVALID_INPUT"));
     }
 
@@ -87,7 +87,7 @@ class AthenaQueryWorkGroupIntegrationTest {
                 + " \"ResultConfiguration\": { \"OutputLocation\": \"s3://query-wg-bucket/query/\" } }")
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", equalTo("WorkGroup query-wg-disabled is disabled."))
+            .body("Message", equalTo("WorkGroup query-wg-disabled is disabled."))
             .body("AthenaErrorCode", equalTo("INVALID_INPUT"));
     }
 

@@ -34,6 +34,7 @@ import software.amazon.awssdk.services.ecs.model.Resource;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.ApiDestinationHttpMethod;
 import software.amazon.awssdk.services.eventbridge.model.ConnectionAuthorizationType;
+import software.amazon.awssdk.services.eventbridge.model.EventBridgeException;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -117,6 +118,40 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     static void closeClients() {
         batch.close();
         ecs.close();
+    }
+
+    @Test
+    void aPutRefusesATargetWithoutTheRoleItNeedsAndKeepsWhatIsStored() {
+        String rule = "role-needed-" + suffix();
+        String machine = "arn:aws:states:" + REGION + ":" + ACCOUNT + ":stateMachine:orders";
+        String queue = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":orders";
+        String othersBus = "arn:aws:events:" + REGION + ":" + OTHER_ACCOUNT + ":event-bus/orders";
+        String role = role(events(null), allow("states:StartExecution", "*"));
+        try (EventBridgeClient client = AwsTestClients.create(EventBridgeClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            client.putRule(request -> request.name(rule).eventPattern("{\"source\":[\"app\"]}"));
+            client.putTargets(request -> request.rule(rule).targets(
+                    target -> target.id("machine").arn(machine).roleArn(role),
+                    target -> target.id("bus").arn(othersBus).roleArn(role),
+                    target -> target.id("queue").arn(queue)));
+            String stored = client.listTargetsByRule(request -> request.rule(rule)).targets().toString();
+
+            for (String arn : List.of(machine, machine + "-changed")) {
+                EventBridgeException refused = assertThrows(EventBridgeException.class,
+                        () -> client.putTargets(request -> request.rule(rule).targets(
+                                target -> target.id("queue").arn(queue + "-2"),
+                                target -> target.id("machine").arn(arn))));
+                assertEquals("ValidationException", refused.awsErrorDetails().errorCode());
+                assertEquals("RoleArn is required for target " + arn + ".", refused.awsErrorDetails().errorMessage());
+                assertEquals(stored, client.listTargetsByRule(request -> request.rule(rule)).targets().toString());
+            }
+            // An event bus of another account keeps the role its target has.
+            client.putTargets(request -> request.rule(rule).targets(target -> target.id("bus").arn(othersBus)));
+            assertEquals(role, client.listTargetsByRule(request -> request.rule(rule)).targets().stream()
+                    .filter(target -> "bus".equals(target.id())).findFirst().orElseThrow().roleArn());
+
+            client.removeTargets(request -> request.rule(rule).ids("machine", "bus", "queue"));
+            client.deleteRule(request -> request.name(rule));
+        }
     }
 
     @Test

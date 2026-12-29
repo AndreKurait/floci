@@ -50,7 +50,7 @@ class CloudFormationCreateStackIdentityIntegrationTest {
                     deleted.get(5, TimeUnit.SECONDS);
                     replacement.set(original.createChangeSetForCreateStack(stackName, "initial-create",
                             TEMPLATE, null, null, List.of(), initial.getResourceTypes(), null, "us-east-1",
-                            initial.getRoleArn(), false, initial.getStackPolicyBody()));
+                            initial.getRoleArn(), false, initial.getStackPolicyBody(), null));
                     assertNotEquals(initial.getStackId(), replacement.get().getStackId());
                     return initial;
                 }));
@@ -87,8 +87,8 @@ class CloudFormationCreateStackIdentityIntegrationTest {
         try {
             cfn("CreateStack", stackName).formParam("TemplateBody", TEMPLATE)
                     .formParam("EnableTerminationProtection", "true")
-                    .when().post("/").then().statusCode(400)
-                    .body(containsString("ChangeSetNotFoundException"));
+                    .when().post("/").then().statusCode(404)
+                    .body(containsString("ChangeSetNotFound"));
             String stackXml = cfn("DescribeStacks", stackName).when().post("/")
                     .then().statusCode(200).extract().asString();
             assertThat(stackXml, containsString("<StackStatus>REVIEW_IN_PROGRESS</StackStatus>"));

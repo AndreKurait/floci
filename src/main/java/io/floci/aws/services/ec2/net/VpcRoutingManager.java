@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
@@ -26,6 +27,7 @@ import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.HelperProcess;
 import io.floci.aws.services.ec2.PolicyApplyBatch;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.InternetGateway;
@@ -122,6 +124,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private final AtomicLong passRequests = new AtomicLong();
     /** The last of those calls that was made before a pass which has succeeded began. Used with the monitor held. */
     private long coveredRequest;
+    /** The helpers that did not take the routes the pass that runs now wrote. */
+    private final Set<String> failedWrites = ConcurrentHashMap.newKeySet();
     /** Includes exact namespaces whose owners have begun removal but Docker still reports as running. */
     private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
     /** By helper, for each namespace that has any. */
@@ -1573,6 +1577,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         lastPassFinished = false;
         try {
             while (true) {
+                failedWrites.clear();
                 try {
                     attempts++;
                     if (!reconcilePresentNamespaces(arrivalsOnly, overtaken, unfinished)) {
@@ -1589,7 +1594,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                         | RoutingCommandException | UnavailableNamespaceException unavailable) {
                     boolean retired;
                     try {
-                        retired = withdrawUnavailableNamespaces();
+                        retired = withdrewStoppedNamespace();
                     } catch (RuntimeException inspectionFailure) {
                         if (inspectionFailure != unavailable) {
                             unavailable.addSuppressed(inspectionFailure);
@@ -1613,6 +1618,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 reportOpen(open);
                 return;
             }
+            LOG.warnv("Closing {0} VPC namespaces until their routes can be written: {1}", activeEndpoints().stream()
+                    .filter(endpoint -> !arrivalsOnly || endpoint.applied == null).count(), failure.getMessage());
             for (Endpoint endpoint : activeEndpoints()) {
                 // A pass for arrivals has written to no other, which keeps the routes it has.
                 if (!arrivalsOnly || endpoint.applied == null) {
@@ -1736,7 +1743,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 long started = System.nanoTime();
                 unfinished.add(endpoint.helper);
                 try {
-                    run(endpoint.helper, policy.script(), 40);
+                    writeRoutes(endpoint.helper, policy.script());
                 } catch (RuntimeException failure) {
                     LOG.warnv("VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms: {3}",
                             endpoint.helper, endpoint.identity.eniId(),
@@ -1811,6 +1818,36 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return config.network().securityGroupEnforcement().policyWriteConcurrency();
     }
 
+    /**
+     * Whether a namespace is gone after a pass failed. Docker breaks off a command in a container that dies before it
+     * lists the container as stopped. So a helper that took no routes and runs no command either is closed by itself
+     * first, which stops it if it cannot be written: else the pass would close every other namespace too. One that runs
+     * commands has refused its routes, and one that leaves the question open may have.
+     */
+    private boolean withdrewStoppedNamespace() {
+        if (undisturbed() && !HelperProcess.mayHaveEnded(docker, failedWrites)) {
+            return false;
+        }
+        Map<String, RuntimeException> open = new LinkedHashMap<>();
+        for (String helper : failedWrites) {
+            if (!undisturbed()) {
+                return withdrawUnavailableNamespaces();
+            }
+            List<NatRuntime> closing = nats.values().stream()
+                    .filter(nat -> nat.namespace != null && helper.equals(nat.namespace.id())).toList();
+            closing.forEach(nat -> nat.applied = null);
+            quarantine(helper, !closing.isEmpty(), open, true);
+        }
+        reportOpen(open);
+        // One that took its guard runs, and so may one that could not be stopped.
+        return withdrawUnavailableNamespaces() && unavailableNamespaces.containsAll(failedWrites);
+    }
+
+    /** Whether a command that fails says something about its helper: in a shutdown or an interrupted thread all fail. */
+    private boolean undisturbed() {
+        return !shuttingDown && !Thread.currentThread().isInterrupted();
+    }
+
     /** Docker-confirmed absent or stopped namespaces lose routes, but retain owner cleanup and reservations. */
     private boolean withdrawUnavailableNamespaces() {
         Set<String> helpers = new HashSet<>();
@@ -1876,7 +1913,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
         changed.keySet().forEach(nat -> nat.applied = null);
         PolicyApplyBatch.run(changed.entrySet().stream().<Runnable>map(write -> () ->
-                run(write.getKey().namespace.id(), write.getValue(), 40))
+                writeRoutes(write.getKey().namespace.id(), write.getValue()))
                 .toList(), routeWriteConcurrency());
         changed.forEach((nat, script) -> nat.applied = script);
         return complete;
@@ -2527,15 +2564,26 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** Closes the namespace, or stops one that cannot be closed; {@code open} receives it if neither works. */
     private void quarantine(String helper, boolean nat, Map<String, RuntimeException> open) {
+        quarantine(helper, nat, open, false);
+    }
+
+    /** As above. With {@code ended} the helper has probably ended, and is not stopped once the pass is disturbed. */
+    private void quarantine(String helper, boolean nat, Map<String, RuntimeException> open, boolean ended) {
         // The guard also closes the interfaces of this namespace that had their routes.
         endpoints.values().stream().filter(endpoint -> helper.equals(endpoint.helper))
                 .forEach(endpoint -> endpoint.applied = null);
         try {
             run(helper, nat ? VpcRoutingCommands.natGuard() : VpcRoutingCommands.endpointGuard());
         } catch (RuntimeException guardFailure) {
+            if (ended && !undisturbed()) {
+                open.put(helper, guardFailure);
+                return;
+            }
             LOG.debugv(guardFailure, "Could not install the guard of VPC namespace {0}; stopping it", helper);
             try {
                 docker.stopContainerCmd(helper).withTimeout(0).exec();
+            } catch (NotFoundException | NotModifiedException gone) {
+                LOG.debugv("VPC namespace {0} ended by itself", helper);
             } catch (RuntimeException stopFailure) {
                 LOG.debugv(stopFailure, "Could not stop VPC namespace {0}", helper);
                 open.put(helper, stopFailure);
@@ -2552,12 +2600,22 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
+    /** {@link #run} for the routes that a pass writes. */
+    private void writeRoutes(String helper, String script) {
+        try {
+            run(helper, script, 40);
+        } catch (RuntimeException failure) {
+            failedWrites.add(helper);
+            throw failure;
+        }
+    }
+
     private void run(String helper, String script) {
         run(helper, script, 20);
     }
 
     private void run(String helper, String script, int timeoutSeconds) {
-        ContainerExec.Result result = ContainerExec.run(docker, helper, new String[]{"sh", "-c", script}, timeoutSeconds)
+        ContainerExec.Result result = ContainerExec.run(docker, helper, VpcRoutingCommands.shell(script), timeoutSeconds)
                 .throwIfTimedOut(helper);
         if (result.exitCode() != 0) {
             throw new RoutingCommandException(result.summary());

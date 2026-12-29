@@ -226,6 +226,52 @@ the previous native display name only for literal `TopicName`/`DisplayName` upda
 on the same topic. Broader SNS rollback and concurrent delete/recreate atomicity
 are outside that bounded support.
 
+## What DescribeStacks and ListStacks return
+
+Both return the template's description, when the stack was created and last updated, and what drift detection found.
+`LastUpdatedTime` is the time the last update began: a stack made with `CreateStack` has none before its first update,
+and one made by executing a change set has the time of that execution. `ChangeSetId` names the change set
+`ExecuteChangeSet` ran last. A nested stack names its parent in `ParentId` and the stack at the top in `RootId`.
+`DescribeStacks` adds the description of each output that has one, and leaves out `Capabilities`, `Parameters` and
+`Outputs` where the stack has none.
+
+`DriftInformation` is `NOT_CHECKED` until a detection ran. A stack is `DRIFTED` while the last check of one of its
+resources found a difference, also when only that resource was checked. A resource that was replaced after its check is
+`NOT_CHECKED` again.
+
+## Notification topics, rollback configuration and deployment mode
+
+`CreateStack`, `UpdateStack` and `CreateChangeSet` keep `NotificationARNs`, `RollbackConfiguration` and
+`DeploymentConfig` with the stack or the change set, `CreateStack` also `TimeoutInMinutes`, and `DescribeStacks` and
+`DescribeChangeSet` return them. An update that leaves out the topics, the triggers or the monitoring time keeps the
+stack's; an empty list drops them. `AWS::NotificationARNs` gives a template the topics, so that other topics are an
+update of what reads them. The stack has what an update gives once the update has completed, and an update that
+is rolled back changes none of it. A nested stack has the `NotificationARNs` and `TimeoutInMinutes` of its resource.
+
+An operation with `DeploymentConfig.Mode` `EXPRESS` that fails is not rolled back unless `DisableRollback` is `false`,
+in the request or in `DeploymentConfig`; two values that differ are refused. A nested stack has its parent's mode. The
+mode of `RollbackStack` and `DeleteStack` is not kept.
+
+Every event `DescribeStackEvents` returns is published to the stack's topics as the `Key='value'` lines CloudFormation
+sends, with the subject `AWS CloudFormation Notification`. An update that gives topics publishes to those and to the
+stack's former ones, and its last event to the given ones alone. An update that is rolled back publishes that to both.
+With IAM enforcement on, the stack's service role or, without one, the caller needs `sns:Publish` on the topic and, for an
+encrypted topic, the use of its key. AWS does not document who publishes, so this is Floci's reading. An event that cannot
+be published is logged and the operation goes on. `ResourceProperties` is always `null`, and events not yet published when
+Floci stops are not sent later.
+
+Floci does not watch the triggers' alarms and does not end a stack's creation after `TimeoutInMinutes`.
+
+## Request constraints
+
+Every request is held to the lengths, patterns, ranges, enum values and required members of CloudFormation's API before
+the operation looks for what it names. One that breaks a constraint is a `ValidationError` with every broken one in its
+message: `1 validation error detected: Value 'delete' at 'onFailure' failed to satisfy constraint: Member must satisfy
+enum value set: [ROLLBACK, DELETE, DO_NOTHING]`. A list with a value that breaks one is quoted whole, with all the rules
+of its values. A `TemplateBody` has at most 51,200 characters, except in `GetTemplateSummary`; a longer template goes to
+S3 and is given as `TemplateURL`.
+`tools/aws/regen_cloudformation_shapes.py` generates the constraints from botocore's service model.
+
 ## Stack event request tokens
 
 `DescribeStackEvents` returns the supplied `ClientRequestToken` captured when each
@@ -1790,7 +1836,7 @@ deletion removes the archive and tolerates one that was already deleted.
 `AWS::SecretsManager::SecretTargetAttachment` adds the target's database connection fields to the
 referenced secret while preserving credentials and custom fields. `Ref` and `Fn::GetAtt Id` return
 the complete secret ARN, only one attachment can own a secret, and deleting the attachment removes
-only its managed connection fields.
+only its managed connection fields. A secret to attach needs the keys `username` and `password`, as on AWS.
 
 Supported target types are:
 
@@ -2172,7 +2218,7 @@ Function `App`, revision `AppRevision` and endpoint `AppEndpoint`. Use
 `!GetAtt AppEndpoint.DomainName` for the domain name. The endpoint defaults
 to `prod` in the home Region and routes all traffic to the new revision.
 If you omit `ExecutionRoleArn`, SAM creates `AppRole` with the
-`AWSLambdaBasicExecutionRole` managed policy.
+`AWSLambdaBasicExecutionRole` managed policy, the one SAM's translator attaches.
 
 Use a packaged `CodeUri` such as `s3://bucket/app.zip` or a map with
 `Bucket`, `Key` and optional `Version`. As in SAM, a parameter reference can
@@ -2205,7 +2251,9 @@ An explicit resource `DeletionPolicy` is preserved unless `RetentionPolicy` over
 An [`AWS::Serverless::Function`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-function.html)
 without a `Role` gets one with the logical ID `<Function>Role`, also when `Role` is an `Fn::If` with
 `AWS::NoValue` in one branch. It takes `AssumeRolePolicyDocument`, `RolePath`, `PermissionsBoundary` and `Tags`
-from the function, and AWS managed policies for its logs, a `Tracing` other than `Disabled` and a `VpcConfig`.
+from the function. The AWS managed policies are the ones SAM's translator attaches, read from its source:
+`AWSLambdaBasicExecutionRole` (`AWSLambdaBasicDurableExecutionRolePolicy` with a `DurableConfig`), the X-Ray policy of
+the stack's partition with a `Tracing` other than `Disabled`, and `AWSLambdaVPCAccessExecutionRole` with a `VpcConfig`.
 `Policies` is one or a list of:
 
 - the ARN of a managed policy, or the name of an AWS managed policy
@@ -2216,7 +2264,7 @@ from the function, and AWS managed policies for its logs, a `Tracing` other than
 - an `Fn::If` with one kind of these in its branches
 
 Anything else fails the template, as in SAM. `DeadLetterQueue` sets the function's `DeadLetterConfig` and lets the
-generated role send to it. The function and the role have the tag `lambda:createdBy: SAM`, and with
+generated role send to it: `sqs:SendMessage` on an `SQS` target, `sns:Publish` on an `SNS` one. The function and the role have the tag `lambda:createdBy: SAM`, and with
 `PropagateTags: true` the queues, topics and roles that the function generates have the function's `Tags`.
 
 `FunctionUrlConfig` creates `<Function>Url`, for the alias of an `AutoPublishAlias` if there is one. An `AuthType` of
@@ -2291,8 +2339,11 @@ Each event of an `AWS::Serverless::Function` adds what SAM adds for its
 | `AlexaSkill` | only the permission |
 | `Api`, `HttpApi` | an operation or route of the API |
 
-A service that calls the function gets an `AWS::Lambda::Permission`. The resource has the logical ID
-`<Function><Event>`. `DeadLetterConfig: {Type: SQS}` creates the queue, and a `Type` in
+A service that calls the function gets an `AWS::Lambda::Permission`, with the principal and source that SAM's translator
+gives the event. The queue of `SqsSubscription: true` is FIFO when the template's topic is, the topic may send to it,
+and its mapping is enabled with a batch size of 10; a map names an existing queue by its `QueueArn` and `QueueUrl`.
+The resource has the logical ID
+`<Function><Event>`. `DeadLetterConfig: {Type: SQS}` creates the queue, to which only the rule may send, and a `Type` in
 `DestinationConfig.OnFailure` gives the generated role the policy to deliver there. Where the function has a
 `Condition`, everything its events add has it too. An unknown property, a missing required one, and an `S3` or
 `Cognito` event whose bucket or user pool is not in the template fail the template.
@@ -3705,8 +3756,8 @@ The operands of `Fn::Equals` are resolved as resource property values are, so `R
 or a pseudo parameter (`AWS::StackName` and `AWS::StackId` included) and `Fn::FindInMap`, the
 functions CloudFormation supports there, work inside a condition. The dependency check a create runs
 before the stack exists sees the `AWS::StackId` the stack is then given. An operand Floci cannot
-resolve compares as an empty string. `AWS::NotificationARNs` is the empty list everywhere, as
-Floci keeps no notification ARNs. `Fn::ImportValue` is not allowed in a condition, as in CloudFormation: `CreateStack`,
+resolve compares as an empty string. `AWS::NotificationARNs` is the list of the stack's topics, or of
+those an update gives. `Fn::ImportValue` is not allowed in a condition, as in CloudFormation: `CreateStack`,
 `UpdateStack` and `CreateChangeSet` refuse such a template, with the message `Template error: Cannot
 use Fn::ImportValue in Conditions.` A SAM template's change set fails with that reason instead, and
 so does the stack when CreateStack or UpdateStack executes it; an `AWS::Include` template fails when

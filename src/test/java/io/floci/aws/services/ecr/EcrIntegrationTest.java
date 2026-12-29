@@ -416,7 +416,7 @@ class EcrIntegrationTest {
             .body("customRoleArn", equalTo(customRole))
             .body("upstreamRepositoryPrefix", equalTo("library"))
             .body("isValid", equalTo(true))
-            .body("failure", nullValue());
+            .body("failure", equalTo(""));
     }
 
     @Test
@@ -484,7 +484,7 @@ class EcrIntegrationTest {
             .body("""
                 {
                   "ecrRepositoryPrefix": "%s",
-                  "upstreamRegistryUrl": "registry-1.docker.io"
+                  "upstreamRegistryUrl": "public.ecr.aws"
                 }
                 """.formatted(CACHE_PREFIX))
         .when()

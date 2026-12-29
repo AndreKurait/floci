@@ -109,7 +109,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [Data Firehose](firehose.md) | `POST /` + `X-Amz-Target: Firehose_20150804.*` | JSON 1.1 | 12 |
 | [ECS](ecs.md) | `POST /` + `X-Amz-Target: AmazonEC2ContainerServiceV20141113.*` | JSON 1.1 | 59 |
 | [EFS](efs.md) | `/2015-02-01/...` | REST JSON | 32 |
-| [EC2](ec2.md) | `POST /` with `Action=` param | EC2 Query | 307 |
+| [EC2](ec2.md) | `POST /` with `Action=` param | EC2 Query | 308 |
 | [EC2 Instance Connect](ec2-instance-connect.md) | `POST /` + `X-Amz-Target: AWSEC2InstanceConnectService.*` | JSON 1.1 | 2 |
 | [Lightsail](lightsail.md) | `POST /` + `X-Amz-Target: Lightsail_20161128.*` | JSON 1.1 | 79 |
 | [AWS Private CA](acm-pca.md) | `POST /` + `X-Amz-Target: ACMPrivateCA.*` | JSON 1.1 | 17 |
@@ -141,7 +141,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [CodePipeline](codepipeline.md) | `POST /` + `X-Amz-Target: CodePipeline_20150709.*` | JSON 1.1 | 44 |
 | [AWS Amplify](amplify.md) | `/apps`, `/webhooks`, `/artifacts`, `/tags/{resourceArn}` | REST JSON | 37 |
 | [AWS Amplify Backend](amplifybackend.md) | `/backend`, `/s3Buckets` | REST JSON | 31 |
-| [AWS Amplify Gen 3](amplifygen3.md) | `/apps`, `/domains`, `/source-uploads`, `/runtime`, `/violations`, `/network-connectors`, `/integration-types`, `/integration-configurations`, `/integration-connections`, `/git-connections` | REST JSON | 75 |
+| [AWS Amplify Gen 3](amplifygen3.md) | `/apps`, `/domains`, `/source-uploads`, `/runtime`, `/violations`, `/network-connectors`, `/integration-types`, `/integration-configurations`, `/integration-connections`, `/git-connections`, `/branches` | REST JSON | 78 |
 | [AWS Amplify UI Builder](amplifyuibuilder.md) | `/app/{appId}/environment/{environmentName}`, `/export/app`, `/tokens/{provider}`, `/tags/{resourceArn}` | REST JSON | 28 |
 | [AWS Signer](signer.md) | `/signing-profiles`, `/signing-jobs`, `/signing-platforms`, `/revocations` | REST JSON | 19 |
 | [IAM Roles Anywhere](rolesanywhere.md) | `/trustanchors`, `/profiles`, `/crls`, `/subjects`, `/put-notifications-settings`, `/reset-notifications-settings` | REST JSON | 30 |

@@ -45,7 +45,7 @@ class Ec2DescribeFlowLogsVolumeModificationsFilterServiceTest {
         vpcLog = flowLogs.createFlowLog(REGION, "vpc-0aaa", "VPC", "ALL", "s3", "arn:aws:s3:::flow-bucket", null,
                 null, null, 600);
         subnetLog = flowLogs.createFlowLog(REGION, "subnet-0bbb", "Subnet", "REJECT", "cloud-watch-logs",
-                "arn:aws:logs:us-east-1:000000000000:log-group:flows-b", "flows-b",
+                "arn:aws:logs:us-east-1:000000000000:log-group:flows-b", null,
                 "arn:aws:iam::000000000000:role/flow-logs-role", null, 600);
         service.createTags(REGION, List.of(vpcLog.getFlowLogId()), List.of(new Tag("Name", "vpc-log")));
 

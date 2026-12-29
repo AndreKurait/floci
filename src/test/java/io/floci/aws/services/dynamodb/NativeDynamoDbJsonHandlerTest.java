@@ -834,6 +834,22 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @Test
+    void theAttributeDefinitionsAreAnsweredByName() throws Exception {
+        Response response = handler.handle("CreateTable", json("""
+                {
+                    "TableName": "table-definitions",
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "At", "KeyType": "RANGE"}],
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"},
+                                             {"AttributeName": "At", "AttributeType": "N"}],
+                    "BillingMode": "PAY_PER_REQUEST"
+                }
+                """), "eu-west-1");
+        JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
+        assertEquals(List.of("At", "pk"),
+                body.at("/TableDescription/AttributeDefinitions").findValuesAsString("AttributeName"));
+    }
+
+    @Test
     void createTableOmitsTableWarmThroughput() throws Exception {
         Response response = handler.handle("CreateTable", json("""
                 {
@@ -1482,7 +1498,7 @@ class NativeDynamoDbJsonHandlerTest {
             {"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"TableClass":"STANDARD"} | OMP: Requests that modify replicas or witnesses must not also modify other fields
             {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"STRONG","TableClass":"STANDARD"} | OMP: Requests that modify replicas or witnesses must not also modify other fields
             {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"EVENTUAL"} | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
-            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]} | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]} | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
             {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-1"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"EVENTUAL"} | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
             {"GlobalTableSettingsReplicationMode":"ENABLED"} | Requested resource not found: Table: Missing not found
             {"GlobalTableSettingsReplicationMode":"ENABLED","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: GlobalTableSettingsReplicationMode modification must be the only operation in the request
@@ -1742,6 +1758,10 @@ class NativeDynamoDbJsonHandlerTest {
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"VectorIndexUpdates":[null]} | InternalFailure | ``
             {"ReplicaUpdates":[{"Create":{}}],"GlobalTableWitnessUpdates":[null]} | InternalFailure | ``
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"GlobalTableWitnessUpdates":[null]} | InternalFailure | ``
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]} | ValidationException | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"sa-east-1"}},{"Create":{"RegionName":"us-east-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: [sa-east-1].
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-1"}}]} | ValidationException | Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: [us-west-1].
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}},{"Delete":{"RegionName":"us-west-1"}}]} | ValidationException | 1 validation error detected: Value '[GlobalTableWitnessGroupUpdate(create=null, delete=DeleteGlobalTableWitnessGroupMemberAction(regionName=us-west-2)), GlobalTableWitnessGroupUpdate(create=null, delete=DeleteGlobalTableWitnessGroupMemberAction(regionName=us-west-1))]' at 'globalTableWitnessUpdates' failed to satisfy constraint: Member must have length less than or equal to 1
             """)
     void updateTableChecksReplicaUpdatesBeforeTheTable(String changes, String code, String message) {
         assertUpdateRefusedBeforeTheTable(changes, code, message);
@@ -1807,6 +1827,124 @@ class NativeDynamoDbJsonHandlerTest {
                 {"TableName":"Tbl","DisassociationProtectionEnabled":false}"""));
         assertEquals("InternalFailure", ex.getErrorCode());
         assertEquals(500, ex.getHttpStatus());
+    }
+
+    private static final String STRONG_WITH_WITNESS = """
+            {"TableName":"Tbl","MultiRegionConsistency":"STRONG","ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],
+             "GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-2"}}]}""";
+
+    @Test
+    void stronglyConsistentTableKeepsItsWitnessUntilItLeavesTheGlobalTable() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable(STRONG_WITH_WITNESS);
+
+        JsonNode table = describedTable("Tbl");
+        assertEquals("STRONG", table.get("MultiRegionConsistency").asString());
+        assertEquals(json("[{\"RegionName\":\"us-west-2\",\"WitnessStatus\":\"ACTIVE\"}]"),
+                mapper.readTree(table.get("GlobalTableWitnesses").toString()));
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Delete":{"RegionName":"us-east-1"}}],
+                 "GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]}""");
+
+        table = describedTable("Tbl");
+        assertFalse(table.has("Replicas"));
+        assertFalse(table.has("MultiRegionConsistency"));
+        assertFalse(table.has("GlobalTableWitnesses"));
+    }
+
+    @Test
+    void stronglyConsistentTableWithThreeReplicasHasNoWitness() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable("""
+                {"TableName":"Tbl","MultiRegionConsistency":"STRONG","ReplicaUpdates":[
+                    {"Create":{"RegionName":"us-east-1"}},{"Create":{"RegionName":"us-west-2"}}]}""");
+
+        assertEquals("STRONG", describedTable("Tbl").get("MultiRegionConsistency").asString());
+        assertFalse(describedTable("Tbl").has("GlobalTableWitnesses"));
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[
+                    {"Delete":{"RegionName":"us-east-1"}},{"Delete":{"RegionName":"us-west-2"}}]}""");
+        assertFalse(describedTable("Tbl").has("MultiRegionConsistency"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-1\"}}]",
+            "\"ReplicaUpdates\":[{\"Create\":{\"RegionName\":\"us-east-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-1\"}}],"
+                    + "\"GlobalTableWitnessUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Update\":{\"RegionName\":\"us-east-1\",\"TableClassOverride\":\"STANDARD\"}}],"
+                    + "\"GlobalTableWitnessUpdates\":[{\"Delete\":{\"RegionName\":\"us-west-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Disassociate\":{\"RegionName\":\"eu-west-1\","
+                    + "\"DisassociationMode\":\"WAIT_FOR_REPLICATION\"}}]"})
+    void stronglyConsistentTableChangesOnlyAsAWhole(String change) throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json("{\"TableName\":\"Tbl\"," + change + "}")).getMessage());
+        assertEquals(1, describedTable("Tbl").get("GlobalTableWitnesses").size());
+    }
+
+    @Test
+    void globalTableCannotBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Create":{"RegionName":"eu-west-2"}}]}""");
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+        assertEquals("EVENTUAL", describedTable("Tbl").get("MultiRegionConsistency").asString());
+    }
+
+    @Test
+    void witnessCannotBeInTheRegionOfTheTable() throws Exception {
+        JsonNode request = json(STRONG_WITH_WITNESS.replace("us-west-2", "eu-west-1"));
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", request, "eu-west-1")).getErrorCode());
+        createOnDemandTable("Tbl");
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", request).getMessage());
+        assertFalse(describedTable("Tbl").has("Replicas"));
+    }
+
+    @Test
+    void tableWithItemsCanBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        handler.handle("PutItem", json("{\"TableName\":\"Tbl\",\"Item\":{\"pk\":{\"S\":\"a\"}}}"), "eu-west-1");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertEquals("STRONG", describedTable("Tbl").get("MultiRegionConsistency").asString());
+    }
+
+    @Test
+    void tableWithLocalIndexCannotBecomeStronglyConsistent() throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","AttributeDefinitions":[
+                    {"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"sk","AttributeType":"S"},
+                    {"AttributeName":"a","AttributeType":"S"}],
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "LocalSecondaryIndexes":[{"IndexName":"byA","Projection":{"ProjectionType":"ALL"},
+                    "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}]}]}
+                """), "eu-west-1");
+
+        assertStrongConsistencyRefused("local secondary indexes");
+    }
+
+    @Test
+    void tableWithTimeToLiveCannotBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        handler.handle("UpdateTimeToLive", json("""
+                {"TableName":"Tbl","TimeToLiveSpecification":{"AttributeName":"ttl","Enabled":true}}"""), "eu-west-1");
+
+        assertStrongConsistencyRefused("TimeToLive");
+    }
+
+    private void assertStrongConsistencyRefused(String feature) throws Exception {
+        assertEquals("Unsupported " + feature + " for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+        assertFalse(describedTable("Tbl").has("Replicas"));
     }
 
     private static final String DISASSOCIATE = """
@@ -2026,6 +2164,11 @@ class NativeDynamoDbJsonHandlerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"VectorIndexes":[{"IndexName":"nearest","VectorAttribute":{"AttributeName":""},"Dimensions":2,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"KEYS_ONLY"}}]} | 1 validation error detected: Value '' at 'vectorIndexes.1.member.vectorAttribute.attributeName' failed to satisfy constraint: Member must have length greater than or equal to 1
+            {"VectorIndexes":[{"IndexName":"nearest","VectorAttribute":{"AttributeName":"v"},"Dimensions":2,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"EVERYTHING"}}]} | 1 validation error detected: Value 'EVERYTHING' at 'vectorIndexes.1.member.projection.projectionType' failed to satisfy constraint: Member must satisfy enum value set: [ALL, INCLUDE, KEYS_ONLY]
+            {"VectorIndexes":[{"IndexName":"nearest","VectorAttribute":{"AttributeName":"v"},"Dimensions":0,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"KEYS_ONLY"}}]} | 1 validation error detected: Value '0' at 'vectorIndexes.1.member.dimensions' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"VectorIndexes":[{"IndexName":"ab","VectorAttribute":{"AttributeName":"v"},"Dimensions":2,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"KEYS_ONLY"}}]} | 1 validation error detected: Value 'ab' at 'vectorIndexes.1.member.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {"BillingMode":"BAD","GlobalTableSettingsReplicationMode":"ON"} | 2 validation errors detected: Value 'ON' at 'globalTableSettingsReplicationMode' failed to satisfy constraint: Member must satisfy enum value set: [ENABLED, ENABLED_WITH_OVERRIDES, DISABLED]; Value 'BAD' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]
             {"LocalSecondaryIndexes":[{"IndexName":"l1","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],"Projection":{}}],"GlobalSecondaryIndexes":[{"IndexName":"g1","KeySchema":[{"AttributeName":"g","KeyType":"HASH"}],"Projection":{}}]} | 2 validation errors detected: Value 'g1' at 'globalSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'l1' at 'localSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3
             {"BillingMode":"BOGUS","AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"X"}],"KeySchema":[{"AttributeName":"pk","KeyType":"BOGUS"}],"LocalSecondaryIndexes":[{"IndexName":"l1","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],"Projection":{}}],"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0},"StreamSpecification":{"StreamViewType":"BOGUS"},"SSESpecification":{"SSEType":"BOGUS"},"GlobalSecondaryIndexes":[{"IndexName":"g1","KeySchema":[{"AttributeName":"g","KeyType":"HASH"}],"Projection":{}}]} | 10 validation errors detected: Value 'g1' at 'globalSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]; Value 'BOGUS' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]; Value 'BOGUS' at 'keySchema.1.member.keyType' failed to satisfy constraint: Member must satisfy enum value set: [HASH, RANGE]; Value '0' at 'provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value 'BOGUS' at 'streamSpecification.streamViewType' failed to satisfy constraint: Member must satisfy enum value set: [OLD_IMAGE, KEYS_ONLY, NEW_AND_OLD_IMAGES, NEW_IMAGE]; Value null at 'streamSpecification.streamEnabled' failed to satisfy constraint: Member must not be null; Value 'X' at 'attributeDefinitions.1.member.attributeType' failed to satisfy constraint: Member must satisfy enum value set: [B, N, S]; Value 'l1' at 'localSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3
             {"GlobalSecondaryIndexes":[{"IndexName":"a!","KeySchema":[{"AttributeName":"g","KeyType":"HASH"}],"Projection":{}}]} | 2 validation errors detected: Value 'a!' at 'globalSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'a!' at 'globalSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+
@@ -4960,6 +5103,157 @@ class NativeDynamoDbJsonHandlerTest {
         }
     }
 
+    /** wire/dynamodb/attribute-set-null-member-rejected of AWS's evaluation suite, the PutItem cases. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"SS":["a",null]}}} | An string set may not have a null string as a member
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"NS":["1",null]}}} | Numeric sets may not contain null
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"BS":["eA==",null]}}} | Binary sets may not contain null or empty values
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"L":[{"BS":["eA==",null]}]}}} | Binary sets may not contain null or empty values
+            PutItem          | {"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"M":{"b":{"NS":["1",null]}}}}} | Numeric sets may not contain null
+            BatchWriteItem   | {"RequestItems":{"Missing":[{"PutRequest":{"Item":{"userId":{"S":"u1"},"a":{"SS":[null]}}}}]}} | An string set may not have a null string as a member
+            BatchWriteItem   | {"RequestItems":{"Missing":[{"PutRequest":{"Item":{"userId":{"S":"u1"},"a":{"L":[{"NS":[null]}]}}}}]}} | Numeric sets may not contain null
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"userId":{"S":"u1"},"a":{"BS":[null]}}}}]} | Binary sets may not contain null or empty values
+            ExecuteStatement | {"Statement":"INSERT INTO Missing VALUE {'userId': ?}","Parameters":[{"M":{"b":{"SS":["a",null]}}}]} | An string set may not have a null string as a member
+            """)
+    void aSetTakesNoNullMember(String operation, String request, String message) throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("One or more parameter values were invalid: " + message, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            BatchWriteItem   | {"RequestItems":{"Missing":[{"PutRequest":{"Item":{"userId":{"S":"u1"},"":{"S":"x"}}}}]}}
+            BatchWriteItem   | {"RequestItems":{"Missing":[{"PutRequest":{"Item":{"userId":{"S":"u1"},"m":{"M":{"":{"S":"x"}}}}}}]}}
+            ExecuteStatement | {"Statement":"INSERT INTO Missing VALUE {'userId': ?}","Parameters":[{"M":{"":{"S":"x"}}}]}
+            """)
+    void anAttributeNameOfABatchWriteOrAParameterIsNotEmpty(String operation, String request) throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("Empty attribute name", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            UpdateItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET NAME = :v","ExpressionAttributeNames":{"NAME":"a"},"ExpressionAttributeValues":{":v":{"S":"x"}}} | ExpressionAttributeNames | envelope
+            UpdateItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET a = VALUE","ExpressionAttributeValues":{"VALUE":{"S":"x"}}} | ExpressionAttributeValues | envelope
+            TransactWriteItems | {"TransactItems":[{"Update":{"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET a = VALUE","ExpressionAttributeValues":{"VALUE":{"S":"x"}}}}]} | ExpressionAttributeValues |
+            BatchGetItem | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"u1"}}],"ProjectionExpression":"NAME","ExpressionAttributeNames":{"NAME":"a"}}}} | ExpressionAttributeNames |
+            """)
+    void aPlaceholderHas255CharactersAtMost(String operation, String request, String member, String envelope)
+            throws Exception {
+        createUsersTable("eu-west-1");
+        for (int length : new int[] {255, 256}) {
+            JsonNode body = mapper.readTree(request.replace("NAME", "#" + "a".repeat(length - 1))
+                    .replace("VALUE", ":" + "a".repeat(length - 1)));
+            if (length == 255) {
+                assertEquals(200, handler.handle(operation, body, "eu-west-1").getStatus());
+                continue;
+            }
+            AwsException ex = assertThrows(AwsException.class, () -> handler.handle(operation, body, "eu-west-1"));
+            assertEquals((envelope == null ? "" : "1 validation error detected: ") + member + " contains invalid key: "
+                    + "The expression attribute map contains a key that is too long; size of key: 256", ex.getMessage());
+        }
+    }
+
+    /** Requests of wire/dynamodb in AWS's evaluation suite; a null message is an answer of 200 there. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GetItem    | "Key":KEY,"ProjectionExpression":"pk.foo" | pk
+            GetItem    | "Key":KEY,"ProjectionExpression":"#k[0]","ExpressionAttributeNames":{"#k":"sk"} | sk
+            GetItem    | "Key":KEY,"ProjectionExpression":"gh.x" |
+            GetItem    | "Key":KEY,"ProjectionExpression":"pk" |
+            Query      | "KeyConditionExpression":"pk = :v","ExpressionAttributeValues":V,"ProjectionExpression":"sk.foo" | sk
+            Query      | "KeyConditionExpression":"pk = :v","ExpressionAttributeValues":V,"ProjectionExpression":"gh.x" |
+            Query      | "IndexName":"gsi","KeyConditionExpression":"gh = :v","ExpressionAttributeValues":V,"ProjectionExpression":"gh.x" | gh
+            Scan       | "FilterExpression":"pk.x = :v","ExpressionAttributeValues":V | pk
+            Scan       | "FilterExpression":"gh = :v AND NOT attribute_exists(sk[0])","ExpressionAttributeValues":V | sk
+            Scan       | "FilterExpression":"gh.x = :v OR pk = :v","ExpressionAttributeValues":V |
+            UpdateItem | "Key":KEY,"UpdateExpression":"SET gh.x = :v","ExpressionAttributeValues":V | gh
+            UpdateItem | "Key":KEY,"UpdateExpression":"SET a = :v, #l[0] = :v","ExpressionAttributeNames":{"#l":"ls"},"ExpressionAttributeValues":V | ls
+            """)
+    void aPathDoesNotGoIntoAKeyAttribute(String operation, String members, String key) throws Exception {
+        handler.handle("CreateTable", mapper.readTree("""
+                {"TableName":"Keys","BillingMode":"PAY_PER_REQUEST",
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
+                   {"AttributeName":"sk","AttributeType":"S"},{"AttributeName":"gh","AttributeType":"S"},
+                   {"AttributeName":"ls","AttributeType":"S"}],
+                 "GlobalSecondaryIndexes":[{"IndexName":"gsi","KeySchema":[{"AttributeName":"gh","KeyType":"HASH"}],
+                   "Projection":{"ProjectionType":"ALL"}}],
+                 "LocalSecondaryIndexes":[{"IndexName":"lsi","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},
+                   {"AttributeName":"ls","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}]}
+                """), "eu-west-1");
+        JsonNode request = mapper.readTree(("{\"TableName\":\"Keys\"," + members + "}")
+                .replace("KEY", "{\"pk\":{\"S\":\"p\"},\"sk\":{\"S\":\"s\"}}")
+                .replace(":V", ":{\":v\":{\"S\":\"v\"}}"));
+
+        if (key == null) {
+            assertEquals(200, handler.handle(operation, request, "eu-west-1").getStatus());
+            return;
+        }
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle(operation, request, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Key attributes must be scalars; list random access '[]' and map lookup '.' are not allowed: Key: "
+                + key, ex.getMessage());
+    }
+
+    @Test
+    void anUpdateDoesNotTakeOneAttributeForAMapAndAList() throws Exception {
+        createUsersTable("eu-west-1");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("UpdateItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET a[0] = :v REMOVE a.b",
+                 "ExpressionAttributeValues":{":v":{"S":"x"}}}
+                """), "eu-west-1"));
+        assertEquals("1 validation error detected: Invalid UpdateExpression: Two document paths conflict with each "
+                + "other; must remove or rewrite one of these paths; path one: [a, [0]], path two: [a, b]",
+                ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GetItem      | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"AttributesToGet":["x","y","x"]}
+            Scan         | {"TableName":"Users","AttributesToGet":["x","y","x"]}
+            BatchGetItem | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"u1"}},{"userId":{"S":"u1"}}],"AttributesToGet":["x","y","x"]}}}
+            """)
+    void attributesToGetNamesEachAttributeOnce(String operation, String request) throws Exception {
+        createUsersTable("eu-west-1");
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("One or more parameter values were invalid: Duplicate value in attribute name: x", ex.getMessage());
+    }
+
+    @Test
+    void getItemsAttributesToGetHasNoEmptyName() throws Exception {
+        createUsersTable("eu-west-1");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("GetItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}},"AttributesToGet":[""]}
+                """), "eu-west-1"));
+        assertEquals("Empty attribute name", ex.getMessage());
+    }
+
+    @Test
+    void aBooleanWrittenAsAStringIsStoredAsABoolean() throws Exception {
+        createUsersTable("eu-west-1");
+        handler.handle("PutItem", mapper.readTree("""
+                {"TableName":"Users","Item":{"userId":{"S":"u1"},"b":{"BOOL":"true"},"l":{"L":[{"BOOL":"False"}]}}}
+                """), "eu-west-1");
+        handler.handle("UpdateItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET m = :m",
+                 "ConditionExpression":"b = :v",
+                 "ExpressionAttributeValues":{":m":{"M":{"x":{"BOOL":"false"}}},":v":{"BOOL":"true"}}}
+                """), "eu-west-1");
+
+        Response response = handler.handle("GetItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}}}
+                """), "eu-west-1");
+        assertEquals(mapper.readTree("""
+                {"userId":{"S":"u1"},"b":{"BOOL":true},"l":{"L":[{"BOOL":false}]},"m":{"M":{"x":{"BOOL":false}}}}
+                """), mapper.convertValue(response.getEntity(), JsonNode.class).get("Item"));
+    }
+
     @Test
     void aNullFlagWrittenAsAStringIsStoredAndComparedAsTrue() throws Exception {
         createUsersTable("eu-west-1");
@@ -6120,12 +6414,13 @@ class NativeDynamoDbJsonHandlerTest {
     void batchExecuteStatementAnswersAStatementOverTheExpansionLimitInItsOwnSlot() throws Exception {
         createUsersTable("eu-west-1");
         putUserWithNumbers();
+        service.putItem("Users", item("userId", "u2"), "eu-west-1");
         ObjectNode request = mapper.createObjectNode();
         request.set("Statements", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("Statement", KEY_READ))
                 .add(mapper.createObjectNode().put("Statement", comparedConditions(14)))
                 .add(mapper.createObjectNode().put("Statement", nestedTooDeeply()))
-                .add(mapper.createObjectNode().put("Statement", KEY_READ)));
+                .add(mapper.createObjectNode().put("Statement", KEY_READ.replace("u1", "u2"))));
 
         Response response = handler.handle("BatchExecuteStatement", request, "eu-west-1");
 
@@ -6138,7 +6433,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertFalse(responses.get(1).has("TableName"));
         assertEquals("ValidationError", responses.get(2).get("Error").get("Code").asString());
         assertEquals(NESTED_TOO_DEEP, responses.get(2).get("Error").get("Message").asString());
-        assertEquals("u1", responses.get(3).get("Item").get("userId").get("S").asString());
+        assertEquals("u2", responses.get(3).get("Item").get("userId").get("S").asString());
     }
 
     @ParameterizedTest

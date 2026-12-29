@@ -146,7 +146,7 @@ class CloudFormationLaunchTemplateIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(400)
-                .body(containsString("<Code>InvalidLaunchTemplateVersion.NotFound</Code>"));
+                .body(containsString("<Code>InvalidLaunchTemplateId.VersionNotFound</Code>"));
 
             applyVersionTemplate(stackName, templateName, "t3.large", true, false);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
@@ -641,7 +641,7 @@ class CloudFormationLaunchTemplateIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(400)
-                .body(containsString("<Code>InvalidLaunchTemplateVersion.Malformed</Code>"));
+                .body(containsString("<Code>InvalidParameterValue</Code>"));
             given()
                 .header("Authorization", EC2_AUTH)
                 .formParam("Action", "DescribeLaunchTemplateVersions")
@@ -652,7 +652,7 @@ class CloudFormationLaunchTemplateIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(400)
-                .body(containsString("<Code>InvalidLaunchTemplateVersion.NotFound</Code>"));
+                .body(containsString("<Code>InvalidLaunchTemplateId.VersionNotFound</Code>"));
             assertTemplateLaunchPublicIp(templateName, true);
 
             applyNetworkTemplate(stackName, networkTemplate(templateName, false, false, true), true);

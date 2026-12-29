@@ -205,12 +205,12 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
         dynamoDb(B_EAST, "DescribeTable", "{\"TableName\": \"" + tableArn(A_EAST, table) + "\"}")
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo("Access is denied"));
+            .body("Message", equalTo("Access is denied"));
         dynamoDb(B_EAST, "GetItem", "{\"TableName\": \"" + tableArn(A_EAST, table) + "\", "
                 + "\"Key\": {\"pk\": {\"S\": \"a\"}}}")
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo("The caller is not authorized to access the specified resource."));
+            .body("Message", equalTo("The caller is not authorized to access the specified resource."));
         dynamoDb(B_EAST, "BatchGetItem", "{\"RequestItems\": {\"" + table + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}, "
                 + "\"" + tableArn(A_EAST, table) + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}")
             .statusCode(400)
@@ -220,7 +220,7 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
                 + "\": [{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}]}}")
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo("The caller is not authorized to access the specified resource."));
+            .body("Message", equalTo("The caller is not authorized to access the specified resource."));
     }
 
     @Test

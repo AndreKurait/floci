@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
@@ -18,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -44,6 +47,15 @@ final class SAMLAssertionVerifier {
     private static final String SAML_PROVIDER_ID = "[A-Z0-9]{22,64}";
     static final String ASSERTION_INVALID = "The SAML assertion is invalid.";
     static final String SIGNATURE_INVALID = "Response signature invalid";
+    /** What AWS answers for an assertion that names another role than the one asked for, or another provider. */
+    static final String ROLE_NOT_ASSERTED =
+            "SAML Assertion doesn't contain the requested Role and Metadata in the attributes";
+    private static final String NO_SIGNED_ASSERTION =
+            "Response (with optional signature) must contain an assertion with a mandatory signature";
+    /** How long after its issuance AWS takes an assertion, whatever its conditions allow. */
+    private static final Duration REDEEMED_WITHIN = Duration.ofMinutes(5);
+    private static final String IDENTITY_TOKEN_INVALID = "InvalidIdentityToken";
+    private static final String TOKEN_EXPIRED = "ExpiredTokenException";
     /** What an assertion in the clear is refused with where the provider requires encryption, Floci's wording. */
     static final String NOT_ENCRYPTED = "The SAML provider requires an encrypted assertion.";
     private static final String ROLE_SESSION_NAME = "https://aws.amazon.com/SAML/Attributes/RoleSessionName";
@@ -109,8 +121,13 @@ final class SAMLAssertionVerifier {
      * provider's private keys, the newest first; a provider that requires encryption gives no other, even beside it.
      */
     private static Element assertion(String encoded, SAMLProvider provider) throws Exception {
-        Element root = SAMLXml.document(new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8))
-                .getDocumentElement();
+        byte[] decoded;
+        try {
+            decoded = Base64.getDecoder().decode(encoded);
+        } catch (IllegalArgumentException e) {
+            throw unreadable("response encoding", "Invalid base64 SAMLResponse");
+        }
+        Element root = SAMLXml.document(new String(decoded, StandardCharsets.UTF_8)).getDocumentElement();
         boolean response = "Response".equals(root.getLocalName());
         Element assertion = response ? child(root, SAML, "Assertion") : root;
         if (assertion != null && provider.requiresEncryption()) {
@@ -132,7 +149,7 @@ final class SAMLAssertionVerifier {
             Element assertion = assertion(encoded, provider);
             if (assertion == null || !"Assertion".equals(assertion.getLocalName())
                     || !SAML.equals(assertion.getNamespaceURI())) {
-                throw invalid("assertion root");
+                throw unreadable("assertion root", NO_SIGNED_ASSERTION);
             }
             String assertionId = assertion.getAttribute("ID");
             if (assertionId == null || assertionId.isBlank()) {
@@ -141,7 +158,7 @@ final class SAMLAssertionVerifier {
             assertion.setIdAttribute("ID", true);
             Element signature = child(assertion, DS, "Signature");
             if (signature == null) {
-                throw invalid("signature missing");
+                throw unreadable("signature missing", NO_SIGNED_ASSERTION);
             }
             Element signedInfo = child(signature, DS, "SignedInfo");
             if (signedInfo == null) {
@@ -158,7 +175,12 @@ final class SAMLAssertionVerifier {
                 throw invalid("signature reference");
             }
             if (!valid) {
-                throw invalid("signature validation");
+                throw new InvalidAssertionException("signature validation", SIGNATURE_INVALID);
+            }
+            Instant issued = instant(assertion.getAttribute("IssueInstant"));
+            if (issued != null && now.isAfter(issued.plus(REDEEMED_WITHIN))) {
+                throw new InvalidAssertionException("issue instant", TOKEN_EXPIRED,
+                        "Token must be redeemed within 5 minutes of issuance");
             }
 
             String issuer = childText(assertion, SAML, "Issuer");
@@ -174,8 +196,11 @@ final class SAMLAssertionVerifier {
             if (notBefore != null && now.isBefore(notBefore)) {
                 throw invalid("not before");
             }
-            if (notOnOrAfter == null || !now.isBefore(notOnOrAfter)) {
-                throw invalid("assertion expiry");
+            if (notOnOrAfter == null) {
+                throw invalid("assertion expiry missing");
+            }
+            if (!now.isBefore(notOnOrAfter)) {
+                throw new InvalidAssertionException("assertion expiry", TOKEN_EXPIRED, "Response has expired");
             }
             Element restriction = child(conditions, SAML, "AudienceRestriction");
             if (restriction == null || !hasText(restriction, SAML, "Audience", AUDIENCE)) {
@@ -238,7 +263,7 @@ final class SAMLAssertionVerifier {
                 }
             }
             if (roles.isEmpty()) {
-                throw invalid("role pair missing");
+                throw new InvalidAssertionException("role pair missing", ROLE_NOT_ASSERTED);
             }
             String roleSessionName = roleSessionName(attributes);
             String nameQualifier = Base64.getEncoder().encodeToString(
@@ -377,15 +402,33 @@ final class SAMLAssertionVerifier {
             throw new IllegalArgumentException(e);
         }
     }
+
     private static InvalidAssertionException invalid(String reason) {
         return new InvalidAssertionException(reason);
     }
 
+    /** The refusal of a response that can't be read as one with a signed assertion. */
+    private static InvalidAssertionException unreadable(String reason, String sentence) {
+        return new InvalidAssertionException(reason,
+                readerRefusal(sentence, "AuthSamlInvalidSamlResponseException"));
+    }
+
+    /**
+     * What AWS says where the service that reads assertions refuses one before it is verified: that service's
+     * {@code sentence}, its {@code errorCode} and a request ID of its own.
+     */
+    static String readerRefusal(String sentence, String errorCode) {
+        return sentence + " (Service: AWSOpenIdDiscoveryService; Status Code: 400; Error Code: " + errorCode
+                + "; Request ID: " + UUID.randomUUID() + "; Proxy: null)";
+    }
+
     static final class InvalidAssertionException extends Exception {
+        private final String awsCode;
         private final String awsMessage;
 
         InvalidAssertionException(Throwable cause) {
             super(cause);
+            this.awsCode = IDENTITY_TOKEN_INVALID;
             this.awsMessage = ASSERTION_INVALID;
         }
 
@@ -394,12 +437,18 @@ final class SAMLAssertionVerifier {
         }
 
         InvalidAssertionException(String reason, String awsMessage) {
+            this(reason, IDENTITY_TOKEN_INVALID, awsMessage);
+        }
+
+        InvalidAssertionException(String reason, String awsCode, String awsMessage) {
             super(reason);
+            this.awsCode = awsCode;
             this.awsMessage = awsMessage;
         }
 
-        String awsMessage() {
-            return awsMessage;
+        /** This refusal as STS answers it. */
+        AwsException refusal() {
+            return new AwsException(awsCode, awsMessage, 400);
         }
     }
 

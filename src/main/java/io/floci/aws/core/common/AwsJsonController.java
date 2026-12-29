@@ -212,7 +212,8 @@ public class AwsJsonController {
             if (targetMatch.jsonOnly()) {
                 response = DynamoDbResponses.withLegacyErrorNamespace(response, objectMapper);
             }
-            return DynamoDbResponses.withCrc32(response, objectMapper);
+            return DynamoDbResponses.withCrc32(ErrorMessageMembers.named(target, response, objectMapper),
+                    objectMapper);
         }
         // SqsErrorBodyFilter writes the errors, also those of a request that never comes here.
         if ("sqs".equals(serviceKey) && response.getStatus() < 400 && response.getEntity() != null

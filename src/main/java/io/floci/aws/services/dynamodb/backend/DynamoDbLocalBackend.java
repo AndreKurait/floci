@@ -692,6 +692,11 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     }
 
     @Override
+    public void restoreResourcePolicy(Scope scope, String tableName, String policy) {
+        putResourcePolicy(scope, tableName, policy);
+    }
+
+    @Override
     public void deleteResourcePolicy(Scope scope, String tableName) {
     }
 
@@ -703,6 +708,11 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     @Override
     public void putStreamResourcePolicy(Scope scope, String streamArn, String policy) {
         throw new AwsException("ValidationException", RESOURCE_POLICIES_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public void restoreStreamResourcePolicy(Scope scope, String streamArn, String policy) {
+        putStreamResourcePolicy(scope, streamArn, policy);
     }
 
     @Override

@@ -86,7 +86,7 @@ class SecretsManagerRotationInvokeAuthorizationTest {
     /**
      * Each reference is invalid under Lambda's documented {@code FunctionName} pattern, not only
      * under Floci's parser: an empty name, a character the name pattern excludes, an empty qualifier.
-     * RotateSecret answers with its own {@code InvalidParameterException}, not Lambda's codes.
+     * RotateSecret answers with an error of its own, not Lambda's codes.
      */
     @ParameterizedTest
     @ValueSource(strings = {
@@ -100,7 +100,9 @@ class SecretsManagerRotationInvokeAuthorizationTest {
         AwsException e = assertThrows(AwsException.class, () -> service.rotateSecret("my-secret", TOKEN,
                 reference, null, false, REGION, checked::add));
 
-        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("InvalidRequestException", e.getErrorCode());
+        assertEquals("Invalid rotation Lambda ARN. Ensure the ARN matches format "
+                + "arn:aws:lambda:us-east-1:<account>:function:<functionName>.", e.getMessage());
         assertEquals(400, e.getHttpStatus());
         assertEquals(List.of(), checked);
         assertNull(service.describeSecret("my-secret", REGION).getRotationLambdaArn());

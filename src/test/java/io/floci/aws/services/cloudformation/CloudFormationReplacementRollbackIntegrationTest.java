@@ -73,7 +73,8 @@ class CloudFormationReplacementRollbackIntegrationTest {
 
         stack.update(replacement.template(stack.name(), newName, "", CfnStackWaits.failingResourceAfter("Subject")),
                 "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertThat(CfnStackWaits.failedResourceReason(stack.name()),
+                containsString(CfnStackWaits.FAILING_RESOURCE_REASON));
         assertEquals(oldName, CfnRequests.physicalIdUnauthenticated(stack.name(), "Subject"));
         assertEquals(original, replacement.read(stack, oldName), "Original resource configuration after rollback");
         assertNull(replacement.read(stack, newName), "Replacement resource after rollback");

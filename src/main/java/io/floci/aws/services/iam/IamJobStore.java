@@ -30,7 +30,7 @@ final class IamJobStore<T> {
 
     T get(String accountId, String id) {
         return find(accountId, id).orElseThrow(() -> new AwsException("NoSuchEntity",
-                "The job ID " + id + " cannot be found.", 404));
+                "Job " + id + " does not exist.", 404));
     }
 
     Optional<T> find(String accountId, String id) {

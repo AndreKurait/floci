@@ -40,6 +40,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -1687,7 +1688,7 @@ class ElbV2ServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.setRulePriorities(REGION, Map.of(first.getRuleArn(), 50, second.getRuleArn(), 50)));
 
-        assertEquals("PriorityInUse", e.getErrorCode());
+        assertEquals("ValidationError", e.getErrorCode());
         assertEquals("10", service.describeRules(REGION, null, List.of(first.getRuleArn())).getFirst().getPriority());
         assertEquals("20", service.describeRules(REGION, null, List.of(second.getRuleArn())).getFirst().getPriority());
     }
@@ -2346,7 +2347,7 @@ class ElbV2ServiceTest {
     }
 
     @ParameterizedTest
-    @NullAndEmptySource
+    @NullSource
     @ValueSource(strings = {"instance", "ip", "alb"})
     void nonLambdaHealthChecksCannotBeDisabledAtCreate(String targetType) {
         AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(

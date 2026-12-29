@@ -267,6 +267,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
             }
         }
         r.setPhysicalId(secret.getArn());
+        r.getAttributes().put("Id", secret.getArn());
         r.getAttributes().put("Arn", secret.getArn());
         r.getAttributes().put("Name", name);
         r.getAttributes().put(NAME_MODE_ATTR, hasExplicitName ? NAME_MODE_EXPLICIT : NAME_MODE_GENERATED);

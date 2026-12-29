@@ -151,6 +151,11 @@ public record Ec2InstanceLaunchSettings(InstancePlacementRequest placement, Laun
                         "Value (" + threads + ") for parameter ThreadsPerCore is invalid. Valid values are 1 or 2.",
                         400);
             }
+            String nested = cpuOptions.getNestedVirtualization();
+            if (set(nested) && !"enabled".equals(nested) && !"disabled".equals(nested)) {
+                throw new AwsException("InvalidParameterValue", "The value specified for Nested Virtualization in "
+                        + "CpuOptions is not valid. Specify a valid value and try again.", 400);
+            }
         }
         requireNoHibernatedEnclave(hibernationOptions(), enclaveOptions());
         LaunchTemplateData.MaintenanceOptions maintenance = options.getMaintenanceOptions();

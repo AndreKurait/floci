@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
@@ -7,6 +8,9 @@ import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.glue.iceberg.GlueIcebergTokens;
 import io.floci.aws.services.glue.iceberg.IcebergRestException;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.lakeformation.LakeFormationService;
+import io.floci.aws.services.lakeformation.model.GrantPermissionsRequest;
+import io.floci.aws.services.lakeformation.model.RegisterResourceRequest;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -26,6 +30,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
@@ -42,6 +47,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -64,7 +70,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html">user
  * guide</a>), and the Glue Developer Guide which of Glue
  * (<a href="https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html">developer guide</a>). What the query
- * engine asks of the catalog and of the tables' files is asked here as the engine does.
+ * engine asks of the catalog and of the tables' files is asked here as the engine does. Under Lake Formation's access
+ * control its grants decide beside Glue's permissions, and a table's files are read with credentials it vends
+ * (<a href="https://docs.aws.amazon.com/athena/latest/ug/lf-athena-access.html">user guide</a>).
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -95,6 +103,9 @@ class AthenaS3TablesIamIntegrationTest {
     GlueCatalogService catalogs;
 
     @Inject
+    LakeFormationService lakeFormation;
+
+    @Inject
     AthenaIcebergStatements statements;
 
     @Inject
@@ -103,10 +114,15 @@ class AthenaS3TablesIamIntegrationTest {
     @Inject
     IamEnforcementFilter enforcement;
 
+    @Inject
+    IamService iam;
+
     private final String account = Long.toString(ThreadLocalRandom.current().nextLong(730000000000L, 739999999999L));
     private final String user = unique("analyst-");
     private final String bucket = unique("lake-");
     private final S3TablesClient root = AwsTestClients.create(S3TablesClient.builder(), account, Region.US_EAST_1);
+    private final S3Client files = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account,
+            Region.US_EAST_1);
     private String bucketArn;
     private String accessKey;
 
@@ -164,7 +180,6 @@ class AthenaS3TablesIamIntegrationTest {
     @Test
     void dropTableNeedsTheRightToDeleteIt() {
         GetTableResponse table = table("orders");
-        S3Client files = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account, Region.US_EAST_1);
         files.putObject(put -> put.bucket(warehouse(table)).key(FILE), RequestBody.fromString("rows"));
 
         userMayOnly("s3tables:GetTable", "*");
@@ -320,13 +335,7 @@ class AthenaS3TablesIamIntegrationTest {
     @Test
     void theEngineReadsAndWritesATablesFilesAsTheCallerMay() {
         String warehouse = warehouse(table("orders"));
-        IamService.ForwardAccessCredentials session = RequestScopes.callAs(account, REGION,
-                () -> enforcement.forwardAccessSession(account, accessKey, AthenaService.ATHENA_PRINCIPAL,
-                        List.of(warehouse + "/"), List.of(warehouse + "/"), Duration.ofMinutes(5)));
-        cleanup.register(() -> enforcement.endForwardAccessSession(account, session.accessKeyId()));
-        S3Client engine = AwsTestClients.create(S3Client.builder().forcePathStyle(true),
-                AwsSessionCredentials.create(session.accessKeyId(), session.secretAccessKey(), session.sessionToken()),
-                Region.US_EAST_1, baseUri);
+        S3Client engine = files(List.of(warehouse + "/"), List.of(warehouse + "/"), Map.of());
 
         userMay(statement("Allow", "s3:*", "*"));
         assertEquals(403, assertThrows(S3Exception.class, () -> write(engine, warehouse)).statusCode());
@@ -335,6 +344,181 @@ class AthenaS3TablesIamIntegrationTest {
         assertEquals(403, assertThrows(S3Exception.class, () -> read(engine, warehouse)).statusCode());
         userMay(through("s3tables:GetTableData"));
         assertEquals("rows", read(engine, warehouse));
+    }
+
+    // Catches: a query of whom Lake Formation grants nothing on a table's data given its files, one of whom it does
+    // refused for want of the permissions of S3 Tables, or the files read without those of the registered role.
+    @Test
+    void underLakeFormationsAccessControlTheRegisteredRoleReadsWhatTheCallerIsGranted() {
+        String location = table("orders").warehouseLocation();
+        String returns = table("returns").warehouseLocation();
+        String role = lakeFormationControls();
+        String select = "SELECT * FROM orders";
+        userMayInLakeFormation();
+        assertThat(assertThrows(IcebergRestException.class, () -> attachment(select)).getMessage(),
+                containsString("Insufficient Lake Formation permission(s): DESCRIBE on the database sales"));
+        grant("{\"Table\":{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}}", "DESCRIBE");
+        AthenaIcebergStatements.S3TablesAttachment described = ended(attachment(select));
+        assertEquals(List.of(), described.locations());
+        assertEquals(Map.of(), described.vended());
+
+        grant("{\"Table\":{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}}", "SELECT");
+        userMayInGlue(statement("Allow", "glue:*", "*"));
+        assertThat(assertThrows(IcebergRestException.class, () -> attachment(select)).getMessage(),
+                containsString("is not authorized to perform: lakeformation:GetDataAccess"));
+        userMayInLakeFormation();
+        AthenaIcebergStatements.S3TablesAttachment read = ended(attachment(select));
+        assertEquals(List.of(location), read.locations());
+        assertEquals(Map.of(location, role), read.vended());
+        AthenaIcebergStatements.S3TablesAttachment write =
+                ended(attachment("INSERT INTO returns SELECT * FROM orders"));
+        assertEquals(Set.of(location, returns), Set.copyOf(write.locations()));
+        assertEquals(Map.of(location, role), write.vended());
+
+        String warehouse = location.substring("s3://".length());
+        write(files, warehouse);
+        S3Client engine = files(List.of(warehouse + "/"), List.of(), Map.of(warehouse + "/", role));
+        assertEquals("rows", read(engine, warehouse));
+        assertEquals(403, assertThrows(S3Exception.class, () -> write(engine, warehouse)).statusCode());
+        S3Client callers = files(List.of(warehouse + "/"), List.of(), Map.of());
+        assertEquals(403, assertThrows(S3Exception.class, () -> read(callers, warehouse)).statusCode());
+        rolesPolicy(role, statement("Allow", "s3tables:GetTableMetadataLocation", "*"));
+        assertEquals(403, assertThrows(S3Exception.class, () -> read(engine, warehouse)).statusCode());
+
+        // A table left to IAM is read as its caller.
+        rolesPolicy(role, statement("Allow", "s3tables:*", "*"));
+        grant("IAM_ALLOWED_PRINCIPALS", "{\"Table\":{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}}", "ALL");
+        AthenaIcebergStatements.S3TablesAttachment left = ended(attachment(select));
+        assertEquals(List.of(location), left.locations());
+        assertEquals(Map.of(), left.vended());
+    }
+
+    // Catches: the key of a table asked of the caller where the registered role reads its files, or of nobody.
+    @Test
+    void underLakeFormationsAccessControlTheRegisteredRoleNeedsTheKeyOfTheTable() {
+        KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1);
+        // S3 Tables' maintenance has to be able to use the key.
+        String key = kms.createKey(create -> create.policy(policyOf("{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
+                + "\"arn:aws:iam::" + account + ":root\"},\"Action\":\"kms:*\",\"Resource\":\"*\"},{\"Effect\":"
+                + "\"Allow\",\"Principal\":{\"Service\":\"maintenance.s3tables.amazonaws.com\"},\"Action\":"
+                + "[\"kms:GenerateDataKey\",\"kms:Decrypt\"],\"Resource\":\"*\"}"))).keyMetadata().arn();
+        root.createTable(create -> create.tableBucketARN(bucketArn).namespace("sales").name("sealed")
+                .format(OpenTableFormat.ICEBERG)
+                .encryptionConfiguration(with -> with.sseAlgorithm("aws:kms").kmsKeyArn(key)));
+        String warehouse = warehouse(root.getTable(get -> get.tableBucketARN(bucketArn).namespace("sales")
+                .name("sealed")));
+        write(files, warehouse);
+        String role = lakeFormationControls();
+        S3Client engine = files(List.of(warehouse + "/"), List.of(), Map.of(warehouse + "/", role));
+
+        userMay(statement("Allow", "kms:*", "*"));
+        assertEquals(403, assertThrows(S3Exception.class, () -> read(engine, warehouse)).statusCode());
+        rolesPolicy(role, statement("Allow", "s3tables:*", "*"), statement("Allow", "kms:Decrypt", key));
+        userMayInLakeFormation();
+        assertEquals("rows", read(engine, warehouse));
+    }
+
+    // Catches: a table made, changed or dropped with its data by a grant alone, or by the permissions of S3 Tables
+    // alone, or a namespace made without one of what Lake Formation and Glue ask for.
+    @Test
+    void underLakeFormationsAccessControlAChangeOfATableNeedsItsGrantAndTheCallersPermissions() {
+        String create = "CREATE TABLE returns (id bigint) TBLPROPERTIES ('table_type'='ICEBERG')";
+        String sales = "{\"Database\":{\"Name\":\"sales\"}}";
+        String orders = "{\"Table\":{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}}";
+        String commit = prefix() + "/namespaces/sales/tables/orders";
+        String arn = table("orders").tableARN();
+        lakeFormationControls();
+        String tablesRights = statement("Allow", "s3tables:*", "*");
+
+        userMayInLakeFormation(tablesRights);
+        assertNotGranted("CREATE_DATABASE on the catalog", run("CREATE DATABASE ops"));
+        assertNotGranted("CREATE_TABLE on the database sales", run(create));
+        assertNotGranted("DROP on the table sales.orders", run("DROP TABLE orders"));
+        assertNotGranted("DROP on the table sales.orders", run("DROP TABLE IF EXISTS orders"));
+        post(commit, SET_PROPERTY).statusCode(403)
+                .body("error.message", containsString("DESCRIBE on the table sales.orders"));
+        grant("{\"Catalog\":{}}", "CREATE_DATABASE");
+        grant(sales, "CREATE_TABLE");
+        grant(orders, "DROP");
+        userMayInLakeFormation();
+        assertRefused("s3tables:CreateTable", bucketArn, run(create));
+        assertRefused("s3tables:DeleteTable", arn, run("DROP TABLE orders"));
+        assertForbidden("s3tables:UpdateTableMetadataLocation", post(commit, SET_PROPERTY));
+        assertEquals(List.of("orders"), tables());
+
+        assertSucceeded(run("CREATE DATABASE ops"));
+        assertEquals(List.of("ops", "sales"), namespaces());
+        userMayInLakeFormation(tablesRights);
+        post(commit, SET_PROPERTY).statusCode(200).body("metadata.properties.owner", equalTo("me"));
+        assertSucceeded(run("DROP TABLE orders"));
+        assertSucceeded(run(create));
+        // Whoever made the table has every permission on it.
+        assertSucceeded(run("DROP TABLE returns"));
+        assertEquals(List.of(), tables());
+    }
+
+    private AthenaIcebergStatements.S3TablesAttachment ended(AthenaIcebergStatements.S3TablesAttachment attachment) {
+        statements.finished(attachment);
+        return attachment;
+    }
+
+    /** The engine's client of a session of the user's, which reads the paths of {@code asRole} as the role of each. */
+    private S3Client files(List<String> read, List<String> written, Map<String, String> asRole) {
+        IamService.ForwardAccessCredentials session = RequestScopes.callAs(account, REGION,
+                () -> enforcement.forwardAccessSession(account, accessKey, AthenaService.ATHENA_PRINCIPAL, read,
+                        written, asRole, Duration.ofMinutes(5)));
+        cleanup.register(() -> enforcement.endForwardAccessSession(account, session.accessKeyId()));
+        return AwsTestClients.create(S3Client.builder().forcePathStyle(true),
+                AwsSessionCredentials.create(session.accessKeyId(), session.secretAccessKey(), session.sessionToken()),
+                Region.US_EAST_1, baseUri);
+    }
+
+    /** Puts the catalog under Lake Formation's access control as AWS's guide does, and answers the registered role. */
+    private String lakeFormationControls() {
+        String everyBucket = "arn:aws:s3tables:" + REGION + ":" + account + ":bucket/*";
+        String role = EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/", unique("vends-"),
+                EnforcementFixtures.serviceTrust("lakeformation.amazonaws.com"),
+                policyOf(statement("Allow", "s3tables:*", everyBucket)));
+        RegisterResourceRequest registration = new RegisterResourceRequest();
+        registration.setResourceArn(everyBucket);
+        registration.setRoleArn(role);
+        registration.setUseServiceLinkedRole(false);
+        registration.setWithFederation(true);
+        RequestScopes.runAs(account, REGION, () -> {
+            catalogs.updateCatalog("s3tablescatalog", JacksonConfig.jsonMapper().readTree(
+                    "{\"CreateDatabaseDefaultPermissions\":[],\"CreateTableDefaultPermissions\":[],"
+                            + "\"AllowFullTableExternalDataAccess\":\"True\"}"), REGION);
+            lakeFormation.registerResource(REGION, registration);
+        });
+        return role;
+    }
+
+    private void grant(String resource, String permission) {
+        grant("arn:aws:iam::" + account + ":user/" + user, resource, permission);
+    }
+
+    private void grant(String principal, String resource, String permission) {
+        GrantPermissionsRequest request = JacksonConfig.jsonMapper().readValue("{\"CatalogId\":\"" + account
+                + ":s3tablescatalog/" + bucket + "\",\"Principal\":{\"DataLakePrincipalIdentifier\":\"" + principal
+                + "\"},\"Resource\":" + resource + ",\"Permissions\":[\"" + permission + "\"]}",
+                GrantPermissionsRequest.class);
+        RequestScopes.runAs(account, REGION, () -> lakeFormation.grantPermissions(REGION, request));
+    }
+
+    /** Lets the user query with Athena, in Glue, have credentials of Lake Formation's, and what the statements say. */
+    private void userMayInLakeFormation(String... statements) {
+        userMayInGlue(String.join(",", statement("Allow", "glue:*", "*"),
+                statement("Allow", "lakeformation:GetDataAccess", "*")), statements);
+    }
+
+    private void rolesPolicy(String role, String... statements) {
+        RequestScopes.runAs(account, REGION, () -> iam.putRolePolicy(AwsArnUtils.afterLastSlash(role),
+                "p", policyOf(String.join(",", statements))));
+    }
+
+    private void assertNotGranted(String permission, JsonPath execution) {
+        assertEquals("FAILED", state(execution));
+        assertThat(reason(execution), containsString("Insufficient Lake Formation permission(s): " + permission));
     }
 
     private static void write(S3Client client, String warehouse) {
@@ -379,7 +563,8 @@ class AthenaS3TablesIamIntegrationTest {
     /** Lets the user query with Athena, and in Glue and S3 Tables what the statements say. */
     private void userMayInGlue(String glue, String... statements) {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "tables",
-                policyOf(statement("Allow", "athena:*", "*") + "," + glue + "," + String.join(",", statements)));
+                policyOf(String.join(",", Stream.concat(Stream.of(statement("Allow", "athena:*", "*"), glue),
+                        Arrays.stream(statements)).toList())));
     }
 
     /** Lets the user query with Athena, take every action of S3 Tables and {@code action} of Glue on {@code names}. */

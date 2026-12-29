@@ -1015,6 +1015,25 @@ class AutoScalingGroupCfnProvisionerTest {
     }
 
     @Test
+    void aRollbackPutsBackSizesThatNoUpdateMaySet() {
+        AutoScalingGroup stored = group("my-asg");
+        stored.setMinSize(3);
+        stored.setMaxSize(1);
+        stored.setDesiredCapacity(2);
+        when(autoScaling.describeAutoScalingGroups(eq(REGION), eq(List.of("my-asg")))).thenReturn(List.of(stored));
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        provisioner.provision(r, mapper.createObjectNode().put("AutoScalingGroupName", "my-asg")
+                .put("MinSize", 1).put("MaxSize", 4), ctx("my-asg"));
+        clearInvocations(autoScaling);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(autoScaling).restoreSizes(REGION, "my-asg", 3, 1, 2);
+        verify(autoScaling).updateAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
+                isNull(), isNull(), isNull(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void aRollbackThatFailsSaysWhyAndCanBeTriedAgain() {
         when(autoScaling.describeAutoScalingGroups(eq(REGION), eq(List.of("my-asg"))))
                 .thenReturn(List.of(group("my-asg")));

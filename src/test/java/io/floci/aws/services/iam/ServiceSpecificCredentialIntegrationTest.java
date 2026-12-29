@@ -343,28 +343,30 @@ class ServiceSpecificCredentialIntegrationTest {
         .when().post("/").then().statusCode(400).body(containsString("ValidationError"));
     }
 
-    /**
-     * A request wrong in both halves is answered for the user. Recordings validated against AWS
-     * answer a user that does not exist with the user whether the service beside it is supported
-     * or not, so the user is looked up before the service name is read.
-     */
+    /** A create wrong in both halves is answered for the service, as AWS's evaluation suite records it. */
     @Test
-    void aRequestNamingNeitherAUserNorASupportedServiceAnswersForTheUser() {
+    void aRequestNamingNeitherAUserNorASupportedServiceAnswersForTheService() {
         String missing = "ssc-absent-" + suffix();
 
-        for (String service : List.of(CODECOMMIT, "nonexistentservice.amazonaws.com",
-                "lambda.amazonaws.com", "o3on3n3onosneo", "")) {
+        for (String service : List.of("nonexistentservice.amazonaws.com", "lambda.amazonaws.com", "o3on3n3onosneo",
+                "")) {
             iam("CreateServiceSpecificCredential")
                 .formParam("UserName", missing)
                 .formParam("ServiceName", service)
             .when().post("/").then().statusCode(404)
                 .body(containsString("NoSuchEntity"))
-                .body(containsString("The user with name " + missing + " cannot be found."))
-                .body(not(containsString("No such service")));
+                .body(containsString("No such service " + service + " is supported"))
+                .body(not(containsString(missing)));
         }
+        iam("CreateServiceSpecificCredential")
+            .formParam("UserName", missing)
+            .formParam("ServiceName", CODECOMMIT)
+        .when().post("/").then().statusCode(404)
+            .body(containsString("NoSuchEntity"))
+            .body(containsString("The user with name " + missing + " cannot be found."));
     }
 
-    /** The list reads the two the same way round, and AllUsers leaves the filter alone to be wrong. */
+    /** The list answers for the user, and AllUsers leaves the filter alone to be wrong. */
     @Test
     void theListAnswersForTheUserBeforeTheServiceFilter() {
         String missing = "ssc-absent-list-" + suffix();

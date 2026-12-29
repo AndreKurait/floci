@@ -12,8 +12,12 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeySpec;
+import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.BatchGetSecretValueResponse;
 import software.amazon.awssdk.services.secretsmanager.model.ReplicationStatusType;
@@ -188,6 +192,10 @@ class SecretsManagerKmsIamIntegrationTest {
                     .clientRequestToken(token)));
             assertDenied(() -> user.putSecretValue(r -> r.secretId(secret).secretString("a guess")
                     .clientRequestToken(token)));
+            for (String value : List.of("next", "a guess")) {
+                assertDenied(() -> user.updateSecret(r -> r.secretId(secret).secretString(value)
+                        .clientRequestToken(token)));
+            }
             user.putSecretValue(r -> r.secretId(secret).secretString("another"));
         });
     }
@@ -322,9 +330,10 @@ class SecretsManagerKmsIamIntegrationTest {
                 .getFirst().statusAsString()));
 
         asAdmin(admin -> {
-            assertEquals("InSync", admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+            assertEquals("InProgress", admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
                     to -> to.region(REPLICA.id()).kmsKeyId(replicaKey))).replicationStatus().getFirst()
                     .statusAsString());
+            assertInSync(replicaKey, admin, secret);
             return null;
         });
         String replica = secret.replace("us-east-1", REPLICA.id());
@@ -347,11 +356,15 @@ class SecretsManagerKmsIamIntegrationTest {
             asAdmin(admin -> admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
                     to -> to.region(REPLICA.id()).kmsKeyId(replicaKey))));
 
-            asUser(denied("kms:Decrypt", key), user -> assertInSync(replicaKey, user.replicateSecretToRegions(
-                    r -> r.secretId(secret).addReplicaRegions(to -> to.region(REPLICA.id()))).replicationStatus()));
+            asUser(denied("kms:Decrypt", key), user -> {
+                user.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                        to -> to.region(REPLICA.id())));
+                assertInSync(replicaKey, user, secret);
+            });
             asAdmin(admin -> {
-                assertInSync(replicaKey, admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
-                        to -> to.region(REPLICA.id()).kmsKeyId(disabled))).replicationStatus());
+                admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                        to -> to.region(REPLICA.id()).kmsKeyId(disabled)));
+                assertInSync(replicaKey, admin, secret);
                 return admin.putSecretValue(r -> r.secretId(secret).secretString("next"));
             });
 
@@ -362,7 +375,8 @@ class SecretsManagerKmsIamIntegrationTest {
         }
     }
 
-    private static void assertInSync(String key, List<ReplicationStatusType> statuses) {
+    private static void assertInSync(String key, SecretsManagerClient client, String secret) {
+        List<ReplicationStatusType> statuses = client.describeSecret(r -> r.secretId(secret)).replicationStatus();
         assertEquals(1, statuses.size());
         assertEquals("InSync", statuses.getFirst().statusAsString());
         assertEquals(key, statuses.getFirst().kmsKeyId());
@@ -421,8 +435,8 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /**
      * A key KMS no longer uses, disabled or pending deletion, refuses reading and storing the secret's value whatever
-     * the policies allow, as Secrets Manager answers it: GetSecretValue's "DecryptionFailure: Secrets Manager can't
-     * decrypt the protected secret text using the provided KMS key", PutSecretValue's "EncryptionFailure".
+     * the policies allow, as Secrets Manager answers it: GetSecretValue with a DecryptionFailure, PutSecretValue with
+     * an EncryptionFailure, each with KMS's own refusal.
      */
     @Test
     void aKeyKmsNoLongerUsesRefusesReadingAndStoringTheValue() throws Exception {
@@ -435,8 +449,12 @@ class SecretsManagerKmsIamIntegrationTest {
             kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
         }
         asUser(ALLOWED, user -> {
-            assertEquals("DecryptionFailure", assertThrows(SecretsManagerException.class,
-                    () -> user.getSecretValue(r -> r.secretId(secret))).awsErrorDetails().errorCode());
+            AwsErrorDetails read = assertThrows(SecretsManagerException.class,
+                    () -> user.getSecretValue(r -> r.secretId(secret))).awsErrorDetails();
+            assertEquals("DecryptionFailure", read.errorCode());
+            assertTrue(read.errorMessage().startsWith("Secrets Manager can't decrypt the secret value: " + disabled
+                    + " is disabled. (Service: AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: "),
+                    read.errorMessage());
             assertEquals("EncryptionFailure", assertThrows(SecretsManagerException.class,
                     () -> user.putSecretValue(r -> r.secretId(secret).secretString("next"))).awsErrorDetails()
                     .errorCode());
@@ -444,6 +462,41 @@ class SecretsManagerKmsIamIntegrationTest {
             assertEquals(0, batch.secretValues().size(), batch.toString());
             assertEquals("DecryptionFailure", batch.errors().getFirst().errorCode(), batch.toString());
         });
+    }
+
+    /** Recorded for CreateSecret, and for UpdateSecret with a disabled key. */
+    @Test
+    void aRequestNamingAKeyKmsMakesNoDataKeyWithIsRefused() throws Exception {
+        String key = key();
+        String secret = secret(key);
+        String disabled = key();
+        String doomed = key();
+        String asymmetric;
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            kms.disableKey(r -> r.keyId(disabled));
+            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+            asymmetric = kms.createKey(r -> r.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT))
+                    .keyMetadata().arn();
+        }
+        asUser(ALLOWED, user -> {
+            assertKeyRefused(user, secret, disabled, "InvalidParameterException",
+                    "The operation failed because the specified KMS key is disabled.");
+            assertKeyRefused(user, secret, doomed, "PreconditionNotMetException", doomed + " is pending deletion.");
+            assertKeyRefused(user, secret, asymmetric, "InvalidRequestException",
+                    "You cannot generate a data key with an asymmetric CMK");
+            assertEquals(key, user.describeSecret(r -> r.secretId(secret)).kmsKeyId());
+        });
+    }
+
+    private static void assertKeyRefused(SecretsManagerClient user, String secret, String key, String code,
+                                         String message) {
+        for (Executable request : List.<Executable>of(
+                () -> user.createSecret(r -> r.name("refused-" + UUID.randomUUID()).secretString("v").kmsKeyId(key)),
+                () -> user.updateSecret(r -> r.secretId(secret).kmsKeyId(key)))) {
+            AwsErrorDetails refused = assertThrows(SecretsManagerException.class, request).awsErrorDetails();
+            assertEquals(code, refused.errorCode());
+            assertEquals(message, refused.errorMessage());
+        }
     }
 
     @Test
@@ -694,7 +747,7 @@ class SecretsManagerKmsIamIntegrationTest {
     private static void assertDenied(Runnable call) {
         SecretsManagerException refused = assertThrows(SecretsManagerException.class, call::run);
         assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
-        assertTrue(refused.getMessage().contains("kms:"), refused.getMessage());
+        assertEquals("Access to KMS is not allowed", refused.awsErrorDetails().errorMessage());
     }
 
     private void asUser(String policy, Consumer<SecretsManagerClient> body) throws Exception {

@@ -168,6 +168,17 @@ class RedshiftManagedSecretIamIntegrationTest {
     }
 
     @Test
+    void aDisabledKeyIsRefusedAsRedshiftRefusesAKey() {
+        String key = key();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> kms.disableKey(key, REGION));
+        allow(STORE, allowEach(KEY_ACTIONS, key));
+
+        assertRefused("DependentServiceAccessDenied", 403, key + " is disabled", () -> createCluster(caller, key));
+        assertRefused("AccessDeniedException", 403, key + " is disabled", () -> createNamespace(serverlessCaller, key));
+        assertNothingCreated();
+    }
+
+    @Test
     void aGrantPermittedThroughOneOfTheServicesIsNotPermittedThroughTheOther() {
         String key = key();
         String use = allowEach(List.of("kms:GenerateDataKey", "kms:Decrypt"), key);

@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.ecr.model.InvalidParameterException;
 
 import java.net.URI;
 import java.util.Collections;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -60,8 +61,13 @@ class EcrRegistrySettingsIntegrationTest {
         call("DeleteRegistryPolicy", "{}", region).statusCode(200).body("policyText", equalTo(POLICY));
         call("DeleteRegistryPolicy", "{}", region).statusCode(400)
                 .body("__type", equalTo("RegistryPolicyNotFoundException"));
-        call("PutRegistryPolicy", "{\"policyText\":\"not json\"}", region).statusCode(400)
-                .body("__type", equalTo("InvalidParameterException"));
+        for (String refused : List.of("not json", POLICY.replace("\"Allow\"", "\"AllowAndDeny\""),
+                POLICY.replaceFirst(",\"Resource\":\"[^\"]*\"", ""))) {
+            call("PutRegistryPolicy", "{\"policyText\":" + quote(refused) + "}", region).statusCode(400)
+                    .body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo("Invalid parameter at 'PolicyText' failed to satisfy constraint: "
+                            + "'Invalid registry policy provided'"));
+        }
     }
 
     @Test

@@ -2067,6 +2067,9 @@ public class DynamoDbService implements AccountPurgeable {
 
         if (updateExpression != null) {
             requireKnownIndexKeyTypes(table, updateExpression, expressionAttrNames, expressionAttrValues);
+            if (sizeRule == UpdateSizeRule.UPDATE_ITEM) {
+                requireNothingSetInsideIndexKey(table, updateExpression, expressionAttrNames, expressionAttrValues);
+            }
         } else if (attributeUpdates != null) {
             requireNoKeyUpdate(table, attributeUpdates);
         }
@@ -4214,11 +4217,13 @@ public class DynamoDbService implements AccountPurgeable {
                 throw new AwsException("ValidationException",
                         "Replica specified in the Replica Disassociate action of the request was not found.", 400);
             }
+            if (DynamoDbConsistencyChange.strong(table)) {
+                throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
+            }
             requireNotCreatingOrDeleting(table);
             if (holdsTableUpdating(regionKey(region, table.getTableName()), table)) {
                 throw beingUpdated(table);
             }
-            DynamoDbConsistencyChange.requireSupported(table, "Disassociating a replica");
             if (table.isDisassociationProtectionEnabled()) {
                 throw new AwsException("ValidationException", "Cannot disassociate table " + table.getTableName()
                         + " in region " + region + " because it has disassociate protection enabled. "
@@ -4422,7 +4427,7 @@ public class DynamoDbService implements AccountPurgeable {
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
         requireReplicas(updateRegions, table);
         consistency.requireAllowed(table, addRegions != null ? addRegions : List.of(),
-                removeRegions != null ? removeRegions : List.of(), region);
+                removeRegions != null ? removeRegions : List.of(), region, unknownRegionsAllowed);
         return table;
     }
 
@@ -5337,6 +5342,15 @@ public class DynamoDbService implements AccountPurgeable {
         return putResourcePolicy(target, resourcePolicyDocument(policy, target, region), null, region);
     }
 
+    /**
+     * Puts a policy back that the table had before a failed stack update, without the checks of a new one: a table may
+     * hold one from an earlier version that would be refused today.
+     */
+    public String restoreResourcePolicy(String tableName, String policy, String region) {
+        return putResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null),
+                DynamoDbResourcePolicies.storedDocument(policy), null, region);
+    }
+
     /** The policy attached to the table, empty when it has none. */
     public Optional<String> resourcePolicyOf(String tableName, String region) {
         return Optional.ofNullable(policySlot(new DynamoDbResourcePolicies.Target(tableName, null), region).policy());
@@ -5410,6 +5424,12 @@ public class DynamoDbService implements AccountPurgeable {
     public String putStreamResourcePolicy(String streamArn, String policy, String region) {
         DynamoDbResourcePolicies.Target target = streamPolicyTarget(streamArn, region);
         return putResourcePolicy(target, resourcePolicyDocument(policy, target, region), null, region);
+    }
+
+    /** As {@link #restoreResourcePolicy}, for the stream {@code streamArn} names. */
+    public String restoreStreamResourcePolicy(String streamArn, String policy, String region) {
+        return putResourcePolicy(streamPolicyTarget(streamArn, region), DynamoDbResourcePolicies.storedDocument(policy),
+                null, region);
     }
 
     /** The revision id of the policy removed from the stream {@code streamArn} names, or null when none was. */
@@ -5895,6 +5915,18 @@ public class DynamoDbService implements AccountPurgeable {
         }
         forEachSecondaryIndexKeySchema(table, (indexName, keySchema) ->
                 requireKnownKeyTypes(table, known, indexName, keySchema));
+    }
+
+    private static void requireNothingSetInsideIndexKey(TableDefinition table, String updateExpression,
+                                                        JsonNode names, JsonNode values) {
+        Set<String> setInside = DynamoDbUpdateExpressionSyntax.attributesSetInside(updateExpression, names, values);
+        // A table key refuses any update as part of the key.
+        setInside.removeAll(DynamoDbAccessPathValidator.tableKeyNames(table));
+        if (!setInside.isEmpty()) {
+            forEachSecondaryIndexKeySchema(table, (indexName, keySchema) ->
+                    DynamoDbAccessPathValidator.requireNoneInsideKey(
+                            keySchema.stream().map(KeySchemaElement::getAttributeName).toList(), setInside));
+        }
     }
 
     private static void forEachSecondaryIndexKeySchema(TableDefinition table,

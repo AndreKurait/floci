@@ -6,9 +6,12 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescription;
 
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -55,13 +58,17 @@ class CloudFormationElbV2TargetGroupTargetsIntegrationTest {
     /** An instance registered on two ports is two targets, and an update drops only the one it leaves out. */
     @Test
     void anInstanceTargetIsItsIdAndPort() {
-        String first = "i-0aaaaaaaaaaaaaaa1";
-        String second = "i-0bbbbbbbbbbbbbbb2";
+        Ec2Client ec2 = stack.client(Ec2Client.builder());
+        List<String> instances = ec2.runInstances(request -> request.imageId("ami-12345678").instanceType("t3.micro")
+                .minCount(2).maxCount(2)).instances().stream().map(Instance::instanceId).toList();
+        String first = instances.getFirst();
+        String second = instances.getLast();
         String arn = createGroup("instance", target(first), target(first, 8080), target(second));
         assertEquals(Set.of(first + ":80", first + ":8080", second + ":80"), registrations(arn));
 
         stack.update(template("instance", false, target(first, 8080)), "UPDATE_COMPLETE");
         assertEquals(Set.of(first + ":8080"), registrations(arn));
+        ec2.terminateInstances(request -> request.instanceIds(instances));
     }
 
     /** A Lambda target names no port, so the function is the whole target. */

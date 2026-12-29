@@ -36,7 +36,7 @@ final class CrossAccountReplicator {
     static final String IN_SYNC = "InSync";
     static final String FAILED = "Failed";
     static final String DETACHED = "Detached";
-    static final String NO_RESTRICTION = "NoRestriction";
+    private static final String NO_RESTRICTION = "NoRestriction";
 
     /** The caller of the request being served, who replicates a change where no role does. */
     private static final ScopedValue<Caller> CALLER = ScopedValue.newInstance();
@@ -82,8 +82,11 @@ final class CrossAccountReplicator {
         if (!own.accountId().equals(account)) {
             throw invalidRequest("You must associate a replica from the account that owns the primary secret.");
         }
-        requireOtherAccount(secretArn(asked.replicaArn(), "CrossAccountReplicaARN"), account, own.region(),
-                own.partition(), "CrossAccountReplicaARN");
+        AwsArnUtils.Arn named = replicaArn(asked.replicaArn());
+        if (named.accountId().equals(account) && secrets.storedByArn(asked.replicaArn()).isEmpty()) {
+            throw replicaNotFound();
+        }
+        requireOtherAccount(named, account, own.region(), own.partition(), "CrossAccountReplicaARN");
         synchronized (secrets.lockFor(found.getArn())) {
             Secret primary = secrets.resolveSecret(found.getArn(), region);
             secrets.throwIfNotReplicable(primary);
@@ -93,8 +96,8 @@ final class CrossAccountReplicator {
                         "A primary secret can have at most one cross-account replica.", 400);
             }
             requireRole(asked.roleArn(), primary, account);
-            Secret replica = secrets.storedByArn(asked.replicaArn()).orElseThrow(() -> new AwsException(
-                    "ResourceNotFoundException", "Secrets Manager can't find the specified replica secret.", 400));
+            Secret replica = secrets.storedByArn(asked.replicaArn())
+                    .orElseThrow(CrossAccountReplicator::replicaNotFound);
             if (!isReplicaOf(replica, primary.getArn())) {
                 throw invalidRequest("The specified secret isn't a cross-account replica of this primary secret.");
             }
@@ -126,7 +129,10 @@ final class CrossAccountReplicator {
         synchronized (secrets.lockFor(found.getArn())) {
             Secret primary = secrets.resolveSecret(found.getArn(), region);
             CrossAccountReplica held = primary.getCrossAccountReplica();
-            if (held == null || !held.replicaSecretArn().equals(replicaArn)) {
+            if (held == null) {
+                throw invalidRequest("Current secret is not a cross-account primary secret.");
+            }
+            if (!held.replicaSecretArn().equals(replicaArn)) {
                 throw invalidRequest("The specified secret isn't a cross-account replica of this primary secret.");
             }
             primary.setCrossAccountReplica(null);
@@ -294,6 +300,17 @@ final class CrossAccountReplicator {
         if (!other.region().equals(region) || !other.partition().equals(partition)) {
             throw invalidParameter(member + " must be in the same AWS Region and partition as the secret.");
         }
+    }
+
+    private static AwsArnUtils.Arn replicaArn(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, ReplicationAccess.SERVICE)) {
+            throw invalidParameter("Invalid replica secret ARN");
+        }
+        return secretArn(arn, "CrossAccountReplicaARN");
+    }
+
+    private static AwsException replicaNotFound() {
+        return new AwsException("ResourceNotFoundException", "Secrets Manager can't find the specified secret.", 400);
     }
 
     private static AwsArnUtils.Arn secretArn(String arn, String member) {

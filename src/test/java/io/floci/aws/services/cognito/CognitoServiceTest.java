@@ -1024,7 +1024,7 @@ class CognitoServiceTest {
             "UPPERCASE123!",
             "NoNumbersHere!",
             "NoSymbols1234",
-            "NoSymbols 123"
+            "' NoSymbols123 '"
     })
     void signUpRejectsPasswordsThatDoNotMatchTheUserPoolPolicy(String password) {
         UserPool pool = createPoolWithStrictPasswordPolicy();
@@ -1054,6 +1054,75 @@ class CognitoServiceTest {
         , Map.of(), Map.of());
 
         assertEquals("alice@example.com", user.getUsername());
+    }
+
+    /** The policy AWS gives a pool created without one, and its answers. An inner space counts as a symbol. */
+    @ParameterizedTest
+    @CsvSource({
+            "Shor1!a, Password not long enough",
+            "lowercase1!, Password must have uppercase characters",
+            "UPPERCASE1!, Password must have lowercase characters",
+            "NoNumbers!, Password must have numeric characters",
+            "NoSymbols1, Password must have symbol characters",
+            "' NoSymbols1 ', Password must have symbol characters",
+            "Pass word1,"
+    })
+    void aPoolCreatedWithoutAPasswordPolicyHasAwsDefault(String password, String missing) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool",
+                "Policies", Map.of("SignInPolicy", DEFAULT_SIGN_IN_POLICY)), "us-east-1");
+        String poolId = pool.getId();
+        UserPoolClient client = openClient(service, poolId, "c", false);
+        service.adminCreateUser(poolId, "bob", Map.of(), "TempPass1!");
+        service.adminSetUserPassword(poolId, "bob", "Perm1234!", true);
+        Map<?, ?> tokens = (Map<?, ?>) service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "bob", "PASSWORD", "Perm1234!")).get("AuthenticationResult");
+        Map<String, Executable> requests = new LinkedHashMap<>();
+        requests.put("Password did not conform with policy: ", () -> service.signUp(
+                client.getClientId(), "alice", password, Map.of(), Map.of(), Map.of()));
+        requests.put("Password did not conform with password policy: ",
+                () -> service.adminCreateUser(poolId, "carol", Map.of(), password));
+        requests.put("Password does not conform to policy: ",
+                () -> service.changePassword((String) tokens.get("AccessToken"), "Perm1234!", password));
+
+        for (Map.Entry<String, Executable> request : requests.entrySet()) {
+            if (missing == null) {
+                assertDoesNotThrow(request.getValue());
+            } else {
+                AwsRefusals.assertRefused("InvalidPasswordException", 400, request.getKey() + missing,
+                        request.getValue());
+            }
+        }
+        assertEquals(missing == null ? 3 : 1, service.listUsers(poolId, null).size());
+    }
+
+    /** A pool stored without a policy before new ones got AWS's default stays without. */
+    @Test
+    void aStoredPoolWithoutAPasswordPolicyGetsNone() {
+        String poolId = service.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1").getId();
+        UserPool stored = poolStore.get(poolId).orElseThrow();
+        stored.setPolicies(new HashMap<>());
+        poolStore.put(poolId, stored);
+
+        service.adminCreateUser(poolId, "bob", Map.of(), "weak");
+        service.updateUserPool(Map.of("UserPoolId", poolId, "MfaConfiguration", "OFF"), "us-east-1");
+        service.updateUserPool(Map.of("UserPoolId", poolId,
+                "Policies", Map.of("SignInPolicy", DEFAULT_SIGN_IN_POLICY)), "us-east-1");
+
+        assertEquals(Map.of("SignInPolicy", DEFAULT_SIGN_IN_POLICY), service.describeUserPool(poolId).getPolicies());
+        service.adminSetUserPassword(poolId, "bob", "weak", true);
+    }
+
+    @Test
+    void policiesWithoutAPasswordPolicyKeepThePools() {
+        UserPool pool = createPoolWithStrictPasswordPolicy();
+        Object policy = service.describeUserPool(pool.getId()).getPolicies().get("PasswordPolicy");
+        Map<String, Object> factors = Map.of("AllowedFirstAuthFactors", List.of("PASSWORD", "EMAIL_OTP"));
+
+        service.updateUserPool(Map.of("UserPoolId", pool.getId(),
+                "Policies", Map.of("SignInPolicy", factors)), "us-east-1");
+
+        assertEquals(Map.of("PasswordPolicy", policy, "SignInPolicy", factors),
+                service.describeUserPool(pool.getId()).getPolicies());
     }
 
     @Test
@@ -1576,8 +1645,93 @@ class CognitoServiceTest {
     // =========================================================================
 
     @Test
+    void aUserPoolClientNamesScopesAndProvidersThatExist() {
+        String poolId = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1").getId();
+        service.createResourceServer(poolId, "notes", "notes", List.of(scope("read"), scope("write")));
+        service.createIdentityProvider(poolId, "MySSO", "OIDC", Map.of(), null, null);
+        List<String> scopes = List.of("openid", "aws.cognito.signin.user.admin", "notes/read", "notes/write");
+        List<String> providers = List.of("COGNITO", "MySSO");
+        UserPoolClient client = clientOf(poolId, null, scopes, providers);
+
+        for (String scope : List.of("notes/delete", "other/read", "notes", "OPENID")) {
+            for (String clientId : Arrays.asList(null, client.getClientId())) {
+                AwsRefusals.assertRefused("ScopeDoesNotExistException", 400, "Invalid scope requested: " + scope,
+                        () -> clientOf(poolId, clientId, List.of("openid", scope), providers));
+            }
+        }
+        for (String clientId : Arrays.asList(null, client.getClientId())) {
+            AwsRefusals.assertRefused("InvalidParameterException", 400,
+                    "The provider NoSuchProvider does not exist for User Pool " + poolId + ".",
+                    () -> clientOf(poolId, clientId, scopes, List.of("COGNITO", "NoSuchProvider")));
+        }
+        assertEquals(1, service.listUserPoolClients(poolId).size());
+        assertEquals(scopes, service.describeUserPoolClient(poolId, client.getClientId()).getAllowedOAuthScopes());
+
+        // A client keeps the scopes that are gone, and a new one cannot take them.
+        service.updateResourceServer(poolId, "notes", "notes", List.of(scope("read")));
+        assertEquals(scopes, clientOf(poolId, client.getClientId(), scopes, providers).getAllowedOAuthScopes());
+        AwsRefusals.assertRefused("ScopeDoesNotExistException", 400, "Invalid scope requested: notes/write",
+                () -> clientOf(poolId, null, scopes, List.of("COGNITO")));
+    }
+
+    @Test
+    void aDeletedIdentityProviderIsTakenOutOfTheClientsThatNameIt() {
+        String poolId = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1").getId();
+        String otherPool = service.createUserPool(Map.of("PoolName", "OtherPool"), "us-east-1").getId();
+        for (String pool : List.of(poolId, otherPool)) {
+            service.createIdentityProvider(pool, "MySSO", "OIDC", Map.of(), null, null);
+        }
+        service.createIdentityProvider(poolId, "Partner", "OIDC", Map.of(), null, null);
+        List<String> scopes = List.of("openid");
+        String both = clientOf(poolId, null, scopes, List.of("COGNITO", "MySSO", "Partner")).getClientId();
+        String only = clientOf(poolId, null, scopes, List.of("MySSO")).getClientId();
+        String without = clientOf(poolId, null, scopes, List.of("Partner")).getClientId();
+        String elsewhere = clientOf(otherPool, null, scopes, List.of("MySSO")).getClientId();
+        UserPoolClient before = service.userPoolClientSettings(poolId, both);
+
+        service.deleteIdentityProvider(poolId, "MySSO");
+        for (String clientId : Arrays.asList(null, both, only)) {
+            AwsRefusals.assertRefused("InvalidParameterException", 400,
+                    "The provider MySSO does not exist for User Pool " + poolId + ".",
+                    () -> clientOf(poolId, clientId, scopes, List.of("MySSO")));
+        }
+        // Nor does the undo of a stack's update bring it back.
+        service.restoreUserPoolClientSettings(before);
+        service.createIdentityProvider(poolId, "MySSO", "OIDC", Map.of(), null, null);
+
+        assertEquals(List.of("COGNITO", "Partner"), providersOf(poolId, both));
+        assertEquals(List.of(), providersOf(poolId, only));
+        assertEquals(List.of("Partner"), providersOf(poolId, without));
+        assertEquals(List.of("MySSO"), providersOf(otherPool, elsewhere));
+    }
+
+    private List<String> providersOf(String poolId, String clientId) {
+        return service.describeUserPoolClient(poolId, clientId).getSupportedIdentityProviders();
+    }
+
+    /** Creates a client, or with a {@code clientId} updates it. */
+    private UserPoolClient clientOf(String poolId, String clientId, List<String> scopes, List<String> providers) {
+        List<String> flows = List.of("code");
+        List<String> callbacks = List.of("https://client.example/callback");
+        return clientId == null
+                ? service.createUserPoolClient(poolId, "client", false, true, flows, scopes, null, callbacks, null,
+                        null, null, null, null, null, null, null, providers, null, null, null, null, null, null)
+                : service.updateUserPoolClient(poolId, clientId, "client", true, flows, scopes, null, callbacks, null,
+                        null, null, null, null, null, null, null, providers, null, null, null, null, null, null);
+    }
+
+    private static ResourceServerScope scope(String name) {
+        ResourceServerScope scope = new ResourceServerScope();
+        scope.setScopeName(name);
+        scope.setScopeDescription(name);
+        return scope;
+    }
+
+    @Test
     void createUserPoolClientPersistsExtendedConfiguration() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+        service.createIdentityProvider(pool.getId(), "SignInWithApple", "SignInWithApple", Map.of(), null, null);
+        service.createIdentityProvider(pool.getId(), "MySSO", "SAML", Map.of(), null, null);
 
         Map<String, Object> analyticsConfiguration = Map.of(
                 "ApplicationId", "d70b2ba36a8c4dc5a04a0451a31a1e12",
@@ -1858,6 +2012,7 @@ class CognitoServiceTest {
     @Test
     void updateUserPoolClientResetsEveryOmittedSettingToItsDefault() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+        service.createIdentityProvider(pool.getId(), "Google", "Google", Map.of(), null, null);
         UserPoolClient client = service.createUserPoolClient(pool.getId(), "configured", true, true,
                 List.of("code"), List.of("openid"), Map.of("ApplicationId", "app"), List.of("https://example.com"),
                 "https://example.com", List.of("ALLOW_USER_AUTH"), 15, 20, List.of("https://example.com/logout"),
@@ -2117,6 +2272,7 @@ class CognitoServiceTest {
     @Test
     void updateUserPoolClientAllowsClearingListFieldsWithEmptyArrays() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+        service.createIdentityProvider(pool.getId(), "Google", "Google", Map.of(), null, null);
 
         UserPoolClient client = service.createUserPoolClient(
                 pool.getId(),
@@ -3018,7 +3174,7 @@ class CognitoServiceTest {
     }
 
     @Test
-    void signUpWithoutDeliveryTargetFailsBeforePersistingUser() {
+    void signUpWithoutDeliveryTargetSendsNoCode() {
         VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
         CognitoMessageDispatcher messageDispatcher = inlineMock(CognitoMessageDispatcher.class);
         CognitoService serviceWithVerification = new CognitoService(
@@ -3044,13 +3200,12 @@ class CognitoServiceTest {
         pool.setAutoVerifiedAttributes(List.of("email"));
         UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "test-client", false);
 
-        AwsException ex = assertThrows(AwsException.class, () ->
-                serviceWithVerification.signUp(client.getClientId(), "carol", "Pass1234!", Map.of(), Map.of(), Map.of()));
-        assertEquals("InvalidParameterException", ex.getErrorCode());
+        CognitoUser user = serviceWithVerification.signUp(
+                client.getClientId(), "carol", "Pass1234!", Map.of(), Map.of(), Map.of());
 
-        AwsException lookupEx = assertThrows(AwsException.class, () ->
-                serviceWithVerification.adminGetUser(pool.getId(), "carol"));
-        assertEquals("UserNotFoundException", lookupEx.getErrorCode());
+        assertEquals(Map.of(), serviceWithVerification.signUpCodeDeliveryDetails(user));
+        assertEquals("UNCONFIRMED", serviceWithVerification.adminGetUser(pool.getId(), "carol").getUserStatus());
+        verifyNoInteractions(verificationCodeService, messageDispatcher);
     }
 
     @Test
@@ -3107,6 +3262,31 @@ class CognitoServiceTest {
                 service.signUp("missing-client", "carol", "Pass1234!", Map.of("email", "carol@example.com"), Map.of(), Map.of()));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
+    }
+
+    /** Where no code was sent none is right: an administrator or the pre sign-up function confirms the user. */
+    @ParameterizedTest
+    @CsvSource({", carol@example.com", "phone_number, carol@example.com", "email,"})
+    void confirmSignUpTakesNoCodeWhereNoneWasSent(String autoVerified, String email) {
+        AtomicReference<String> sentCode = new AtomicReference<>();
+        CognitoService svc = serviceWithSlowCodeStore(Clock.systemUTC(), sentCode);
+        UserPool pool = svc.createUserPool(autoVerified == null ? Map.of("PoolName", "TestPool")
+                : Map.of("PoolName", "TestPool", "AutoVerifiedAttributes", List.of(autoVerified)), "us-east-1");
+        UserPoolClient client = svc.createUserPoolClient(
+                pool.getId(), "test-client", false, false, List.of(), List.of());
+        svc.signUp(client.getClientId(), "carol", "Pass1234!", email == null ? Map.of() : Map.of("email", email),
+                Map.of(), Map.of());
+        assertNull(sentCode.get());
+
+        for (String code : List.of("123456", "000000")) {
+            AwsRefusals.assertRefused("ExpiredCodeException", 400,
+                    "Invalid code provided, please request a code again.",
+                    () -> svc.confirmSignUp(client.getClientId(), "carol", code));
+        }
+        assertEquals("UNCONFIRMED", svc.adminGetUser(pool.getId(), "carol").getUserStatus());
+
+        svc.adminConfirmSignUp(pool.getId(), "carol");
+        assertEquals("CONFIRMED", svc.adminGetUser(pool.getId(), "carol").getUserStatus());
     }
 
     @Test
@@ -3521,11 +3701,11 @@ class CognitoServiceTest {
     void initiateAuthWorksAfterPasswordIsSet() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
         service.adminCreateUser(pool.getId(), "bob", Map.of("email", "bob@example.com"), null);
-        service.adminSetUserPassword(pool.getId(), "bob", "Perm1!", true);
+        service.adminSetUserPassword(pool.getId(), "bob", "Perm1234!", true);
         UserPoolClient client = openClient(service, pool.getId(), "c", false);
 
         Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
-                Map.of("USERNAME", "bob", "PASSWORD", "Perm1!"));
+                Map.of("USERNAME", "bob", "PASSWORD", "Perm1234!"));
         assertNotNull(((Map<String, Object>) result.get("AuthenticationResult")).get("AccessToken"));
     }
 
@@ -4894,8 +5074,7 @@ class CognitoServiceTest {
     void createUserPoolDefaultsTheSignInPolicyToPasswordAlone(String tier) {
         UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool", "UserPoolTier", tier), "us-east-1");
 
-        assertEquals(Map.of("SignInPolicy", DEFAULT_SIGN_IN_POLICY),
-                service.describeUserPool(pool.getId()).getPolicies());
+        assertEquals(DEFAULT_SIGN_IN_POLICY, service.describeUserPool(pool.getId()).getPolicies().get("SignInPolicy"));
     }
 
     /**
@@ -9250,6 +9429,64 @@ class CognitoServiceTest {
                 VerificationCode.Purpose.EMAIL_OTP, sentCode.get()));
     }
 
+    @Test
+    void aResetCodeOutlivesARefusedPasswordAndIsUsedOnce() throws Exception {
+        MutableClock clock = new MutableClock();
+        AtomicReference<String> sentCode = new AtomicReference<>();
+        CognitoService svc = serviceWithSlowCodeStore(clock, sentCode);
+        UserPool pool = svc.createUserPool(Map.of("PoolName", "ResetPool", "Policies", Map.of(
+                "PasswordPolicy", Map.of("MinimumLength", 8, "PasswordHistorySize", 2))), "us-east-1");
+        UserPoolClient client = openClient(svc, pool.getId(), "c", false);
+        createUserWithVerifiedEmail(svc, pool, "first-password");
+        svc.adminSetUserPassword(pool.getId(), "alice", "second-password", true);
+
+        assertResetRefused(svc, client, "123456", "short", "ExpiredCodeException",
+                "Invalid code provided, please request a code again.");
+        svc.forgotPassword(client.getClientId(), "alice");
+        String code = sentCode.get();
+        assertResetRefused(svc, client, code + "0", "short", "CodeMismatchException",
+                "Invalid verification code provided, please try again.");
+        // More refused passwords than a code has attempts: only a wrong code counts as one.
+        for (int refused = 0; refused < 6; refused++) {
+            assertResetRefused(svc, client, code, "short", "InvalidPasswordException",
+                    "Password does not conform to policy: Password not long enough");
+        }
+        assertResetRefused(svc, client, code, "first-password", "PasswordHistoryPolicyViolationException",
+                "Password matches a previously used password and does not comply with the password history policy.");
+        svc.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "second-password"));
+
+        svc.confirmForgotPassword(client.getClientId(), "alice", code, "third-password");
+        svc.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "third-password"));
+        assertResetRefused(svc, client, code, "fourth-password", "ExpiredCodeException",
+                "Invalid code provided, please request a code again.");
+    }
+
+    private static void assertResetRefused(CognitoService service, UserPoolClient client, String code,
+                                           String password, String type, String message) {
+        AwsRefusals.assertRefused(type, 400, message,
+                () -> service.confirmForgotPassword(client.getClientId(), "alice", code, password));
+    }
+
+    @Test
+    void anAttributeWithoutACodeOutstandingIsNotVerified() {
+        AtomicReference<String> sentCode = new AtomicReference<>();
+        CognitoService svc = serviceWithSlowCodeStore(new MutableClock(), sentCode);
+        UserPool pool = svc.createUserPool(Map.of("PoolName", "AttributePool"), "us-east-1");
+        UserPoolClient client = openClient(svc, pool.getId(), "c", false);
+        CognitoUser alice = svc.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+        String token = svc.generateSignedJwt(alice, pool, "access", client, null);
+
+        AwsRefusals.assertRefused("ExpiredCodeException", 400, "Invalid code provided, please request a code again.",
+                () -> svc.verifyUserAttribute(token, "email", "246810"));
+        svc.getUserAttributeVerificationCode(token, "email");
+        AwsRefusals.assertRefused("CodeMismatchException", 400,
+                "Invalid verification code provided, please try again.",
+                () -> svc.verifyUserAttribute(token, "email", sentCode.get() + "0"));
+        assertNull(svc.adminGetUser(pool.getId(), "alice").getAttributes().get("email_verified"));
+    }
+
     /** An attribute code a deleted user was sent is withdrawn with the user: it does not verify the new user. */
     @Test
     void anAttributeCodeOfADeletedUserDoesNotVerifyTheUserOfTheSameName() throws Exception {
@@ -9269,7 +9506,7 @@ class CognitoServiceTest {
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> svc.verifyUserAttribute(newToken, "email", oldCode));
-        assertEquals("CodeMismatchException", refused.getErrorCode());
+        assertEquals("ExpiredCodeException", refused.getErrorCode());
         assertNotEquals("true", svc.adminGetUser(pool.getId(), "alice").getAttributes().get("email_verified"));
     }
 
@@ -9290,7 +9527,7 @@ class CognitoServiceTest {
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> svc.verifyUserAttribute(token, "email", "123456"));
-        assertEquals("CodeMismatchException", refused.getErrorCode());
+        assertEquals("ExpiredCodeException", refused.getErrorCode());
         verify(codes).invalidatePrevious(pool.getId(), "alice", VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION);
         verify(codes, never()).consume(any(), any(), any(), any(), any());
     }

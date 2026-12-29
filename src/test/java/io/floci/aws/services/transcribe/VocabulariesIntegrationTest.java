@@ -127,7 +127,7 @@ class VocabulariesIntegrationTest {
         create(type, name, Map.of(terms, List.of("first"))).statusCode(200);
         create(type, name, Map.of(terms, List.of("second"))).statusCode(400)
                 .body("__type", equalTo("ConflictException"))
-                .body("message", equalTo("The requested " + wording + " name already exists. Use a different " + wording
+                .body("Message", equalTo("The requested " + wording + " name already exists. Use a different " + wording
                         + " name."));
         String link = call("Get" + type, Map.of(type + "Name", name)).extract().path("DownloadUri");
         assertEquals("Vocabulary".equals(type) ? "Phrase\tSoundsLike\tIPA\tDisplayAs\nfirst\t\t\t\n" : "first\n",
@@ -230,7 +230,7 @@ class VocabulariesIntegrationTest {
     }
 
     private static void refused(ValidatableResponse response, String message) {
-        response.statusCode(400).body("__type", equalTo("BadRequestException")).body("message", equalTo(message));
+        response.statusCode(400).body("__type", equalTo("BadRequestException")).body("Message", equalTo(message));
     }
 
     private ValidatableResponse call(String action, Map<String, ?> request) {

@@ -42,15 +42,20 @@ final class VpcRoutingCommands {
             """;
     /**
      * Compares the routes in {@code $wanted} with those the kernel has: {@code $changes} are the lines for
-     * {@code ip -batch} that make the difference, {@code $closed} their destinations, each followed by a comma.
+     * {@code ip -batch} that make the difference, {@code $closed} their destinations, each followed by a comma. The
+     * shell splits both lists itself: BusyBox's {@code read} forgets the part of a line that it has when a child ends
+     * while it waits for the rest, and what is left of an address can be another one.
      */
     private static final String ROUTE_CHANGES = """
             line='
             '
             kept=' ' closed= changes=
             found=$(ip -4 route show table main proto 186)
-            while read -r destination way; do
-              [ -n "$destination" ] || continue
+            set -f
+            IFS=$line
+            for route in $found; do
+              route=${route% }
+              destination=${route%% *} way=${route#* }
               destination=${destination%/32}
               case "$wanted" in
                 *"$line$destination $way$line"*) kept="$kept$destination "; continue ;;
@@ -58,20 +63,36 @@ final class VpcRoutingCommands {
                 *) changes="${changes}route del $destination/32 proto 186$line" ;;
               esac
               closed="$closed$destination, "
-            done <<EOF
-            $found
-            EOF
-            while read -r destination way; do
-              [ -n "$destination" ] || continue
+            done
+            for route in $wanted; do
+              destination=${route%% *} way=${route#* }
               case "$kept" in *" $destination "*) continue ;; esac
               changes="${changes}route replace $destination/32 $way proto 186$line"
               case " $closed" in *" $destination, "*) ;; *) closed="$closed$destination, " ;; esac
-            done <<EOF
-            $wanted
-            EOF
+            done
+            unset IFS
+            set +f
             """;
 
+    /** Linux takes at most 128 KiB as one argument of a program; a script has ASCII characters only. */
+    static final int ARGUMENT_LENGTH = 64 * 1024;
+
     private VpcRoutingCommands() {}
+
+    /**
+     * The command that runs {@code script}, which grows with the callers and routes of a namespace: a long one goes in
+     * several arguments, which the shell puts together again. It then starts no other program with all of it.
+     */
+    static String[] shell(String script) {
+        if (script.length() <= ARGUMENT_LENGTH) {
+            return new String[]{"sh", "-c", script};
+        }
+        List<String> command = new ArrayList<>(List.of("sh", "-c", "eval \"$(printf %s \"$@\")\"", "sh"));
+        for (int start = 0; start < script.length(); start += ARGUMENT_LENGTH) {
+            command.add(script.substring(start, Math.min(script.length(), start + ARGUMENT_LENGTH)));
+        }
+        return command.toArray(String[]::new);
+    }
 
     record Hop(String destination, String gateway, String device, boolean replyOnly) {
         Hop {
@@ -125,15 +146,18 @@ final class VpcRoutingCommands {
                 FLOCI_NEIGHBORS
                 ) || {
                   failed=$? again=
-                  while read -r message; do
+                  set -f
+                  IFS='
+                '
+                  for message in $said; do
                     case "$message" in
                       *'Flush not complete'*) again=1 ;;
                       ''|'Command failed -:'*) ;;
                       *) again=; break ;;
                     esac
-                  done <<EOF
-                $said
-                EOF
+                  done
+                  unset IFS
+                  set +f
                   [ -n "$again" ] && [ "$failed" -lt 128 ] || { printf '%s\\n' "$said" >&2; exit "$failed"; }
                 }
                 """).toString();

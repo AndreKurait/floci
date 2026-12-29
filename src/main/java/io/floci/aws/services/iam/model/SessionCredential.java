@@ -108,6 +108,11 @@ public class SessionCredential implements VerifiedRequestCredential {
     /** The S3 paths, each {@code bucket/key-prefix}, a forward access session may also write. */
     private List<String> forwardedWritePaths = List.of();
     /**
+     * The S3 paths, each {@code bucket/key-prefix}, a forward access session reads as a role rather than as its caller,
+     * with the access key of the session of that role.
+     */
+    private Map<String, String> forwardedRoleReads = Map.of();
+    /**
      * The long-term identity whose key minted this session through GetSessionToken or
      * GetFederationToken: an IAM user's ARN, or the account root's. Null for every other session.
      */
@@ -365,6 +370,11 @@ public class SessionCredential implements VerifiedRequestCredential {
     public List<String> getForwardedReadPaths() { return forwardedReadPaths; }
     public void setForwardedReadPaths(List<String> paths) {
         this.forwardedReadPaths = paths == null ? List.of() : List.copyOf(paths);
+    }
+
+    public Map<String, String> getForwardedRoleReads() { return forwardedRoleReads; }
+    public void setForwardedRoleReads(Map<String, String> reads) {
+        this.forwardedRoleReads = reads == null ? Map.of() : Map.copyOf(reads);
     }
 
     public List<String> getForwardedWritePaths() { return forwardedWritePaths; }

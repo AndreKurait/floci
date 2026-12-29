@@ -9,10 +9,11 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * The ARN template a simulation names for an action, which is what an evaluation result's
- * {@code EvalResourceName} carries.
+ * The ARN template a simulation of several resources names for an action, which is what an evaluation result's
+ * {@code EvalResourceName} carries then. For one resource AWS answers its ARN and for none {@code *}, which its
+ * evaluation suite records.
  *
- * <p>The field's reference says what it holds: "The ARN template for the simulated resource type
+ * <p>The field's reference says of it: "The ARN template for the simulated resource type
  * (for example, {@code arn:${Partition}:s3:::${BucketName}/${KeyName}}), or {@code *} if no ARN
  * format is defined for the action. This is not a specific customer-provided resource ARN. To find
  * the decision for a specific resource, use {@code ResourceSpecificResults}." So it describes the

@@ -76,9 +76,9 @@ class TerminologyIntegrationTest {
         imported.remove(name);
         call("GetTerminology", Map.of("Name", name)).statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"))
-                .body("message", equalTo("The Terminology for 000000000000 " + name + " was not found"));
+                .body("Message", equalTo("The Terminology for 000000000000 " + name + " was not found"));
         call("DeleteTerminology", Map.of("Name", name)).statusCode(400)
-                .body("message", equalTo("The TerminologyMetadata for 000000000000 " + name + " was not found"));
+                .body("Message", equalTo("The TerminologyMetadata for 000000000000 " + name + " was not found"));
         call("ListTagsForResource", Map.of("ResourceArn", arn)).statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"));
     }
@@ -98,10 +98,10 @@ class TerminologyIntegrationTest {
                 .body("TranslatedText", equalTo("Hello")).body("$", not(hasKey("AppliedTerminologies")));
         translate("Hello", "en", "fr", name, name).statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("INVALID_REQUEST: The provided input has multiple Custom "
+                .body("Message", equalTo("INVALID_REQUEST: The provided input has multiple Custom "
                         + "Terminologies. Only 1 Custom Terminology can be used in a job."));
         translate("Hello", "en", "fr", "absent-" + name).statusCode(400)
-                .body("message", equalTo("The Terminology for 000000000000 absent-" + name + " was not found"));
+                .body("Message", equalTo("The Terminology for 000000000000 absent-" + name + " was not found"));
 
         assertEquals("<p>Bonjour</p>", translated("<p>Hello</p>", "text/html", name));
         assertEquals("Bonjour!", translated("Hello!", "text/plain", name));

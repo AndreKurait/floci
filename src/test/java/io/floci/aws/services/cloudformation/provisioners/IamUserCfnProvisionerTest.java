@@ -99,6 +99,8 @@ class IamUserCfnProvisionerTest {
                 .when(iam).updateUser(any(), isNull(), any(), any());
         doAnswer(change(call -> user(call).setPermissionsBoundaryArn(call.getArgument(1))))
                 .when(iam).putUserPermissionsBoundary(any(), any(), any());
+        doAnswer(change(call -> user(call).setPermissionsBoundaryArn(call.getArgument(1))))
+                .when(iam).restoreUserPermissionsBoundary(any(), any(), any());
         doAnswer(change(call -> user(call).setPermissionsBoundaryArn(null)))
                 .when(iam).deleteUserPermissionsBoundary(any(), any());
         doAnswer(change(call -> user(call).getAttachedPolicyArns().add(call.getArgument(1))))
@@ -646,7 +648,7 @@ class IamUserCfnProvisionerTest {
 
         InOrder order = inOrder(realIam);
         order.verify(realIam).putUserPermissionsBoundary("app-user", after, userId);
-        order.verify(realIam).putUserPermissionsBoundary("app-user", before, userId);
+        order.verify(realIam).restoreUserPermissionsBoundary("app-user", before, userId);
         assertEquals(before, realIam.getUser("app-user").getPermissionsBoundaryArn());
         verify(realIam, never()).deleteUser(any());
     }
@@ -1012,7 +1014,7 @@ class IamUserCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
         verify(iam).updateUser("my-user", null, "/", "AIDAuser");
         verify(iam).addUserToGroup("drop-group", "my-user");
         verify(iam).removeUserFromGroup("new-group", "my-user");
@@ -1191,7 +1193,7 @@ class IamUserCfnProvisionerTest {
         // capped them is still missing, or that stops taking off what the update added because that step failed.
         StackResource r = updatedUserThatHeldABoundary();
         doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
-                .when(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
 
         AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 
@@ -1211,7 +1213,7 @@ class IamUserCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         InOrder order = inOrder(iam);
-        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
         order.verify(iam).addUserToGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         assertNull(r.getAttributes().get(SNAPSHOT));
@@ -1223,16 +1225,16 @@ class IamUserCfnProvisionerTest {
         StackResource r = updatedUserThatHeldABoundary();
         IamUser existing = iam.getUser("my-user");
         doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
-                .when(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
         clearInvocations(iam);
-        doNothing().when(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        doNothing().when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
         leave(existing, List.of(), List.of(), Map.of(), Map.of());
 
         assertTrue(provisioner.rollbackUpdate(r));
 
         InOrder order = inOrder(iam);
-        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
         order.verify(iam).addUserToGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         assertEquals(Set.of("drop-group"), CfnTrackedSets.read(r, "__FlociGroups"));
@@ -1376,7 +1378,7 @@ class IamUserCfnProvisionerTest {
         // Catches: a failed update that puts the group and policy it removed back on a user whose boundary it
         // could not restore.
         doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
-                .when(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
 
         failUpdateOfAUserThatHeldABoundary();
 
@@ -1393,7 +1395,7 @@ class IamUserCfnProvisionerTest {
 
         InOrder order = inOrder(iam);
         order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_NEW, "AIDAuser");
-        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
         order.verify(iam).addUserToGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
     }
@@ -1535,7 +1537,7 @@ class IamUserCfnProvisionerTest {
 
     /** Checks that the boundary, group and policy the user held went back to it in none of the three stages. */
     private void assertNothingWentBackWhileTheUpdateStaysOn() {
-        verify(iam, never()).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        verify(iam, never()).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
         verify(iam, never()).addUserToGroup("drop-group", "my-user");
         verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
     }
@@ -1568,7 +1570,7 @@ class IamUserCfnProvisionerTest {
 
         InOrder order = inOrder(iam);
         order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
-        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
         order.verify(iam).addUserToGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         verify(iam, never()).removeUserFromGroup(any(), any());
@@ -2148,7 +2150,7 @@ class IamUserCfnProvisionerTest {
         assertEquals("Policy " + arn + " was replaced by a different policy of the same ARN; "
                 + "refusing to restore it on user app-user.", failure.getMessage());
         assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
-        order.verify(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        order.verify(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
         order.verify(realIam).addUserToGroup("developers", "app-user");
     }
 
@@ -2314,7 +2316,7 @@ class IamUserCfnProvisionerTest {
                         + "\"Path\": \"/before/\", " + TEAM.formatted("before") + ", "
                         + inline("removed", DOCUMENT, "replaced", document(200)),
                 TEAM.formatted("after") + ", " + inline("replaced", document(300)));
-        failOnce().when(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        failOnce().when(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
 
         assertEquals("failed once", refusedRollback(r).getMessage());
 
@@ -2403,7 +2405,7 @@ class IamUserCfnProvisionerTest {
         owner.provision(r, appUser(boundary(boundary) + managed(old) + ", " + inline("app", DOCUMENT)), ctx());
         realIam.putUserPolicy("app-user", "outside", document(200));
         doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
-        failOnce().when(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        failOnce().when(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
 
         assertThrows(AwsException.class, () -> owner.provision(r,
                 appUser(TEAM.formatted("after") + ", " + inline("outside", DOCUMENT)), updateCtx("app-user")));

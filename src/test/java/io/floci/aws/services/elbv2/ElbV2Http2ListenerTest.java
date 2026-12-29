@@ -17,13 +17,13 @@ import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TlsTrust;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
@@ -380,7 +380,7 @@ class ElbV2Http2ListenerTest {
                 .compose(request -> {
                     request.putHeader("content-type", "application/grpc");
                     request.putHeader("te", "trailers");
-                    return request.send(Buffer.buffer("frame")).compose(response -> response.body().map(body ->
+                    return ClientAnswers.answer(request, "frame", response -> response.body().map(body ->
                             response.statusCode() + " header=" + response.getHeader("grpc-status")
                                     + " trailer=" + response.trailers().get("grpc-status") + " body=" + body));
                 });

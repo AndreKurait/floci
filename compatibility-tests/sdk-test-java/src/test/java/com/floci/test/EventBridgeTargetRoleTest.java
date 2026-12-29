@@ -29,7 +29,7 @@ class EventBridgeTargetRoleTest {
     void createRule() {
         client = TestFixtures.eventBridgeClient();
         rule = TestFixtures.uniqueName("eb-role");
-        String ruleArn = client.putRule(r -> r.name(rule).eventPattern("{}")).ruleArn();
+        String ruleArn = client.putRule(r -> r.name(rule).eventPattern("{\"source\":[\"my.app\"]}")).ruleArn();
         String[] parts = ruleArn.split(":", 6);
         role = "arn:" + parts[1] + ":iam::" + parts[4] + ":role/eventbridge-target";
         stateMachineArn = "arn:" + parts[1] + ":states:" + parts[3] + ":" + parts[4] + ":stateMachine:example";
@@ -67,7 +67,7 @@ class EventBridgeTargetRoleTest {
 
     @Test
     void omittedRoleDoesNotInheritTheRuleRole() {
-        client.putRule(r -> r.name(rule).eventPattern("{}").roleArn(role));
+        client.putRule(r -> r.name(rule).eventPattern("{\"source\":[\"my.app\"]}").roleArn(role));
         putTarget(Target.builder().id("target").arn(stateMachineArn).build());
 
         assertThat(storedTarget().roleArn()).isNull();

@@ -1,6 +1,7 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -1019,8 +1020,21 @@ class SqsServiceTest {
         assertNull(second.nextToken());
     }
 
+    /** As AWS's evaluation suite records it: a MaxResults of 0 answers like none. */
+    @Test
+    void listQueuesTakesMaxResultsOfZeroAsNone() {
+        String region = "eu-west-1";
+        sqsService.createQueue("zero-one", null, region);
+        sqsService.createQueue("zero-two", null, region);
+
+        PaginatedResult<Queue> all = sqsService.listQueues("zero-", 0, null, region);
+
+        assertEquals(List.of("zero-one", "zero-two"), all.items().stream().map(Queue::getQueueName).toList());
+        assertNull(all.nextToken());
+    }
+
     @ParameterizedTest
-    @ValueSource(ints = {0, -1, 1001})
+    @ValueSource(ints = {-1, 1001})
     void listQueuesRejectsOutOfRangeMaxResults(int maxResults) {
         AwsException e = assertThrows(AwsException.class,
                 () -> sqsService.listQueues(null, maxResults, null, "eu-west-1"));
@@ -3422,7 +3436,7 @@ class SqsServiceTest {
 
         AwsException source = assertThrows(AwsException.class, () -> sqsService.startMessageMoveTask(
                 elsewhere + "here-dlq", queueArn("here-replay"), 0, "us-east-1"));
-        assertEquals("InvalidParameterValue", source.getErrorCode());
+        assertEquals("ResourceNotFoundException", source.getErrorCode());
         AwsException destination = assertThrows(AwsException.class, () -> sqsService.startMessageMoveTask(
                 queueArn("here-dlq"), elsewhere + "here-replay", 0, "us-east-1"));
         assertEquals("ResourceNotFoundException", destination.getErrorCode());
@@ -3489,10 +3503,11 @@ class SqsServiceTest {
     }
 
     @Test
-    void cancelMessageMoveTask_unknownHandle_throwsResourceNotFound() {
+    void cancelMessageMoveTask_unknownHandle_isRefused() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.cancelMessageMoveTask("task-does-not-exist", "us-east-1"));
-        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
+        assertEquals("Value for parameter TaskHandle is invalid.", ex.getMessage());
     }
 
     @Test
@@ -3620,7 +3635,7 @@ class SqsServiceTest {
     }
 
     private static String moveTaskStatus(SqsService service, String sourceArn, String taskHandle) {
-        return service.listMessageMoveTasks(sourceArn, "us-east-1").stream()
+        return service.listMessageMoveTasks(sourceArn, AwsArnUtils.parse(sourceArn).region()).stream()
                 .filter(task -> task.taskHandle().equals(taskHandle))
                 .map(SqsService.MoveTask::status)
                 .findFirst()
@@ -3662,7 +3677,7 @@ class SqsServiceTest {
         assertTrue(sqsService.listMessageMoveTasks(dlqArn, "us-east-1").isEmpty());
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.cancelMessageMoveTask(taskHandles.getLast(), "us-east-1"));
-        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
     }
 
     @Test
@@ -4486,7 +4501,7 @@ class SqsServiceTest {
         };
         String expectedMessage = switch (kind) {
             case "empty" -> "The request must contain the parameter ReceiptHandle.";
-            case "malformed" -> "The input receipt handle is invalid.";
+            case "malformed" -> "The input receipt handle \"abc\" is not a valid receipt handle.";
             default -> "The receipt handle \"" + handle + "\" is not valid for this queue.";
         };
 
@@ -4494,6 +4509,7 @@ class SqsServiceTest {
                 () -> useReceiptHandle(operation, queue.getQueueUrl(), handle, region));
 
         assertEquals("empty".equals(kind) ? "MissingParameter" : "ReceiptHandleIsInvalid", ex.getErrorCode());
+        assertEquals("empty".equals(kind) ? 400 : 404, ex.getHttpStatus());
         assertEquals(expectedMessage, ex.getMessage());
         assertEquals(1, sqsService.peekMessages(queue.getQueueUrl(), region).size());
     }

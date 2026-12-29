@@ -318,7 +318,7 @@ class AthenaGluePermissionsIntegrationTest {
         String id = shown.getString("QueryExecution.QueryExecutionId");
 
         user.results(id).statusCode(400).body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("is not authorized to perform: kms:Decrypt"));
+                .body("Message", containsString("is not authorized to perform: kms:Decrypt"));
 
         user.policy(allowed + ",{\"Effect\":\"Allow\",\"Action\":\"kms:Decrypt\",\"Resource\":\"" + key
                 + "\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}");
@@ -341,7 +341,7 @@ class AthenaGluePermissionsIntegrationTest {
         String id = shown.getString("QueryExecution.QueryExecutionId");
 
         user.results(id).statusCode(400).body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("is not authorized to perform: s3:GetObject"));
+                .body("Message", containsString("is not authorized to perform: s3:GetObject"));
 
         user.policy(allowed + "," + allow(new String[]{"s3:GetObject"}, "arn:aws:s3:::" + bucket + "/results/*"));
         user.results(id).statusCode(200).body("ResultSet.Rows[0].Data[0].VarCharValue", equalTo("partition"));

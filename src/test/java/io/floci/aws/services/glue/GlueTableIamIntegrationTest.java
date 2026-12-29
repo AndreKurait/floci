@@ -60,13 +60,13 @@ class GlueTableIamIntegrationTest {
 
         String two = "{'DatabaseName':'%s','Name':'%s','TableInput':{'Name':'%s','Description':'%s'}}";
         call(caller, "CreateTable", two.formatted(database, "refused", "mine", "created")).statusCode(400)
-                .body("message", containsString("table/" + database + "/refused"));
+                .body("Message", containsString("table/" + database + "/refused"));
         call(caller, "CreateTable", two.formatted(database, "mine", "refused", "created")).statusCode(200);
         call(ACCOUNT, "GetTables", "{'DatabaseName':'%s'}".formatted(database)).statusCode(200)
                 .body("TableList.Name", contains("mine", "theirs"));
 
         call(caller, "UpdateTable", two.formatted(database, "theirs", "mine", "updated")).statusCode(400)
-                .body("message", containsString("table/" + database + "/theirs"));
+                .body("Message", containsString("table/" + database + "/theirs"));
         call(caller, "UpdateTable", two.formatted(database, "mine", "theirs", "updated")).statusCode(200);
         describe(database, "mine").body("Table.Description", equalTo("updated"));
         describe(database, "theirs").body("Table.Description", nullValue());
@@ -95,7 +95,7 @@ class GlueTableIamIntegrationTest {
 
         allow(user, statement("Allow", "s3:GetObject", "*"));
         call(caller, "CreateTable", create).statusCode(400).body("__type", containsString("AccessDeniedException"))
-                .body("message", containsString("s3:PutObject"));
+                .body("Message", containsString("s3:PutObject"));
         call(ACCOUNT, "GetTables", "{'DatabaseName':'%s'}".formatted(database)).body("TableList", hasSize(0));
         assertEquals(List.of(), files(bucket));
 
@@ -105,7 +105,7 @@ class GlueTableIamIntegrationTest {
                 .then().statusCode(204)));
         List<String> created = files(bucket);
         assertEquals(1, created.size());
-        call(caller, "UpdateTable", update).statusCode(400).body("message", containsString("s3:GetObject"));
+        call(caller, "UpdateTable", update).statusCode(400).body("Message", containsString("s3:GetObject"));
         assertEquals(created, files(bucket));
 
         allow(user, statement("Allow", "s3:GetObject", "*") + "," + statement("Allow", "s3:PutObject", "*"));

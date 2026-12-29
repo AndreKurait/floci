@@ -562,17 +562,14 @@ class DelegationRequestIntegrationTest {
     }
 
     @Test
-    void anEntityOfAnotherTypeIsAnsweredWithoutASummary() {
-        // The member is left out of the answer altogether: content is non-empty only if the state
-        // is AVAILABLE, and there is no summary of a user to give.
-        summarize(PARTNER_AUTH, "arn:aws:iam::" + PARTNER + ":user/admin", null).statusCode(200)
-                .body(SUMMARY_RESULT + "SummaryState", equalTo("NOT_SUPPORTED"))
-                .body(SUMMARY_RESULT + "Locale", equalTo("en"))
-                .body(not(containsString("<SummaryContent>")));
+    void anEntityOfAnotherTypeIsRefused() {
+        summarize(PARTNER_AUTH, "arn:aws:iam::" + PARTNER + ":user/admin", null).statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo("Invalid resource type in ARN"));
     }
 
     @Test
-    void aLocaleFlociDoesNotWriteIsAnsweredWithoutASummaryToo() {
+    void aLocaleFlociDoesNotWriteIsAnsweredWithoutASummary() {
         String id = createdId();
 
         summarize(PARTNER_AUTH, entityArn(PARTNER, id), "ja").statusCode(200)

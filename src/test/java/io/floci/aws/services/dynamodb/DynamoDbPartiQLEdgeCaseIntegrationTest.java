@@ -225,7 +225,7 @@ class DynamoDbPartiQLEdgeCaseIntegrationTest {
             .body("message", equalTo("Transaction request cannot include multiple operations on one item"));
         transaction(select, select, "SELECT * FROM " + QUOTED_TABLE + " WHERE pk=1 AND sk='1'")
             .statusCode(400)
-            .body("message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons"
+            .body("Message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons"
                     + " [None, None, ValidationError]"));
         transaction(select, "SELECT * FROM " + QUOTED_TABLE + " WHERE pk='reads' AND sk='2'")
             .statusCode(200)

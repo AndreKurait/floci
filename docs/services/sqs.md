@@ -110,6 +110,10 @@ aws sqs set-queue-attributes \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+## Retrying a receive from a FIFO queue
+
+A `ReceiveMessage` that names a `ReceiveRequestAttemptId` can be sent again within five minutes when its answer got lost: a FIFO queue answers the same messages with the same receipt handles, does not count the receive again, and starts their visibility timeout anew. Once one of these messages was deleted or its visibility was changed, the ID is refused with `InvalidParameterValue` until the first visibility timeout would have ended. A standard queue ignores the parameter. The IDs are kept in memory and don't survive a restart.
+
 ## Queue Attributes
 
 `GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue`, `ContentBasedDeduplication`, `DeduplicationScope` (`queue`) and `FifoThroughputLimit` (`perQueue`).

@@ -36,7 +36,7 @@ class EventBridgeListArchivesReplaysPaginationIntegrationTest {
 
     private static final String ACCOUNT = "741665000003";
     private static final Region REGION = Region.EU_NORTH_1;
-    private final String prefix = "page-" + UUID.randomUUID() + "-";
+    private final String prefix = "page-" + UUID.randomUUID().toString().substring(0, 18) + "-";
     private final List<String> archives = new ArrayList<>();
     private String busArn;
     private EventBridgeClient client;
@@ -93,13 +93,15 @@ class EventBridgeListArchivesReplaysPaginationIntegrationTest {
     }
 
     @Test
-    void blankFiltersCountAsAbsentForTheSameCursor() {
+    void aBlankFilterIsRefusedAndNoneListsEveryArchive() {
         createArchive(prefix + "a");
         createArchive(prefix + "b");
-        String token = client.listArchives(request -> request.namePrefix(" ").eventSourceArn(" ").limit(1)).nextToken();
+        String token = client.listArchives(request -> request.limit(1)).nextToken();
         assertNotNull(token);
         ListArchivesResponse next = client.listArchives(request -> request.limit(1).nextToken(token));
         assertEquals(1, next.archives().size());
+        assertEquals("ValidationException", raw("ListArchives", "{\"NamePrefix\":\" \"}", 400).get("__type"));
+        assertEquals("ValidationException", raw("ListArchives", "{\"EventSourceArn\":\" \"}", 400).get("__type"));
     }
 
     @Test

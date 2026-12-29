@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridge.model;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.List;
 
 @RegisterForReflection
 public class Replay {
@@ -13,6 +14,8 @@ public class Replay {
     private String accountId;
     private String eventSourceArn;
     private String destinationArn;
+    /** The ARNs of the rules the events go to alone; null for every rule of the event bus. */
+    private List<String> filterArns;
     private Instant eventStartTime;
     private Instant eventEndTime;
     private Instant eventLastReplayedTime;
@@ -37,6 +40,9 @@ public class Replay {
 
     public String getDestinationArn() { return destinationArn; }
     public void setDestinationArn(String destinationArn) { this.destinationArn = destinationArn; }
+
+    public List<String> getFilterArns() { return filterArns; }
+    public void setFilterArns(List<String> filterArns) { this.filterArns = filterArns; }
 
     public Instant getEventStartTime() { return eventStartTime; }
     public void setEventStartTime(Instant eventStartTime) { this.eventStartTime = eventStartTime; }

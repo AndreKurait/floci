@@ -83,6 +83,7 @@ class CloudFormationSmallMetadataIntegrationTest {
                         "TrafficType": "ALL",
                         "LogDestinationType": "cloud-watch-logs",
                         "LogDestination": "arn:aws:logs:us-east-1:000000000000:log-group:/flow/meta",
+                        "DeliverLogsPermissionArn": "arn:aws:iam::000000000000:role/flow-logs-role",
                         "Tags": [{"Key": "flow-tag", "Value": "%s"}]
                       }
                     }
@@ -188,17 +189,18 @@ class CloudFormationSmallMetadataIntegrationTest {
                     "Flow": {
                       "Type": "AWS::EC2::FlowLog",
                       "Properties": {
-                        "ResourceId": "vpc-0000%s",
+                        "ResourceId": "vpc-0123456789abcdef0",
                         "ResourceType": "VPC",
                         "TrafficType": "REJECT",
                         "LogDestinationType": "cloud-watch-logs",
-                        "LogDestination": "arn:aws:logs:us-east-1:000000000000:log-group:/flow/del"
+                        "LogDestination": "arn:aws:logs:us-east-1:000000000000:log-group:/flow/del",
+                        "DeliverLogsPermissionArn": "arn:aws:iam::000000000000:role/flow-logs-role"
                       }
                     }
                   },
                   "Outputs": {"FlowId": {"Value": {"Ref": "Flow"}}}
                 }
-                """.formatted(asgName, hookName, suffix);
+                """.formatted(asgName, hookName);
 
         createStack(stackName, template);
 

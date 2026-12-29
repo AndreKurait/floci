@@ -28,6 +28,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.CfnStackWaits.FAILING_RESOURCE_REASON;
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
 import static io.floci.aws.testing.CfnStackWaits.failingResourceAfter;
 import static io.floci.aws.testing.CfnStackWaits.output;
@@ -465,7 +466,7 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             stack.update(withSettings(after, true), "UPDATE_ROLLBACK_COMPLETE");
 
             // The later resource failed the update, not the instance.
-            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
             assertHeld(id, 7, "03:00-04:00", true, "postgresql");
             assertEquals("replicating 7", replicatedBackup(resourceId, Region.US_WEST_2));
 
@@ -498,7 +499,7 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             // DescribeDBInstances has the promotion tier of a cluster's member alone.
             assertEquals(List.of(true, 1), List.of(instance(id).publiclyAccessible(),
                     rdsService.getDbInstance(id).getPromotionTier()));
-            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
         }
     }
 
@@ -538,7 +539,7 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             ssm.deleteParameter(request -> request.name(parameter("zone")));
 
             stack.update(withSettings(zone + "\"us-east-1b\"", true), "UPDATE_ROLLBACK_COMPLETE");
-            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
             assertEquals(List.of(id), stackInstanceIds());
 
             String replacement = output(stack.update(withSettings(zone + "\"us-east-1b\"", false), "UPDATE_COMPLETE"),
@@ -609,7 +610,7 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         cloudFormation.updateStack(request -> request.stackName(stack.name()).disableRollback(true)
                 .templateBody(template));
         CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_FAILED");
-        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
     }
 
     private void rollbackStack() {

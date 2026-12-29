@@ -308,12 +308,13 @@ class DynamoDbPartiQLIntegrationTest {
     @Order(18)
     void aBatchMemberCarriesTheShortErrorCode() {
         putItem("batch-dup", "\"val\":{\"S\":\"here\"}");
+        putItem("batch-condition", "\"val\":{\"S\":\"here\"}");
 
         request("DynamoDB_20120810.BatchExecuteStatement", """
                 {"Statements":[
                   {"Statement":"SLECT * FROM \\"%1$s\\" WHERE pk = 'batch-dup'"},
                   {"Statement":"INSERT INTO \\"%1$s\\" VALUE {'pk': 'batch-dup'}"},
-                  {"Statement":"UPDATE \\"%1$s\\" SET touched = 'yes' WHERE pk = 'batch-dup' AND val = 'wrong'"}]}
+                  {"Statement":"UPDATE \\"%1$s\\" SET touched = 'yes' WHERE pk = 'batch-condition' AND val = 'wrong'"}]}
                 """.formatted(TABLE))
             .statusCode(200)
             .body("Responses[0].Error.Code", equalTo("ValidationError"))
@@ -414,7 +415,7 @@ class DynamoDbPartiQLIntegrationTest {
                 """.formatted(TABLE))
             .statusCode(400)
             .body("__type", equalTo("TransactionCanceledException"))
-            .body("message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons [DuplicateItem]"))
+            .body("Message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons [DuplicateItem]"))
             .body("CancellationReasons[0].Code", equalTo("DuplicateItem"))
             .body("CancellationReasons[0].Message", equalTo("Duplicate primary key exists in table"))
             .body("CancellationReasons[0].Item", nullValue());
@@ -716,7 +717,7 @@ class DynamoDbPartiQLIntegrationTest {
                 """)
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("Base64 encoded length is expected a multiple of 4 bytes but found: 3"));
+            .body("Message", equalTo("Base64 encoded length is expected a multiple of 4 bytes but found: 3"));
         request("DynamoDB_20120810.ExecuteTransaction", """
                 {"TransactStatements":[{"Statement":"%1$s","Parameters":[{"N":"abc"}]},
                  {"Statement":"%1$s","Parameters":[{"B":"AQI"}]}]}

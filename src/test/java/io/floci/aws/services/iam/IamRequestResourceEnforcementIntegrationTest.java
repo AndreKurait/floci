@@ -590,8 +590,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Resource\":[\"" + custom + "\",\"" + onDefault + "\"]}");
         refusedJson(describeRule(user, name, noAccount), "events:DescribeRule");
         refusedJson(describeRule(user, name, ",\"EventBusName\":null"), "events:DescribeRule");
-        describeRule(user, name + "-other", noAccount).statusCode(400)
-                .body(containsString("ResourceNotFoundException"));
+        describeRule(user, name + "-other", noAccount).statusCode(400).body(containsString("ValidationException"));
         describeRule(user, name + "-other", ",\"EventBusName\":null").statusCode(400)
                 .body(containsString("ResourceNotFoundException"));
     }
@@ -920,8 +919,8 @@ class IamRequestResourceEnforcementIntegrationTest {
                 String policy = """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                           "Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
-                          "Action":"ecr:DescribeRepositories","Resource":"%s"}]}
-                        """.formatted(ACCOUNT, user.name(), arn);
+                          "Action":"ecr:DescribeRepositories"}]}
+                        """.formatted(ACCOUNT, user.name());
                 owner.setRepositoryPolicy(r -> r.repositoryName(name).policyText(policy));
                 describeRepositoriesWith(user, request).statusCode(200)
                         .body("repositories[0].registryId", equalTo(other))
@@ -978,13 +977,14 @@ class IamRequestResourceEnforcementIntegrationTest {
                             .body("repositories", hasSize(1))
                             .body("repositories[0].repositoryName", equalTo(name))
                             .body("repositories[0].registryId", equalTo(other));
-                    describeRepositoriesWith(user, numericRequest).statusCode(200)
-                            .body("repositories[0].registryId", equalTo(other));
+                    // A registry ID is a string: a number needs the same grants, and is refused with them.
+                    describeRepositoriesWith(user, numericRequest).statusCode(400)
+                            .body("__type", containsString("InvalidParameterException"));
                     // The list is of the named registry's repositories, so the caller's own are not what it needs.
                     user.policy(allowOn("ecr:DescribeRepositories",
                             "arn:aws:ecr:" + REGION + ":" + other + ":repository/*"));
                     describeRepositoriesWith(user, request).statusCode(200).body("repositories", hasSize(1));
-                    describeRepositoriesWith(user, numericRequest).statusCode(200).body("repositories", hasSize(1));
+                    describeRepositoriesWith(user, numericRequest).statusCode(400);
                     user.policy(allowOn("ecr:DescribeRepositories",
                             "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/*"));
                     refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");

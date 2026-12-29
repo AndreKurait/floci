@@ -6,6 +6,7 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
+import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -15,7 +16,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -229,6 +236,48 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
                 Map.of("sg-0customer", customerGroup), Map.of()));
 
         assertTrue(installed.get("helper-0").contains("203.0.113.0/24"), installed.get("helper-0"));
+    }
+
+    /**
+     * A rule change asks who enforces the group once its rules are stored. A device that waits for its policy does, or
+     * the change would be over before that policy, which was given what the old rules name.
+     */
+    @Test
+    void aRuleChangedWhileADeviceWaitsForItsPolicyIsInForceOnIt() throws Exception {
+        EmulatorConfig config = config(true);
+        SecurityGroupFirewallManager manager = manager(config);
+        register(manager, config, primary(), "helper-0");
+        IpPermission added = new IpPermission();
+        added.setIpProtocol("-1");
+        added.setPrefixListIds(List.of(new PrefixListId("pl-0new", null)));
+        AtomicReference<Thread> opening = new AtomicReference<>();
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> opened;
+            Future<?> changed;
+            synchronized (manager) {
+                opened = workers.submit(() -> {
+                    opening.set(Thread.currentThread());
+                    manager.attachDevice("eni-0primary", attached("vpc-0customer"), "eth2", Map.of());
+                });
+                awaitBlockedOrDone(opening, opened);
+                customerGroup.setIpPermissions(List.of(added));
+                assertTrue(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+                changed = workers.submit(() -> manager.refreshRules(CUSTOMER, REGION, Set.of("sg-0customer"),
+                        () -> new SecurityGroupFirewallManager.Rules(Map.of("sg-0customer", customerGroup),
+                                Map.of("pl-0new", List.of("203.0.113.0/24")))));
+            }
+            opened.get(5, TimeUnit.SECONDS);
+            changed.get(5, TimeUnit.SECONDS);
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+
+        assertTrue(installed.get("helper-0").contains("203.0.113.0/24"), installed.get("helper-0"));
+        assertEquals(List.of(), violations);
+        manager.detachDevice("eni-0primary", "eni-0attached");
+        assertFalse(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
     }
 
     /** Catches: a deleted group of an attached interface that keeps the change from every other namespace. */

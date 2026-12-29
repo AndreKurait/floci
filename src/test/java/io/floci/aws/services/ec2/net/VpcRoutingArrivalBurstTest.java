@@ -5,8 +5,13 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
+import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -48,6 +53,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.logging.LogRecord;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -464,6 +470,165 @@ class VpcRoutingArrivalBurstTest {
         assertTrue(late.getMessage().contains("shutting down"), late.getMessage());
         assertEquals(List.of("helper-0", "helper-1", "helper-2"), guarded);
         assertEquals(guarding ? List.of() : List.of("helper-1"), written(1));
+    }
+
+    // Catches: every other namespace losing its network because Docker still lists a dead helper as running.
+    @Test
+    void aDeadHelperThatDockerStillListsAsRunningClosesNoOtherNamespace() throws Exception {
+        registerOneByOne(4);
+        changeEveryNamespacesRoutes();
+        Set<String> stopped = dockerListsAsRunningUntilItStopsThem();
+        List<String> closed = Collections.synchronizedList(new ArrayList<>());
+        // The second one dies when the pass runs again without the first.
+        beforeExec = (helper, guard) -> {
+            if (helper.equals("helper-1") || helper.equals("helper-3") && stopped.contains("helper-1")) {
+                throw new ConflictException("container " + helper + " is not running");
+            }
+            if (scripts.get(helper).equals(VpcRoutingCommands.endpointGuard())) {
+                closed.add(helper);
+            }
+        };
+
+        manager.reconcile();
+
+        assertEquals(Set.of("helper-1", "helper-3"), stopped, "only the dead ones are stopped, and Docker says so");
+        assertEquals(List.of(), closed, "namespaces closed because another one was stopping");
+        assertTrue(scripts.get("helper-0").contains("10.9.0.0/16"), "helper-0 has its new route");
+        assertTrue(scripts.get("helper-2").contains("10.9.0.0/16"), "helper-2 has its new route");
+    }
+
+    // Catches: old routes that stay, or a workload that is stopped, because a helper that lives refuses its routes.
+    @Test
+    void aRunningHelperThatTakesNoRoutesClosesEveryNamespaceAtOnce() throws Exception {
+        registerOneByOne(3);
+        changeEveryNamespacesRoutes();
+        Set<String> stopped = dockerListsAsRunningUntilItStopsThem();
+        beforeExec = (helper, guard) -> {
+            if (helper.equals("helper-1") && scripts.get(helper).contains("10.9.0.0/16")) {
+                throw new ConflictException("the routes are refused");
+            }
+        };
+
+        assertThrows(ConflictException.class, manager::reconcile);
+
+        assertEquals(Set.of(), stopped);
+        for (int index = 0; index < 3; index++) {
+            assertEquals(VpcRoutingCommands.endpointGuard(), scripts.get("helper-" + index), "helper-" + index);
+        }
+    }
+
+    // Catches: a helper that lives, taken for dead because one command found no answer.
+    @Test
+    void aHelperThatOnlySeemsDeadClosesEveryNamespace() throws Exception {
+        registerOneByOne(3);
+        changeEveryNamespacesRoutes();
+        Set<String> stopped = dockerListsAsRunningUntilItStopsThem();
+        beforeExec = (helper, guard) -> {
+            if (helper.equals("helper-1") && !scripts.get(helper).equals(VpcRoutingCommands.endpointGuard())) {
+                throw new ConflictException("no answer");
+            }
+        };
+
+        assertThrows(ConflictException.class, manager::reconcile);
+
+        assertEquals(Set.of(), stopped);
+        for (int index = 0; index < 3; index++) {
+            assertEquals(VpcRoutingCommands.endpointGuard(), scripts.get("helper-" + index), "helper-" + index);
+        }
+    }
+
+    // Catches: a pass that goes on without a helper that may still have its old routes.
+    @Test
+    void aDeadHelperWhoseStopIsNotConfirmedClosesEveryNamespace() throws Exception {
+        registerOneByOne(3);
+        changeEveryNamespacesRoutes();
+        dockerListsAsRunningUntilItStopsThem();
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(docker.stopContainerCmd("helper-1")).thenReturn(stop);
+        beforeExec = (helper, guard) -> {
+            if (helper.equals("helper-1")) {
+                throw new ConflictException("container helper-1 is not running");
+            }
+        };
+
+        assertThrows(ConflictException.class, manager::reconcile);
+
+        assertEquals(VpcRoutingCommands.endpointGuard(), scripts.get("helper-0"));
+        assertEquals(VpcRoutingCommands.endpointGuard(), scripts.get("helper-2"));
+    }
+
+    // Catches: an error in the log for a helper that ended just before its stop, which Docker answers with 304.
+    @Test
+    void aDeadHelperThatDockerSeesEndJustBeforeItsStopIsNoError() throws Exception {
+        registerOneByOne(3);
+        changeEveryNamespacesRoutes();
+        Set<String> stopped = dockerListsAsRunningUntilItStopsThem();
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(stop.exec()).thenAnswer(call -> {
+            stopped.add("helper-1");
+            throw new NotModifiedException("already stopped");
+        });
+        when(docker.stopContainerCmd("helper-1")).thenReturn(stop);
+        beforeExec = (helper, guard) -> {
+            if (helper.equals("helper-1")) {
+                throw new ConflictException("container helper-1 is not running");
+            }
+        };
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(VpcRoutingManager.class, manager::reconcile);
+
+        assertEquals(List.of(), records.stream().map(LogCapture::formatted)
+                .filter(line -> line.contains("Could not quarantine") || line.contains("Closing ")).toList());
+        assertTrue(scripts.get("helper-0").contains("10.9.0.0/16"), "helper-0 has its new route");
+        assertTrue(scripts.get("helper-2").contains("10.9.0.0/16"), "helper-2 has its new route");
+    }
+
+    // Catches: a helper that lives, stopped because the shutdown made its commands fail.
+    @Test
+    void aShutdownThatBeginsAfterTheFailureStopsNoHelper() throws Exception {
+        registerOneByOne(3);
+        changeEveryNamespacesRoutes();
+        Set<String> stopped = dockerListsAsRunningUntilItStopsThem();
+        AtomicInteger closings = new AtomicInteger();
+        beforeExec = (helper, guard) -> {
+            if (helper.equals("helper-1") && closings.get() == 0) {
+                if (scripts.get(helper).equals(VpcRoutingCommands.endpointGuard())) {
+                    closings.incrementAndGet();
+                    manager.beginShutdown();
+                }
+                throw new ConflictException("the shutdown broke it off");
+            }
+        };
+
+        assertThrows(ConflictException.class, manager::reconcile);
+
+        assertEquals(1, closings.get());
+        assertEquals(Set.of(), stopped);
+    }
+
+    /** The helpers it stopped. */
+    private Set<String> dockerListsAsRunningUntilItStopsThem() {
+        Set<String> stopped = ConcurrentHashMap.newKeySet();
+        for (int index = 0; index < 4; index++) {
+            String helper = "helper-" + index;
+            InspectContainerCmd inspect = inspecting(() -> !stopped.contains(helper));
+            when(docker.inspectContainerCmd(helper)).thenReturn(inspect);
+            StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+            when(stop.exec()).thenAnswer(call -> {
+                stopped.add(helper);
+                return null;
+            });
+            when(docker.stopContainerCmd(helper)).thenReturn(stop);
+        }
+        return stopped;
+    }
+
+    private static InspectContainerCmd inspecting(BooleanSupplier running) {
+        InspectContainerResponse container = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(container.getState().getRunning()).thenAnswer(call -> running.getAsBoolean());
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(container);
+        return inspect;
     }
 
     // Catches: one failure and stack trace per namespace, when Docker answers for none of them.

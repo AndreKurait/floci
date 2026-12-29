@@ -6,16 +6,20 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
+import com.github.dockerjava.api.command.InspectImageCmd;
+import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -107,12 +111,17 @@ class SecurityGroupFirewallPeerFixture {
     final Map<String, String> links = new ConcurrentHashMap<>();
     final Set<String> keepInterfaces = ConcurrentHashMap.newKeySet();
     final Set<String> stoppedHelpers = ConcurrentHashMap.newKeySet();
+    /** Helpers for which Docker cannot say how a command ended. */
+    final Set<String> unresolvedHelpers = ConcurrentHashMap.newKeySet();
+    /** Helpers whose process has ended, though Docker may still list them as running. */
+    final Set<String> deadHelpers = ConcurrentHashMap.newKeySet();
     final Set<String> missingHelpers = ConcurrentHashMap.newKeySet();
     /** The containers Docker lists. */
     final List<Container> listed = new ArrayList<>();
     private final Map<String, String> transportByHelper = new ConcurrentHashMap<>();
     final List<String> violations = Collections.synchronizedList(new ArrayList<>());
     final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+    final ContainerBuilder containers = mock(ContainerBuilder.class);
     BiConsumer<String, String> beforeInstall = (helper, script) -> {};
     /** {@code floci.network.security-group-enforcement.policy-write-concurrency}; 0 is the default. */
     int policyWriteConcurrency;
@@ -174,7 +183,10 @@ class SecurityGroupFirewallPeerFixture {
         when(config.network().securityGroupEnforcement().policyWriteConcurrency()).thenReturn(policyWriteConcurrency);
         EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);
         when(dns.getServerIp()).thenReturn(flociAddress);
-        return new SecurityGroupFirewallManager(docker(), mock(ContainerBuilder.class),
+        when(config.network().securityGroupEnforcement().helperImage()).thenReturn("example/network-helper:test");
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
+        return new SecurityGroupFirewallManager(docker(), containers,
                 lifecycle, config, dns, new PolicyWriterJournal(config), peerRefresh);
     }
 
@@ -229,9 +241,14 @@ class SecurityGroupFirewallPeerFixture {
             when(exited.getContainerID()).thenReturn(execId.substring("exec-".length()));
             String helper = execId.substring("exec-".length());
             when(exited.getExitCodeLong()).thenAnswer(call ->
-                    keepInterfaces.contains(helper) && deletedInterfaces(helper) ? 1L : 0L);
+                    deadHelpers.contains(helper) || stoppedHelpers.contains(helper) || missingHelpers.contains(helper) ? 128L : keepInterfaces.contains(helper) && deletedInterfaces(helper) ? 1L : 0L);
             when(exited.isRunning()).thenReturn(false);
-            when(inspectExec.exec()).thenReturn(exited);
+            when(inspectExec.exec()).thenAnswer(call -> {
+                if (unresolvedHelpers.contains(helper)) {
+                    throw new NotFoundException("No such exec instance: " + execId);
+                }
+                return exited;
+            });
             return inspectExec;
                 }));
         when(docker.inspectContainerCmd(anyString())).thenAnswer(invocation -> {
@@ -255,6 +272,18 @@ class SecurityGroupFirewallPeerFixture {
             });
             return inspect;
         });
+        Info linux = mock(Info.class);
+        when(linux.getOsType()).thenReturn("linux");
+        when(linux.getArchitecture()).thenReturn("amd64");
+        InfoCmd info = mock(InfoCmd.class);
+        when(info.exec()).thenReturn(linux);
+        when(docker.infoCmd()).thenReturn(info);
+        InspectImageResponse image = mock(InspectImageResponse.class);
+        when(image.getOs()).thenReturn("linux");
+        when(image.getArch()).thenReturn("amd64");
+        InspectImageCmd inspectImage = mock(InspectImageCmd.class);
+        when(inspectImage.exec()).thenReturn(image);
+        when(docker.inspectImageCmd(anyString())).thenReturn(inspectImage);
         ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
         when(docker.listContainersCmd()).thenReturn(list);
         when(list.exec()).thenAnswer(ignored -> List.copyOf(listed));

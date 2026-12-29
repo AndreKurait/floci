@@ -136,7 +136,7 @@ class CloudFormationTransferUserSettingsIntegrationTest {
                 .when().post("/").then()
                 .statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", containsString("PosixProfile.Gid is required"));
+                .body("Message", containsString("PosixProfile.Gid is required"));
 
         cloudFormation("DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(STACK);

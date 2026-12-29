@@ -440,7 +440,7 @@ class DynamoDbAccessPathIntegrationTest {
                 """.formatted(TABLE))
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("NUMBER_VALUE cannot be converted to String"));
+            .body("Message", equalTo("NUMBER_VALUE cannot be converted to String"));
     }
 
     @Test

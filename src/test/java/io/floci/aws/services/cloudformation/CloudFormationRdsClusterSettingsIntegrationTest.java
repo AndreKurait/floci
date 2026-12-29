@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.ssm.model.ParameterType;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.CfnStackWaits.FAILING_RESOURCE_REASON;
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -219,7 +220,7 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
             stack.update(template(after, true), "UPDATE_ROLLBACK_COMPLETE");
 
             // The later resource failed the update, not the cluster.
-            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
             DBCluster restored = describe(clusterId);
             assertEquals(7, restored.backupRetentionPeriod());
             assertTrue(restored.copyTagsToSnapshot());
@@ -251,7 +252,7 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
                       "DatabaseInsightsMode": "standard"
                     """, true), "UPDATE_ROLLBACK_COMPLETE");
 
-            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
             DBCluster restored = describe(clusterId);
             assertEquals(7, restored.backupRetentionPeriod());
             assertTrue(restored.performanceInsightsEnabled());
@@ -273,7 +274,7 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
             forgetParameterValues();
 
             stack.update(template("", true), "UPDATE_ROLLBACK_COMPLETE");
-            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
             assertNotNull(describe(clusterId).masterUserSecret());
 
             stack.update(template("", false), "UPDATE_COMPLETE");

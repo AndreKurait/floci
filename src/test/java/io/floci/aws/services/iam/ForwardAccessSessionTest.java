@@ -13,6 +13,9 @@ import org.junit.jupiter.params.provider.EnumSource;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -180,6 +183,56 @@ class ForwardAccessSessionTest {
         assertFalse(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::data/events-old/p1.csv"), null));
         assertTrue(reach.permits("s3", "s3:PutObject", List.of("arn:aws:s3:::results/q/report.parquet"), null));
         assertFalse(reach.permits("s3", "s3:PutObject", List.of("arn:aws:s3:::results/q/report.parquet.x"), null));
+    }
+
+    /** What a role reads for the caller: reads alone, under that role's paths alone, and no more than the session. */
+    @Test
+    void aRoleReadsItsPathsAndTheCallerEverythingElse() {
+        IamService.ForwardAccess reach = new IamService.ForwardAccess("AKIACALLER", "athena.amazonaws.com",
+                List.of("orders/", "returns/", "data/events/"), List.of("orders/"),
+                Map.of("returns/", "ASIAONE", "data/events/", "ASIATWO"));
+
+        assertEquals(Optional.of("ASIAONE"),
+                reach.roleSession("s3:GetObject", List.of("arn:aws:s3:::returns/data/p0.parquet"), null));
+        assertEquals(Optional.of("ASIAONE"), reach.roleSession("s3:ListBucket", List.of("arn:aws:s3:::returns"), ""));
+        assertEquals(Optional.of("ASIATWO"),
+                reach.roleSession("s3:ListBucket", List.of("arn:aws:s3:::data"), "events/"));
+        assertEquals(Optional.empty(),
+                reach.roleSession("s3:GetObject", List.of("arn:aws:s3:::orders/data/p0.parquet"), null));
+        assertEquals(Optional.empty(), reach.roleSession("s3:GetObject", List.of("arn:aws:s3:::data/other"), null));
+        assertEquals(Optional.empty(), reach.roleSession("s3:ListBucket", List.of("arn:aws:s3:::data"), ""));
+        assertEquals(Optional.empty(),
+                reach.roleSession("s3:PutObject", List.of("arn:aws:s3:::returns/data/p0.parquet"), null));
+        assertEquals(Optional.empty(), reach.roleSession("s3:GetObject", List.of("arn:aws:s3:::returns/data/p0.parquet",
+                "arn:aws:s3:::orders/data/p0.parquet"), null));
+        assertEquals(Optional.empty(), reach.roleSession("s3:GetObject", List.of("arn:aws:s3:::returns/data/p0.parquet",
+                "arn:aws:s3:::data/events/p1.csv"), null));
+        assertEquals(Optional.empty(), reach.roleSession("s3:GetObject", List.of(), null));
+    }
+
+    @Test
+    void aRolesSessionHasItsPoliciesAndEndsWithTheSessionItReadsFor() {
+        AccessKey key = user("erin", READS_DATA);
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Service\":\"lakeformation.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
+        String role = iam.createRole("vends", "/", trust, null, 3600, Map.of()).getArn();
+        String reads = READS_DATA.replace("arn:aws:s3:::data/*", "arn:aws:s3:::returns/*");
+        iam.putRolePolicy("vends", "Reads", reads);
+        IamService.ForwardAccessCredentials session = iam.registerForwardAccessSession(ACCOUNT, key.getAccessKeyId(),
+                "athena.amazonaws.com", List.of("returns/", "ops/"), List.of(),
+                Map.of("returns/", role, "ops/", role), Duration.ofMinutes(30));
+
+        Map<String, String> roleReads = iam.forwardAccess(session.accessKeyId()).orElseThrow().roleReads();
+        assertEquals(Set.of("returns/", "ops/"), roleReads.keySet());
+        String roleSession = roleReads.get("returns/");
+        assertEquals(roleSession, roleReads.get("ops/"));
+        assertEquals(List.of(reads), iam.resolveCallerContext(roleSession).identityPolicies());
+        assertEquals(role, iam.resolveCallerArns(roleSession).orElseThrow().principalArn());
+        assertTrue(iam.findSecretKey(roleSession).isEmpty());
+
+        iam.unregisterSession(ACCOUNT, session.accessKeyId());
+        assertFalse(iam.isKnownAccessKey(session.accessKeyId()));
+        assertFalse(iam.isKnownAccessKey(roleSession));
     }
 
     private AccessKey user(String name, String policy) {

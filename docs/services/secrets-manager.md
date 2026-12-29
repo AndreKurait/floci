@@ -103,7 +103,7 @@ where it gives none (`PutSecretValue`):
 | `GetSecretValue`, `BatchGetSecretValue` | `kms:Decrypt` | each version read is encrypted with |
 | `CreateSecret`, `UpdateSecret` with a `KmsKeyId` | `kms:GenerateDataKey`, `kms:Decrypt` | the request names |
 | `CreateSecret`, `PutSecretValue`, `UpdateSecret` with a secret value | `kms:GenerateDataKey` | the secret names |
-| `CreateSecret`, `PutSecretValue` repeating a version's token | also `kms:Decrypt` | that version is encrypted with |
+| `CreateSecret`, `PutSecretValue`, `UpdateSecret` repeating a version's token | also `kms:Decrypt` | that version is encrypted with |
 | `ReplicateSecretToRegions`, `CreateSecret` with `AddReplicaRegions` | `kms:Decrypt` | each version is encrypted with |
 | | `kms:GenerateDataKey`, `kms:Encrypt` | the replica names, in its Region |
 
@@ -160,14 +160,18 @@ and Redshift Serverless check who has them manage a password, through CloudForma
 of their key.
 
 A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.
-The message AWS gives was not measured; Floci gives KMS's, naming the action and the key. A replica the caller may not
-have encrypted is reported in its `ReplicationStatus` as `Failed`, "No permissions available on the KMS key to complete
+Its message is Secrets Manager's own, "Access to KMS is not allowed"; Floci's log names the action and the key. Another
+service that stores or reads a secret passes on KMS's message, which names both. A replica the caller may not have
+encrypted is reported in its `ReplicationStatus` as `Failed`, "No permissions available on the KMS key to complete
 the replication", the words of AWS's
 [troubleshooting page](https://docs.aws.amazon.com/secretsmanager/latest/userguide/replicate-secrets_troubleshoot.html).
 
 A key KMS no longer uses, disabled, pending deletion or deleted, is answered as Secrets Manager answers it with IAM
 enforcement on or off: reading a value encrypted with it fails with `DecryptionFailure`, storing one with
-`EncryptionFailure`, and replicating one leaves the Region `Failed`, "The KMS key is disabled or not found".
+`EncryptionFailure`, and replicating under one leaves the Region `Failed` with "Replication failed: " and KMS's reason.
+A `KmsKeyId` in `CreateSecret` and `UpdateSecret` has refusals of its own, as on AWS: `PreconditionNotMetException` for a
+key pending deletion, `InvalidParameterException` for one that is disabled or that KMS does not hold in the Region, and
+`InvalidRequestException` for an asymmetric one.
 
 A replication refused for a Region that already holds a replica changes nothing there: the replica keeps its key and its
 `InSync` status, and new values keep reaching it. AWS's pages do not say what it answers then.
@@ -369,9 +373,13 @@ aws secretsmanager validate-resource-policy \
   wrong kind is refused the same way. Secrets Manager's own wording for this error has not been
   measured; Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be
   converted to a Boolean` for a number.
-- **Replication is synchronous.** Real AWS reports `InProgress` first; floci copies the secret
-  immediately, so a replica is `InSync` by the time the call returns. Replicas are read-only and
-  track later writes to the primary.
+- **Replication is synchronous.** `CreateSecret` and `ReplicateSecretToRegions` answer `InProgress` for the Regions
+  they are asked to replicate to, as AWS does, but the secret is copied before they return: `DescribeSecret` then
+  reports `InSync`. A copy that fails is reported as `Failed` in the answer itself. Replicas are read-only and track
+  later writes to the primary.
+- **Replica Regions** are other published Regions than the secret's own. `CreateSecret`, `ReplicateSecretToRegions`
+  and `RemoveRegionsFromReplication` refuse a request that names any other with "Invalid replica region." before
+  they change anything. `RemoveRegionsFromReplication` takes a Region that holds no replica.
 - **Cross-account replication** copies the value, its versions and staging labels and the description to a replica the
   other account created with `CrossAccountPrimaryARN`, in the same Region and under a customer managed key. Tags, the
   resource policy and the key stay each account's own. The copy is made before the call returns:
@@ -380,21 +388,72 @@ aws secretsmanager validate-resource-policy \
   `NoRestriction` does without. AWS documents neither the messages of these refusals but the one for `SameOrg`, nor
   the error for a second replica, which Floci answers with `LimitExceededException`.
 - **Secret values are stored in the clear.** `KmsKeyId` is validated — a missing key is rejected,
-  and a disabled or pending-deletion key raises `EncryptionFailure` — but values are not actually
+  and so is a disabled, pending-deletion or asymmetric one — but values are not actually
   encrypted, since encrypting with the emulator's own KMS would protect nothing. Reading a value stored under a key
-  since disabled, scheduled for deletion or deleted raises `DecryptionFailure`.
+  since disabled, scheduled for deletion or deleted raises `DecryptionFailure`. Both repeat KMS's own refusal in their
+  message.
 - **A secret's `Type` is kept, not acted on.** `CreateSecret`, `UpdateSecret` and `AWS::SecretsManager::Secret` take
   the partner that holds a managed external secret, and `DescribeSecret` and `ListSecrets` return it, for a replica
   too. Floci neither checks that it is one of AWS's partners nor asks a partner for a new secret, so such a secret has
   no managed rotation.
 - **`ValidateResourcePolicy` and `BlockPublicPolicy` check for wildcard principals only.** AWS runs
   the policy through Zelkova; a pass here is weaker than a pass on AWS. `PutResourcePolicy` with
-  `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —
-  leaves such a policy alone when the flag is absent.
+  `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and, as on AWS,
+  leaves such a policy alone when the flag is absent. `ValidateResourcePolicy` reads the policy alone and
+  does not look for the secret.
+- **A resource policy is held to what Secrets Manager takes.** `PutResourcePolicy`, `ValidateResourcePolicy` and
+  `AWS::SecretsManager::ResourcePolicy` refuse one with `MalformedPolicyDocumentException` when it is no JSON object,
+  has an unknown `Version`, a statement without a principal or a resource, an action of another service, or an `AWS`
+  principal that is neither `*`, an account, a role's or user's unique ID nor a whole ARN. A role or a user it names has
+  to exist in Floci, in whichever account. A policy stored earlier stays as it is, and a stack's rollback puts the
+  earlier one back unchecked.
+- **`GetResourcePolicy` gives the policy back in Secrets Manager's form**: indented, its elements in a fixed order and
+  `Effect` spelled `Allow` or `Deny`, which is also how it is read when it decides a request.
+- **A request is held to the API model**, generated from botocore's: a value outside a member's length, range, pattern
+  or enum, and a required member left out, get one `ValidationException` that names every violation in AWS's words. As
+  on AWS, `SecretId`, a `KmsKeyId` of more than 2,048 characters and the filters, the list and the pages of
+  `BatchGetSecretValue` have refusals of their own. A secret that an earlier version stored under a name outside the
+  rules is still found by it.
+- **`BatchGetSecretValue` reads a secret once.** A `SecretIdList` that names one twice, also by its name and by its
+  ARN, is refused as a whole.
+- **A request can be sent again with its `ClientRequestToken`.** `CreateSecret`, `PutSecretValue` and `UpdateSecret`
+  answer it as they did the first time when it carries the value of the version the token names, and refuse it with
+  `ResourceExistsException` when it carries another.
+- **Staging labels** of your own are limited to 20 over all versions of a secret in `UpdateSecretVersionStage`;
+  `AWSCURRENT`, `AWSPENDING` and `AWSPREVIOUS` don't count.
+- **`GetRandomPassword` needs one of the four character types.** The space `IncludeSpace` adds is no type: it is
+  not required of a password, and the space alone is refused.
+- **A deletion can be asked for again.** `DeleteSecret` on a secret already scheduled starts a new recovery window,
+  `RestoreSecret` succeeds on a secret that is not scheduled, and `ForceDeleteWithoutRecovery` succeeds for a secret
+  that does not exist, answering its name and an ARN, all as on AWS. `DeleteSecret`'s `DeletionDate` is the end of the
+  window, the `DeletedDate` of `DescribeSecret` and `ListSecrets` the time of the request. Floci does not remove a
+  secret when its window ends.
+- **A secret has 50 tags at most**, those AWS gives not counted.
+- **An ARN may leave out the six random characters**, but not for a secret whose name ends in a hyphen and six letters
+  or digits: Secrets Manager reads such an ARN as a full one and finds nothing. Use the name or the full ARN.
+- **A rotation function is named by its ARN.** `RotateSecret` refuses a function's name; a stack's
+  `AWS::SecretsManager::RotationSchedule` still takes one.
+- **A rotation that failed can be run again**, as on AWS. Its version stays `AWSPENDING` and refuses another rotation
+  until `RotateSecret` repeats its `ClientRequestToken`, or `CancelRotateSecret` turned rotation off. The next
+  `RotateSecret` then runs all four steps under the token of the one that failed, and answers its `VersionId`. The
+  background sweep does not try it again by itself.
+- **`DeleteSecret` turns rotation off**, and `RestoreSecret` does not turn it on again, as on AWS. The secret keeps its
+  rotation function and rules, so a `RotateSecret` that names neither starts it again.
 - **`PrimaryRegion` and `ReplicationStatus` appear only on multi-region secrets**, matching AWS's
-  "only returns fields that have a value" rule — a standalone secret carries neither.
-- **Rotation schedule limits are enforced**: `AutomaticallyAfterDays` 1–1000, `Duration` as `Nh`,
-  and `rate()` in hours or days no faster than every four hours.
+  "only returns fields that have a value" rule: a standalone secret carries neither, and the `primary-region` filter
+  does not match it. `ReplicationStatus` is `DescribeSecret`'s alone.
+- **The `description` filter matches from the start of any word**, not case-sensitive, as AWS does: `beta` finds
+  "alpha beta-gamma", `lph` does not. The words of a longer value have to follow one another.
+- **`ListSecretVersionIds` names the keys a version is encrypted with** in `KmsKeyIds`: `DefaultEncryptionKey` for the
+  AWS managed key, as AWS does, and the ARN of any other. How AWS names a customer managed key there was not measured.
+- **`RotationRules` holds `AutomaticallyAfterDays` beside a schedule expression**: the days from one rotation of the
+  schedule to the next, at least one.
+- **Rotation schedule limits are enforced**: `AutomaticallyAfterDays` 1–1000, `rate()` of 4 to 23 hours or 1 to 1,000
+  days, and `cron()` with `0` in the minutes field, an hour other than `*`, `?` in one of the two day fields and `*` in
+  the year field. `Duration` is `Nh`, 1 to 24 hours, no longer than a rate in hours, and needs one of the two. A window
+  that starts at an hour of the day ends with that UTC day at the latest.
+- **`NextRotationDate` is the end of the rotation window**, as on AWS: after `Duration`, or after one hour for a schedule
+  in hours and at 23:59:59 UTC for one in days. The background sweep rotates at the start of the window.
 - **Known deviation:** `RotateSecret` with `RotateImmediately: false` invokes the rotation
   function's `testSecret` step but does not first create the throwaway `AWSPENDING` version that
   AWS creates and removes, so a rotation function whose `testSecret` reads that version by id

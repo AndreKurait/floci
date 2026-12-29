@@ -293,7 +293,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             data.setCapacityReservationSpecification(capacityReservationSpecification(capacity, ctx.engine()));
             String encodedUserData = JsonNodes.asText(node.path("UserData"), null);
             data.setEncodedUserData(encodedUserData);
-            data.setUserData(Ec2UserDataDecoder.decode(encodedUserData));
+            data.setUserData(Ec2UserDataDecoder.decodeOfTemplate(encodedUserData));
             return data;
         } catch (JacksonException e) {
             throw new AwsException("ValidationError", "LaunchTemplateData has invalid properties: "

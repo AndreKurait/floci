@@ -2,10 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.glue.GlueResourceType;
-import io.floci.aws.services.iot.IotResourceType;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.rds.RdsResourceType;
 import tools.jackson.databind.JsonNode;
@@ -71,19 +68,19 @@ final class SamFunctionEvents {
         switch (event.type()) {
             case "SQS" -> {
                 poll(event, "Queue");
-                addManagedPolicy("AWSLambdaSQSQueueExecutionRole");
+                addManagedPolicies("SQS");
             }
             case "Kinesis" -> {
                 poll(event, "Stream");
-                addManagedPolicy("AWSLambdaKinesisExecutionRole");
+                addManagedPolicies("Kinesis");
             }
             case "DynamoDB" -> {
                 poll(event, "Stream");
-                addManagedPolicy("AWSLambdaDynamoDBExecutionRole");
+                addManagedPolicies("DynamoDB");
             }
             case "MSK" -> {
                 poll(event, "Stream");
-                addManagedPolicy("AWSLambdaMSKExecutionRole");
+                addManagedPolicies("MSK");
                 addPolicy("MSKExecutionRolePolicy", clusterStatements(event));
             }
             case "MQ" -> {
@@ -106,8 +103,7 @@ final class SamFunctionEvents {
             }
             case "Schedule", "CloudWatchEvent", "EventBridgeRule" -> {
                 rules.addRule(event, targets.arn(functionId), "LambdaTarget");
-                addPermission(event, ServicePrincipals.of("events"))
-                        .set("SourceArn", rules.getAtt(event.resourceId(), "Arn"));
+                addPermission(event);
             }
             case "ScheduleV2" -> rules.addSchedule(event, targets.arn(functionId),
                     policies.delivery("Lambda", event.resourceId(), targets.arn(functionId)));
@@ -116,8 +112,7 @@ final class SamFunctionEvents {
             case "CloudWatchLogs" -> addSubscriptionFilter(event);
             case "Cognito" -> addTrigger(event);
             case "IoTRule" -> addTopicRule(event);
-            case "AlexaSkill" -> SamEventRules.copyRenamed(event.properties(), "SkillId",
-                    addPermission(event, "alexa-appkit.amazon.com"), "EventSourceToken");
+            case "AlexaSkill" -> addSkillPermission(event);
             default -> {
                 // Api and HttpApi.
             }
@@ -178,9 +173,9 @@ final class SamFunctionEvents {
         return destinations;
     }
 
-    private void addManagedPolicy(String name) {
+    private void addManagedPolicies(String type) {
         if (role != null) {
-            SamRolePolicies.addManaged(role, name);
+            SamPolicies.eventPolicies(type).forEach(policy -> SamRolePolicies.addManaged(role, policy));
         }
     }
 
@@ -327,7 +322,7 @@ final class SamFunctionEvents {
         ObjectNode bucket = (ObjectNode) resources.path(bucketId);
         ObjectNode properties = propertiesOf(bucketId);
         String permissionId = event.resourceId() + "Permission";
-        addPermission(event, ServicePrincipals.of("s3")).set("SourceAccount", rules.ref("AWS::AccountId"));
+        addPermission(event);
 
         // S3 checks the permission when it takes the configuration.
         String condition = SamConditions.of(function);
@@ -373,10 +368,14 @@ final class SamFunctionEvents {
         JsonNode properties = event.properties();
         JsonNode topic = properties.path("Topic");
         JsonNode through = parameters.apply(properties.path("SqsSubscription"));
+        if (SamTransformProcessor.isTruthy(through) && !through.isBoolean() && !through.isObject()) {
+            throw SamTransformProcessor.invalidResource(event.resourceId(),
+                    "Type of property 'SqsSubscription' is invalid.");
+        }
         JsonNode endpoint;
         if (!SamTransformProcessor.isTruthy(through)) {
             endpoint = targets.arn(functionId);
-            addPermission(event, ServicePrincipals.of("sns")).set("SourceArn", topic.deepCopy());
+            addPermission(event);
         } else {
             String policyId = event.resourceId() + "QueuePolicy";
             JsonNode queueUrl;
@@ -390,21 +389,24 @@ final class SamFunctionEvents {
             } else {
                 String queueId = event.resourceId() + "Queue";
                 ObjectNode queue = rules.addResource(queueId, "AWS::SQS::Queue");
-                JsonNode fifo = parameters.apply(resources.path(JsonNodes.asText(topic.path("Ref"), ""))
-                        .path("Properties").path("FifoTopic"));
+                JsonNode fifo = parameters.apply(resources.path(topicId(topic)).path("Properties").path("FifoTopic"));
                 if (SamTransformProcessor.isTruthy(fifo)) {
                     queue.set("FifoQueue", fifo.deepCopy());
                 }
                 endpoint = rules.getAtt(queueId, "Arn");
                 queueUrl = rules.ref(queueId);
             }
-            rules.addQueuePolicy(policyId, queueUrl, endpoint, topic, StringNode.valueOf("*"));
+            rules.addQueuePolicy(policyId, queueUrl, "sns_topic_send_message_role_policy",
+                    Map.of("topic_arn", topic, "queue_arn", endpoint));
             ObjectNode mapping = rules.addResource(event.resourceId() + "EventSourceMapping", MAPPING);
             mapping.set("FunctionName", targets.ref(functionId));
             mapping.set("EventSourceArn", endpoint.deepCopy());
+            // As SAM does, whatever the subscription says for Enabled.
             mapping.put("BatchSize", 10).put("Enabled", true);
-            SamEventRules.copy(through, mapping, List.of("BatchSize", "Enabled"));
-            addManagedPolicy("AWSLambdaSQSQueueExecutionRole");
+            if (SamTransformProcessor.isTruthy(through.path("BatchSize"))) {
+                SamEventRules.copy(through, mapping, List.of("BatchSize"));
+            }
+            addManagedPolicies("SQS");
         }
         ObjectNode subscription = rules.addResource(event.resourceId(), "AWS::SNS::Subscription");
         subscription.put("Protocol", SamTransformProcessor.isTruthy(through) ? "sqs" : "lambda");
@@ -414,14 +416,18 @@ final class SamFunctionEvents {
                 List.of("Region", "FilterPolicy", "FilterPolicyScope", "RedrivePolicy"));
     }
 
+    /** The logical ID of the topic a {@code Ref} or an {@code Fn::GetAtt} names, or none. */
+    private static String topicId(JsonNode topic) {
+        JsonNode attribute = topic.path("Fn::GetAtt");
+        return attribute.isString() ? JsonNodes.asText(attribute).split("\\.", 2)[0]
+                : JsonNodes.asText(attribute.isArray() ? attribute.path(0) : topic.path("Ref"), "");
+    }
+
     private void addSubscriptionFilter(SamEvent event) {
-        JsonNode group = event.properties().path("LogGroupName");
         ObjectNode filter = rules.addResource(event.resourceId(), "AWS::Logs::SubscriptionFilter");
         SamEventRules.copy(event.properties(), filter, List.of("LogGroupName", "FilterPattern"));
         filter.set("DestinationArn", targets.arn(functionId));
-        ObjectNode sourceArn = arn("logs", CloudWatchLogsResourceType.LOG_GROUP.resource("${__LogGroupName__}:*"));
-        addPermission(event, ServicePrincipals.of("logs"))
-                .set("SourceArn", substitute(sourceArn, "__LogGroupName__", group));
+        addPermission(event);
         addDependency((ObjectNode) resources.path(event.resourceId()), event.resourceId() + "Permission");
     }
 
@@ -431,8 +437,8 @@ final class SamFunctionEvents {
         ObjectNode poolArn = rules.getAtt(poolId, "Arn");
         String permissionId = functionId + "CognitoPermission";
         if (!poolArn.equals(resources.path(permissionId).path("Properties").path("SourceArn"))) {
-            addPermission(SamTransformProcessor.uniqueId(permissionId, resources), ServicePrincipals.of("cognito-idp"))
-                    .set("SourceArn", poolArn);
+            addPermission(SamTransformProcessor.uniqueId(permissionId, resources), event,
+                    mapper.createObjectNode().put("userpool_id", poolId));
         }
         ObjectNode properties = propertiesOf(poolId);
         JsonNode declared = properties.path("LambdaConfig");
@@ -455,21 +461,29 @@ final class SamFunctionEvents {
         SamEventRules.copy(event.properties(), payload, List.of("Sql", "AwsIotSqlVersion"));
         payload.put("RuleDisabled", false);
         payload.putArray("Actions").addObject().putObject("Lambda").set("FunctionArn", targets.arn(functionId));
-        ObjectNode permission = addPermission(event, ServicePrincipals.of("iot"));
-        permission.set("SourceArn", substitute(arn("iot", IotResourceType.RULE.resource("${RuleName}")), "RuleName",
-                rules.ref(event.resourceId())));
-        permission.set("SourceAccount", rules.ref("AWS::AccountId"));
+        addPermission(event);
     }
 
-    private ObjectNode addPermission(SamEvent event, String principal) {
-        return addPermission(event.resourceId() + "Permission", principal);
+    /** A skill's ID is optional, and without one Alexa may start the function for any skill. */
+    private void addSkillPermission(SamEvent event) {
+        JsonNode skill = event.properties().path("SkillId");
+        boolean named = !skill.isMissingNode() && !skill.isNull();
+        ObjectNode permission = addPermission(event.resourceId() + "Permission", event,
+                named ? event.properties() : mapper.createObjectNode().putNull("SkillId"));
+        if (!named) {
+            permission.remove("EventSourceToken");
+        }
     }
 
-    private ObjectNode addPermission(String id, String principal) {
+    private void addPermission(SamEvent event) {
+        addPermission(event.resourceId() + "Permission", event, event.properties());
+    }
+
+    /** Lets the event's service start the function, as SAM's translator does with the event's {@code properties}. */
+    private ObjectNode addPermission(String id, SamEvent event, JsonNode properties) {
         ObjectNode permission = rules.addResource(id, "AWS::Lambda::Permission");
-        permission.put("Action", "lambda:InvokeFunction");
+        permission.setAll(SamPolicies.eventPermission(event.type(), event.resourceId(), properties));
         permission.set("FunctionName", targets.ref(functionId));
-        permission.put("Principal", principal);
         return permission;
     }
 
@@ -523,12 +537,5 @@ final class SamFunctionEvents {
     private ObjectNode arn(String service, String resource) {
         return mapper.createObjectNode().put("Fn::Sub", new AwsArnUtils.Arn("${AWS::Partition}", service,
                 "${AWS::Region}", "${AWS::AccountId}", resource).toString());
-    }
-
-    private ObjectNode substitute(ObjectNode text, String variable, JsonNode value) {
-        ObjectNode substituted = mapper.createObjectNode();
-        ArrayNode arguments = substituted.putArray("Fn::Sub").add(text.path("Fn::Sub"));
-        arguments.addObject().set(variable, value.deepCopy());
-        return substituted;
     }
 }

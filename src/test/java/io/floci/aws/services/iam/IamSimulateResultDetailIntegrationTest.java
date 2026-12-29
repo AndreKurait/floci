@@ -73,6 +73,11 @@ class IamSimulateResultDetailIntegrationTest {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
+    /** What a result names the policy {@code allow-it} by that a case's user holds inline. */
+    private static String inlinePolicyId(String userName) {
+        return "user_" + userName + "_allow-it";
+    }
+
     @Test
     void theSuppliedDocumentThatAllowedIsNamedWhereAwsNamesIt() {
         XmlPath answer = answer(custom("s3:PutObject", BUCKET).formParam(INPUT_1, PUBLISHED_EXAMPLE));
@@ -80,8 +85,7 @@ class IamSimulateResultDetailIntegrationTest {
         assertEquals(List.of("allowed"), strings(answer, CUSTOM + ".EvalDecision"));
         assertEquals(List.of("PolicyInputList.1"),
                 strings(answer, CUSTOM + ".MatchedStatements.member.SourcePolicyId"));
-        // A supplied document carries no type, as AWS's own example reports it.
-        assertEquals(List.of(), strings(answer, CUSTOM + ".MatchedStatements.member.SourcePolicyType"));
+        assertEquals(List.of("IAM Policy"), strings(answer, CUSTOM + ".MatchedStatements.member.SourcePolicyType"));
         assertEquals(List.of("3"), strings(answer, CUSTOM + ".MatchedStatements.member.StartPosition.Line"));
         assertEquals(List.of("16"), strings(answer, CUSTOM + ".MatchedStatements.member.StartPosition.Column"));
         assertEquals(List.of("7"), strings(answer, CUSTOM + ".MatchedStatements.member.EndPosition.Line"));
@@ -145,7 +149,8 @@ class IamSimulateResultDetailIntegrationTest {
                 PRINCIPAL + ".OrganizationsDecisionDetail.AllowedByOrganizations"));
         assertAll(Stream.of(PRINCIPAL, PRINCIPAL_RESOURCES).map(result -> () -> {
             String statement = result + ".MatchedStatements.member";
-            assertEquals(List.of("allow-it"), strings(bothDenied, statement + ".SourcePolicyId"), statement);
+            assertEquals(List.of(inlinePolicyId(userName)), strings(bothDenied, statement + ".SourcePolicyId"),
+                    statement);
             assertEquals(List.of("1"), strings(bothDenied, statement + ".StartPosition.Line"), statement);
             assertEquals(List.of("39"), strings(bothDenied, statement + ".StartPosition.Column"), statement);
             assertEquals(List.of("1"), strings(bothDenied, statement + ".EndPosition.Line"), statement);
@@ -160,9 +165,9 @@ class IamSimulateResultDetailIntegrationTest {
         XmlPath answer = answer(simulateUser(userName, "s3:GetObject", BUCKET));
 
         assertEquals(List.of("allowed"), strings(answer, PRINCIPAL + ".EvalDecision"));
-        assertEquals(List.of("allow-it"),
+        assertEquals(List.of(inlinePolicyId(userName)),
                 strings(answer, PRINCIPAL + ".MatchedStatements.member.SourcePolicyId"));
-        assertEquals(List.of("user"),
+        assertEquals(List.of("IAM Policy"),
                 strings(answer, PRINCIPAL + ".MatchedStatements.member.SourcePolicyType"));
     }
 
@@ -263,7 +268,7 @@ class IamSimulateResultDetailIntegrationTest {
                         () -> assertAll(Stream.of(PRINCIPAL, PRINCIPAL_RESOURCES).map(result -> () -> {
                             String statement = result + ".MatchedStatements.member";
                             assertThat(statement, strings(answer, statement + ".SourcePolicyId"),
-                                    containsInAnyOrder("allow-it", "ResourcePolicy"));
+                                    containsInAnyOrder(inlinePolicyId(userName), "ResourcePolicy"));
                             String resourceStatement = statement + ".findAll { it.SourcePolicyId == 'ResourcePolicy' }";
                             assertEquals(List.of("Resource Policy"),
                                     strings(answer, resourceStatement + ".SourcePolicyType"), resourceStatement);
@@ -301,7 +306,7 @@ class IamSimulateResultDetailIntegrationTest {
 
         assertEquals(List.of(policyName),
                 strings(answer, PRINCIPAL + ".MatchedStatements.member.SourcePolicyId"));
-        assertEquals(List.of("user-managed"),
+        assertEquals(List.of("IAM Policy"),
                 strings(answer, PRINCIPAL + ".MatchedStatements.member.SourcePolicyType"));
     }
 

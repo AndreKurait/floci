@@ -21,19 +21,26 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
@@ -384,16 +391,18 @@ class SecretsManagerServiceTest {
      * The data-loss case from #2549: CreateSecret against a name inside its recovery window used
      * to fall through the "already exists" guard (which only fired when {@code deletedDate} was
      * null), overwrite the recoverable secret at the same storage key, and clear its
-     * {@code deletedDate} as a side effect. The original value became unrecoverable and
-     * RestoreSecret then reported "was not deleted", so nothing surfaced the loss.
+     * {@code deletedDate} as a side effect. The original value became unrecoverable.
      */
     @Test
     void createSecretOnPendingDeletionNameIsRefusedAndLeavesOriginalRecoverable() {
         service.createSecret("my-secret", "ORIGINAL-VALUE", null, null, null, null, REGION);
         service.deleteSecret("my-secret", 7, false, REGION);
 
-        assertEquals("InvalidRequestException", assertThrows(AwsException.class, () ->
-                service.createSecret("my-secret", "NEW-VALUE", null, null, null, null, REGION)).getErrorCode());
+        AwsException taken = assertThrows(AwsException.class, () ->
+                service.createSecret("my-secret", "NEW-VALUE", null, null, null, null, REGION));
+        assertEquals("InvalidRequestException", taken.getErrorCode());
+        assertEquals("You can't create this secret because a secret with this name is already scheduled for deletion.",
+                taken.getMessage());
 
         // The recovery window still means what it says: restore works and returns the original.
         service.restoreSecret("my-secret", REGION);
@@ -402,7 +411,7 @@ class SecretsManagerServiceTest {
     }
 
     @Test
-    void tagUntagAndRescheduleOnPendingDeletionSecretRaiseInvalidRequest() {
+    void tagAndUntagOnPendingDeletionSecretRaiseInvalidRequest() {
         service.createSecret("my-secret", "value", null, null, null, null, REGION);
         service.deleteSecret("my-secret", 7, false, REGION);
 
@@ -410,9 +419,22 @@ class SecretsManagerServiceTest {
                 service.tagResource("my-secret", List.of(new Secret.Tag("k", "v")), REGION)).getErrorCode());
         assertEquals("InvalidRequestException", assertThrows(AwsException.class, () ->
                 service.untagResource("my-secret", List.of("k"), REGION)).getErrorCode());
-        // A second non-force DeleteSecret used to silently move DeletionDate forward.
-        assertEquals("InvalidRequestException", assertThrows(AwsException.class, () ->
-                service.deleteSecret("my-secret", 7, false, REGION)).getErrorCode());
+    }
+
+    /** Each DeleteSecret starts its own window, and a restore of a secret that isn't deleted changes nothing. */
+    @Test
+    void aSecondDeleteStartsTheWindowAnewAndARepeatedRestoreSucceeds() {
+        Secret created = service.createSecret("my-secret", "value", null, null, null, null, REGION);
+        Instant first = service.deleteSecret("my-secret", 30, false, REGION).getDeletedDate();
+        Instant second = service.deleteSecret("my-secret", 7, false, REGION).getDeletedDate();
+        assertTrue(second.isBefore(first.minus(22, ChronoUnit.DAYS)), first + " then " + second);
+        assertEquals("value", service.restoreSecret("my-secret", REGION).getVersions()
+                .get(created.getCurrentVersionId()).getSecretString());
+
+        Secret restoredAgain = service.restoreSecret("my-secret", REGION);
+        assertEquals(created.getArn(), restoredAgain.getArn());
+        assertNull(restoredAgain.getDeletedDate());
+        assertEquals("value", service.getSecretValue("my-secret", null, null, REGION).getSecretString());
     }
 
     /**
@@ -473,18 +495,26 @@ class SecretsManagerServiceTest {
         
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
         
-        Secret rotated = svc.rotateSecret("my-secret", "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        Secret rotated = svc.rotateSecret("my-secret", "a1b2c3d4-e5f6-7890-abcd-ef1234567890-longer",
                 "arn:aws:lambda:us-east-1:000000000000:function:rotate",
                 rules, true, REGION);
 
         assertTrue(rotated.isRotationEnabled());
         
         // Verify lambda invoked 4 times
+        ArgumentCaptor<byte[]> payloads = ArgumentCaptor.forClass(byte[].class);
         Mockito.verify(mockLambda, Mockito.timeout(5000).times(4))
                 .invoke(Mockito.eq(REGION),
                         Mockito.eq("arn:aws:lambda:us-east-1:000000000000:function:rotate"),
-                        Mockito.any(byte[].class),
+                        payloads.capture(),
                         Mockito.eq(InvocationType.RequestResponse));
+        // One rotation token for its four steps, of the length PutSecretValue takes.
+        Set<String> tokens = new HashSet<>();
+        for (byte[] payload : payloads.getAllValues()) {
+            tokens.add(JacksonConfig.jsonMapper().readTree(payload).get("RotationToken").asString());
+        }
+        assertEquals(1, tokens.size(), tokens.toString());
+        assertEquals(36, tokens.iterator().next().length());
     }
 
     @Test
@@ -682,11 +712,16 @@ class SecretsManagerServiceTest {
         assertTrue(svc.findArn("000000000000", otherAccount.getArn(), REGION).isEmpty());
         assertFindArnNamesTheSecretTheOperationActsOn(svc, otherAccount.getArn(), REGION);
 
-        // A secret of the caller's own named like the ARN's resource is the one the operation reads
-        // the ARN as, before it looks in the account the ARN names.
-        Secret callers = svc.createSecret("app/core-AbCdEf", "value", null, null, null, null, REGION);
-        assertEquals(callers.getArn(), svc.findArn("000000000000", otherAccount.getArn(), REGION).orElseThrow());
+        // One of the caller's own named like the ARN's resource, suffix included, is not what a full ARN names.
+        svc.createSecret("app/core-AbCdEf", "value", null, null, null, null, REGION);
+        assertTrue(svc.findArn("000000000000", otherAccount.getArn(), REGION).isEmpty());
         assertFindArnNamesTheSecretTheOperationActsOn(svc, otherAccount.getArn(), REGION);
+
+        // One named like it without the suffix is what the partial ARN names.
+        Secret callers = svc.createSecret("app/core", "value", null, null, null, null, REGION);
+        String partialArn = "arn:aws:secretsmanager:" + REGION + ":111122223333:secret:app/core";
+        assertEquals(callers.getArn(), svc.findArn("000000000000", partialArn, REGION).orElseThrow());
+        assertFindArnNamesTheSecretTheOperationActsOn(svc, partialArn, REGION);
     }
 
     @Test
@@ -715,9 +750,9 @@ class SecretsManagerServiceTest {
         assertTrue(svc.resolveStoredArn("app/west").isEmpty());
         assertTrue(svc.resolveStoredArn("arn:aws:s3:::app/west").isEmpty());
 
-        // A secret of the caller's own named like the ARN's resource is the one the operations read the ARN as.
-        Secret callers = svc.createSecret("app/core-AbCdEf", "value", null, null, null, null, REGION);
-        assertEquals(Optional.of(callers.getArn()), svc.resolveStoredArn(otherAccount.getArn()));
+        // A secret of the caller's own named like the ARN's resource is not what the full ARN names.
+        svc.createSecret("app/core-AbCdEf", "value", null, null, null, null, REGION);
+        assertEquals(Optional.of(otherAccount.getArn()), svc.resolveStoredArn(otherAccount.getArn()));
         assertFindArnNamesTheSecretTheOperationActsOn(svc, otherAccount.getArn(), REGION);
     }
 
@@ -729,6 +764,20 @@ class SecretsManagerServiceTest {
                                                                       String secretId, String region) {
         assertEquals(svc.describeSecret(secretId, region).getArn(),
                 svc.findArn("000000000000", secretId, region).orElse(secretId));
+    }
+
+    /** Recorded by AWS: "arn:...:secret:NAME-abcdef" does not find the secret NAME-abcdef. */
+    @Test
+    void anArnWithoutTheSuffixOfANameThatEndsLikeOneFindsNothing() {
+        Secret secret = service.createSecret("app/core-abcdef", "value", null, null, null, null, REGION);
+        String partialArn = secret.getArn().substring(0, secret.getArn().length() - "-AbCdEf".length());
+
+        AwsException missing = assertThrows(AwsException.class, () -> service.describeSecret(partialArn, REGION));
+
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        assertTrue(service.findArn("000000000000", partialArn, REGION).isEmpty());
+        assertEquals(secret.getArn(), service.describeSecret("app/core-abcdef", REGION).getArn());
+        assertEquals(secret.getArn(), service.describeSecret(secret.getArn(), REGION).getArn());
     }
 
     @Test
@@ -766,7 +815,7 @@ class SecretsManagerServiceTest {
                         new Secret.RotationRules(7, null, null), true, REGION));
 
         assertEquals("InvalidRequestException", e.getErrorCode());
-        assertTrue(e.getMessage().contains("doesn't already have a Lambda function ARN configured"));
+        assertEquals("No Lambda rotation function ARN is associated with this secret.", e.getMessage());
     }
 
     @Test
@@ -911,9 +960,9 @@ class SecretsManagerServiceTest {
 
     @Test
     void getSecretValueByPartialArnSucceeds() {
-        Secret secret = service.createSecret("my-secret", "value", null, null, null, null, REGION);
-        // Full ARN: arn:aws:secretsmanager:us-east-1:000000000000:secret:my-secret-XXXXXX
-        // Partial:  arn:aws:secretsmanager:us-east-1:000000000000:secret:my-secret
+        Secret secret = service.createSecret("my-database", "value", null, null, null, null, REGION);
+        // Full ARN: arn:aws:secretsmanager:us-east-1:000000000000:secret:my-database-XXXXXX
+        // Partial:  arn:aws:secretsmanager:us-east-1:000000000000:secret:my-database
         String partialArn = secret.getArn().substring(0, secret.getArn().length() - 7);
 
         SecretVersion version = service.getSecretValue(partialArn, null, null, REGION);
@@ -954,7 +1003,7 @@ class SecretsManagerServiceTest {
             "us-gov-west-1,  arn:aws-us-gov:secretsmanager:",
             "cn-north-1,     arn:aws-cn:secretsmanager:"})
     void getSecretValueByPartialArnSucceedsInAnyPartition(String region, String expectedArnPrefix) {
-        Secret secret = service.createSecret("p-secret", "value", null, null, null, null, region);
+        Secret secret = service.createSecret("p-database", "value", null, null, null, null, region);
 
         assertTrue(secret.getArn().startsWith(expectedArnPrefix), "minted ARN was " + secret.getArn());
 
@@ -1335,11 +1384,168 @@ class SecretsManagerServiceTest {
         }
     }
 
+    /** A rotation function that keeps to AWS's protocol, and fails at a step or waits at one when it is told to. */
+    private final class RotatingFunction {
+        private final List<String> steps = new CopyOnWriteArrayList<>();
+        private final SecretsManagerService secrets;
+        private volatile String failingStep;
+        private volatile CountDownLatch held;
+        /** Run before the next write of the secret. */
+        private final AtomicReference<Runnable> beforeWrite = new AtomicReference<>();
+
+        private RotatingFunction() {
+            LambdaService lambda = Mockito.mock(LambdaService.class);
+            Mockito.when(lambda.invoke(Mockito.anyString(), Mockito.anyString(), Mockito.any(byte[].class),
+                    Mockito.any())).thenAnswer(call -> run(JacksonConfig.jsonMapper().readTree(
+                            call.<byte[]>getArgument(2))));
+            InMemoryStorage<String, Secret> store = new InMemoryStorage<>() {
+                @Override
+                public void put(String key, Secret value) {
+                    Runnable before = beforeWrite.getAndSet(null);
+                    if (before != null) {
+                        before.run();
+                    }
+                    super.put(key, value);
+                }
+            };
+            secrets = track(new SecretsManagerService(store, 30,
+                    new RegionResolver("us-east-1", "000000000000"),
+                    new RotationFunctions(lambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
+            secrets.createSecret("my-secret", "old-value", null, null, null, null, REGION);
+        }
+
+        private InvokeResult run(JsonNode event) throws InterruptedException {
+            String step = event.get("Step").asString();
+            String token = event.get("ClientRequestToken").asString();
+            CountDownLatch wait = held;
+            if (wait != null) {
+                wait.await();
+            }
+            InvokeResult result = new InvokeResult();
+            if (step.equals(failingStep)) {
+                result.setFunctionError("Unhandled");
+            } else if ("createSecret".equals(step) && secrets.describeSecret("my-secret", REGION).getVersions()
+                    .get(token).getSecretString() == null) {
+                secrets.putSecretValue("my-secret", "made for " + token, null, token, REGION, List.of("AWSPENDING"));
+            } else if ("finishSecret".equals(step)) {
+                secrets.updateSecretVersionStage("my-secret", token, secrets.getSecretValue("my-secret", null,
+                        "AWSCURRENT", REGION).getVersionId(), "AWSCURRENT", REGION);
+            }
+            steps.add(step + " " + token);
+            return result;
+        }
+
+        private String rotate(String token) {
+            return secrets.startRotation("my-secret", token, ROTATION_LAMBDA_ARN, null, true, REGION, arn -> { })
+                    .versionId();
+        }
+
+        /** Waits for the end of the rotation, which ran the steps {@code expected} under {@code token}. */
+        private void awaitSteps(String token, String... expected) {
+            String arn = secrets.describeSecret("my-secret", REGION).getArn();
+            await().atMost(Duration.ofSeconds(10)).until(() -> !secrets.isRotating(arn));
+            assertEquals(Stream.of(expected).map(step -> step + " " + token).toList(), steps);
+            steps.clear();
+        }
+
+        private void assertRotated(String token) {
+            assertNotNull(secrets.describeSecret("my-secret", REGION).getLastRotatedDate());
+            SecretVersion current = secrets.getSecretValue("my-secret", null, null, REGION);
+            assertEquals(token, current.getVersionId());
+            assertEquals("made for " + token, current.getSecretString());
+            assertEquals(2, secrets.describeSecret("my-secret", REGION).getVersions().size());
+        }
+
+        private void assertIncomplete(String token) {
+            AwsException refused = assertThrows(AwsException.class, () -> rotate(token));
+            assertEquals("InvalidRequestException", refused.getErrorCode());
+            assertEquals("A previous rotation isn't complete. That rotation will be reattempted.",
+                    refused.getMessage());
+        }
+    }
+
+    /** Recorded by AWS: once cancelled, the next rotation goes on with the version of the one that failed. */
+    @Test
+    void aRotationThatFailedIsRunAgainUnderItsTokenOnceCancelled() {
+        RotatingFunction function = new RotatingFunction();
+        function.failingStep = "setSecret";
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret");
+        function.failingStep = null;
+        function.assertIncomplete(OTHER_TOKEN);
+
+        function.secrets.cancelRotateSecret("my-secret", REGION);
+
+        assertEquals(ROTATION_TOKEN, function.rotate(OTHER_TOKEN));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.assertRotated(ROTATION_TOKEN);
+        assertTrue(function.secrets.describeSecret("my-secret", REGION).isRotationEnabled());
+    }
+
+    /** Recorded by AWS: the request that failed is sent again with its token and finishes. */
+    @Test
+    void aRotationThatFailedIsRunAgainByTheRequestWithItsToken() {
+        RotatingFunction function = new RotatingFunction();
+        function.failingStep = "finishSecret";
+        function.rotate(ROTATION_TOKEN);
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.failingStep = null;
+
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.assertRotated(ROTATION_TOKEN);
+    }
+
+    /** Recorded by AWS: of two rotations in a row one runs. The function has not been called for the first yet. */
+    @Test
+    void aRotationThatRunsIsNotStartedTwice() {
+        RotatingFunction function = new RotatingFunction();
+        function.held = new CountDownLatch(1);
+        function.rotate(ROTATION_TOKEN);
+        function.assertIncomplete(OTHER_TOKEN);
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        function.secrets.cancelRotateSecret("my-secret", REGION);
+        await().atMost(Duration.ofSeconds(10)).until(() -> function.secrets.describeSecret("my-secret", REGION)
+                .getVersions().containsKey(ROTATION_TOKEN));
+        assertEquals(ROTATION_TOKEN, function.rotate(OTHER_TOKEN));
+
+        function.held.countDown();
+
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.assertRotated(ROTATION_TOKEN);
+    }
+
+    /** The rotation a repeated request finds running fails while that request is stored, and can be run again. */
+    @Test
+    void aRotationThatEndsWhileItsRequestIsRepeatedIsOver() {
+        RotatingFunction function = new RotatingFunction();
+        function.held = new CountDownLatch(1);
+        function.failingStep = "createSecret";
+        function.rotate(ROTATION_TOKEN);
+        String arn = function.secrets.describeSecret("my-secret", REGION).getArn();
+        await().atMost(Duration.ofSeconds(10)).until(() -> function.secrets.describeSecret("my-secret", REGION)
+                .getVersions().containsKey(ROTATION_TOKEN));
+        function.beforeWrite.set(() -> {
+            function.held.countDown();
+            await().atMost(Duration.ofSeconds(10)).until(() -> !function.secrets.isRotating(arn));
+        });
+
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        assertFalse(function.secrets.isRotating(arn));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret");
+        function.failingStep = null;
+
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.assertRotated(ROTATION_TOKEN);
+    }
+
     // ─── CancelRotateSecret ────────────────────────────────────────────────────
 
     private static final String ROTATION_LAMBDA_ARN =
             "arn:aws:lambda:us-east-1:000000000000:function:rotate";
     private static final String ROTATION_TOKEN = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+    private static final String OTHER_TOKEN = "b1b2c3d4-e5f6-7890-abcd-ef1234567890";
 
     /**
      * Turns rotation on without leaving a background rotation racing the assertions: this
@@ -1525,9 +1731,22 @@ class SecretsManagerServiceTest {
                 new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), kms));
     }
 
+    private static final String KEY_ARN =
+            "arn:aws:kms:us-east-1:000000000000:key/abcd1234-ef56-7890-abcd-ef1234567890";
+
+    /** A KMS whose one key is in {@code state}, for which it refuses every use with {@code code}. */
+    private static KmsService kmsRefusing(KmsKey key, String code, String message) {
+        KmsService kms = Mockito.mock(KmsService.class);
+        Mockito.when(kms.describeKey(ArgumentMatchers.anyString(), ArgumentMatchers.anyString())).thenReturn(key);
+        Mockito.when(kms.dataKeyRefusal(KEY_ARN, "000000000000", REGION)).thenReturn(Optional.of(
+                new KmsService.KeyRefusal(key.getKeyState(), new AwsException(code, message, 400))));
+        return kms;
+    }
+
     private static KmsKey kmsKey(boolean enabled, String state) {
         KmsKey key = new KmsKey();
         key.setKeyId("abcd1234-ef56-7890-abcd-ef1234567890");
+        key.setArn(KEY_ARN);
         key.setEnabled(enabled);
         key.setKeyState(state);
         return key;
@@ -1543,27 +1762,31 @@ class SecretsManagerServiceTest {
         AwsException ex = assertThrows(AwsException.class, () -> serviceWithKms(kms)
                 .createSecret("kms-secret", "v1", null, null, "missing-key", null, REGION));
         assertEquals("InvalidParameterException", ex.getErrorCode());
+        String message = "The operation failed because of an invalid KMS key: Key not found (Service: AWSKMS; "
+                + "Status Code: 404; Error Code: NotFoundException; Request ID: ";
+        assertTrue(ex.getMessage().startsWith(message) && ex.getMessage().endsWith("; Proxy: null)"),
+                ex.getMessage());
     }
 
     @Test
     void createSecretRejectsADisabledKmsKey() {
-        KmsService kms = Mockito.mock(KmsService.class);
-        Mockito.when(kms.describeKey(ArgumentMatchers.anyString(),
-                        ArgumentMatchers.anyString()))
-                .thenReturn(kmsKey(false, "Disabled"));
+        KmsService kms = kmsRefusing(kmsKey(false, "Disabled"), "DisabledException", KEY_ARN + " is disabled.");
 
         AwsException ex = assertThrows(AwsException.class, () -> serviceWithKms(kms)
                 .createSecret("kms-secret", "v1", null, null, "disabled-key", null, REGION));
         assertEquals("EncryptionFailure", ex.getErrorCode());
+        // KMS's refusal, as an SDK words it.
+        String message = "Secrets Manager can't encrypt the secret value: " + KEY_ARN + " is disabled. (Service: "
+                + "AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: ";
+        assertTrue(ex.getMessage().startsWith(message) && ex.getMessage().endsWith("; Proxy: null)"),
+                ex.getMessage());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"PendingDeletion", "PendingReplicaDeletion"})
     void createSecretRejectsAKmsKeyPendingDeletion(String keyState) {
-        KmsService kms = Mockito.mock(KmsService.class);
-        Mockito.when(kms.describeKey(ArgumentMatchers.anyString(),
-                        ArgumentMatchers.anyString()))
-                .thenReturn(kmsKey(true, keyState));
+        KmsService kms = kmsRefusing(kmsKey(true, keyState), "KMSInvalidStateException",
+                KEY_ARN + " is pending deletion.");
 
         AwsException ex = assertThrows(AwsException.class, () -> serviceWithKms(kms)
                 .createSecret("kms-secret", "v1", null, null, "doomed-key", null, REGION));
@@ -1704,7 +1927,18 @@ class SecretsManagerServiceTest {
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.putSecretValue("multi", "sneaky", null, null, REPLICA_REGION, null));
-        assertEquals("InvalidRequestException", ex.getErrorCode());
+        assertEquals("InvalidParameterException", ex.getErrorCode());
+        assertEquals("Operation not permitted on a replica secret. Call must be made in primary secret's region.",
+                ex.getMessage());
+    }
+
+    @Test
+    void restoringAReplicaIsRejected() {
+        service.createSecret("multi", "v", null, null, null, null, REGION);
+        replicate("multi", REPLICA_REGION);
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.restoreSecret("multi", REPLICA_REGION)).getErrorCode());
+        assertNull(service.restoreSecret("multi", REGION).getDeletedDate());
     }
 
     @Test
@@ -1714,7 +1948,11 @@ class SecretsManagerServiceTest {
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.deleteSecret("multi", null, false, REGION));
-        assertEquals("InvalidRequestException", ex.getErrorCode());
+        assertEquals("InvalidParameterException", ex.getErrorCode());
+        Secret primary = service.describeSecret("multi", REGION);
+        assertEquals("You can't delete secret " + primary.getArn() + " that still has replica regions ["
+                + REPLICA_REGION + "].", ex.getMessage());
+        assertNull(primary.getDeletedDate());
     }
 
     @Test
@@ -1749,11 +1987,21 @@ class SecretsManagerServiceTest {
     @Test
     void stopReplicationOnAPrimaryIsRejected() {
         service.createSecret("multi", "v1", null, null, null, null, REGION);
-        replicate("multi", REPLICA_REGION);
+        assertStopRefused("Operation not permitted on a primary/standalone secret.");
 
-        AwsException ex = assertThrows(AwsException.class, () ->
-                service.stopReplicationToReplica("multi", REGION));
-        assertEquals("InvalidRequestException", ex.getErrorCode());
+        replicate("multi", REPLICA_REGION);
+        assertStopRefused("Operation not permitted on a primary secret. Call must be made in replica secret's region.");
+        assertEquals("InSync", service.describeSecret("multi", REGION).getReplicationStatus().getFirst().status());
+
+        service.stopReplicationToReplica("multi", REPLICA_REGION);
+        assertStopRefused("Operation not permitted on a primary/standalone secret.");
+    }
+
+    private void assertStopRefused(String message) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.stopReplicationToReplica("multi", REGION));
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
     }
 
     // ─── ListSecrets planned deletion ──────────────────────────────────────────

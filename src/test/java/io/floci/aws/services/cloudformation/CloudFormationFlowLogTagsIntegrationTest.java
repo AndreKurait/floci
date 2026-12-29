@@ -122,7 +122,8 @@ class CloudFormationFlowLogTagsIntegrationTest {
                         "ResourceType": "VPC",
                         "TrafficType": "ALL",
                         "LogDestinationType": "cloud-watch-logs",
-                        "LogDestination": "arn:aws:logs:us-east-1:000000000000:log-group:/flow/tags"%s
+                        "LogDestination": "arn:aws:logs:us-east-1:000000000000:log-group:/flow/tags",
+                        "DeliverLogsPermissionArn": "arn:aws:iam::000000000000:role/flow-logs-role"%s
                       }
                     }
                   },

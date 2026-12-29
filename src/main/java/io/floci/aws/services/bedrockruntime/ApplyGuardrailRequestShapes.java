@@ -3,7 +3,6 @@ package io.floci.aws.services.bedrockruntime;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.VendoredResources;
@@ -44,9 +43,7 @@ final class ApplyGuardrailRequestShapes {
     /** A version AWS answers with {@link #VERSION_PATTERN}; anything else is {@link #NOT_VALID}. */
     private static final Pattern VERSION_LIKE = Pattern.compile("[0-9]+|DRAFT|ENFORCED");
 
-    private static final JsonNode MODEL = checked();
-
-    private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(MODEL, new Messages());
+    private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(checked(), new Messages());
 
     private ApplyGuardrailRequestShapes() {
     }
@@ -74,9 +71,8 @@ final class ApplyGuardrailRequestShapes {
         ObjectNode bound = request instanceof ObjectNode body
                 ? body.deepCopy() : JacksonConfig.jsonMapper().createObjectNode();
         bound.put("guardrailIdentifier", identifier).put(VERSION, version);
-        List<String> bytes = decodeImageBytes(bound.path("content"));
+        decodeImageBytes(bound.path("content"));
         List<String> violations = new ArrayList<>(CHECK.violations("ApplyGuardrail", bound));
-        violations.addAll(bytes);
         if (!VERSION_SHAPE.matcher(version).matches()) {
             violations.addFirst(SmithyValidationErrors.pattern(VERSION, version, VERSION_PATTERN));
         }
@@ -85,32 +81,20 @@ final class ApplyGuardrailRequestShapes {
         }
     }
 
-    /**
-     * An image's bytes arrive Base64-encoded in JSON; they are decoded for the check, which reads a blob's type but not
-     * its length, so the model's minimum is checked here, without the value, as the image is sensitive.
-     */
-    private static List<String> decodeImageBytes(JsonNode content) {
-        int min = (int) JsonNodes.asLong(MODEL.path("shapes").path("GuardrailImageSourceBytesBlob").path("min"), 0L);
-        List<String> violations = new ArrayList<>();
+    /** An image's bytes arrive Base64-encoded in JSON; they are decoded for the check, which measures them. */
+    private static void decodeImageBytes(JsonNode content) {
         for (int i = 0; content.isArray() && i < content.size(); i++) {
             JsonNode source = content.get(i).path("image").path("source");
             if (!(source instanceof ObjectNode object) || !object.path("bytes").isString()) {
                 continue;
             }
-            byte[] bytes;
             try {
-                bytes = Base64.getDecoder().decode(object.path("bytes").stringValue());
+                object.set("bytes", BinaryNode.valueOf(
+                        Base64.getDecoder().decode(object.path("bytes").stringValue())));
             } catch (IllegalArgumentException expected) {
                 // Left a string, which the check refuses as the wrong type.
-                continue;
-            }
-            object.set("bytes", BinaryNode.valueOf(bytes));
-            if (bytes.length < min) {
-                violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthTooShort(
-                        "content." + (i + 1) + ".member.image.source.bytes", null, min));
             }
         }
-        return violations;
     }
 
     private static JsonNode checked() {
@@ -119,6 +103,8 @@ final class ApplyGuardrailRequestShapes {
         ObjectNode model = (ObjectNode) generated.deepCopy();
         ((ObjectNode) model.path("shapes").path("GuardrailIdentifier")).remove("pattern");
         ((ObjectNode) model.path("shapes").path("GuardrailVersion")).remove("pattern");
+        // The model marks the image around them as sensitive, so a refusal does not repeat the bytes.
+        ((ObjectNode) model.path("shapes").path("GuardrailImageSourceBytesBlob")).put("sensitive", true);
         return model;
     }
 

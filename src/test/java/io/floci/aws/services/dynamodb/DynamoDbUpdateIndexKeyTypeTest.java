@@ -249,10 +249,13 @@ class DynamoDbUpdateIndexKeyTypeTest {
 
     @Test
     void batchExecuteStatementAnswersPerStatement() {
+        call("PutItem", """
+                {"TableName": "Tbl", "Item": {"pk": {"S": "a"}, "sk": {"S": "s2"}, "gk": {"S": "g"}, "num": {"N": "1"}}}
+                """);
         JsonNode responses = call("BatchExecuteStatement", """
                 {"Statements": [
                  {"Statement": "UPDATE \\"Tbl\\" SET gk = 7 WHERE pk = 'a' AND sk = 's'"},
-                 {"Statement": "UPDATE \\"Tbl\\" SET gk = num WHERE pk = 'a' AND sk = 's'"}]}
+                 {"Statement": "UPDATE \\"Tbl\\" SET gk = num WHERE pk = 'a' AND sk = 's2'"}]}
                 """).path("Responses");
         assertThat(responses.get(0).path("Error").path("Code").asText(), is("ValidationError"));
         assertThat(responses.get(0).path("Error").path("Message").asText(),

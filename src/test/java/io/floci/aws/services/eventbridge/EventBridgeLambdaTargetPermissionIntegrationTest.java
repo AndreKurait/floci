@@ -1,5 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -12,6 +14,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,19 +23,22 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.eventbridge.model.EventBridgeException;
 import software.amazon.awssdk.services.eventbridge.model.PutEventsRequestEntry;
-import software.amazon.awssdk.services.eventbridge.model.Target;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -85,6 +91,9 @@ class EventBridgeLambdaTargetPermissionIntegrationTest {
     @InjectSpy
     LambdaService lambda;
 
+    @Inject
+    EventBridgeService eventBridge;
+
     @TestHTTPResource("/")
     URI baseUri;
 
@@ -118,13 +127,28 @@ class EventBridgeLambdaTargetPermissionIntegrationTest {
         cleanup.register(() -> events.deleteRule(request -> request.name(name)));
         events.putRule(request -> request.name(name).eventPattern("{\"source\":[\"" + name + "\"]}"));
         cleanup.register(() -> events.removeTargets(request -> request.rule(name).ids("receiver")));
-        events.putTargets(request -> request.rule(name).targets(
-                Target.builder().id("receiver").arn(functionArn).roleArn(roleArn).build()));
+        if (scenario == Case.ANOTHER_ACCOUNTS_FUNCTION) {
+            EventBridgeException refused = assertThrows(EventBridgeException.class,
+                    () -> putTarget(events, name, functionArn, roleArn));
+            assertEquals("ValidationException", refused.awsErrorDetails().errorCode());
+            assertEquals("RoleArn is required for target " + functionArn + ".",
+                    refused.awsErrorDetails().errorMessage());
+            // One stored while enforcement was off is still there with it on.
+            RequestScopes.runAs(RULE_ACCOUNT, REGION, () -> eventBridge.restoreAcceptedTargets(name, null,
+                    List.of(new Target("receiver", functionArn, null, null)), REGION));
+        } else {
+            putTarget(events, name, functionArn, roleArn);
+        }
         events.putEvents(request -> request.entries(PutEventsRequestEntry.builder()
                 .source(name).detailType("permission-check").detail("{}").build()));
 
         verify(lambda, times(scenario.invoked ? 1 : 0)).invokeArn(eq(functionArn), any(byte[].class),
                 eq(InvocationType.Event));
+    }
+
+    private static void putTarget(EventBridgeClient events, String rule, String arn, String roleArn) {
+        events.putTargets(request -> request.rule(rule)
+                .targets(target -> target.id("receiver").arn(arn).roleArn(roleArn)));
     }
 
     private String createFunction(String account, String name) throws Exception {

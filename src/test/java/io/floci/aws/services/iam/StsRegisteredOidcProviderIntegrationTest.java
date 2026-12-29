@@ -189,7 +189,25 @@ class StsRegisteredOidcProviderIntegrationTest {
                 () -> assume(token(issuer, "sts.amazonaws.com", forged)));
 
         assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+        assertEquals("The web identity token provided could not be validated. See the AssumeRoleWithWebIdentity"
+                + " documentation for requirements.", error.awsErrorDetails().errorMessage());
         assertEquals(400, error.statusCode());
+    }
+
+    /** AWS answers the same whether the token's issuer is registered or not. */
+    @Test
+    void anUnsignedTokenIsRefused() throws Exception {
+        for (String named : List.of(issuer, "https://unregistered.example.test")) {
+            String signed = token(named, "sts.amazonaws.com", privateKey);
+            String header = Base64Url.encode("{\"alg\":\"none\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
+            String unsigned = header + signed.substring(signed.indexOf('.'), signed.lastIndexOf('.') + 1);
+
+            StsException error = assertThrows(StsException.class, () -> assume(unsigned));
+
+            assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+            assertEquals("We don't accept unsigned JWTs", error.awsErrorDetails().errorMessage());
+            assertEquals(400, error.statusCode());
+        }
     }
 
     @Test

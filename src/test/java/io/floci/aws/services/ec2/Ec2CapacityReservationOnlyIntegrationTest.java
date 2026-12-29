@@ -73,7 +73,8 @@ class Ec2CapacityReservationOnlyIntegrationTest {
                     instances.addAll(client.createFleet(value -> value.type("instant")
                             .launchTemplateConfigs(FleetLaunchTemplateConfigRequest.builder()
                                     .launchTemplateSpecification(FleetLaunchTemplateSpecificationRequest.builder()
-                                            .launchTemplateId(selectedTemplate).build()).build())
+                                            .launchTemplateId(selectedTemplate).version("$Default").build())
+                                    .build())
                             .targetCapacitySpecification(value2 -> value2.totalTargetCapacity(1)
                                     .defaultTargetCapacityType("on-demand")))
                             .instances().stream().flatMap(value -> value.instanceIds().stream()).toList());

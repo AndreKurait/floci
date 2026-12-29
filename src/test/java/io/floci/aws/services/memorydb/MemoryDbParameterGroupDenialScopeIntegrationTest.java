@@ -258,7 +258,7 @@ class MemoryDbParameterGroupDenialScopeIntegrationTest {
                 .contentType("application/x-amz-json-1.1").header("X-Amz-Target", "AmazonMemoryDB." + operation)
                 .body(MAPPER.writeValueAsBytes(body)).post(endpoint);
         return new Call(response.statusCode(), response.jsonPath().getString("__type"),
-                response.jsonPath().getString("message"));
+                response.jsonPath().getString("Message"));
     }
 
     private static SdkResponse invoke(MemoryDbClient client, String operation, String name, String arn) {

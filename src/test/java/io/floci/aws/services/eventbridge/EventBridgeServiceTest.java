@@ -52,12 +52,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -161,6 +163,98 @@ class EventBridgeServiceTest {
         Replay ended = service.describeReplay("shared", REGION);
         assertEquals(ReplayState.CANCELLED, ended.getState());
         assertNotNull(ended.getReplayEndTime());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aReplayedEventGoesToTheRulesTheReplayNamesAndIsNotArchivedAgain() {
+        String bus = service.createEventBus("orders", null, null, REGION).getArn();
+        Archive archive = service.createArchive("kept", bus, null, null, 0, REGION);
+        for (String name : List.of("r1", "r2")) {
+            service.putRule(name, "orders", "{\"source\":[\"app\"]}", null, RuleState.ENABLED, null, null, Map.of(),
+                    REGION);
+            service.putTargets(name, "orders", List.of(new Target("t-" + name,
+                    "arn:aws:sqs:us-east-1:000000000000:" + name, null, null)), REGION);
+        }
+        Map<String, Object> entry = new HashMap<>(Map.of("Source", "app", "DetailType", "placed", "Detail", "{}",
+                "EventBusName", "orders", "Resources", new ObjectMapper().createArrayNode().add("order-1")));
+        assertEquals(0, service.putEvents(List.of(entry), REGION).failedCount());
+        assertEquals(1, service.describeArchive("kept", REGION).getEventCount());
+        clearInvocations(dispatcherMock);
+        String r1 = "arn:aws:events:us-east-1:000000000000:rule/orders/r1";
+
+        Replay replay = service.startReplay("again", null, archive.getArchiveArn(), Instant.EPOCH,
+                Instant.now().plusSeconds(60), bus, List.of(r1), REGION);
+
+        assertEquals(List.of(r1), service.describeReplay("again", REGION).getFilterArns());
+        ArgumentCaptor<List<ArchivedEvent>> events = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<Consumer<List<Map<String, Object>>>> sender = ArgumentCaptor.forClass(Consumer.class);
+        verify(replayDispatcherMock).dispatch(eq(replay), events.capture(), sender.capture(), any(), any());
+        assertEquals(List.of("order-1"), events.getValue().getFirst().getResources());
+        entry.put(EventBridgeService.ONLY_RULES, List.of(r1));
+        entry.put(EventBridgeService.OTHER_FIELDS,
+                new ObjectMapper().createObjectNode().put(EventBridgeService.REPLAY_NAME, "again"));
+        sender.getValue().accept(List.of(entry));
+
+        ArgumentCaptor<Rule> matched = ArgumentCaptor.forClass(Rule.class);
+        verify(dispatcherMock).ruleMatched(matched.capture());
+        assertEquals("r1", matched.getValue().getName());
+        assertEquals(1, service.describeArchive("kept", REGION).getEventCount());
+    }
+
+    @Test
+    void aReplayIsRefusedForARuleItCannotGoTo() {
+        String bus = service.createEventBus("orders", null, null, REGION).getArn();
+        String archive = service.createArchive("kept", bus, null, null, 0, REGION).getArchiveArn();
+        for (String busName : new String[] {"orders", null}) {
+            service.putRule("r1", busName, "{\"source\":[\"app\"]}", null, RuleState.ENABLED, null, null, Map.of(),
+                    REGION);
+        }
+        String rules = "arn:aws:events:us-east-1:000000000000:rule/";
+        String reason = "Parameter Destination.FilterArns is not valid. Reason: ";
+
+        assertReplayRefused(archive, bus, "arn:aws:sqs:us-east-1:000000000000:r1", "ValidationException",
+                reason + "Must contain rules ARNs.");
+        assertReplayRefused(archive, bus, rules + "r1", "ValidationException",
+                reason + "Rule must be on the destination event bus.");
+        assertReplayRefused(archive, bus, "arn:aws:events:us-east-1:111122223333:rule/orders/r1", "ValidationException",
+                reason + "Rule must be on the destination event bus.");
+        assertReplayRefused(archive, bus, rules + "orders/Events-Archive-kept", "ValidationException",
+                reason + "Must not be service rule.");
+        assertReplayRefused(archive, bus, rules + "orders/absent", "ResourceNotFoundException",
+                "Rule absent does not exist on EventBus orders.");
+        assertThrows(AwsException.class, () -> service.describeReplay("again", REGION));
+        verifyNoInteractions(replayDispatcherMock);
+    }
+
+    private void assertReplayRefused(String archive, String bus, String rule, String code, String message) {
+        AwsException refused = assertThrows(AwsException.class, () -> service.startReplay("again", null, archive,
+                Instant.EPOCH, Instant.EPOCH.plusSeconds(60), bus, List.of(rule), REGION));
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
+    @Test
+    void aReplayAsksForItsBusBeforeItsArchiveAndForItsTimesAfterIt() {
+        String bus = service.createEventBus("orders", null, null, REGION).getArn();
+        String archive = service.createArchive("kept", bus, null, null, 0, REGION).getArchiveArn();
+        String absentArchive = "arn:aws:events:us-east-1:000000000000:archive/absent";
+        Instant start = Instant.EPOCH.plusSeconds(60);
+
+        AwsException noBus = assertThrows(AwsException.class, () -> service.startReplay("again", null, absentArchive,
+                start, start, "arn:aws:events:us-east-1:000000000000:event-bus/absent", REGION));
+        AwsException noArchive = assertThrows(AwsException.class, () -> service.startReplay("again", null,
+                absentArchive, start, start, bus, REGION));
+        assertEquals("Event bus absent does not exist.", noBus.getMessage());
+        assertEquals("Parameter EventSourceArn is not valid. Reason: Archive absent does not exist.",
+                noArchive.getMessage());
+        for (Instant end : List.of(start, Instant.EPOCH)) {
+            AwsException times = assertThrows(AwsException.class, () -> service.startReplay("again", null, archive,
+                    start, end, bus, REGION));
+            assertEquals("ValidationException", times.getErrorCode());
+            assertEquals("Parameter EventEndTime is not valid. Reason: EventStartTime must be before EventEndTime.",
+                    times.getMessage());
+        }
     }
 
     private Replay storeRunningReplay() {
@@ -557,17 +651,17 @@ class EventBridgeServiceTest {
 
     @Test
     void restoreEventBusConfigurationPutsTheGivenValuesBackAndClearsTheRest() {
-        service.createEventBus("my-bus", null, null, "alias/old", KeyUse.UNASKED,
-                "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+        String oldQueue = "{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:old\"}";
+        service.createEventBus("my-bus", null, null, "alias/old", KeyUse.UNASKED, oldQueue, "{\"Level\":\"ERROR\"}",
                 null, REGION);
-        service.updateEventBus("my-bus", null, "alias/new", KeyUse.UNASKED,
-                "{\"Arn\":\"new\"}", "{\"Level\":\"INFO\"}", REGION);
+        service.updateEventBus("my-bus", null, "alias/new", KeyUse.UNASKED, oldQueue.replace("old", "new"),
+                "{\"Level\":\"INFO\"}", REGION);
 
-        service.restoreEventBusConfiguration("my-bus", "alias/old", "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+        service.restoreEventBusConfiguration("my-bus", "alias/old", oldQueue, "{\"Level\":\"ERROR\"}",
                 REGION);
         EventBus restored = service.describeEventBus("my-bus", REGION);
         assertEquals("alias/old", restored.getKmsKeyIdentifier());
-        assertEquals("{\"Arn\":\"old\"}", restored.getDeadLetterConfig());
+        assertEquals(oldQueue, restored.getDeadLetterConfig());
         assertEquals("{\"Level\":\"ERROR\"}", restored.getLogConfig());
 
         service.restoreEventBusConfiguration("my-bus", null, null, null, REGION);
@@ -1119,6 +1213,106 @@ class EventBridgeServiceTest {
         assertTrue(ruleStore.get("rule:" + REGION + ":default/" + name).isEmpty());
     }
 
+    /** As above by request, which is held to the API's model first. The target's Id is outside it too. */
+    @ParameterizedTest
+    @MethodSource("legacyRuleNamesOutsideThePattern")
+    void aRequestReachesALegacyRuleByItsName(String name) {
+        Rule legacy = new Rule();
+        legacy.setName(name);
+        legacy.setArn("arn:aws:events:us-east-1:000000000000:rule/" + name);
+        legacy.setEventBusName("default");
+        legacy.setState(RuleState.ENABLED);
+        ruleStore.put("rule:" + REGION + ":default/" + name, legacy);
+        String queue = "arn:aws:sqs:us-east-1:000000000000:queue-1";
+        service.putTargets(name, null, List.of(new Target("team target", queue, null, null)), REGION);
+        String rule = "{'Rule':'" + name + "'";
+
+        assertAnswered("DescribeRule", "{'Name':'" + name + "'}");
+        assertAnswered("DisableRule", "{'Name':'" + name + "'}");
+        assertAnswered("EnableRule", "{'Name':'" + name + "'}");
+        assertAnswered("PutTargets", rule + ",'Targets':[{'Id':'t1','Arn':'" + queue + "'}]}");
+        assertAnswered("ListTargetsByRule", rule + "}");
+        assertAnswered("RemoveTargets", rule + ",'Ids':['team target','t1','t2']}");
+        assertTrue(service.listTargetsByRule(name, null, REGION).isEmpty());
+        assertAnswered("DeleteRule", "{'Name':'" + name + "'}");
+        assertTrue(ruleStore.get("rule:" + REGION + ":default/" + name).isEmpty());
+        assertRefused("DescribeRule", "{'Name':'" + name + "'}", "'name' failed to satisfy constraint");
+    }
+
+    @Test
+    void aRequestThatMakesOneIsHeldToTheModel() {
+        service.createEventBus("orders", null, null, REGION);
+        service.putRule("r1", "orders", "{\"source\":[\"a\"]}", null, RuleState.ENABLED, null, null, null, REGION);
+        String queue = "arn:aws:sqs:us-east-1:000000000000:queue-1";
+        service.putTargets("r1", "orders", List.of(new Target("team target", queue, null, null)), REGION);
+        String rule = "{'Rule':'r1','EventBusName':'orders'";
+
+        assertRefused("PutTargets", rule + ",'Targets':[{'Id':'team target','Arn':'" + queue + "'}]}",
+                "Value 'team target' at 'targets.1.member.id' failed to satisfy constraint");
+        assertRefused("RemoveTargets", rule + ",'Ids':['team target','no target']}",
+                "Value '[team target, no target]' at 'ids' failed to satisfy constraint");
+        assertRefused("RemoveTargets", "{'Rule':'r1','Ids':['team target']}",
+                "Value '[team target]' at 'ids' failed to satisfy constraint");
+        assertAnswered("RemoveTargets", rule + ",'Ids':['team target']}");
+        assertTrue(service.listTargetsByRule("r1", "orders", REGION).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"team archive", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+    void aRequestReachesALegacyArchiveAndItsReplayByTheirNames(String name) {
+        String bus = "arn:aws:events:us-east-1:000000000000:event-bus/default";
+        service.describeEventBus(null, REGION);
+        String archive = service.createArchive(name, bus, null, null, 0, REGION).getArchiveArn();
+        service.startReplay(name, null, archive, Instant.EPOCH, Instant.EPOCH.plusSeconds(60), bus, REGION);
+
+        assertAnswered("DescribeReplay", "{'ReplayName':'" + name + "'}");
+        assertAnswered("CancelReplay", "{'ReplayName':'" + name + "'}");
+        assertAnswered("DescribeArchive", "{'ArchiveName':'" + name + "'}");
+        assertAnswered("UpdateArchive", "{'ArchiveName':'" + name + "','RetentionDays':3}");
+        assertRefused("UpdateArchive", "{'ArchiveName':'" + name + "','RetentionDays':-1}",
+                "1 validation error detected: Value '-1' at 'retentionDays'");
+        assertAnswered("DeleteArchive", "{'ArchiveName':'" + name + "'}");
+        assertRefused("DescribeArchive", "{'ArchiveName':'" + name + "'}",
+                "'archiveName' failed to satisfy constraint");
+        assertRefused("CreateArchive", "{'ArchiveName':'" + name + "','EventSourceArn':'" + bus + "'}",
+                "'archiveName' failed to satisfy constraint");
+    }
+
+    @Test
+    void anEmptyArnTakesTheDeadLetterQueueOfABusAway() {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:queue-1";
+        assertRefused("CreateEventBus", "{'Name':'orders','DeadLetterConfig':{'Arn':''}}",
+                "Parameter  is not valid. Reason: Provided Arn is not in correct format.");
+        assertAnswered("CreateEventBus", "{'Name':'orders','DeadLetterConfig':{'Arn':'" + queue + "'}}");
+
+        JsonNode unchanged = assertAnswered("UpdateEventBus", "{'Name':'orders','DeadLetterConfig':{}}");
+        assertEquals(queue, unchanged.at("/DeadLetterConfig/Arn").stringValue());
+        assertFalse(assertAnswered("UpdateEventBus", "{'Name':'orders','DeadLetterConfig':{'Arn':''}}")
+                .has("DeadLetterConfig"));
+        assertFalse(assertAnswered("DescribeEventBus", "{'Name':'orders'}").has("DeadLetterConfig"));
+    }
+
+    private JsonNode assertAnswered(String action, String request) {
+        try (Response response = handle(action, request)) {
+            assertEquals(200, response.getStatus(), () -> action + ": " + response.getEntity());
+            return (JsonNode) response.getEntity();
+        }
+    }
+
+    private void assertRefused(String action, String request, String message) {
+        try (Response response = handle(action, request)) {
+            AwsErrorResponse error = assertInstanceOf(AwsErrorResponse.class, response.getEntity());
+            assertEquals("ValidationException", error.type());
+            assertTrue(error.message().contains(message), error.message());
+        }
+    }
+
+    private Response handle(String action, String request) {
+        return new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), JacksonConfig.jsonMapper())
+                .handle(action, JacksonConfig.jsonMapper().readTree(request.replace('\'', '"')), REGION);
+    }
+
     static Stream<String> legacyRuleNamesOutsideThePattern() {
         return Stream.of("r".repeat(65), "team rule");
     }
@@ -1542,8 +1736,9 @@ class EventBridgeServiceTest {
 
     @Test
     void crossAccountBusUpdateReplacesStoredTargetWithoutArn() {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
-        service.putTargets("role-rule", null, List.of(new Target("bus", null, null, null)), REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
+        service.restoreAcceptedTargets("role-rule", null, List.of(new Target("bus", null, null, null)), REGION);
         String arn = "arn:aws:events:us-east-1:111111111111:event-bus/destination";
 
         service.putTargets("role-rule", null, List.of(new Target("bus", arn, null, null)), REGION);
@@ -1561,7 +1756,8 @@ class EventBridgeServiceTest {
             "aws-cn, cn-north-1"
     })
     void omittedRoleOnCrossAccountBusUpdateRetainsTheStoredRole(String partition, String region) {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, region);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, region);
         String arn = "arn:" + partition + ":events:" + region + ":111111111111:event-bus/destination";
         Target original = new Target("bus", arn, null, null);
         original.setRoleArn("arn:" + partition + ":iam::000000000000:role/eventbridge-target");
@@ -1582,7 +1778,8 @@ class EventBridgeServiceTest {
             "arn:aws:events:us-east-1:111111111111:rule/other"
     })
     void omittedRoleDoesNotRetainRolesForOtherTargetTypes(String arn) {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         Target original = new Target("target", arn, null, null);
         original.setRoleArn("arn:aws:iam::000000000000:role/original");
         service.putTargets("role-rule", null, List.of(original), REGION);
@@ -1594,7 +1791,8 @@ class EventBridgeServiceTest {
 
     @Test
     void replacingCrossAccountBusArnOrIdDoesNotCopyTheOldRole() {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         String arn = "arn:aws:events:us-east-1:111111111111:event-bus/original";
         Target original = new Target("bus", arn, null, null);
         original.setRoleArn("arn:aws:iam::000000000000:role/original");
@@ -1609,7 +1807,8 @@ class EventBridgeServiceTest {
 
     @Test
     void explicitRoleUpdateReplacesCrossAccountBusRole() {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         String arn = "arn:aws:events:us-east-1:111111111111:event-bus/destination";
         Target original = new Target("bus", arn, null, null);
         original.setRoleArn("arn:aws:iam::000000000000:role/original");
@@ -1641,7 +1840,8 @@ class EventBridgeServiceTest {
     @ParameterizedTest
     @ValueSource(ints = {38, 1600})
     void putTargetsAcceptsWellFormedRoleArnWithinModelLengthBounds(int length) {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         Target target = new Target("workflow", "arn:aws:states:us-east-1:000000000000:stateMachine:example", null, null);
         String prefix = "arn:aws:iam::000000000000:role/";
         target.setRoleArn(prefix + "r".repeat(length - prefix.length()));
@@ -1867,7 +2067,7 @@ class EventBridgeServiceTest {
         String pattern = "{\"detail\":{\"value\":[{\"numeric\":[" + comparisons + "]}]}}";
 
         assertEquals(expected, service.matchesPattern(event, pattern));
-        assertEquals(expected, service.testEventPattern(pattern, "{\"detail\":{\"value\":" + value + "}}"));
+        assertEquals(expected, service.testEventPattern(pattern, event("{\"value\":" + value + "}")));
         service.putRule("valid-numeric", null, pattern, null, RuleState.ENABLED, null, null, null, REGION);
         assertEquals(pattern, service.describeRule("valid-numeric", null, REGION).getEventPattern());
     }
@@ -1877,7 +2077,7 @@ class EventBridgeServiceTest {
     void malformedNumericComparisonIsRejectedByPublicApis(String pattern) {
         for (String detail : List.of("{\"severity\":7}", "{\"severity\":\"7\"}", "{}")) {
             AwsException error = assertThrows(AwsException.class,
-                    () -> service.testEventPattern(pattern, "{\"source\":\"example.test\",\"detail\":" + detail + "}"));
+                    () -> service.testEventPattern(pattern, event(detail)));
             assertEquals("InvalidEventPatternException", error.getErrorCode());
             assertEquals(400, error.getHttpStatus());
         }
@@ -1900,15 +2100,77 @@ class EventBridgeServiceTest {
         assertEquals(original, service.describeRule("existing", null, REGION).getEventPattern());
     }
 
+    private static String event(String detail) {
+        return "{\"id\":\"e-1\",\"detail-type\":\"Example\",\"source\":\"example.test\",\"account\":\"000000000000\","
+                + "\"time\":\"2026-11-06T00:00:00Z\",\"region\":\"us-east-1\",\"detail\":" + detail + "}";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"id", "detail-type", "source", "account", "time", "region"})
+    void testEventPatternRefusesAnEventWithoutAFieldOfTheEnvelope(String field) {
+        String event = event("{}").replace("\"" + field + "\"", "\"x\"");
+        assertInvalidEvent("Parameter Event is not valid.", event);
+        assertInvalidEvent("Parameter Event is not valid.", "{not json");
+        assertInvalidEvent("Parameter Event is not valid. Reason: Invalid time.",
+                event("{}").replace("2026-11-06T00:00:00Z", "yesterday"));
+        assertTrue(service.testEventPattern("{\"source\":[\"example.test\"]}",
+                event("{}").replace(",\"detail\":{}", "")));
+    }
+
+    private void assertInvalidEvent(String message, String event) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.testEventPattern("{\"source\":[\"example.test\"]}", event));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "10.0.0.0/24,          10.0.0.255,        true",
+            "10.0.0.0/24,          10.0.1.0,          false",
+            "10.0.0.77/24,         10.0.0.1,          true",
+            "10.0.0.0/24,          10.0.0.1:443,      false",
+            "10.0.0.0/24,          10.0.0.1/32,       false",
+            "10.0.0.0/24,          10.0.0,            false",
+            "10.0.0.0/24,          999.0.0.1,         false",
+            "10.0.0.0/24,          2001:db8::1,       false",
+            "2001:db8:1:12::/64,   2001:DB8:1:12::9,  true",
+            "2001:db8:1:12::/64,   2001:db8:1:13::9,  false",
+            "0.0.0.0/0,            2001:db8::1,       true",
+            "::/0,                 192.0.2.10,        true",
+            "::/0,                 host,              false",
+            "::/0,                 :::::,             false",
+            "0.0.0.0/0,            999.0.0.1,         false"
+    })
+    void aCidrFilterMatchesTheAddressesOfItsBlock(String block, String address, boolean expected) {
+        String pattern = "{\"detail\":{\"ip\":[{\"cidr\":\"" + block + "\"}]}}";
+        assertEquals(expected, service.testEventPattern(pattern, event("{\"ip\":\"" + address + "\"}")));
+        assertEquals(expected, service.testEventPattern(pattern, event("{\"ip\":[1,\"" + address + "\"]}")));
+        assertFalse(service.testEventPattern(pattern, event("{}")));
+    }
+
+    /** PutRule reads a {@code $or} that joins nothing as a field of that name. */
+    @Test
+    void anOrThatJoinsNothingIsAField() {
+        String pattern = "{\"detail\":{\"$or\":[\"a\",{\"prefix\":\"b\"}]}}";
+        service.putRule("or-field", null, pattern, null, RuleState.ENABLED, null, null, null, REGION);
+
+        assertTrue(service.matchesPattern(Map.of("Detail", "{\"$or\":\"a\"}"), pattern));
+        assertTrue(service.matchesPattern(Map.of("Detail", "{\"$or\":\"bc\"}"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Detail", "{\"$or\":\"c\"}"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Detail", "{\"a\":\"a\"}"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "a", "Detail", "{}"), "{\"$or\":[\"a\"]}"));
+    }
+
     @Test
     void numericFieldNameIsNotConfusedWithNumericOperator() {
-        assertTrue(service.testEventPattern("{\"detail\":{\"numeric\":[7]}}", "{\"detail\":{\"numeric\":7}}"));
+        assertTrue(service.testEventPattern("{\"detail\":{\"numeric\":[7]}}", event("{\"numeric\":7}")));
     }
 
     @Test
     void exactLiteralsMatchArrayElements() {
-        assertTrue(service.testEventPattern("{\"detail\":{\"value\":[7]}}", "{\"detail\":{\"value\":[3,7]}}"));
-        assertFalse(service.testEventPattern("{\"detail\":{\"value\":[7]}}", "{\"detail\":{\"value\":[3,6]}}"));
+        assertTrue(service.testEventPattern("{\"detail\":{\"value\":[7]}}", event("{\"value\":[3,7]}")));
+        assertFalse(service.testEventPattern("{\"detail\":{\"value\":[7]}}", event("{\"value\":[3,6]}")));
     }
 
     @Test
@@ -2551,7 +2813,7 @@ class EventBridgeServiceTest {
 
     @Test
     void testEventPatternMatchesAnyTopLevelFieldOfTheEvent() {
-        String event = "{\"source\":\"my.app\",\"tenant\":\"a\",\"meta\":{\"id\":7}}";
+        String event = event("{}").replace("\"region\"", "\"tenant\":\"a\",\"meta\":{\"id\":7},\"region\"");
         assertTrue(service.testEventPattern("{\"tenant\":[\"a\"],\"meta\":{\"id\":[7]}}", event));
         assertFalse(service.testEventPattern("{\"tenant\":[\"b\"]}", event));
         assertFalse(service.testEventPattern("{\"tenant\":[{\"exists\":false}]}", event));

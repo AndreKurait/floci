@@ -178,6 +178,9 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
                     secretArn, attachmentOwner, region);
 
             SecretTargetValue current = readSecretJsonObject(secretArn, null, region);
+            if (!secretArn.equals(previousSecretArn) && !ctx.engine().goesBack()) {
+                requireCredentials(current.json());
+            }
             ObjectNode desiredSecretJson = current.json().deepCopy();
             SECRET_TARGET_CONNECTION_KEYS.forEach(desiredSecretJson::remove);
 
@@ -287,6 +290,14 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
             return Optional.of(new SecretTargetValue(version.getVersionId(), ((ObjectNode) parsed).deepCopy()));
         } catch (JacksonException e) {
             return Optional.empty();
+        }
+    }
+
+    /** Refuses a secret to attach that has no user or no password; one attached before keeps its attachment. */
+    private static void requireCredentials(ObjectNode secret) {
+        if (!secret.has("username") || !secret.has("password")) {
+            throw new AwsException("InvalidRequest",
+                    "The keys \"username\" and \"password\" must exist in the secret to attach a target.", 400);
         }
     }
 

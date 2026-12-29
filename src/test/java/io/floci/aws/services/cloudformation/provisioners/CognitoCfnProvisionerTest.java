@@ -548,7 +548,8 @@ class CognitoCfnProvisionerTest {
         Map<String, Object> neverDeclared = requests.getAllValues().getLast();
         neverDeclared.forEach(dropped::remove);
         assertEquals(Map.of("AdminCreateUserConfig", Map.of(), "AutoVerifiedAttributes", List.of(),
-                "LambdaConfig", Map.of(), "Policies", Map.of()), dropped);
+                "LambdaConfig", Map.of(), "Policies", Map.of("PasswordPolicy", CognitoService.DEFAULT_PASSWORD_POLICY)),
+                dropped);
         assertEquals(Set.of("UserPoolId", "UserPoolName", "PoolName"), neverDeclared.keySet());
     }
 

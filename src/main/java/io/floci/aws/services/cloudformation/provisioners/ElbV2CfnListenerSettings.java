@@ -94,7 +94,7 @@ final class ElbV2CfnListenerSettings {
                 }
             }, () -> {
                 if (!settings(prior, MODIFY_RULE).equals(settings(current, MODIFY_RULE))) {
-                    service.modifyRule(region, arn, prior.getConditions(), prior.getActions(), prior.getTransforms());
+                    service.restoreRuleSettings(region, arn, prior);
                 }
             });
         });

@@ -84,7 +84,7 @@ class CloudWatchOTelEnrichmentIntegrationTest {
         json(region, "UpdateOTelEnrichment", "{}")
                 .then().statusCode(404)
                 .header("x-amzn-query-error", "ResourceNotFoundException;Sender")
-                .body("message", equalTo("OTel enrichment is not enabled for this account"));
+                .body("Message", equalTo("OTel enrichment is not enabled for this account"));
     }
 
     @Test
@@ -136,14 +136,14 @@ class CloudWatchOTelEnrichmentIntegrationTest {
         json(region, "UpdateOTelEnrichment", "{\"IncludeFilters\":{}}")
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("Start of structure or map found where not expected."));
+                .body("Message", equalTo("Start of structure or map found where not expected."));
         json(region, "UpdateOTelEnrichment", "{\"IncludeFilters\":[{\"MetricNames\":\"CPUUtilization\"}]}")
                 .then().statusCode(400)
-                .body("message", equalTo("Expected list or null"));
+                .body("Message", equalTo("Expected list or null"));
         json(region, "UpdateOTelEnrichment", "{\"EnableTagEnrichment\":\"maybe\"}")
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("STRING_VALUE can not be converted to an Boolean"));
+                .body("Message", equalTo("STRING_VALUE can not be converted to an Boolean"));
         json(region, "GetOTelEnrichment", "{}")
                 .then().statusCode(200)
                 .body("IncludeFilters[0].Namespace", equalTo("AWS/EC2"))

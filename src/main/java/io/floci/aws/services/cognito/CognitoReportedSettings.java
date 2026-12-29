@@ -73,7 +73,7 @@ final class CognitoReportedSettings {
         return addOns;
     }
 
-    /** The policies, a password policy with the character classes it doesn't require. */
+    /** The policies, a password policy with the classes it doesn't require and the days of a temporary password. */
     static Map<String, Object> policies(UserPool pool) {
         Map<String, Object> policies = copyOf(pool.getPolicies());
         if (policies.get("PasswordPolicy") instanceof Map<?, ?> given) {
@@ -82,6 +82,8 @@ final class CognitoReportedSettings {
                     "RequireUppercase", "RequireLowercase", "RequireNumbers", "RequireSymbols")) {
                 putDefault(passwordPolicy, requirement, false);
             }
+            putDefault(passwordPolicy, "TemporaryPasswordValidityDays",
+                    CognitoService.temporaryPasswordValidityDays(pool));
             policies.put("PasswordPolicy", passwordPolicy);
         }
         return policies;

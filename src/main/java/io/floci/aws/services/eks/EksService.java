@@ -3509,10 +3509,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return ec2Service.resolveLaunchTemplateData(region, id, name, version);
         } catch (AwsException e) {
             switch (e.getErrorCode()) {
-                case "InvalidLaunchTemplateId.NotFound", "InvalidLaunchTemplateName.NotFoundException" ->
+                case "InvalidLaunchTemplateId.NotFound", "InvalidLaunchTemplateName.NotFoundException",
+                     "InvalidLaunchTemplateName.MalformedException" ->
                     throw new AwsException("InvalidParameterException",
                             "Launch template could not be found : " + e.getMessage(), 400);
-                case "InvalidLaunchTemplateVersion.NotFound", "InvalidLaunchTemplateVersion.Malformed" ->
+                case "InvalidLaunchTemplateId.VersionNotFound", "InvalidParameterValue" ->
                     throw new AwsException("InvalidParameterException", e.getMessage(), 400);
                 default -> throw e;
             }

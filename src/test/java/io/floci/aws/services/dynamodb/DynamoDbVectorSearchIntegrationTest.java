@@ -1091,7 +1091,7 @@ class DynamoDbVectorSearchIntegrationTest {
         call("SearchVectors", body)
                 .statusCode(400)
                 .body("__type", equalTo(type))
-                .body("message", equalTo(message));
+                .body("ValidationException".equals(type) ? "message" : "Message", equalTo(message));
     }
 
     // ── Search condition operators ──

@@ -96,6 +96,24 @@ class AutoScalingTerminationTest {
     }
 
     @Test
+    void aMemberTheMinimumSizeNeedsIsNotTerminatedWithoutAReplacement() {
+        group.setMinSize(1);
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.terminateInstanceInAutoScalingGroup(REGION, INSTANCE, true));
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals("Currently, desiredSize equals minSize (1). Terminating instance without replacement will violate "
+                + "group's min size constraint. Either set shouldDecrementDesiredCapacity flag to false or lower "
+                + "group's min size.", failure.getMessage());
+        assertEquals("InService", group.getInstances().getFirst().getLifecycleState());
+        assertEquals(1, group.getDesiredCapacity());
+        assertTrue(service.describeScalingActivities(REGION, GROUP).isEmpty());
+
+        service.terminateInstanceInAutoScalingGroup(REGION, INSTANCE, false);
+        assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
+        assertEquals(1, group.getDesiredCapacity());
+    }
+
+    @Test
     void activityWaitsWhileTheClassicLoadBalancerDrains() {
         group.setLoadBalancerNames(List.of("draining"));
         when(classic.deregisteringInstances(REGION, "draining")).thenReturn(Set.of(INSTANCE), Set.of());

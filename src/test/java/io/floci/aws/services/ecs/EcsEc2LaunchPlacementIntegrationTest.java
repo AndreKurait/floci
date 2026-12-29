@@ -152,7 +152,7 @@ class EcsEc2LaunchPlacementIntegrationTest {
             try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
                 Ec2Exception none = assertThrows(Ec2Exception.class,
                         () -> ec2.describeInstances(describe -> describe.instanceIds(id)), id);
-                assertEquals("InvalidInstanceID.NotFound", none.awsErrorDetails().errorCode());
+                assertEquals("InvalidInstanceID.Malformed", none.awsErrorDetails().errorCode());
             }
         }
     }

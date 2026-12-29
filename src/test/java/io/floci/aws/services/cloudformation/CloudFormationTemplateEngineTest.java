@@ -693,6 +693,20 @@ class CloudFormationTemplateEngineTest {
                 """)));
     }
 
+    @Test
+    void theNotificationArnsAreAListWhereverTheyAre() {
+        String properties = """
+                {"Topics": {"Ref": "AWS::NotificationARNs"},
+                 "Text": {"Fn::Join": [" ", {"Ref": "AWS::NotificationARNs"}]},
+                 "Second": {"Fn::Select": [1, {"Ref": "AWS::NotificationARNs"}]}}
+                """;
+        assertEquals(json("{\"Topics\": [\"a\", \"b\"], \"Text\": \"a b\", \"Second\": \"b\"}"),
+                engineWithTypedParameters(Map.of("AWS::NotificationARNs", "a,b"), Map.of())
+                        .resolveNode(json(properties)));
+        assertEquals(json("{\"Topics\": []}"), engineWithTypedParameters(Map.of(), Map.of())
+                .resolveNode(json("{\"Topics\": {\"Ref\": \"AWS::NotificationARNs\"}}")));
+    }
+
     private CloudFormationTemplateEngine engineWithCondition(String name, boolean value) {
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
                 "stack/id", Map.of(), Map.of(), Map.of(), Map.of(name, value), Map.of(), mapper,

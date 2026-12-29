@@ -31,6 +31,7 @@ import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
+import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Image;
 import io.floci.aws.services.ec2.model.Instance;
@@ -97,6 +98,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.awaitility.Awaitility;
 import org.bouncycastle.openssl.PEMKeyPair;
@@ -112,6 +114,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
+import org.mockito.stubbing.Answer;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -209,6 +212,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -1188,6 +1192,60 @@ class Ec2ServiceTest {
         assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isEmpty());
         vpcs.delete("222222222222/us-east-1::vpc-default");
         assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isPresent());
+    }
+
+    /** A template stored with values that are refused now keeps them, and so does a version made from it. */
+    @Test
+    void aVersionOfATemplateStoredWithARefusedValueIsMade() {
+        LaunchTemplateData.MetadataOptions metadata = new LaunchTemplateData.MetadataOptions();
+        metadata.setHttpTokens("on");
+        LaunchTemplateData data = new LaunchTemplateData();
+        data.setMetadataOptions(metadata);
+        LaunchTemplate stored = new LaunchTemplate();
+        stored.setLaunchTemplateId("lt-0123456789abcdef0");
+        stored.setLaunchTemplateName("my template");
+        stored.setRegion("us-east-1");
+        stored.setData(data);
+        InMemoryStorage<String, LaunchTemplate> templates = new InMemoryStorage<>();
+        templates.put("000000000000/us-east-1::lt-0123456789abcdef0", stored);
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-launch-templates.json",
+                new AccountAwareStorageBackend<>(templates, null, "000000000000"))));
+        LaunchTemplateData asked = new LaunchTemplateData();
+        asked.setInstanceType("t3.small");
+
+        LaunchTemplate version = service.createLaunchTemplateVersion("us-east-1", null, "my template", "$Latest",
+                asked);
+
+        assertEquals("2", version.getLatestVersionNumber());
+        assertEquals("on", version.getData().getMetadataOptions().getHttpTokens());
+        assertEquals("t3.small", version.getData().getInstanceType());
+    }
+
+    /** Default VPCs and subnets from before their IDs were the account's keep their names, and their flow logs. */
+    @ParameterizedTest
+    @CsvSource({"VPC, vpc-default", "VPC, vpc-default-us-east-1", "Subnet, subnet-default-a"})
+    void aDefaultNetworkStoredUnderANameGetsItsFlowLog(String type, String id) {
+        InMemoryStorage<String, Vpc> vpcs = new InMemoryStorage<>();
+        InMemoryStorage<String, Subnet> subnets = new InMemoryStorage<>();
+        vpcs.put("000000000000/us-east-1::" + id, new Vpc());
+        subnets.put("000000000000/us-east-1::" + id, new Subnet());
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of(
+                "ec2-vpcs.json", new AccountAwareStorageBackend<>(vpcs, null, "000000000000"),
+                "ec2-subnets.json", new AccountAwareStorageBackend<>(subnets, null, "000000000000"))));
+        FlowLogService flowLogs = new FlowLogService(service, mock(FlowLogBucketAccess.class),
+                new InMemoryStorage<>());
+        Ec2QueryHandler handler = new Ec2QueryHandler(service, mock(EmulatorConfig.class), flowLogs,
+                mock(Ec2EbsEncryptionService.class), mock(Ec2BlockPublicAccessService.class),
+                mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"));
+        MultivaluedMap<String, String> asked = new MultivaluedHashMap<>(Map.of("ResourceType", type,
+                "ResourceId.1", id, "TrafficType", "ALL", "LogDestinationType", "s3",
+                "LogDestination", "arn:aws:s3:::flows"));
+
+        Response response = handler.handle("CreateFlowLogs", asked, "us-east-1");
+
+        assertEquals(200, response.getStatus());
+        assertEquals(List.of(id), flowLogs.describeFlowLogs("us-east-1", List.of()).stream()
+                .map(FlowLog::getResourceId).toList());
     }
 
     @Test
@@ -5414,6 +5472,308 @@ class Ec2ServiceTest {
         assertEquals(extra.getMacAddress(), device.getValue().getMacAddress());
     }
 
+    /** Catches: a caller with a timeout that finds the interface in use when it asks again for a slow device. */
+    @Test
+    void anAttachmentIsAnsweredBeforeItsDeviceIsThere() throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        String otherSubnet = publicSubnet(service, region, "10.247.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        String extra = service.createNetworkInterface(region, otherSubnet, null, null, List.of(), List.of(),
+                List.of()).getNetworkInterfaceId();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        try {
+            NetworkInterfaceAttachment made = assertTimeoutPreemptively(Duration.ofSeconds(10), () ->
+                    service.beginNetworkInterfaceAttachment(region, extra, instance.getInstanceId(), 1, 0));
+
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertEquals("attaching", service.attachmentStatus(made.getAttachmentId()));
+            assertEquals(List.of(extra), interfacesWithAttachmentStatus(service, region, "attaching"));
+            assertEquals(List.of(instance.getInstanceId()), instancesWithAttachmentStatus(service, region, "attaching"));
+            AwsException again = assertThrows(AwsException.class, () -> service.beginNetworkInterfaceAttachment(
+                    region, extra, instance.getInstanceId(), 1, 0));
+            assertEquals("InvalidParameterValue", again.getErrorCode());
+            assertEquals("Instance '" + instance.getInstanceId()
+                    + "' already has an interface attached at device index '1'.", again.getMessage());
+
+            release.countDown();
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("attached", service.attachmentStatus(made.getAttachmentId())));
+            assertEquals(List.of(), interfacesWithAttachmentStatus(service, region, "attaching"));
+            assertTrue(interfacesWithAttachmentStatus(service, region, "attached").contains(extra));
+            assertEquals(List.of(), instancesWithAttachmentStatus(service, region, "attaching"));
+            verify(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /** Catches: a caller with a timeout that asks again for a slow detachment and is told there is no attachment. */
+    @Test
+    void aDetachmentIsAnsweredBeforeTheDeviceIsGone() throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        String extra = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(), List.of())
+                .getNetworkInterfaceId();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(30, TimeUnit.SECONDS));
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        try {
+            String attachment = service.beginNetworkInterfaceAttachment(region, extra, instance.getInstanceId(), 1, 0)
+                    .getAttachmentId();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                service.beginNetworkInterfaceDetachment(region, attachment, false);
+                service.beginNetworkInterfaceDetachment(region, attachment, false);
+            });
+
+            assertEquals(List.of(extra), interfacesWithAttachmentStatus(service, region, "detaching"));
+            assertEquals(List.of(instance.getInstanceId()),
+                    instancesWithAttachmentStatus(service, region, "detaching"));
+            verify(manager, never()).unplugNetworkInterface(any(), any());
+
+            release.countDown();
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("available",
+                    service.describeNetworkInterfaces(region, List.of(extra), Map.of()).networkInterfaces().getFirst()
+                            .getStatus()));
+            verify(manager, timeout(10_000)).unplugNetworkInterface(any(), any());
+            assertEquals(List.of(), instancesWithAttachmentStatus(service, region, "detaching"));
+            assertEquals("InvalidAttachmentID.NotFound", assertThrows(AwsException.class,
+                    () -> service.beginNetworkInterfaceDetachment(region, attachment, false)).getErrorCode());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static List<String> interfacesWithAttachmentStatus(Ec2Service service, String region, String status) {
+        return service.describeNetworkInterfaces(region, List.of(), Map.of("attachment.status", List.of(status)))
+                .networkInterfaces().stream().map(NetworkInterface::getNetworkInterfaceId).toList();
+    }
+
+    private static List<String> instancesWithAttachmentStatus(Ec2Service service, String region, String status) {
+        return service.describeInstances(region, List.of(),
+                        Map.of("network-interface.attachment.status", List.of(status)))
+                .stream().flatMap(reservation -> reservation.getInstances().stream())
+                .map(Instance::getInstanceId).toList();
+    }
+
+    /** Catches: a device that is added after its attachment is gone, which nothing removes again. */
+    @Test
+    void aDetachThatOvertakesTheDeviceLeavesNone() throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        instance.setInstanceType("m5.large"); // a t3.micro has room for two interfaces only
+        List<String> extras = new ArrayList<>();
+        for (String cidr : List.of("10.247.0.0/24", "10.248.0.0/24")) {
+            extras.add(service.createNetworkInterface(region, publicSubnet(service, region, cidr), null, null,
+                    List.of(), List.of(), List.of()).getNetworkInterfaceId());
+        }
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        try {
+            // The first device holds the instance's turn, so the second attachment is still without its own.
+            service.beginNetworkInterfaceAttachment(region, extras.get(0), instance.getInstanceId(), 1, 0);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            NetworkInterfaceAttachment second = service.beginNetworkInterfaceAttachment(region, extras.get(1),
+                    instance.getInstanceId(), 2, 0);
+            instance.getNetworkInterfaces().removeIf(eni -> extras.get(1).equals(eni.getNetworkInterfaceId()));
+
+            release.countDown();
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("attached", service.attachmentStatus(second.getAttachmentId())));
+
+            ArgumentCaptor<InstanceNetworkInterface> device = ArgumentCaptor.forClass(InstanceNetworkInterface.class);
+            verify(manager).plugNetworkInterfaceOrFail(any(), device.capture(), any(), any());
+            assertEquals(extras.get(0), device.getValue().getNetworkInterfaceId());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /** Catches: a device that is left out for good because a stop or a start came between the answer and the device,
+     *  and one that waits on for an instance that ends. */
+    @ParameterizedTest
+    @CsvSource({"stopping, stopped", "pending, running", "stopping, shutting-down"})
+    void aDeviceWaitsForTheEndOfAStopOrAStart(String transition, String settled) throws Exception {
+        Map<String, InstanceState> states = Map.of("stopping", InstanceState.stopping(), "stopped",
+                InstanceState.stopped(), "pending", InstanceState.pending(), "running", InstanceState.running(),
+                "shutting-down", InstanceState.shuttingDown());
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.246.0.0/24"),
+                null);
+        instance.setInstanceType("m5.large");
+        List<String> extras = new ArrayList<>();
+        for (String cidr : List.of("10.247.0.0/24", "10.248.0.0/24")) {
+            extras.add(service.createNetworkInterface(region, publicSubnet(service, region, cidr), null, null,
+                    List.of(), List.of(), List.of()).getNetworkInterfaceId());
+        }
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> plugged = new CopyOnWriteArrayList<>();
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            plugged.add(call.<InstanceNetworkInterface>getArgument(1).getNetworkInterfaceId() + " "
+                    + instance.getState().getName());
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        try {
+            NetworkInterfaceAttachment first = service.beginNetworkInterfaceAttachment(region, extras.get(0),
+                    instance.getInstanceId(), 1, 0);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            NetworkInterfaceAttachment second = service.beginNetworkInterfaceAttachment(region, extras.get(1),
+                    instance.getInstanceId(), 2, 0);
+            instance.setState(states.get(transition));
+            release.countDown();
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("attached", service.attachmentStatus(first.getAttachmentId())));
+            Thread.sleep(500);
+            assertEquals("attaching", service.attachmentStatus(second.getAttachmentId()));
+
+            instance.setState(states.get(settled));
+
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("attached", service.attachmentStatus(second.getAttachmentId())));
+            List<String> expected = new ArrayList<>(List.of(extras.get(0) + " " + transition));
+            if (!"shutting-down".equals(settled)) {
+                expected.add(extras.get(1) + " " + settled);
+            }
+            assertEquals(expected, plugged);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /**
+     * Catches: a start that gives an interface the device its attachment is about to give it. The attachment then
+     * fails on the device that is there and takes it away again.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStartLeavesTheDeviceToTheAttachment(boolean stoppedFirst) throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        EmulatorConfig config = mockConfig(false);
+        EmulatorConfig.NetworkConfig network = mock(EmulatorConfig.NetworkConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network()).thenReturn(network);
+        when(network.securityGroupEnforcement().enabled()).thenReturn(true);
+        AmiImageResolver images = mock(AmiImageResolver.class);
+        when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+        Ec2Service service = new Ec2Service(config, manager, mock(Ec2PortForwardManager.class), images,
+                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.246.0.0/24"),
+                null);
+        instance.setInstanceType("m5.large");
+        List<String> extras = new ArrayList<>();
+        for (String cidr : List.of("10.247.0.0/24", "10.248.0.0/24")) {
+            extras.add(service.createNetworkInterface(region, publicSubnet(service, region, cidr), null, null,
+                    List.of(), List.of(), List.of()).getNetworkInterfaceId());
+        }
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Set<String> devices = ConcurrentHashMap.newKeySet();
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            if (!devices.add(call.<InstanceNetworkInterface>getArgument(1).getNetworkInterfaceId())) {
+                throw new IllegalStateException("the namespace has this device");
+            }
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        doAnswer(call -> devices.add(call.<InstanceNetworkInterface>getArgument(1).getNetworkInterfaceId()))
+                .when(manager).restoreAttachedInterface(any(), any(), any(), any());
+        doAnswer(call -> {
+            instance.setState(InstanceState.stopped());
+            return null;
+        }).when(manager).stop(any(Instance.class));
+        try {
+            // The first device is being added, and the second one waits for its turn.
+            List<NetworkInterfaceAttachment> made = new ArrayList<>();
+            made.add(service.beginNetworkInterfaceAttachment(region, extras.get(0), instance.getInstanceId(), 1, 0));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            made.add(service.beginNetworkInterfaceAttachment(region, extras.get(1), instance.getInstanceId(), 2, 0));
+            if (stoppedFirst) {
+                service.stopInstances(region, List.of(instance.getInstanceId()));
+            }
+            service.startInstances(region, List.of(instance.getInstanceId()));
+            assertEquals(stoppedFirst ? "pending" : "running", instance.getState().getName());
+            release.countDown();
+            instance.setState(InstanceState.running());
+
+            for (NetworkInterfaceAttachment each : made) {
+                Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                        assertEquals("attached", service.attachmentStatus(each.getAttachmentId())));
+            }
+            assertEquals(Set.copyOf(extras), devices);
+            assertEquals(3, instance.getNetworkInterfaces().size());
+            verify(manager, never()).restoreAttachedInterface(any(), any(), any(), any());
+            verify(manager, never()).unplugNetworkInterface(any(), any());
+
+            // From now on a start restores both, as after every stop.
+            service.startInstances(region, List.of(instance.getInstanceId()));
+            verify(manager, times(2)).restoreAttachedInterface(any(), any(), any(), any());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /** Catches: an attachment that stays without a device, so that every further try finds the interface in use. */
+    @Test
+    void aDeviceThatCannotBeAddedLeavesTheInterfaceAvailable() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.246.0.0/24"),
+                null);
+        String extra = service.createNetworkInterface(region, publicSubnet(service, region, "10.247.0.0/24"), null,
+                null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+        when(manager.plugNetworkInterfaceOrFail(any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("no device")).thenReturn(Optional.empty());
+
+        NetworkInterfaceAttachment failed = service.beginNetworkInterfaceAttachment(region, extra,
+                instance.getInstanceId(), 1, 0);
+
+        Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertEquals("attached", service.attachmentStatus(failed.getAttachmentId())));
+        NetworkInterface left = service.describeNetworkInterfaces(region, List.of(extra), Map.of())
+                .networkInterfaces().getFirst();
+        assertEquals("available", left.getStatus());
+        assertNull(left.getAttachment());
+        assertEquals(1, instance.getNetworkInterfaces().size());
+        verify(manager).unplugNetworkInterface(eq(instance), any());
+
+        service.beginNetworkInterfaceAttachment(region, extra, instance.getInstanceId(), 1, 0);
+
+        verify(manager, timeout(10_000).times(2)).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        assertEquals(2, instance.getNetworkInterfaces().size());
+    }
+
     @ParameterizedTest
     @CsvSource({"false,false", "true,false", "false,true", "true,true"})
     void attachedInterfacePolicyUsesItsOwnerAccount(boolean foreign, boolean restore) throws Exception {
@@ -5552,6 +5912,119 @@ class Ec2ServiceTest {
         }
     }
 
+    /**
+     * Docker takes seconds to add a device, which has no policy until then. The one it gets is built from what the
+     * interface holds at that time, and a change that has not ended is waited for: a change of groups tells the
+     * firewall first and then stores them, one of IPv6 addresses the other way round.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDevicesPolicyWaitsForAChangeOfItsInterface(boolean ipv6) throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager, new InMemoryStorageFactory(), enforcingConfig());
+        Ec2ContainerManager.HeldGroups heldGroups = heldGroups(service, manager);
+        String region = "us-east-1";
+        Vpc vpc = service.createVpc(region, "10.247.0.0/24", false);
+        service.associateAmazonProvidedIpv6CidrBlock(region, vpc.getVpcId());
+        String block = vpc.getIpv6CidrBlockAssociationSet().getFirst().getIpv6CidrBlock().replace("/56", "/64");
+        String subnetId = service.createSubnet(region, vpc.getVpcId(), "10.247.0.0/24", region + "a", null, block)
+                .getSubnetId();
+        Instance instance = runningContainerInstance(service, region,
+                publicSubnet(service, region, "10.246.0.0/24"), null);
+        String interfaceId = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(),
+                List.of()).getNetworkInterfaceId();
+        SecurityGroup web = service.createSecurityGroup(region, "web", "web", vpc.getVpcId());
+        service.attachNetworkInterface(region, interfaceId, instance.getInstanceId(), 1);
+        InstanceNetworkInterface attached = instance.getNetworkInterfaces().getLast();
+        CountDownLatch changing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Answer<Void> untilReleased = call -> {
+            changing.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            return null;
+        };
+        doAnswer(untilReleased).when(manager).updateSecurityGroups(eq(interfaceId), any(), any(), any());
+        doAnswer(untilReleased).when(manager).updateIpv6Addresses(eq(interfaceId), any());
+        AtomicReference<Thread> opening = new AtomicReference<>();
+        AtomicReference<List<SecurityGroup>> groups = new AtomicReference<>();
+        AtomicReference<List<String>> addresses = new AtomicReference<>();
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> change = workers.submit(() -> {
+                if (ipv6) {
+                    service.assignIpv6Addresses(region, interfaceId, List.of(), 1);
+                } else {
+                    service.modifyNetworkInterfaceAttribute(region, interfaceId,
+                            new Ec2Service.NetworkInterfaceAttributeChange(List.of(web.getGroupId()), null, null, null,
+                                    null), false);
+                }
+            });
+            assertTrue(changing.await(5, TimeUnit.SECONDS));
+            Future<?> opened = workers.submit(() -> {
+                opening.set(Thread.currentThread());
+                heldGroups.whileHeld(instance, attached, (held, prefixLists) -> {
+                    groups.set(held);
+                    addresses.set(List.copyOf(attached.getIpv6Addresses()));
+                });
+            });
+            awaitBlockedOrDone(opening, opened);
+            assertFalse(opened.isDone(), "The change has not ended");
+            release.countDown();
+            change.get(5, TimeUnit.SECONDS);
+            opened.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+
+        if (ipv6) {
+            assertEquals(1, addresses.get().size());
+        } else {
+            assertEquals(List.of(web), groups.get());
+        }
+    }
+
+    /** An image pull can take minutes: an instance starts with the groups it is given while it is pending. */
+    @Test
+    void aPendingOrStoppingInstancesGroupsReachItsFirewall() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager, new InMemoryStorageFactory(), enforcingConfig());
+        Ec2ContainerManager.HeldGroups heldGroups = heldGroups(service, manager);
+        String region = "us-east-1";
+        Instance instance = service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(),
+                publicSubnet(service, region, "10.246.0.0/24"), null, List.of(), null, null)
+                .getInstances().getFirst();
+        InstanceNetworkInterface primary = instance.getNetworkInterfaces().getFirst();
+        SecurityGroup web = service.createSecurityGroup(region, "web", "web", instance.getVpcId());
+        assertEquals("pending", instance.getState().getName());
+
+        service.modifyInstanceGroups(region, instance.getInstanceId(), List.of(web.getGroupId()));
+
+        // The firewall it may have already, and the one it gets later.
+        verify(manager).updateSecurityGroups(eq(primary.getNetworkInterfaceId()), eq(Set.of(web.getGroupId())), any(),
+                any());
+        AtomicReference<List<SecurityGroup>> groups = new AtomicReference<>();
+        heldGroups.whileHeld(instance, primary, (held, prefixLists) -> groups.set(held));
+        assertEquals(List.of(web), groups.get());
+
+        // Its workload may run for a while yet.
+        instance.setState(InstanceState.stopping());
+        SecurityGroup last = service.createSecurityGroup(region, "last", "last", instance.getVpcId());
+        service.modifyInstanceGroups(region, instance.getInstanceId(), List.of(last.getGroupId()));
+        verify(manager).updateSecurityGroups(eq(primary.getNetworkInterfaceId()), eq(Set.of(last.getGroupId())), any(),
+                any());
+    }
+
+    /** What the container manager reads an interface's groups with, once the service has given it that. */
+    private static Ec2ContainerManager.HeldGroups heldGroups(Ec2Service service, Ec2ContainerManager manager) {
+        service.restoreMetadataRegistrations();
+        ArgumentCaptor<Ec2ContainerManager.HeldGroups> heldGroups =
+                ArgumentCaptor.forClass(Ec2ContainerManager.HeldGroups.class);
+        verify(manager).setHeldGroups(heldGroups.capture());
+        return heldGroups.getValue();
+    }
+
     private static Ec2Service containerModeService() {
         return containerModeService(mock(Ec2ContainerManager.class));
     }
@@ -5561,13 +6034,18 @@ class Ec2ServiceTest {
     }
 
     private static Ec2Service containerModeService(Ec2ContainerManager containerManager, StorageFactory storageFactory) {
+        return containerModeService(containerManager, storageFactory, mockConfig(false));
+    }
+
+    private static Ec2Service containerModeService(Ec2ContainerManager containerManager, StorageFactory storageFactory,
+                                                    EmulatorConfig config) {
         when(containerManager.reachablePublicAddress(any())).thenAnswer(invocation -> {
             Instance instance = invocation.getArgument(0);
             return instance.getDockerContainerId() == null ? null : "127.0.0.1";
         });
         AmiImageResolver images = mock(AmiImageResolver.class);
         when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
-        return new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class), images,
+        return new Ec2Service(config, containerManager, mock(Ec2PortForwardManager.class), images,
                 mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storageFactory);
     }
 
@@ -6909,17 +7387,17 @@ class Ec2ServiceTest {
         legacy.setVpcId("vpc-0legacy000000000");
         legacy.setRegion("us-east-1");
         NatGatewayAddress address = new NatGatewayAddress();
-        address.setNetworkInterfaceId("eni-0legacy000000000");
+        address.setNetworkInterfaceId("eni-0123456789abcdef0");
         address.setPrivateIp("10.0.0.5");
         legacy.getNatGatewayAddresses().add(address);
         rawGateways.put("us-east-1::nat-0legacy000000000", legacy);
 
         NetworkInterface ni = service.describeNetworkInterfaces(service.callerAccountId(), "us-east-1",
-                List.of("eni-0legacy000000000"), Map.of()).networkInterfaces().getFirst();
+                List.of("eni-0123456789abcdef0"), Map.of()).networkInterfaces().getFirst();
         assertEquals("nat_gateway", ni.getInterfaceType());
         assertEquals("us-east-1a", ni.getAvailabilityZone());
         AwsException e = assertThrows(AwsException.class, () -> service.describeNetworkInterfaces(
-                "999999999999", "us-east-1", List.of("eni-0legacy000000000"), Map.of()));
+                "999999999999", "us-east-1", List.of("eni-0123456789abcdef0"), Map.of()));
         assertEquals("InvalidNetworkInterfaceID.NotFound", e.getErrorCode());
     }
 
@@ -10896,7 +11374,7 @@ class Ec2ServiceTest {
         Ec2Service service = mockModeService();
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.describeKeyPairs("us-east-1", List.of(), List.of("key-missing")));
+                () -> service.describeKeyPairs("us-east-1", List.of(), List.of("key-0123456789abcdef0")));
         assertEquals("InvalidKeyPair.NotFound", error.getErrorCode());
     }
 
@@ -12015,6 +12493,7 @@ class Ec2ServiceTest {
         verify(containers).setVpcDomainName(any());
         verify(containers).setGuestRebootHandler(any());
         verify(containers).setGuestGivenUpHandler(any());
+        verify(containers).setHeldGroups(any());
         verify(containers).setNamespaceListener(any());
         if (enabled) {
             verify(containers).restoreMetadataRegistration(instance);
@@ -16776,14 +17255,19 @@ class Ec2ServiceTest {
     }
 
     private static Ec2Service enforcingIpv6Service(Ec2ContainerManager manager) {
+        return new Ec2Service(enforcingConfig(), manager, mock(Ec2PortForwardManager.class),
+                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory());
+    }
+
+    private static EmulatorConfig enforcingConfig() {
         EmulatorConfig config = mockConfig(false);
         EmulatorConfig.NetworkConfig network = mock(EmulatorConfig.NetworkConfig.class);
         EmulatorConfig.SecurityGroupEnforcementConfig enforcement = mock(EmulatorConfig.SecurityGroupEnforcementConfig.class);
         when(config.network()).thenReturn(network);
         when(network.securityGroupEnforcement()).thenReturn(enforcement);
         when(enforcement.enabled()).thenReturn(true);
-        return new Ec2Service(config, manager, mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class),
-                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        return config;
     }
 
     private static List<String> ipv6Egress(SecurityGroup group) {
@@ -17885,7 +18369,7 @@ class Ec2ServiceTest {
         service.deleteLaunchTemplateVersions("us-east-1", template.getLaunchTemplateId(), null, List.of("2"), false);
         AwsException error = assertThrows(AwsException.class, () -> service.resolveLaunchTemplateData(
                 "us-east-1", template.getLaunchTemplateId(), null, "2"));
-        assertEquals("InvalidLaunchTemplateVersion.NotFound", error.getErrorCode());
+        assertEquals("InvalidLaunchTemplateId.VersionNotFound", error.getErrorCode());
         assertNotNull(service.resolveLaunchTemplateData("us-east-1", template.getLaunchTemplateId(), null, "1"));
     }
 

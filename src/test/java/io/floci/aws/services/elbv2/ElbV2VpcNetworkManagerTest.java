@@ -3,6 +3,7 @@ package io.floci.aws.services.elbv2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -299,6 +300,24 @@ class ElbV2VpcNetworkManagerTest {
     }
 
     @Test
+    void anInternetFacingNameHasItsIpv6AddressInsideAVpcTooAndAnInternalOneDoesNot() {
+        nativeDocker();
+        ElbV2FrontendManager frontends = mock(ElbV2FrontendManager.class);
+        when(frontends.enabled()).thenReturn(true);
+        ElbV2VpcNetworkManager owner = new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks,
+                frontends);
+        LoadBalancer balancer = new LoadBalancer();
+        when(frontends.externalIpv6Addresses(balancer)).thenReturn(List.of("2001:db8::10"));
+        ClientVpc caller = new ClientVpc("111111111111", "us-west-2", "vpc-caller");
+
+        balancer.setScheme("internet-facing");
+        assertEquals(List.of("2001:db8::10"), owner.externalIpv6Addresses(balancer, null));
+        assertEquals(List.of("2001:db8::10"), owner.externalIpv6Addresses(balancer, caller));
+        balancer.setScheme("internal");
+        assertEquals(List.of(), owner.externalIpv6Addresses(balancer, caller));
+    }
+
+    @Test
     void shutdownRetiresFrontendsWithTheirHelpersAndAResetStopsThemFirst() {
         ElbV2FrontendManager frontends = mock(ElbV2FrontendManager.class);
         ElbV2VpcNetworkManager owner = new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks,
@@ -478,6 +497,40 @@ class ElbV2VpcNetworkManagerTest {
         SecurityGroupPolicy.Peer anyone = new SecurityGroupPolicy.Peer("203.0.113.9", null, null, Set.of());
         for (boolean egress : new boolean[]{false, true}) {
             assertTrue(SecurityGroupPolicy.allows(node.groups(), egress, "tcp", 443, -1, anyone, Map.of()));
+        }
+    }
+
+    @Test
+    void theFirewallLearnsWhetherANodesIpv6AddressIsInDns() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenReturn(nodeInterface("eni-node", "10.0.1.10"));
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1"));
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("10.0.1.10"));
+        ArgumentCaptor<List<SecurityGroupFirewallManager.Protection>> batch = ArgumentCaptor.captor();
+        doThrow(new IllegalStateException("the test ends here")).when(firewall).registerAll(batch.capture());
+
+        ElbV2FrontendManager frontends = mock(ElbV2FrontendManager.class);
+        ElbV2VpcNetworkManager owner = new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks,
+                frontends);
+        when(config.tls().httpsPort()).thenReturn(4567);
+
+        for (String[] given : new String[][]{{"internet-facing", "dualstack", "frontends", "true"},
+                {"internet-facing", "dualstack", "no frontends", "false"},
+                {"internet-facing", "ipv4", "frontends", "false"}, {"internal", "dualstack", "frontends", "false"}}) {
+            when(frontends.enabled()).thenReturn("frontends".equals(given[2]));
+            LoadBalancer balancer = networkLoadBalancer("named");
+            balancer.setSecurityGroups(new ArrayList<>());
+            balancer.setAvailabilityZones(List.of(zone("subnet-a")));
+            balancer.setScheme(given[0]);
+            balancer.setIpAddressType(given[1]);
+            assertEquals("the test ends here", assertThrows(IllegalStateException.class,
+                    () -> owner.reconcile(balancer, () -> {})).getMessage());
+            assertEquals(Boolean.valueOf(given[3]), batch.getValue().getFirst().endpoint().ipv6InDns(),
+                    String.join(" ", given));
         }
     }
 

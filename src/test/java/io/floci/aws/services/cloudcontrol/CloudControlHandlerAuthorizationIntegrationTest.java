@@ -187,7 +187,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
             cloudControl(operation, named.deepCopy().put("DesiredState", "{}"), auth(key, "cloudcontrol"))
                     .statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", containsString("is not authorized to perform: iam:PassRole on resource: " + role));
+                    .body("Message", containsString("is not authorized to perform: iam:PassRole on resource: " + role));
         }
     }
 
@@ -255,7 +255,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
             cloudControl(operation, named.deepCopy().put("DesiredState", "{}"), ROOT)
                     .statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", equalTo(message));
+                    .body("Message", equalTo(message));
         }
     }
 
@@ -270,7 +270,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withoutDescribe).put("Identifier", group), ROOT)
                 .statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: Access denied for "
+                .body("Message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: Access denied for "
                         + "operation 'logs:DescribeLogGroups'\\. \\(HandlerErrorCode: AccessDenied, RequestToken: "
                         + UUID_PATTERN + "\\)"));
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withDescribe).put("Identifier", group), ROOT)

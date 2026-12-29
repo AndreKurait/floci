@@ -280,6 +280,24 @@ class RdsCfnProvisionerTest {
                 null);
     }
 
+    /** Recorded by AWS: Fn::GetAtt MasterUserSecret.SecretArn is the ARN DescribeDBInstances gives. */
+    @Test
+    void theSecretOfAManagedPasswordIsAnAttribute() {
+        String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-1-AbCdEf";
+        DbInstance instance = stubCreatedInstance("mydb");
+        when(instance.getMasterUserSecretArn()).thenReturn(secret);
+        String template = """
+                {"DBInstanceIdentifier":"mydb","Engine":"postgres","MasterUsername":"admin",
+                 "ManageMasterUserPassword":true}
+                """;
+        assertEquals(secret, provision("Db", "AWS::RDS::DBInstance", template).getAttributes()
+                .get("MasterUserSecret.SecretArn"));
+
+        when(instance.getMasterUserSecretArn()).thenReturn(null);
+        assertFalse(provision("Db", "AWS::RDS::DBInstance", template.replace("\"ManageMasterUserPassword\":true",
+                "\"MasterUserPassword\":\"secret\"")).getAttributes().containsKey("MasterUserSecret.SecretArn"));
+    }
+
     @Test
     void aDbInstanceTakesItsCaCertificateAndExposesItsDetails() {
         DbInstance instance = stubCreatedInstance("mydb");
@@ -339,6 +357,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getReaderEndpoint()).thenReturn(new DbEndpoint("mycluster-ro.local", 5432));
         when(cluster.getDbClusterArn()).thenReturn("arn:aws:rds:us-east-1:000000000000:cluster:mycluster");
         when(cluster.getDbClusterResourceId()).thenReturn("cluster-ABCDEFGHIJKLMNOP");
+        when(cluster.getMasterUserSecretArn()).thenReturn("arn:aws:secretsmanager:us-east-1:000000000000:secret:s-1");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
                 anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
@@ -348,6 +367,8 @@ class RdsCfnProvisionerTest {
                 {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql","EngineVersion":"16.3",
                  "MasterUsername":"admin","MasterUserPassword":"secret","DatabaseName":"appdb"}
                 """);
+        assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:s-1",
+                r.getAttributes().get("MasterUserSecret.SecretArn"));
 
         assertEquals("mycluster", r.getPhysicalId());
         assertEquals("mycluster.local", r.getAttributes().get("Endpoint.Address"));

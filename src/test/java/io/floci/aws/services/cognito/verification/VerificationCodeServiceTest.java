@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -105,9 +106,7 @@ class VerificationCodeServiceTest {
     @Test
     void consume_consumedSignupOrResetCode_throwsNotFound() {
         // Unlike the attribute-verification purposes, SIGNUP_CONFIRMATION and
-        // PASSWORD_RESET delete on consume rather than retaining a tombstone: that
-        // reuse behavior was never validated against real Cognito for ConfirmSignUp
-        // or ConfirmForgotPassword, so it stays exactly as it was before this change.
+        // PASSWORD_RESET delete on consume rather than retaining a tombstone.
         String signupCode = service.issue("pool", "alice",
             VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));
         service.consume("pool", "alice",
@@ -169,11 +168,14 @@ class VerificationCodeServiceTest {
                 () -> service.consume("pool", "alice",
                     VerificationCode.Purpose.SIGNUP_CONFIRMATION, "000000"));
         }
-        // Even the real code should now fail — store entry was invalidated.
+        // Even the real code is a wrong one now, and a new one can be sent at once.
         VerificationCodeException ex = assertThrows(VerificationCodeException.class,
             () -> service.consume("pool", "alice",
                 VerificationCode.Purpose.SIGNUP_CONFIRMATION, code));
-        assertEquals(VerificationCodeException.Kind.NOT_FOUND, ex.getKind());
+        assertEquals(VerificationCodeException.Kind.MISMATCH, ex.getKind());
+        assertFalse(service.hasUsableCode("pool", "alice", VerificationCode.Purpose.SIGNUP_CONFIRMATION));
+        service.consume("pool", "alice", VerificationCode.Purpose.SIGNUP_CONFIRMATION,
+            service.issue("pool", "alice", VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24)));
     }
 
     @Test
@@ -317,7 +319,7 @@ class VerificationCodeServiceTest {
 
         VerificationCodeException ex = assertThrows(VerificationCodeException.class,
             () -> slow.consume("pool", "alice", VerificationCode.Purpose.EMAIL_OTP, code));
-        assertEquals(VerificationCodeException.Kind.NOT_FOUND, ex.getKind());
+        assertEquals(VerificationCodeException.Kind.MISMATCH, ex.getKind());
     }
 
     /** A code sent while the one before it is redeemed stays usable: redeeming the old code cannot delete it. */

@@ -48,6 +48,11 @@ public final class RequestConstraintCheck {
         /** {@code value} at {@code path} is not of the shape's JSON {@code type}. */
         AwsException type(String path, String type);
 
+        /** As {@link #type(String, String)}, for a service that says what it was given instead: {@code value}. */
+        default AwsException type(String path, String type, JsonNode value) {
+            return type(path, type);
+        }
+
         /** {@code size} (a length, a count or a number's value) is outside {@code min}..{@code max}. */
         AwsException bounds(String path, String type, Long min, Long max, Number size);
 
@@ -193,19 +198,23 @@ public final class RequestConstraintCheck {
     private final SmithyValidationErrors.Violations memberForm;
     /** The form every list and map answers in, or {@code null} to follow each shape's {@code sensitive} flag. */
     private final SmithyValidationErrors.Violations collectionForm;
+    /** The form a shape without the {@code sensitive} flag answers in. */
+    private final SmithyValidationErrors.Violations quotedForm;
     private final Set<String> wordable = ConcurrentHashMap.newKeySet();
     /** {@link #canWord}'s answer for each operation, which the model never changes. */
     private final Map<String, Boolean> canWord = new ConcurrentHashMap<>();
 
     private RequestConstraintCheck(JsonNode model, Messages messages, ViolationOrder order,
                                    StructureText structureText, SmithyValidationErrors.Violations memberForm,
-                                   SmithyValidationErrors.Violations collectionForm) {
+                                   SmithyValidationErrors.Violations collectionForm,
+                                   SmithyValidationErrors.Violations quotedForm) {
         this.model = model;
         this.messages = messages;
         this.order = order;
         this.structureText = structureText;
         this.memberForm = memberForm;
         this.collectionForm = collectionForm;
+        this.quotedForm = quotedForm;
         this.patterns = VendoredShapes.patterns(model.path("shapes"));
     }
 
@@ -234,7 +243,7 @@ public final class RequestConstraintCheck {
                                               SmithyValidationErrors.Violations memberForm) {
         return VendoredResources.read(name, description,
                 input -> new RequestConstraintCheck(MAPPER.readTree(input), messages, order, structureText,
-                        memberForm, null));
+                        memberForm, null, SmithyValidationErrors.Violations.QUOTED));
     }
 
     public static RequestConstraintCheck of(JsonNode model, Messages messages) {
@@ -253,12 +262,21 @@ public final class RequestConstraintCheck {
     public static RequestConstraintCheck of(JsonNode model, Messages messages, ViolationOrder order,
                                             StructureText structureText,
                                             SmithyValidationErrors.Violations memberForm) {
-        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, null);
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, null,
+                SmithyValidationErrors.Violations.QUOTED);
     }
 
     /** This check with every list and map answering in {@code form} too, as a service that quotes neither does. */
     public RequestConstraintCheck withCollectionForm(SmithyValidationErrors.Violations form) {
-        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, form);
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, form, quotedForm);
+    }
+
+    /**
+     * This check with every shape the model does not mark {@code sensitive} answering in {@code form}, as a service
+     * that quotes a long value in part does.
+     */
+    public RequestConstraintCheck withQuotedForm(SmithyValidationErrors.Violations form) {
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, collectionForm, form);
     }
 
     /**
@@ -398,7 +416,7 @@ public final class RequestConstraintCheck {
             default -> false;
         };
         if (!validType) {
-            throw messages.type(path, type);
+            throw messages.type(path, type, value);
         }
         Number size = switch (type) {
             case "string" -> value.stringValue(null).codePointCount(0, value.stringValue(null).length());
@@ -653,7 +671,7 @@ public final class RequestConstraintCheck {
     private void collectStructure(String name, JsonNode value, String path, String errorPath, List<String> found) {
         JsonNode shape = model.path("shapes").path(name);
         if (!value.isObject()) {
-            throw messages.type(errorPath, "structure");
+            throw messages.type(errorPath, "structure", value);
         }
         if (JsonNodes.asBoolean(shape.path("union"), false)) {
             int set = 0;
@@ -695,7 +713,7 @@ public final class RequestConstraintCheck {
             case "structure" -> collectStructure(name, value, path, errorPath, found);
             case "string" -> {
                 if (!value.isString()) {
-                    throw messages.type(errorPath, type);
+                    throw messages.type(errorPath, type, value);
                 }
                 if (!SystemTags.given(value.stringValue(null))) {
                     found.addAll(VendoredShapes.stringViolations(shape, patterns.get(name), value.stringValue(null), path,
@@ -705,7 +723,7 @@ public final class RequestConstraintCheck {
             case "integer", "long" -> collectInteger(shape, type, value, path, errorPath, form, found);
             case "float", "double" -> {
                 if (!value.isNumber()) {
-                    throw messages.type(errorPath, type);
+                    throw messages.type(errorPath, type, value);
                 }
                 BigDecimal number = JsonNodes.decimalValue(value);
                 if (shape.has("min") && number.compareTo(BigDecimal.valueOf(JsonNodes.asLong(shape.get("min"), 0L))) < 0) {
@@ -716,12 +734,18 @@ public final class RequestConstraintCheck {
             }
             case "boolean" -> {
                 if (!value.isBoolean()) {
-                    throw messages.type(errorPath, type);
+                    throw messages.type(errorPath, type, value);
                 }
             }
             case "blob" -> {
                 if (!value.isBinary()) {
-                    throw messages.type(errorPath, type);
+                    throw messages.type(errorPath, type, value);
+                }
+                int bytes = value.binaryValue().length;
+                String size = sizeViolation(shape, bytes);
+                if (size != null) {
+                    String quoted = "java.nio.HeapByteBuffer[pos=0 lim=" + bytes + " cap=" + bytes + "]";
+                    found.add(form.constraint(path, quoted, size));
                 }
             }
             case "list" -> collectList(name, shape, value, path, errorPath, collectionFormOf(shape), found);
@@ -735,7 +759,7 @@ public final class RequestConstraintCheck {
         boolean fits = "integer".equals(type) ? value.isIntegralNumber() && JsonNodes.canConvertToInt(value)
                 : value.isIntegralNumber() && JsonNodes.canConvertToLong(value);
         if (!fits) {
-            throw messages.type(errorPath, type);
+            throw messages.type(errorPath, type, value);
         }
         long number = JsonNodes.longValue(value);
         if (shape.has("min") && number < JsonNodes.asLong(shape.get("min"), 0L)) {
@@ -748,7 +772,7 @@ public final class RequestConstraintCheck {
     private void collectList(String name, JsonNode shape, JsonNode value, String path, String errorPath,
                              SmithyValidationErrors.Violations form, List<String> found) {
         if (!value.isArray()) {
-            throw messages.type(errorPath, "list");
+            throw messages.type(errorPath, "list", value);
         }
         String memberName = JsonNodes.asText(shape.path("member"));
         String memberType = JsonNodes.asText(model.path("shapes").path(memberName).path("type"));
@@ -828,7 +852,7 @@ public final class RequestConstraintCheck {
     private void collectMap(JsonNode shape, JsonNode value, String path, String errorPath,
                             SmithyValidationErrors.Violations form, List<String> found) {
         if (!value.isObject()) {
-            throw messages.type(errorPath, "map");
+            throw messages.type(errorPath, "map", value);
         }
         String mapText = mapText(value);
         String size = sizeViolation(shape, counted(shape, value));
@@ -869,7 +893,7 @@ public final class RequestConstraintCheck {
             default -> item.isNumber();
         };
         if (!fits) {
-            throw messages.type(errorPath, type);
+            throw messages.type(errorPath, type, item);
         }
         if (!"string".equals(type) || SystemTags.given(item.stringValue(null))) {
             return false;
@@ -961,9 +985,9 @@ public final class RequestConstraintCheck {
     }
 
     /** The form {@code shape}'s own {@code sensitive} flag picks. */
-    private static SmithyValidationErrors.Violations shapeFormOf(JsonNode shape) {
+    private SmithyValidationErrors.Violations shapeFormOf(JsonNode shape) {
         return JsonNodes.asBoolean(shape.path("sensitive"), false)
                 ? SmithyValidationErrors.Violations.WITHOUT_VALUES
-                : SmithyValidationErrors.Violations.QUOTED;
+                : quotedForm;
     }
 }

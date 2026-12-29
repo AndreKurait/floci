@@ -23,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.DelegationRequests.entityArn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -511,8 +512,27 @@ class DelegationRequestServiceTest {
         assertEquals(List.of(claimed.getDelegationRequestId()),
                 listed.stream().map(DelegationRequest::getDelegationRequestId).toList());
         assertEquals(1, service.list(CUSTOMER, CUSTOMER_ARN).size());
-        assertEquals(0, service.list(CUSTOMER, "arn:aws:iam::000000000002:user/someone").size());
         assertEquals(0, service.list(PARTNER, null).size());
+    }
+
+    /** A principal of the caller's account can be asked for, one that isn't there too, and no other. */
+    @Test
+    void anOwnerOfAnotherAccountIsRefused() {
+        assertEquals(List.of(), service.list(CUSTOMER, "arn:aws:iam::" + CUSTOMER + ":user/absent"));
+        for (String other : List.of("arn:aws:iam::000000000003:user/someone", "arn:aws:s3:::no-account-at-all")) {
+            AwsException refused = assertThrows(AwsException.class, () -> service.list(CUSTOMER, other));
+            assertEquals("InvalidInput", refused.getErrorCode());
+            assertEquals("Owner ID does not match the caller", refused.getMessage());
+        }
+    }
+
+    @Test
+    void aPolicyTemplateOfAnAccountIsRefused() {
+        AwsException refused = refusedCreate("d", "workflow-1", null,
+                new DelegationPermission("arn:aws:iam::000000000001:policy-template/theirs", List.of()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals("Invalid ARN: account numbers are not acceptable for template ARNs!", refused.getMessage());
     }
 
     @Test
@@ -548,14 +568,9 @@ class DelegationRequestServiceTest {
     }
 
     @Test
-    void anArnNamingAnotherKindOfEntityIsNotSupported() {
-        DelegationRequestService.Summary summary =
-                service.summarize(PARTNER, "arn:aws:iam::" + PARTNER + ":user/admin", null);
-
-        // The one state the model has for an entity type AWS says it does not summarize.
-        assertEquals("NOT_SUPPORTED", summary.state());
-        assertNull(summary.content());
-        assertEquals("en", summary.locale());
+    void anArnNamingAnotherKindOfEntityIsRefused() {
+        assertRefused("ValidationError", "Invalid resource type in ARN",
+                () -> service.summarize(PARTNER, "arn:aws:iam::" + PARTNER + ":user/admin", null));
     }
 
     @Test
@@ -565,11 +580,8 @@ class DelegationRequestServiceTest {
         // Only IAM registers a delegation request, so another service's ARN names another kind of
         // entity however its resource reads. Reading the id out of it regardless would also let a
         // caller denied on the request reach its summary through an ARN no deny names.
-        DelegationRequestService.Summary summary =
-                service.summarize(PARTNER, "arn:aws:s3:::delegation-request/" + id, null);
-
-        assertEquals("NOT_SUPPORTED", summary.state());
-        assertNull(summary.content());
+        assertRefused("ValidationError", "Invalid resource type in ARN",
+                () -> service.summarize(PARTNER, "arn:aws:s3:::delegation-request/" + id, null));
     }
 
     @Test

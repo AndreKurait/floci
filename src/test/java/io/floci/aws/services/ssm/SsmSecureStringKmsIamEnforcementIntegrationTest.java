@@ -64,7 +64,7 @@ class SsmSecureStringKmsIamEnforcementIntegrationTest {
         for (Read read : reads(name, path)) {
             ssm(reader, read.action(), read.body()).statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", containsString("is not authorized to perform: kms:Decrypt on resource: "
+                    .body("Message", containsString("is not authorized to perform: kms:Decrypt on resource: "
                             + keyArn));
             ssm(decrypter, read.action(), read.body()).statusCode(200)
                     .body(read.value(), equalTo(VALUE));

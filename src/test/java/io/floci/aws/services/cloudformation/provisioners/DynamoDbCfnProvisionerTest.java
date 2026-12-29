@@ -516,7 +516,7 @@ class DynamoDbCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(dynamoDb).putStreamResourcePolicy(STREAM_ARN, STREAM_DENY, "us-east-1");
+        verify(dynamoDb).restoreStreamResourcePolicy(STREAM_ARN, STREAM_DENY, "us-east-1");
         assertEquals(STREAM_DENY, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR));
         assertEquals(STREAM_ARN, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR));
     }
@@ -536,7 +536,7 @@ class DynamoDbCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(dynamoDb).putStreamResourcePolicy(NEXT_STREAM_ARN, STREAM_DENY, "us-east-1");
+        verify(dynamoDb).restoreStreamResourcePolicy(NEXT_STREAM_ARN, STREAM_DENY, "us-east-1");
         verify(dynamoDb, never()).deleteStreamResourcePolicy(anyString(), anyString());
         assertEquals(NEXT_STREAM_ARN, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR));
     }
@@ -937,6 +937,24 @@ class DynamoDbCfnProvisionerTest {
 
         verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
         verify(dynamoDb, never()).deleteResourcePolicy(anyString(), any(), anyString());
+    }
+
+    /** The policy may be from an earlier version, and one that is refused today. */
+    @Test
+    void aRolledBackUpdatePutsTheTablesPreviousPolicyBackUnchecked() throws Exception {
+        String earlier = "{\"Statement\":[{\"Effect\":\"Allow\",\"NotPrincipal\":\"*\"}]}";
+        existingTable(table(false));
+        when(dynamoDb.resourcePolicyOf(TABLE_NAME, "us-east-1")).thenReturn(Optional.of(earlier));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR, earlier);
+        provisioner.provision(r, props(POLICY_PROPS), updateCtx(TABLE_NAME, POLICY_PROPS));
+        verify(dynamoDb).putResourcePolicy(TABLE_NAME, DOCUMENT, "us-east-1");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(dynamoDb).restoreResourcePolicy(TABLE_NAME, earlier, "us-east-1");
+        assertEquals(earlier, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR));
     }
 
     /** A document whose template text is unchanged still changes when a reference in it resolves to a new value. */

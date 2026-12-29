@@ -37,7 +37,6 @@ import static io.floci.aws.testing.StepFunctionsTestClient.policy;
 import static io.floci.aws.testing.StepFunctionsTestClient.trusting;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** SNS and EventBridge tasks under IAM enforcement; each destination forwards to a queue the test reads. */
@@ -660,19 +659,22 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(task, role(STATES_TRUST, READ_ONLY)), "{}"));
 
-        assertEquals("FAILED", completed.jsonPath().getString("status"), completed.asString());
-        assertNotEquals("EventBridge.AmazonEventBridgeException", completed.jsonPath().getString("error"),
+        assertFailed(completed, "EventBridge.AmazonEventBridgeException");
+        assertTrue(completed.jsonPath().getString("cause").startsWith("1 validation error detected: Value "
+                + "'arn:aws:events:' at 'entries.1.member.eventBusName' failed to satisfy constraint"),
                 completed.asString());
     }
 
     @Test
-    void noEntriesNeedNoPermission() throws Exception {
+    void noEntriesAreRefusedForTheirNumberAndNotForAPermission() throws Exception {
         Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::events:putEvents",
                 "Parameters", Map.of("Entries", List.of()), "End", true);
 
         Response completed = terminal(start(machine(task, role(STATES_TRUST, READ_ONLY)), "{}"));
 
-        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+        assertFailed(completed, "EventBridge.AmazonEventBridgeException");
+        assertEquals("1 validation error detected: Value '[]' at 'entries' failed to satisfy constraint: Member must have "
+                + "length greater than or equal to 1", completed.jsonPath().getString("cause"));
     }
 
     private static String topicStatement(String effect, String principal, String topicArn) {

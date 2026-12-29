@@ -180,7 +180,7 @@ class ReservedTagKeysTableTest {
         row("fis", Kind.UNTAG, "ValidationException", 400, "Tag keys must not use the reserved aws: prefix."),
         row("iam", Kind.CREATE, "InvalidInput", 400, "Tag keys beginning with aws: are reserved for system use."),
         row("iam", Kind.TAG, "InvalidInput", 400, "Tag keys beginning with aws: are reserved for system use."),
-        row("iam", Kind.UNTAG, "InvalidInput", 400, "Tag keys beginning with aws: are reserved for system use."),
+        row("iam", Kind.UNTAG, "InvalidInput", 400, "The provided tag keys must not start with any case of \"aws:\", e.g. \"AWS:\", \"Aws:\", etc. since they are reserved AWS system tag keys."),
         row("kafka", Kind.CREATE, "BadRequestException", 400, "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)"),
         row("kafka", Kind.TAG, "BadRequestException", 400, "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)"),
         row("kafka", Kind.UNTAG, "BadRequestException", 400, "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)"),

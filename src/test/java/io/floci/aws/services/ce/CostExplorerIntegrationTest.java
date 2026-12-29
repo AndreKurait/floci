@@ -118,7 +118,7 @@ class CostExplorerIntegrationTest {
                 "arn:aws:ce::000000000000:billingview/primary", "arn:aws:billing:us-east-1:000000000000:billingview/primary",
                 "not-an-arn"}) {
             costRead("GetCostAndUsage", view).statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
-                    .body("message", equalTo("The specified ARN in the request doesn't exist."));
+                    .body("Message", equalTo("The specified ARN in the request doesn't exist."));
         }
         costRead("GetDimensionValues", views + "custom-view").statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"));

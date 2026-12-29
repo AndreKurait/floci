@@ -67,7 +67,9 @@ class Ec2DeadHostAddressIntegrationTest {
                 }
                 client.releaseAddress(b -> b.allocationId(selectedAllocation));
                 allocation = null;
-                assertTrue(client.describeAddresses(b -> b.allocationIds(selectedAllocation)).addresses().isEmpty());
+                Ec2Exception released = assertThrows(Ec2Exception.class,
+                        () -> client.describeAddresses(b -> b.allocationIds(selectedAllocation)));
+                assertEquals("InvalidAllocationID.NotFound", released.awsErrorDetails().errorCode());
             } finally {
                 if (allocation != null) {
                     String remainingAllocation = allocation;

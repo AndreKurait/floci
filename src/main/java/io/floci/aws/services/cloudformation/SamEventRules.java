@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ServicePrincipals;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -9,6 +8,7 @@ import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.UnaryOperator;
 
 /** Adds the EventBridge rules and EventBridge Scheduler schedules of a SAM function or state machine. */
@@ -90,35 +90,38 @@ final class SamEventRules {
             return null;
         }
         if (config.has("Arn") && config.has("Type")) {
-            throw event.invalid("You can either define 'Arn' or 'Type' property of DeadLetterConfig.");
+            throw event.invalidResource("You can either define 'Arn' or 'Type' property of DeadLetterConfig.");
         }
         if (config.has("Type") && !"SQS".equals(JsonNodes.asText(config.path("Type"), null))) {
-            throw event.invalid("The only valid value for 'Type' property of DeadLetterConfig is 'SQS'.");
+            throw event.invalidResource("The only valid value for 'Type' property of DeadLetterConfig is 'SQS'.");
         }
         if (!config.has("Arn") && !config.has("Type")) {
-            throw event.invalid("No 'Arn' or 'Type' property provided for DeadLetterConfig.");
+            throw event.invalidResource("No 'Arn' or 'Type' property provided for DeadLetterConfig.");
         }
         JsonNode queueArn = config.path("Arn");
-        if (queueArn.isMissingNode()) {
-            String queueId = JsonNodes.asText(config.path("QueueLogicalId"), event.resourceId() + "Queue");
+        if (queueArn.isMissingNode() || queueArn.isNull()) {
+            JsonNode named = config.path("QueueLogicalId");
+            if (!named.isMissingNode() && !named.isNull() && !named.isString()) {
+                throw event.invalidResource("QueueLogicalId must be a string");
+            }
+            String queueId = SamTransformProcessor.isTruthy(named) ? JsonNodes.asText(named)
+                    : event.resourceId() + "Queue";
             addResource(queueId, "AWS::SQS::Queue");
             queueArn = getAtt(queueId, "Arn");
             if (ruleArn != null) {
-                addQueuePolicy(event.resourceId() + "QueuePolicy", ref(queueId), queueArn, ruleArn,
-                        mapper.createObjectNode().put("Service", ServicePrincipals.of("events")));
+                addQueuePolicy(event.resourceId() + "QueuePolicy", ref(queueId),
+                        "eventbridge_dlq_send_message_resource_based_policy",
+                        Map.of("rule_arn", ruleArn, "queue_arn", queueArn));
             }
         }
         target.putObject("DeadLetterConfig").set("Arn", queueArn.deepCopy());
         return queueArn;
     }
 
-    void addQueuePolicy(String id, JsonNode queueUrl, JsonNode queueArn, JsonNode sourceArn, JsonNode principal) {
+    /** Adds a queue's policy, the one the translator's {@code maker} writes with the ARNs of {@code parameters}. */
+    void addQueuePolicy(String id, JsonNode queueUrl, String maker, Map<String, JsonNode> parameters) {
         ObjectNode policy = addResource(id, "AWS::SQS::QueuePolicy");
-        ObjectNode document = policy.putObject("PolicyDocument").put("Version", "2012-10-17");
-        ObjectNode statement = policies.allow("sqs:SendMessage", queueArn);
-        statement.set("Principal", principal);
-        statement.putObject("Condition").putObject("ArnEquals").set("aws:SourceArn", sourceArn.deepCopy());
-        document.putArray("Statement").add(statement);
+        policy.set("PolicyDocument", SamPolicies.queuePolicy(maker, parameters));
         policy.putArray("Queues").add(queueUrl.deepCopy());
     }
 

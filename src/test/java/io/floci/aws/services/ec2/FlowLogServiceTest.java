@@ -16,6 +16,7 @@ import org.mockito.ArgumentCaptor;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -171,15 +172,12 @@ class FlowLogServiceTest {
     }
 
     /**
-     * A token spelled in a way this emulator does not recognise still holds its column.
-     *
-     * <p>The token pattern once matched lowercase names only, so a format naming ${DSTADDR} lost
-     * that column from both the header and every row, delivering a narrower file than the caller
-     * asked for.
+     * A field that no record has is refused when the flow log is created, as AWS refuses it. One stored before that
+     * was checked keeps its column in the header and in every row.
      */
     @Test
-    void anUnrecognisedTokenSpellingKeepsItsColumn() throws Exception {
-        List<String> lines = deliver("${srcaddr} ${DSTADDR} ${action}");
+    void anUnknownFieldOfAStoredFlowLogKeepsItsColumn() throws Exception {
+        List<String> lines = deliver("us-east-1", null, log -> log.setLogFormat("${srcaddr} ${DSTADDR} ${action}"));
 
         assertEquals("srcaddr DSTADDR action", lines.get(0));
         for (String row : records(lines)) {
@@ -188,19 +186,14 @@ class FlowLogServiceTest {
         }
     }
 
-    /**
-     * A field outside the version table counts as the highest version that table defines.
-     *
-     * <p>The table is complete through version 5, so an unlisted field belongs to a later one.
-     * Counting it as version 2 would label a record that plainly is not a version 2 record.
-     */
+    /** The fields of Amazon ECS came with version 7, though no value is held for them here. */
     @Test
-    void anUnlistedFieldDoesNotReportVersionTwo() throws Exception {
+    void aFieldWithoutAValueRaisesTheReportedVersion() throws Exception {
         List<String> lines = deliver("${version} ${ecs-cluster-arn}");
 
         assertEquals("version ecs-cluster-arn", lines.get(0));
         for (String row : records(lines)) {
-            assertEquals("5", row.split(" ")[0], "version fell back to 2: " + row);
+            assertEquals("7", row.split(" ")[0], "version did not follow the fields: " + row);
         }
     }
 
@@ -234,6 +227,10 @@ class FlowLogServiceTest {
 
     /** Deliver one file for a flow log in {@code region} with this LogFormat and return its lines. */
     private List<String> deliver(String region, String logFormat) throws Exception {
+        return deliver(region, logFormat, log -> { });
+    }
+
+    private List<String> deliver(String region, String logFormat, Consumer<FlowLog> stored) throws Exception {
         Ec2Service ec2Service = mock(Ec2Service.class);
         when(ec2Service.callerAccountId()).thenReturn("000000000000");
         when(ec2Service.describeInstances(any(), any(), anyMap()))
@@ -245,6 +242,7 @@ class FlowLogServiceTest {
 
         FlowLog fl = service.createFlowLog(region, "vpc-123", "VPC", "ALL", "s3",
                 "arn:aws:s3:::flow-bucket", null, logFormat, 600);
+        stored.accept(fl);
         service.generateAndDeliver(fl);
 
         // createFlowLog delivers once on creation, so take the file from the explicit call.

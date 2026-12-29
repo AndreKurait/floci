@@ -72,17 +72,12 @@ final class SamRolePolicies {
         return role.withObjectProperty("Properties").withArrayProperty("Policies");
     }
 
-    /** Attaches the AWS managed policy {@code name} of the path {@code /service-role/}. */
-    static void addManaged(ObjectNode role, String name) {
-        addManaged(role, "/service-role/", name);
-    }
-
     static void addManaged(ObjectNode role, String path, String name) {
         addManaged(role, awsPolicyArn(path + name));
     }
 
     /** Attaches a managed policy, unless the role has it. */
-    private static void addManaged(ObjectNode role, JsonNode arn) {
+    static void addManaged(ObjectNode role, JsonNode arn) {
         ArrayNode arns = role.withObjectProperty("Properties").withArrayProperty("ManagedPolicyArns");
         String name = awsPolicy(arn);
         if (arns.valueStream().noneMatch(present -> present.equals(arn)

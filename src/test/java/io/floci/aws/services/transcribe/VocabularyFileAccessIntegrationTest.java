@@ -68,12 +68,12 @@ class VocabularyFileAccessIntegrationTest {
     void theSignerHasToBeAllowedToReadTheFile() {
         allow(TRANSCRIBE);
         create("CreateVocabulary", "Vocabulary", "terms.txt", null).statusCode(400)
-                .body("__type", containsString("BadRequestException")).body("message", containsString(REFUSED));
+                .body("__type", containsString("BadRequestException")).body("Message", containsString(REFUSED));
         // Whether there is such an object is not told to who may not read it.
         create("CreateVocabulary", "Vocabulary", "none.txt", null).statusCode(400)
-                .body("message", containsString(REFUSED));
+                .body("Message", containsString(REFUSED));
         create("CreateVocabularyFilter", "VocabularyFilter", "terms.txt", null).statusCode(400)
-                .body("message", containsString(REFUSED));
+                .body("Message", containsString(REFUSED));
         get("Vocabulary").statusCode(400);
 
         allow(TRANSCRIBE, statement("Allow", "s3:GetObject", object));
@@ -88,7 +88,7 @@ class VocabularyFileAccessIntegrationTest {
         transcribe("CreateVocabulary", "{\"VocabularyName\":\"" + bucket
                 + "\",\"LanguageCode\":\"en-US\",\"Phrases\":[\"one\"]}").statusCode(200);
         create("UpdateVocabulary", "Vocabulary", "terms.txt", null).statusCode(400)
-                .body("message", containsString(REFUSED));
+                .body("Message", containsString(REFUSED));
     }
 
     @Test
@@ -103,7 +103,7 @@ class VocabularyFileAccessIntegrationTest {
 
         allow(TRANSCRIBE, statement("Allow", "iam:PassRole", "*"), statement("Allow", "s3:GetObject", object));
         create("CreateVocabularyFilter", "VocabularyFilter", "terms.txt", other).statusCode(400)
-                .body("message", containsString(REFUSED));
+                .body("Message", containsString(REFUSED));
         create("CreateVocabularyFilter", "VocabularyFilter", "terms.txt", untrusting).statusCode(400);
         create("CreateVocabularyFilter", "VocabularyFilter", "terms.txt", reader).statusCode(200);
     }

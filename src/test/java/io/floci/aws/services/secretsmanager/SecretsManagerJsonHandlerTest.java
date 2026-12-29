@@ -8,19 +8,28 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -36,6 +45,11 @@ class SecretsManagerJsonHandlerTest {
 
     private static final String REGION = "us-east-1";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String INVALID_NAME = "Invalid name. Must be a valid name containing alphanumeric characters, "
+            + "or any of the following: -/_+=.@!";
+
+    private static final String BOTH_VALUES =
+            "You can't specify both a binary secret value and a string secret value in the same secret.";
 
     private SecretsManagerService service;
     private Requests handler;
@@ -50,10 +64,11 @@ class SecretsManagerJsonHandlerTest {
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30);
         keys = mock(SecretKeyAuthorizer.class);
-        when(keys.access(any(), any())).thenReturn(SecretKeyAccess.UNCHECKED);
+        when(keys.requestAccess(any(), any())).thenReturn(SecretKeyAccess.UNCHECKED);
         handler = new Requests(new SecretsManagerJsonHandler(service, MAPPER, mock(IamEnforcementFilter.class),
                 mock(RoleResourceAccessAuthorizer.class), mock(ServiceCallAuthorizer.class),
-                mock(IamConditionContextResolver.class), keys, mock(SecretsManagerEventPublisher.class)));
+                mock(IamConditionContextResolver.class), keys, mock(SecretsManagerEventPublisher.class),
+                new ResourcePolicyValidator(arn -> !arn.endsWith("/absent"))));
     }
 
     /** The handler as a signed request reaches it. */
@@ -100,14 +115,14 @@ class SecretsManagerJsonHandlerTest {
     void lengthAbove4096Returns400() {
         ObjectNode request = MAPPER.createObjectNode();
         request.put("PasswordLength", 4097);
-        assertThat(handler.handle("GetRandomPassword", request, REGION).getStatus(), is(400));
+        assertRefused("ValidationException", "GetRandomPassword", request);
     }
 
     @Test
     void lengthBelowOneReturns400() {
         ObjectNode request = MAPPER.createObjectNode();
         request.put("PasswordLength", 0);
-        assertThat(handler.handle("GetRandomPassword", request, REGION).getStatus(), is(400));
+        assertRefused("ValidationException", "GetRandomPassword", request);
     }
 
     @Test
@@ -139,17 +154,15 @@ class SecretsManagerJsonHandlerTest {
     }
 
     @Test
-    void includeSpace() {
-        // Only spaces are possible, so every char must be a space
+    void aSelectionWithoutATypeIsRefused() {
         ObjectNode request = MAPPER.createObjectNode();
         request.put("IncludeSpace", true);
         request.put("ExcludeLowercase", true);
         request.put("ExcludeUppercase", true);
         request.put("ExcludeNumbers", true);
         request.put("ExcludePunctuation", true);
-        request.put("RequireEachIncludedType", true);
-        request.put("PasswordLength", 5);
-        assertThat(getRandomPassword(request), is("     "));
+        assertRefusal("InvalidRequestException", "All characters have been excluded from selection.",
+                "GetRandomPassword", request);
     }
 
     @Test
@@ -458,7 +471,12 @@ class SecretsManagerJsonHandlerTest {
     void batchGetSecretValueRejectsMaxResultsOutOfRange() {
         ObjectNode req = MAPPER.createObjectNode();
         req.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("any");
-        assertMaxResultsRefused("BatchGetSecretValue", req, 20);
+        assertRefusal("InvalidRequestException", "Max results must not exceed 20.", "BatchGetSecretValue",
+                req.put("MaxResults", 21));
+        assertRefusal("ValidationException", "1 validation error detected: Value '0' at 'maxResults' failed to satisfy "
+                + "constraint: Member must have value greater than or equal to 1", "BatchGetSecretValue",
+                req.put("MaxResults", 0));
+        assertThat(handler.handle("BatchGetSecretValue", req.put("MaxResults", 20), REGION).getStatus(), is(200));
     }
 
     private void assertMaxResultsRefused(String action, ObjectNode request, int limit) {
@@ -476,7 +494,7 @@ class SecretsManagerJsonHandlerTest {
     void listSecretsRejectsInvalidNextToken() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("NextToken", "not-a-number");
-        assertThat(handler.handle("ListSecrets", req, REGION).getStatus(), is(400));
+        assertRefusal("InvalidNextTokenException", "The pagination token is no longer valid.", "ListSecrets", req);
     }
 
     /**
@@ -498,8 +516,8 @@ class SecretsManagerJsonHandlerTest {
         assertThat(ex.getErrorCode(), is("ValidationException"));
         assertThat(ex.getMessage(),
                 containsString("Value 'rotation-status' at 'filters.1.member.key' failed to satisfy constraint: "
-                        + "Member must satisfy enum value set: [description, name, tag-key, tag-value, "
-                        + "primary-region, owning-service, all]"));
+                        + "Member must satisfy enum value set: [all, owning-service, name, tag-key, description, "
+                        + "tag-value, primary-region]"));
     }
 
     /** AWS numbers the offending member within {@code Filters}, so the second filter names itself. */
@@ -570,10 +588,7 @@ class SecretsManagerJsonHandlerTest {
 
     @Test
     void batchGetSecretValueMissingParameters() {
-        ObjectNode batchReq = MAPPER.createObjectNode();
-        Response response = handler.handle("BatchGetSecretValue", batchReq, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).message(), containsString("You must specify either SecretIdList or Filters"));
+        assertBatchRefused("You must specify a list of Secret IDs or a filter value.", MAPPER.createObjectNode());
     }
 
     @Test
@@ -581,24 +596,110 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode batchReq = MAPPER.createObjectNode();
         batchReq.putArray("SecretIdList").add("secret1");
         batchReq.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("secret1");
-        Response response = handler.handle("BatchGetSecretValue", batchReq, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).message(), containsString("You cannot specify both SecretIdList and Filters"));
+        assertBatchRefused("You can't specify a secret ID list and filters in the same request.", batchReq);
+        batchReq.remove("Filters");
+        assertBatchRefused("Max results can only be used with filters.", batchReq.put("MaxResults", 1));
     }
 
-    /**
-     * BatchGetSecretValue takes the Filter type ListSecrets takes, so the key check lives in the parser
-     * both actions share. The plural spelling is what a caller reaches for first, which is what a silent
-     * empty page used to hide.
-     */
+    /** BatchGetSecretValue takes the Filter type ListSecrets takes, but answers for one in words of its own. */
     @Test
-    void batchGetSecretValueRejectsAFilterKeyOutsideTheDocumentedSet() {
-        ObjectNode batchReq = MAPPER.createObjectNode();
-        batchReq.putArray("Filters").addObject().put("Key", "tag-keys").putArray("Values").add("Env");
-        AwsException ex = assertThrows(AwsException.class,
-                () -> handler.handle("BatchGetSecretValue", batchReq, REGION));
-        assertThat(ex.getErrorCode(), is("ValidationException"));
-        assertThat(ex.getMessage(), containsString("at 'filters.1.member.key'"));
+    void batchGetSecretValueRejectsAFilterInItsOwnWords() {
+        ObjectNode unlisted = MAPPER.createObjectNode();
+        unlisted.putArray("Filters").addObject().put("Key", "tag_value").putArray("Values").add("Env");
+        assertBatchRefused("Invalid filter Key: tag_value", unlisted);
+
+        ObjectNode empty = MAPPER.createObjectNode();
+        empty.putArray("Filters").addObject().put("Key", "name").putArray("Values");
+        assertBatchRefused("Invalid filter values for key: name", empty);
+
+        ObjectNode tooLong = MAPPER.createObjectNode();
+        tooLong.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("v".repeat(513));
+        assertBatchRefused("Filter value length cannot exceed 512.", tooLong);
+
+        ObjectNode malformed = MAPPER.createObjectNode();
+        malformed.putArray("Filters").addObject().put("Key", "tag-key").putArray("Values").add("ok").add("team#");
+        assertBatchRefused("Invalid filter values format: team#", malformed);
+
+        ObjectNode tooMany = MAPPER.createObjectNode();
+        ArrayNode values = tooMany.putArray("Filters").addObject().put("Key", "name").putArray("Values");
+        for (int i = 0; i < 10; i++) {
+            values.add("value-" + i);
+        }
+        assertThat(handler.handle("BatchGetSecretValue", tooMany, REGION).getStatus(), is(200));
+        values.add("value-10");
+        assertBatchRefused("The filter list has too many filters. You can include up to 10 filters.", tooMany);
+    }
+
+    private void assertBatchRefused(String message, ObjectNode request) {
+        AwsException ex = expectAwsException("BatchGetSecretValue", request);
+        assertThat(ex.getErrorCode(), is("InvalidParameterException"));
+        assertThat(ex.getMessage(), is(message));
+    }
+
+    /** The second of two ids of one secret is named, be it missing or named by its name and by its ARN. */
+    @Test
+    void batchGetSecretValueRefusesToReadASecretTwice() {
+        String arn = createSecretReturningArn("twice");
+        createSecret("other");
+        for (List<String> ids : List.of(List.of("twice", "twice"), List.of("no-such", "other", "no-such"),
+                List.of("twice", arn), List.of(arn, "twice"))) {
+            ObjectNode request = MAPPER.createObjectNode();
+            ids.forEach(request.putArray("SecretIdList")::add);
+            assertRefusal("InvalidRequestException", "Duplicate secret ID encountered: " + ids.getLast()
+                    + ". You cannot enter duplicate secrets in the secret ID list.", "BatchGetSecretValue", request);
+        }
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("SecretIdList").add("other").add(arn);
+        assertThat(answer("BatchGetSecretValue", request).get("SecretValues").size(), is(2));
+    }
+
+    @Test
+    void batchGetSecretValueAnswersForAMalformedIdBesideTheOthers() {
+        createSecret("real");
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("SecretIdList").add("has spaces").add("real");
+        ObjectNode body = answer("BatchGetSecretValue", request);
+        assertThat(body.get("SecretValues").size(), is(1));
+        JsonNode error = body.get("Errors").get(0);
+        assertThat(error.get("SecretId").asString(), is("has spaces"));
+        assertThat(error.get("ErrorCode").asString(), is("ValidationException"));
+        assertThat(error.get("Message").asString(), is(INVALID_NAME));
+    }
+
+    @Test
+    void anOperationOnASecretRefusesAnIdThatIsNoName() {
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", "has spaces");
+        for (String action : List.of("DescribeSecret", "GetSecretValue", "DeleteSecret", "GetResourcePolicy")) {
+            AwsException ex = expectAwsException(action, request);
+            assertThat(ex.getErrorCode(), is("ValidationException"));
+            assertThat(ex.getMessage(), is(INVALID_NAME));
+        }
+        request.put("SecretId", "no-such-secret");
+        assertRefused("ResourceNotFoundException", "DescribeSecret", request);
+    }
+
+    /** An earlier version took more characters in a name, and a secret with one is still reached by it. */
+    @Test
+    void aSecretStoredUnderANameOutsideTheRulesIsStillFound() {
+        String arn = service.createSecret("team:db", "value", null, null, null, null, null, null, REGION).getArn();
+        for (String secretId : List.of("team:db", arn)) {
+            ObjectNode request = MAPPER.createObjectNode().put("SecretId", secretId);
+            assertThat(answer("GetSecretValue", request).get("SecretString").asString(), is("value"));
+        }
+        ObjectNode batch = MAPPER.createObjectNode();
+        batch.putArray("SecretIdList").add("team:db");
+        assertThat(answer("BatchGetSecretValue", batch).get("SecretValues").size(), is(1));
+    }
+
+    @Test
+    void untagResourceWithoutAKeyChangesNothing() {
+        ObjectNode create = MAPPER.createObjectNode().put("Name", "tagged");
+        create.putArray("Tags").addObject().put("Key", "team").put("Value", "core");
+        handler.handle("CreateSecret", create, REGION);
+        ObjectNode untag = MAPPER.createObjectNode().put("SecretId", "tagged");
+        untag.putArray("TagKeys");
+        assertThat(handler.handle("UntagResource", untag, REGION).getStatus(), is(200));
+        assertThat(describe("tagged").get("Tags").size(), is(1));
     }
 
     @Test
@@ -703,10 +804,10 @@ class SecretsManagerJsonHandlerTest {
         // A negative offset is an invalid token, not a valid query with no results.
         ObjectNode filterReq = MAPPER.createObjectNode();
         filterReq.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("any");
-        filterReq.put("NextToken", "-1");
-        Response response = handler.handle("BatchGetSecretValue", filterReq, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), containsString("InvalidNextTokenException"));
+        for (String token : List.of("-1", "Q".repeat(4097))) {
+            assertRefusal("InvalidNextTokenException", "The pagination token is no longer valid.",
+                    "BatchGetSecretValue", filterReq.put("NextToken", token));
+        }
     }
 
     @Test
@@ -789,7 +890,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode body = (ObjectNode) describeResponse.getEntity();
         assertThat(body.has("RotationRules"), is(true));
         assertThat(body.get("RotationRules").get("ScheduleExpression").asString(), is("cron(0 16 ? * 2 *)"));
-        assertThat(body.get("RotationRules").has("AutomaticallyAfterDays"), is(false));
+        assertThat(body.get("RotationRules").get("AutomaticallyAfterDays").asInt(), is(7));
     }
 
     @Test
@@ -888,7 +989,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode getBody = (ObjectNode) getResponse.getEntity();
         assertThat(getBody.get("ARN").asString(), is(arn));
         assertThat(getBody.get("Name").asString(), is("policy-secret"));
-        assertThat(getBody.get("ResourcePolicy").asString(), is(SCOPED_RESOURCE_POLICY));
+        assertThat(getBody.get("ResourcePolicy").asString(), is(SCOPED_RESOURCE_POLICY_RETURNED));
     }
 
     @Test
@@ -945,8 +1046,10 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode other = put.deepCopy().put("PolicyName", "other");
         assertRefused("InvalidParameterException", "PutResourcePolicy", other);
-        assertRefused("InvalidParameterException", "DeleteResourcePolicy", other);
-        assertRefused("ResourceNotFoundException", "GetResourcePolicy", other);
+        assertRefusal("InvalidParameterException", "Resource policy name is not valid for DeleteResourcePolicy.",
+                "DeleteResourcePolicy", other);
+        assertRefusal("ResourceNotFoundException",
+                "Secrets Manager can't find the specified policy for PolicyName: other", "GetResourcePolicy", other);
         assertMaxResultsRefused("ListResourcePolicies", request.deepCopy(), 100);
         assertRefused("InvalidNextTokenException", "ListResourcePolicies", request.deepCopy().put("NextToken", "x"));
 
@@ -956,6 +1059,16 @@ class SecretsManagerJsonHandlerTest {
 
     private ObjectNode answer(String action, ObjectNode request) {
         return (ObjectNode) handler.handle(action, request, REGION).getEntity();
+    }
+
+    private void assertRefusal(String code, String message, String action, ObjectNode request) {
+        AwsException refused = expectAwsException(action, request);
+        assertThat(refused.getErrorCode(), is(code));
+        assertThat(refused.getMessage(), is(message));
+    }
+
+    private static ObjectNode request(String json) {
+        return (ObjectNode) MAPPER.readTree(json.replace('\'', '"'));
     }
 
     private void assertRefused(String code, String action, ObjectNode request) {
@@ -980,26 +1093,97 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode missing = MAPPER.createObjectNode();
         missing.put("SecretId", arn);
-        Response missingResponse = handler.handle("PutResourcePolicy", missing, REGION);
-        assertThat(missingResponse.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) missingResponse.getEntity()).type(), is("InvalidParameterException"));
+        assertRefused("ValidationException", "PutResourcePolicy", missing);
 
         ObjectNode empty = MAPPER.createObjectNode();
         empty.put("SecretId", arn);
         empty.put("ResourcePolicy", "");
-        assertThat(handler.handle("PutResourcePolicy", empty, REGION).getStatus(), is(400));
+        assertRefused("ValidationException", "PutResourcePolicy", empty);
     }
 
-    @Test
-    void putResourcePolicyRejectsMalformedPolicyJson() {
-        String arn = createSecretReturningArn("malformed-policy-secret");
+    /** Each policy and the text AWS was recorded refusing it with, by PutResourcePolicy or ValidateResourcePolicy. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "not-a-json-policy | syntax",
+            "[] | syntax",
+            "{'Version':'2099-01-01','Statement':[{'Effect':'Allow','Principal':'*','Action':'*','Resource':'*'}]} | syntax",
+            "{'Version':20121017,'Statement':[{'Effect':'Allow','Principal':'*','Action':'*','Resource':'*'}]} | syntax",
+            "{'Statement':[{'Effect':'Allow','Action':'secretsmanager:GetSecretValue','Resource':'*'}]} | syntax",
+            "{'Statement':{'Effect':'Allow','Action':'secretsmanager:GetSecretValue','Resource':'*'}} | syntax",
+            "{'Statement':[{'Effect':'Allow','Principal':{'AWS':'arn:aws:iam::*:root'},'Action':'*','Resource':'*'}]}"
+                    + " | syntax",
+            "{'Statement':[{'Effect':'Allow','Principal':{'AWS':['*','not-an-arn']},'Action':'*','Resource':'*'}]}"
+                    + " | principal",
+            "{'Statement':[{'Effect':'Deny','Principal':{'AWS':'arn:aws:iam::123456789012:role/absent'},'Action':'*',"
+                    + "'Resource':'*'}]} | principal",
+            "{'Statement':[{'Effect':'Allow','Principal':'*','Action':['secretsmanager:GetSecretValue','s3:GetObject'],"
+                    + "'Resource':'*'}]} | action",
+            "{'Statement':[{'Effect':'Allow','Principal':'*','Action':'secretsmanager:GetSecretValue'}]} | element"})
+    void aPolicySecretsManagerDoesNotTakeIsRefused(String policy, String refusal) {
+        createSecret("policy-secret");
+        String message = switch (refusal) {
+            case "syntax" -> "This resource policy contains a syntax error.";
+            case "principal" -> "This resource policy contains an unsupported principal.";
+            case "action" -> "The Action element can contain only * or secretsmanager actions.";
+            default -> "A required element is missing from the policy.";
+        };
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", "policy-secret")
+                .put("ResourcePolicy", policy.replace('\'', '"'));
+        assertRefusal("MalformedPolicyDocumentException", message, "PutResourcePolicy", request);
+        assertRefusal("MalformedPolicyDocumentException", message, "ValidateResourcePolicy", request);
+        assertThat(answer("GetResourcePolicy", MAPPER.createObjectNode().put("SecretId", "policy-secret"))
+                .has("ResourcePolicy"), is(false));
+    }
 
-        ObjectNode put = MAPPER.createObjectNode();
-        put.put("SecretId", arn);
-        put.put("ResourcePolicy", "not-a-json-policy");
-        Response response = handler.handle("PutResourcePolicy", put, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("MalformedPolicyDocumentException"));
+    @ParameterizedTest
+    @ValueSource(strings = {"'*'", "{'AWS':'123456789012'}", "{'AWS':123456789012}",
+            "{'AWS':['arn:aws:iam::123456789012:role/app','arn:aws:iam::210987654321:user/team/ann']}",
+            "{'AWS':'arn:aws:sts::123456789012:assumed-role/app/session'}", "{'AWS':'AROAEXAMPLEEXAMPLE1'}",
+            "{'Service':'lambda.amazonaws.com'}", "{'Federated':'cognito-identity.amazonaws.com'}"})
+    void aPolicyMayNameEveryKindOfPrincipal(String principal) {
+        createSecret("policy-secret");
+        String policy = ("{'Statement':[{'Effect':'Deny','Principal':" + principal
+                + ",'Action':['*','SecretsManager:GetSecretValue'],'Resource':'*'}]}").replace('\'', '"');
+        assertThat(putResourcePolicy("policy-secret", policy, true).getStatus(), is(200));
+    }
+
+    /** As recorded: a condition's operators come back in another order than they were put in. */
+    @Test
+    void getResourcePolicyGivesThePolicyBackInAwsForm() {
+        createSecret("policy-secret");
+        putResourcePolicy("policy-secret", """
+                {"Statement":[{"Condition":{"StringEquals":{"aws:PrincipalTag/Team":["a","b"]},\
+                "IpAddress":{"aws:SourceIp":["203.0.113.0/24"]},"DateGreaterThan":{"aws:CurrentTime":\
+                "2023-01-01T00:00:00Z"},"Bool":{"aws:SecureTransport":"true"}},"Resource":"*",\
+                "Action":["secretsmanager:GetSecretValue","secretsmanager:DescribeSecret"],\
+                "Principal":"*","Effect":"deny","Sid":"One"}],"Version":"2012-10-17"}""", null);
+        String returned = answer("GetResourcePolicy", MAPPER.createObjectNode().put("SecretId", "policy-secret"))
+                .get("ResourcePolicy").asString();
+        assertThat(returned, is("""
+                {
+                  "Version" : "2012-10-17",
+                  "Statement" : [ {
+                    "Sid" : "One",
+                    "Effect" : "Deny",
+                    "Principal" : "*",
+                    "Action" : [ "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret" ],
+                    "Resource" : "*",
+                    "Condition" : {
+                      "StringEquals" : {
+                        "aws:PrincipalTag/Team" : [ "a", "b" ]
+                      },
+                      "Bool" : {
+                        "aws:SecureTransport" : "true"
+                      },
+                      "DateGreaterThan" : {
+                        "aws:CurrentTime" : "2023-01-01T00:00:00Z"
+                      },
+                      "IpAddress" : {
+                        "aws:SourceIp" : [ "203.0.113.0/24" ]
+                      }
+                    }
+                  } ]
+                }"""));
     }
 
     @Test
@@ -1072,9 +1256,13 @@ class SecretsManagerJsonHandlerTest {
     }
 
     private ObjectNode describe(String secretName) {
+        return describe(secretName, REGION);
+    }
+
+    private ObjectNode describe(String secretName, String region) {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", secretName);
-        return (ObjectNode) handler.handle("DescribeSecret", req, REGION).getEntity();
+        return (ObjectNode) handler.handle("DescribeSecret", req, region).getEntity();
     }
 
     @Test
@@ -1232,6 +1420,60 @@ class SecretsManagerJsonHandlerTest {
         assertThat(list.get("SecretList").size(), is(0));
     }
 
+    /** The window is named before the two members that exclude each other, whether or not there is such a secret. */
+    @Test
+    void deleteSecretNamesTheWindowFirst() {
+        createSecret("window-first");
+        for (String name : List.of("window-first", "no-such-secret")) {
+            ObjectNode request = MAPPER.createObjectNode().put("SecretId", name).put("RecoveryWindowInDays", 3)
+                    .put("ForceDeleteWithoutRecovery", true);
+            assertThat(expectAwsException("DeleteSecret", request).getMessage(),
+                    is("The RecoveryWindowInDays value must be between 7 and 30 days (inclusive)."));
+            assertThat(expectAwsException("DeleteSecret", request.put("RecoveryWindowInDays", 7)).getMessage(),
+                    is("You can't use ForceDeleteWithoutRecovery in conjunction with RecoveryWindowInDays."));
+        }
+    }
+
+    /** DeletionDate is the end of the window, DeletedDate the time of the request; a restore takes both away. */
+    @Test
+    void aScheduledSecretTellsWhenItWasDeletedAndWhenItGoes() {
+        createSecret("dated");
+        Instant before = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        JsonNode deleted = (JsonNode) handler.handle("DeleteSecret",
+                MAPPER.createObjectNode().put("SecretId", "dated").put("RecoveryWindowInDays", 7), REGION).getEntity();
+        double weekLater = before.plus(7, ChronoUnit.DAYS).getEpochSecond();
+        assertThat(deleted.get("DeletionDate").asDouble(), is(closeTo(weekLater, 60)));
+        assertThat(describe("dated").get("DeletedDate").asDouble(), is(closeTo(before.getEpochSecond(), 60)));
+
+        handler.handle("RestoreSecret", MAPPER.createObjectNode().put("SecretId", "dated"), REGION);
+        assertThat(describe("dated").has("DeletedDate"), is(false));
+    }
+
+    /** A forced delete of a secret that isn't there succeeds, so that it can be repeated, and leaves nothing behind. */
+    @Test
+    void aForcedDeleteOfAMissingSecretAnswersItsNameAndAnArn() {
+        String arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:";
+        for (String secretId : List.of("ghost", arn + "ghost-AbCdEf", arn + "ghost")) {
+            ObjectNode request = MAPPER.createObjectNode().put("SecretId", secretId)
+                    .put("ForceDeleteWithoutRecovery", true);
+            JsonNode answer = (JsonNode) handler.handle("DeleteSecret", request, REGION).getEntity();
+            assertThat(answer.get("Name").asString(), is("ghost"));
+            assertThat(answer.get("ARN").asString(), matchesPattern(arn + "ghost-[A-Za-z0-9]{6}"));
+            assertThat(answer.has("DeletionDate"), is(true));
+        }
+        ObjectNode all = MAPPER.createObjectNode().put("IncludePlannedDeletion", true);
+        assertThat(listSecrets(all).get("SecretList").size(), is(0));
+
+        // Without force and for another account's or Region's ARN it stays not found.
+        assertThat(expectAwsException("DeleteSecret", MAPPER.createObjectNode().put("SecretId", "ghost"))
+                .getErrorCode(), is("ResourceNotFoundException"));
+        for (String secretId : List.of("arn:aws:secretsmanager:us-east-1:111111111111:secret:ghost-AbCdEf",
+                "arn:aws:secretsmanager:eu-west-1:000000000000:secret:ghost-AbCdEf")) {
+            assertThat(secretId, expectAwsException("DeleteSecret", MAPPER.createObjectNode().put("SecretId", secretId)
+                    .put("ForceDeleteWithoutRecovery", true)).getErrorCode(), is("ResourceNotFoundException"));
+        }
+    }
+
     // ─── ListSecrets fidelity ──────────────────────────────────────────────────
 
     private ObjectNode listSecrets(ObjectNode request) {
@@ -1364,9 +1606,7 @@ class SecretsManagerJsonHandlerTest {
         for (int i = 0; i < 11; i++) {
             filters.addNameFilter("secret-" + i);
         }
-        Response response = handler.handle("ListSecrets", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertRefused("ValidationException", "ListSecrets", req);
     }
 
     /** Small helper so the filter-cap test stays readable. */
@@ -1431,7 +1671,21 @@ class SecretsManagerJsonHandlerTest {
         req.put("Name", "both-values");
         req.put("SecretString", "value");
         req.put("SecretBinary", "dmFsdWU=");
-        assertThat(expectAwsException("CreateSecret", req).getErrorCode(), is("InvalidParameterException"));
+        assertRefusal("InvalidParameterException", BOTH_VALUES, "CreateSecret", req);
+    }
+
+    /** The name is looked at before the values. */
+    @Test
+    void createSecretRefusesATakenNameFirst() {
+        createSecret("taken-first");
+        createSecret("going");
+        service.deleteSecret("going", 7, false, REGION);
+
+        assertRefusal("ResourceExistsException", "The operation failed because the secret taken-first already exists.",
+                "CreateSecret", request("{'Name':'taken-first','SecretString':'s','SecretBinary':'c2Vj'}"));
+        assertRefusal("InvalidRequestException", "You can't create this secret because a secret with this name is "
+                        + "already scheduled for deletion.",
+                "CreateSecret", request("{'Name':'going','SecretString':'s','SecretBinary':'c2Vj'}"));
     }
 
     @Test
@@ -1441,9 +1695,19 @@ class SecretsManagerJsonHandlerTest {
             ObjectNode req = MAPPER.createObjectNode();
             req.put("Name", name);
             req.put("SecretString", "value");
-            assertThat("name " + name + " should be rejected",
-                    expectAwsException("CreateSecret", req).getErrorCode(), is("InvalidParameterException"));
+            AwsException refused = expectAwsException("CreateSecret", req);
+            assertThat("name " + name + " should be rejected", refused.getErrorCode(), is("ValidationException"));
+            assertThat(refused.getMessage(), is(INVALID_NAME));
         }
+    }
+
+    /** Another service's secret may have a {@code !} in its name, a request's may not. */
+    @Test
+    void createSecretRejectsANameLikeAManagedSecrets() {
+        AwsException refused = expectAwsException("CreateSecret",
+                MAPPER.createObjectNode().put("Name", "rds!db").put("SecretString", "value"));
+        assertThat(refused.getErrorCode(), is("InvalidParameterException"));
+        assertThat(refused.getMessage(), is("You provided an invalid name for the secret."));
     }
 
     @Test
@@ -1459,7 +1723,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("Name", "a".repeat(513));
         req.put("SecretString", "value");
-        assertThat(expectAwsException("CreateSecret", req).getErrorCode(), is("InvalidParameterException"));
+        assertThat(expectAwsException("CreateSecret", req).getErrorCode(), is("ValidationException"));
     }
 
     @Test
@@ -1481,7 +1745,145 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretId", "update-both");
         req.put("SecretString", "value");
         req.put("SecretBinary", "dmFsdWU=");
-        assertThat(expectAwsException("UpdateSecret", req).getErrorCode(), is("InvalidParameterException"));
+        assertRefusal("InvalidParameterException", BOTH_VALUES, "UpdateSecret", req);
+    }
+
+    /** The API model counts a value's characters, the quota its bytes. */
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateSecret", "UpdateSecret", "PutSecretValue"})
+    void aValueHasNoMoreThan65536Bytes(String operation) {
+        String most = "\u00e9".repeat(32_768);
+        ObjectNode req = request("{'SecretId':'sized','Name':'sized','SecretString':'" + most + "\u00e9'}");
+        if (!"CreateSecret".equals(operation)) {
+            createSecret("sized");
+        }
+        assertRefusal("LimitExceededException", "The secure secret must be between 1 and 65536 bytes in size.",
+                operation, req);
+        assertThat(handler.handle(operation, req.put("SecretString", most), REGION).getStatus(), is(200));
+    }
+
+    /** The one length a rotation token has, whatever its characters; the API model takes 36 to 256 of them. */
+    @Test
+    void putSecretValueTakesARotationTokenOfTheLengthOfAUuid() {
+        createSecret("rotated");
+        ObjectNode req = request("{'SecretId':'rotated','SecretString':'v'}");
+        for (String token : List.of(UUID.randomUUID().toString(), "-".repeat(36))) {
+            assertThat(handler.handle("PutSecretValue", req.put("RotationToken", token), REGION).getStatus(), is(200));
+        }
+        for (String token : List.of("a".repeat(37), "a".repeat(64), "a".repeat(256))) {
+            assertRefusal("InvalidParameterException", "Invalid rotation token value format.", "PutSecretValue",
+                    req.put("RotationToken", token));
+        }
+        assertRefusal("InvalidParameterException", "Invalid rotation token value format.", "PutSecretValue",
+                req.put("SecretId", "missing"));
+    }
+
+    /** The secret is looked for, and its deletion looked at, before the value is. */
+    @Test
+    void putSecretValueRefusesTheSecretFirst() {
+        createSecret("leaving");
+        service.deleteSecret("leaving", 7, false, REGION);
+        for (String values : List.of("", ",'SecretString':'s','SecretBinary':'c2Vj'")) {
+            assertRefusal("ResourceNotFoundException", "Secrets Manager can't find the specified secret.",
+                    "PutSecretValue", request("{'SecretId':'missing'" + values + "}"));
+            assertRefusal("InvalidRequestException", SecretsManagerService.SCHEDULED_DELETION_ERROR_MESSAGE,
+                    "PutSecretValue", request("{'SecretId':'leaving'" + values + "}"));
+        }
+    }
+
+    @Test
+    void getSecretValueNamesTheVersionItCannotFind() {
+        createSecret("versioned");
+        String missing = UUID.randomUUID().toString();
+        assertRefusal("ResourceNotFoundException",
+                "Secrets Manager can't find the specified secret value for VersionId: " + missing,
+                "GetSecretValue", request("{'SecretId':'versioned','VersionId':'" + missing + "'}"));
+    }
+
+    @Test
+    void updateSecretVersionStageRefusesToTakeALabelFromAVersionThatHasNone() {
+        createSecret("labelled");
+        String version = service.getSecretValue("labelled", null, null, REGION).getVersionId();
+        ObjectNode req = request("{'SecretId':'labelled','VersionStage':'AWSPENDING'}")
+                .put("RemoveFromVersionId", version);
+        String message = "Staging label AWSPENDING isn't currently attached to version " + version + ".";
+        assertRefusal("InvalidParameterException", message, "UpdateSecretVersionStage", req);
+        assertRefusal("InvalidParameterException", message, "UpdateSecretVersionStage",
+                req.put("MoveToVersionId", version));
+    }
+
+    /** Twenty labels of one's own over all versions; those Secrets Manager moves itself don't count. */
+    @Test
+    void aSecretHasUpToTwentyLabelsOfItsOwn() {
+        createSecret("many-labels");
+        String first = service.getSecretValue("many-labels", null, null, REGION).getVersionId();
+        service.putSecretValue("many-labels", "two", null, UUID.randomUUID().toString(), REGION, List.of("l00"));
+        for (int label = 1; label < 20; label++) {
+            service.updateSecretVersionStage("many-labels", first, null, "l" + label, REGION);
+        }
+        ObjectNode req = request("{'SecretId':'many-labels'}").put("MoveToVersionId", first);
+        assertRefusal("LimitExceededException", "You exceeded the maximum number of staging labels allowed on a secret.",
+                "UpdateSecretVersionStage", req.put("VersionStage", "l20"));
+        assertThat(handler.handle("UpdateSecretVersionStage", req.put("VersionStage", "AWSPENDING"), REGION).getStatus(),
+                is(200));
+        assertThat(handler.handle("UpdateSecretVersionStage", req.put("VersionStage", "l1")
+                .put("RemoveFromVersionId", first), REGION).getStatus(), is(200));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "TagResource   | 'Tags':[{'Key':'AWS:x','Value':'v'}]        | AWS:x",
+            "TagResource   | 'Tags':[{'Key':'Aws:mixed','Value':'v'}]    | Aws:mixed",
+            "UntagResource | 'TagKeys':['aws:reserved']                  | aws:reserved",
+            "UntagResource | 'TagKeys':['keep','AWS:Foo']                | AWS:Foo"})
+    void aSystemTagIsNotAUsersToChange(String action, String member, String key) {
+        createSecret("tagged");
+        assertRefusal("InvalidParameterException", "You can't modify system tags. Tag key: '" + key + "'.", action,
+                request("{'SecretId':'tagged'," + member + "}"));
+    }
+
+    /** Recorded for CreateSecret and TagResource; tags AWS gives don't count (Tag Editor User Guide). */
+    @Test
+    void aSecretHasFiftyTagsAtMost() {
+        createSecret("capped");
+        ObjectNode fill = request("{'SecretId':'capped'}");
+        fillTags(fill, 50);
+        assertThat(handler.handle("TagResource", fill, REGION).getStatus(), is(200));
+        assertRefusal("InvalidRequestException", "The request included too many tags.", "TagResource",
+                request("{'SecretId':'capped','Tags':[{'Key':'extra','Value':'v'}]}"));
+        assertThat(describe("capped").get("Tags").size(), is(50));
+        assertThat(handler.handle("TagResource",
+                request("{'SecretId':'capped','Tags':[{'Key':'k0','Value':'changed'}]}"), REGION).getStatus(), is(200));
+        service.tagResource("capped", List.of(new Secret.Tag("aws:cloudformation:stack-name", "s")), REGION);
+        assertThat(describe("capped").get("Tags").size(), is(51));
+
+        ObjectNode create = request("{'Name':'refused','SecretString':'v'}");
+        fillTags(create, 51);
+        assertRefusal("InvalidRequestException", "The request included too many tags.", "CreateSecret", create);
+        assertRefusal("InvalidParameterException", "Duplicate tag keys in request", "CreateSecret",
+                request("{'Name':'refused','Tags':[{'Key':'env','Value':'a'},{'Key':'env','Value':'b'}]}"));
+        assertRefusal("InvalidParameterException", "You can't modify system tags. Tag key: 'aws:owner'.",
+                "CreateSecret", request("{'Name':'refused','Tags':[{'Key':'aws:owner','Value':'v'}]}"));
+        assertRefused("ResourceNotFoundException", "DescribeSecret", request("{'SecretId':'refused'}"));
+    }
+
+    private static void fillTags(ObjectNode request, int count) {
+        ArrayNode tags = request.putArray("Tags");
+        for (int i = 0; i < count; i++) {
+            tags.addObject().put("Key", "k" + i).put("Value", "v");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"bad#key,v", "pct%key,v", "okkey,bad#value", "okkey,star*value"})
+    void tagResourceRefusesACharacterTagsDoNotTake(String key, String value) {
+        createSecret("tagged");
+        ObjectNode req = request("{'SecretId':'tagged'}");
+        req.putArray("Tags").addObject().put("Key", "a+b=c.d_e:f/g@h -i").put("Value", "\u00e9 1");
+        assertThat(handler.handle("TagResource", req, REGION).getStatus(), is(200));
+        ((ArrayNode) req.get("Tags")).addObject().put("Key", key).put("Value", value);
+        assertRefusal("InvalidRequestException", "Request rejected by the downstream tagging service. Please check "
+                + "that you're only using allowed characters.", "TagResource", req);
     }
 
     @Test
@@ -1536,7 +1938,9 @@ class SecretsManagerJsonHandlerTest {
             req.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
 
             ObjectNode body = (ObjectNode) handler.handle(operation, req, REGION).getEntity();
-            assertThat(operation, body.get("ReplicationStatus").get(0).get("Status").asString(), is("InSync"));
+            assertThat(operation, body.get("ReplicationStatus").get(0).get("Status").asString(), is("InProgress"));
+            assertThat(operation, describe(name).get("ReplicationStatus").get(0).get("Status").asString(),
+                    is("InSync"));
         }
     }
 
@@ -1548,9 +1952,33 @@ class SecretsManagerJsonHandlerTest {
         assertThat(body.get("ARN").asString(), containsString(REGION));
         assertThat(body.get("ReplicationStatus").size(), is(1));
         ObjectNode status = (ObjectNode) body.get("ReplicationStatus").get(0);
-        assertThat(status.get("Region").asString(), is(REPLICA_REGION));
-        assertThat(status.get("Status").asString(), is("InSync"));
-        assertThat(status.has("StatusMessage"), is(true));
+        assertThat(status, is(MAPPER.createObjectNode().put("Region", REPLICA_REGION)
+                .put("KmsKeyId", "alias/aws/secretsmanager").put("Status", "InProgress")));
+        // Asked again for the same Region, and twice in one request, it answers once.
+        ObjectNode again = MAPPER.createObjectNode().put("SecretId", "wire-multi");
+        again.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+        again.withArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+        ObjectNode repeated = (ObjectNode) handler.handle("ReplicateSecretToRegions", again, REGION).getEntity();
+        assertThat(repeated.get("ReplicationStatus"), is(body.get("ReplicationStatus")));
+    }
+
+    /** The key a replication names is given as it names it; one that fails is reported in the answer itself. */
+    @Test
+    void aReplicationReportsItsKeyAndAFailureAtOnce() {
+        createSecret("wire-key");
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", "wire-key");
+        request.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION).put("KmsKeyId", "alias/mine");
+        handler.handle("ReplicateSecretToRegions", request, REGION);
+        assertThat(describe("wire-key").get("ReplicationStatus").get(0).get("KmsKeyId").asString(), is("alias/mine"));
+        assertThat(describe("wire-key", REPLICA_REGION).get("KmsKeyId").asString(), is("alias/mine"));
+
+        ObjectNode theirs = MAPPER.createObjectNode().put("Name", "taken").put("SecretString", "theirs");
+        handler.handle("CreateSecret", theirs, REPLICA_REGION);
+        createSecret("taken");
+        JsonNode failed = replicateOverWire("taken", REPLICA_REGION, false).get("ReplicationStatus").get(0);
+        assertThat(failed.get("Status").asString(), is("Failed"));
+        assertThat(failed.get("StatusMessage").asString(),
+                is("A secret with this name already exists in this region."));
     }
 
     @Test
@@ -1560,11 +1988,14 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode primary = describe("wire-multi");
         assertThat(primary.get("PrimaryRegion").asString(), is(REGION));
+        assertThat(primary.has("KmsKeyId"), is(false));
         assertThat(primary.get("ReplicationStatus").size(), is(1));
+        assertThat(primary.get("ReplicationStatus").get(0), is(MAPPER.createObjectNode().put("Region", REPLICA_REGION)
+                .put("KmsKeyId", "alias/aws/secretsmanager").put("Status", "InSync")
+                .put("StatusMessage", "Replication succeeded")));
 
-        ObjectNode replicaReq = MAPPER.createObjectNode();
-        replicaReq.put("SecretId", "wire-multi");
-        ObjectNode replica = (ObjectNode) handler.handle("DescribeSecret", replicaReq, REPLICA_REGION).getEntity();
+        ObjectNode replica = describe("wire-multi", REPLICA_REGION);
+        assertThat(replica.get("KmsKeyId").asString(), is("alias/aws/secretsmanager"));
         // Seen from the replica, PrimaryRegion points back at the primary.
         assertThat(replica.get("PrimaryRegion").asString(), is(REGION));
         assertThat(replica.has("ReplicationStatus"), is(false));
@@ -1579,12 +2010,56 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode body = (ObjectNode) handler.handle("CreateSecret", req, REGION).getEntity();
         assertThat(body.get("ReplicationStatus").size(), is(1));
-        assertThat(body.get("ReplicationStatus").get(0).get("Status").asString(), is("InSync"));
+        assertThat(body.get("ReplicationStatus").get(0).get("Status").asString(), is("InProgress"));
 
         ObjectNode get = MAPPER.createObjectNode();
         get.put("SecretId", "born-replicated");
         ObjectNode value = (ObjectNode) handler.handle("GetSecretValue", get, REPLICA_REGION).getEntity();
         assertThat(value.get("SecretString").asString(), is("value"));
+    }
+
+    /** Recorded: replication-unknown-own-region-and-pending-secret and its neighbours. Nothing is left behind. */
+    @Test
+    void aReplicaRegionIsAnotherOneThatExists() {
+        for (String region : List.of(REGION, "xx-nowhere-1")) {
+            ObjectNode create = MAPPER.createObjectNode().put("Name", "born-refused").put("SecretString", "v");
+            create.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+            create.withArray("AddReplicaRegions").addObject().put("Region", region);
+            assertInvalidReplicaRegion("CreateSecret", create);
+            for (String held : List.of(REGION, REPLICA_REGION)) {
+                assertThat(region, assertThrows(AwsException.class, () -> describe("born-refused", held))
+                        .getErrorCode(), is("ResourceNotFoundException"));
+            }
+        }
+
+        handler.handle("CreateSecret",
+                MAPPER.createObjectNode().put("Name", "wire-multi").put("SecretString", "v"), REGION);
+        for (String region : List.of(REGION, "xx-nowhere-1")) {
+            ObjectNode add = MAPPER.createObjectNode().put("SecretId", "wire-multi");
+            add.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+            add.withArray("AddReplicaRegions").addObject().put("Region", region);
+            assertInvalidReplicaRegion("ReplicateSecretToRegions", add);
+            assertThat(region, describe("wire-multi").has("ReplicationStatus"), is(false));
+        }
+
+        replicateOverWire("wire-multi", REPLICA_REGION, false);
+        for (String region : List.of(REGION, "xx-nowhere-1")) {
+            ObjectNode remove = MAPPER.createObjectNode().put("SecretId", "wire-multi");
+            remove.putArray("RemoveReplicaRegions").add(REPLICA_REGION).add(region);
+            assertInvalidReplicaRegion("RemoveRegionsFromReplication", remove);
+            assertThat(region, describe("wire-multi").get("ReplicationStatus").size(), is(1));
+        }
+        // A Region that holds no replica is no error.
+        ObjectNode remove = MAPPER.createObjectNode().put("SecretId", "wire-multi");
+        remove.putArray("RemoveReplicaRegions").add("eu-central-1");
+        assertThat(((ObjectNode) handler.handle("RemoveRegionsFromReplication", remove, REGION).getEntity())
+                .get("ReplicationStatus").size(), is(1));
+    }
+
+    private void assertInvalidReplicaRegion(String operation, ObjectNode request) {
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle(operation, request, REGION));
+        assertThat(operation, refused.getErrorCode(), is("InvalidParameterException"));
+        assertThat(operation, refused.getMessage(), is("Invalid replica region."));
     }
 
     @Test
@@ -1625,13 +2100,134 @@ class SecretsManagerJsonHandlerTest {
     }
 
     @Test
-    void listSecretsReportsTheReplicationStatusOfAPrimary() {
+    void listSecretsGivesThePrimaryRegionButNoReplicationStatus() {
         createSecret("wire-multi");
         replicateOverWire("wire-multi", REPLICA_REGION, false);
 
         ObjectNode entry = (ObjectNode) listSecrets(MAPPER.createObjectNode()).get("SecretList").get(0);
-        assertThat(entry.get("ReplicationStatus").size(), is(1));
         assertThat(entry.get("PrimaryRegion").asString(), is(REGION));
+        // SecretListEntry has no such member.
+        assertThat(entry.has("ReplicationStatus"), is(false));
+    }
+
+    /** A secret has a primary Region only once it is replicated; its own Region alone does not match the filter. */
+    @Test
+    void thePrimaryRegionFilterMatchesReplicatedSecretsAlone() {
+        createSecret("wire-multi");
+        createSecret("wire-alone");
+        replicateOverWire("wire-multi", REPLICA_REGION, false);
+
+        assertThat(namesListed("primary-region", REGION, REGION), contains("wire-multi"));
+        assertThat(namesListed("primary-region", "us-", REGION), contains("wire-multi"));
+        assertThat(namesListed("primary-region", REGION.toUpperCase(Locale.ROOT), REGION), empty());
+        // A replica's is that of its primary, not the one it is in.
+        assertThat(namesListed("primary-region", REGION, REPLICA_REGION), contains("wire-multi"));
+        assertThat(namesListed("primary-region", REPLICA_REGION, REPLICA_REGION), empty());
+        assertThat(namesListed("primary-region", "!" + REGION, REPLICA_REGION), empty());
+    }
+
+    /** The filter values and secrets AWS was asked for, with what it found. */
+    @Test
+    void theDescriptionFilterMatchesFromTheStartOfAWord() {
+        describedSecret("one", "alpha beta-gamma delta.epsilon");
+        describedSecret("two", "Zeta_eta theta:iota");
+        createSecret("three");
+
+        for (String found : List.of("alpha", "beta", "gamma", "delta", "epsilon", "ALPHA", "alpha beta", "beta-gamma",
+                "alpha beta-g")) {
+            assertThat(found, namesListed("description", found, REGION), contains("one"));
+        }
+        for (String found : List.of("eta", "iota", "zeta")) {
+            assertThat(found, namesListed("description", found, REGION), contains("two"));
+        }
+        for (String missing : List.of("lph", "beta alpha", "alp beta")) {
+            assertThat(missing, namesListed("description", missing, REGION), empty());
+        }
+        assertThat(namesListed("description", "!alpha", REGION), containsInAnyOrder("two", "three"));
+    }
+
+    private void describedSecret(String name, String description) {
+        handler.handle("CreateSecret", MAPPER.createObjectNode().put("Name", name).put("SecretString", "v")
+                .put("Description", description), REGION);
+    }
+
+    private List<String> namesListed(String key, String value, String region) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("Filters").addObject().put("Key", key).putArray("Values").add(value);
+        return ((ObjectNode) handler.handle("ListSecrets", request, region).getEntity()).get("SecretList")
+                .valueStream().map(entry -> entry.get("Name").asString()).toList();
+    }
+
+    /** Only what has a value is answered: no tags where there never were any, but an empty list once all are gone. */
+    @Test
+    void emptyMembersAreLeftOutAndTagsOnceRemovedAreAnEmptyList() {
+        ObjectNode create = MAPPER.createObjectNode().put("Name", "bare").put("Description", "").put("Type", "");
+        handler.handle("CreateSecret", create, REGION);
+        for (String member : List.of("Description", "Type", "Tags", "KmsKeyId")) {
+            assertThat(member, describe("bare").has(member), is(false));
+            assertThat(member, listSecrets(MAPPER.createObjectNode()).get("SecretList").get(0).has(member), is(false));
+        }
+
+        ObjectNode tag = MAPPER.createObjectNode().put("SecretId", "bare");
+        tag.putArray("Tags").addObject().put("Key", "k").put("Value", "v");
+        handler.handle("TagResource", tag, REGION);
+        assertThat(describe("bare").get("Tags").size(), is(1));
+        ObjectNode untag = MAPPER.createObjectNode().put("SecretId", "bare");
+        untag.putArray("TagKeys").add("k");
+        handler.handle("UntagResource", untag, REGION);
+        assertThat(describe("bare").get("Tags"), is(MAPPER.createArrayNode()));
+
+        handler.handle("UpdateSecret", MAPPER.createObjectNode().put("SecretId", "bare").put("Description", "set"),
+                REGION);
+        assertThat(describe("bare").get("Description").asString(), is("set"));
+        handler.handle("UpdateSecret", MAPPER.createObjectNode().put("SecretId", "bare").put("Description", ""),
+                REGION);
+        assertThat(describe("bare").has("Description"), is(false));
+    }
+
+    /** AWS answers DefaultEncryptionKey for its managed key; another is the one the version is encrypted with. */
+    @Test
+    void listSecretVersionIdsNamesTheKeysOfEachVersion() {
+        createSecret("on-default");
+        assertThat(versionKeys("on-default"), is(MAPPER.createArrayNode().add("DefaultEncryptionKey")));
+
+        handler.handle("CreateSecret", MAPPER.createObjectNode().put("Name", "on-own").put("SecretString", "v")
+                .put("KmsKeyId", "my-kms-key"), REGION);
+        assertThat(versionKeys("on-own"), is(MAPPER.createArrayNode().add("my-kms-key")));
+        // Re-encrypted with a new key, a version can be read with either.
+        handler.handle("UpdateSecret", MAPPER.createObjectNode().put("SecretId", "on-own").put("KmsKeyId", "next-key"),
+                REGION);
+        assertThat(versionKeys("on-own"), is(MAPPER.createArrayNode().add("next-key").add("my-kms-key")));
+    }
+
+    private JsonNode versionKeys(String secretName) {
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", secretName);
+        return ((ObjectNode) handler.handle("ListSecretVersionIds", request, REGION).getEntity()).get("Versions")
+                .get(0).get("KmsKeyIds");
+    }
+
+    /** Beside a schedule expression the days between two of its rotations are answered, one at the least. */
+    @Test
+    void aScheduleExpressionIsAnsweredWithTheDaysBetweenItsRotations() {
+        for (Map.Entry<String, Integer> days : Map.of("rate(10 days)", 10, "rate(4 hours)", 1,
+                "cron(0 18 * * ? *)", 1, "cron(0 8 ? * MON *)", 7).entrySet()) {
+            String name = "scheduled-" + UUID.randomUUID();
+            createSecret(name);
+            ObjectNode rotate = MAPPER.createObjectNode().put("SecretId", name).put("RotationLambdaARN", LAMBDA_ARN);
+            rotate.putObject("RotationRules").put("ScheduleExpression", days.getKey());
+            assertThat(handler.handle("RotateSecret", rotate, REGION).getStatus(), is(200));
+            assertThat(describe(name).get("RotationRules"), is(MAPPER.createObjectNode()
+                    .put("AutomaticallyAfterDays", days.getValue()).put("ScheduleExpression", days.getKey())));
+        }
+    }
+
+    @Test
+    void cancellingARotationThatWasNeverOnReportsItOff() {
+        createSecret("never-on");
+        assertThat(describe("never-on").has("RotationEnabled"), is(false));
+        handler.handle("CancelRotateSecret", MAPPER.createObjectNode().put("SecretId", "never-on"), REGION);
+        assertThat(describe("never-on").get("RotationEnabled").asBoolean(), is(false));
+        assertThat(describe("never-on").has("RotationRules"), is(false));
     }
 
     @Test
@@ -1639,8 +2235,7 @@ class SecretsManagerJsonHandlerTest {
         createSecret("wire-multi");
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", "wire-multi");
-        assertThat(expectAwsException("ReplicateSecretToRegions", req).getErrorCode(),
-                is("InvalidParameterException"));
+        assertRefused("ValidationException", "ReplicateSecretToRegions", req);
     }
 
     // ─── Required parameters that were silently no-ops ─────────────────────────
@@ -1650,6 +2245,8 @@ class SecretsManagerJsonHandlerTest {
         createSecret("tagless");
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", "tagless");
+        assertRefused("ValidationException", "TagResource", req);
+        req.putArray("Tags");
         Response response = handler.handle("TagResource", req, REGION);
         assertThat(response.getStatus(), is(400));
         assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
@@ -1660,9 +2257,7 @@ class SecretsManagerJsonHandlerTest {
         createSecret("keyless");
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", "keyless");
-        Response response = handler.handle("UntagResource", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertRefused("ValidationException", "UntagResource", req);
     }
 
     // ─── BlockPublicPolicy ─────────────────────────────────────────────────────
@@ -1680,10 +2275,7 @@ class SecretsManagerJsonHandlerTest {
     @Test
     void putResourcePolicyBlocksAWildcardPrincipalWhenBlockPublicPolicyIsSet() {
         createSecret("blocked-policy");
-        Response response = putResourcePolicy("blocked-policy", RESOURCE_POLICY, true);
-
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("PublicPolicyException"));
+        assertPublicPolicyRefused("blocked-policy", RESOURCE_POLICY);
     }
 
     @Test
@@ -1691,10 +2283,12 @@ class SecretsManagerJsonHandlerTest {
         // The principal may be written as a list of principals, and a wildcard among them
         // is everyone.
         createSecret("blocked-list-policy");
-        Response response = putResourcePolicy("blocked-list-policy", LIST_RESOURCE_POLICY, true);
+        assertPublicPolicyRefused("blocked-list-policy", LIST_RESOURCE_POLICY);
+    }
 
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("PublicPolicyException"));
+    private void assertPublicPolicyRefused(String secretName, String policy) {
+        assertRefusal("PublicPolicyException", PUBLIC_ACCESS, "PutResourcePolicy", MAPPER.createObjectNode()
+                .put("SecretId", secretName).put("ResourcePolicy", policy).put("BlockPublicPolicy", true));
     }
 
     /**
@@ -1708,8 +2302,7 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretId", "blocked-string-policy");
         req.put("ResourcePolicy", RESOURCE_POLICY);
         req.put("BlockPublicPolicy", "TRUE");
-        Response blocked = handler.handle("PutResourcePolicy", req, REGION);
-        assertThat(((AwsErrorResponse) blocked.getEntity()).type(), is("PublicPolicyException"));
+        assertRefusal("PublicPolicyException", PUBLIC_ACCESS, "PutResourcePolicy", req);
 
         req.put("BlockPublicPolicy", 1);
         AwsException refused = assertThrows(AwsException.class,
@@ -1736,9 +2329,8 @@ class SecretsManagerJsonHandlerTest {
     void putResourcePolicyRejectsAPolicyLongerThan20480Characters() {
         createSecret("huge-policy");
         String huge = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Pad\":\"" + "a".repeat(20480) + "\"}";
-        Response response = putResourcePolicy("huge-policy", huge, null);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertRefused("ValidationException", "PutResourcePolicy", MAPPER.createObjectNode()
+                .put("SecretId", "huge-policy").put("ResourcePolicy", huge));
     }
 
     // ─── Empty VersionStages is omitted, not sent as [] ────────────────────────
@@ -1778,9 +2370,7 @@ class SecretsManagerJsonHandlerTest {
     void getRandomPasswordRejectsExcludeCharactersLongerThan4096() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("ExcludeCharacters", "a".repeat(4097));
-        Response response = handler.handle("GetRandomPassword", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertRefused("ValidationException", "GetRandomPassword", req);
     }
 
     // ─── BatchGetSecretValue caps ──────────────────────────────────────────────
@@ -1794,9 +2384,7 @@ class SecretsManagerJsonHandlerTest {
         for (int i = 0; i < 21; i++) {
             ids.add("secret-" + i);
         }
-        Response response = handler.handle("BatchGetSecretValue", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertBatchRefused("The secret ID list has too many IDs. You can include up to 20 secret IDs.", req);
     }
 
     @Test
@@ -1816,9 +2404,9 @@ class SecretsManagerJsonHandlerTest {
         for (int i = 0; i < 11; i++) {
             filters.addNameFilter("secret-" + i);
         }
-        Response response = handler.handle("BatchGetSecretValue", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertRefusal("ValidationException", "1 validation error detected: Value '[Filter(key=name, values=[secret-0]), "
+                + "Filter(key=name, values=[s ...' at 'filters' failed to satisfy constraint: Member must have "
+                + "length less than or equal to 10", "BatchGetSecretValue", req);
     }
 
     // ─── PutSecretValue / UpdateSecret value rules ─────────────────────────────
@@ -1830,8 +2418,8 @@ class SecretsManagerJsonHandlerTest {
         createSecret("needs-a-value");
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", "needs-a-value");
-        assertThat(expectAwsException("PutSecretValue", req).getErrorCode(),
-                is("InvalidParameterException"));
+        assertRefusal("InvalidRequestException", "You must provide either SecretString or SecretBinary.",
+                "PutSecretValue", req);
     }
 
     @Test
@@ -1841,15 +2429,15 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretId", "not-both");
         req.put("SecretString", "text");
         req.put("SecretBinary", "YmluYXJ5");
-        assertThat(expectAwsException("PutSecretValue", req).getErrorCode(),
-                is("InvalidParameterException"));
+        assertRefusal("InvalidParameterException", BOTH_VALUES, "PutSecretValue", req);
     }
 
+    /**
+     * An UpdateSecret sent again with its token and value is answered as the first one was, as Secrets Manager was
+     * recorded to; with another value "the operation results in an error", as the API reference says of any.
+     */
     @Test
-    void updateSecretRejectsAClientRequestTokenThatAlreadyNamesAVersion() {
-        // Unlike PutSecretValue and CreateSecret, UpdateSecret is NOT idempotent. AWS: "If you
-        // call this operation with a ClientRequestToken that matches an existing version's
-        // VersionId, the operation results in an error."
+    void updateSecretTakesTheTokenOfAVersionWithItsValueAlone() {
         String token = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
         ObjectNode create = MAPPER.createObjectNode();
         create.put("Name", "update-token");
@@ -1861,8 +2449,23 @@ class SecretsManagerJsonHandlerTest {
         update.put("SecretId", "update-token");
         update.put("SecretString", "v1");
         update.put("ClientRequestToken", token);
-        assertThat(expectAwsException("UpdateSecret", update).getErrorCode(),
-                is("ResourceExistsException"));
+        update.put("Description", "sent again");
+        assertThat(answer("UpdateSecret", update).get("VersionId").asString(), is(token));
+        assertThat(describe("update-token").get("Description").asString(), is("sent again"));
+        assertThat(describe("update-token").get("VersionIdsToStages").size(), is(1));
+
+        String inUse = "You can't use ClientRequestToken " + token + " because that value is already in use for a "
+                + "version of secret " + describe("update-token").get("ARN").asString() + ".";
+        update.put("Description", "refused");
+        for (String action : List.of("UpdateSecret", "PutSecretValue")) {
+            ObjectNode other = update.deepCopy().put("SecretString", "v2");
+            if ("PutSecretValue".equals(action)) {
+                other.remove("Description");
+            }
+            assertRefusal("ResourceExistsException", inUse, action, other);
+        }
+        assertThat(service.getSecretValue("update-token", null, null, REGION).getSecretString(), is("v1"));
+        assertThat(describe("update-token").get("Description").asString(), is("sent again"));
     }
 
     @Test
@@ -1932,7 +2535,7 @@ class SecretsManagerJsonHandlerTest {
         for (int days : new int[] { 0, -1, 1001 }) {
             ObjectNode req = rotateRequest("rot-days", r -> r.put("AutomaticallyAfterDays", days));
             assertThat("days " + days, expectAwsException("RotateSecret", req).getErrorCode(),
-                    is("InvalidParameterException"));
+                    is("ValidationException"));
         }
     }
 
@@ -1955,7 +2558,7 @@ class SecretsManagerJsonHandlerTest {
                 r.put("Duration", duration);
             });
             assertThat("duration " + duration,
-                    expectAwsException("RotateSecret", req).getErrorCode(), is("InvalidParameterException"));
+                    expectAwsException("RotateSecret", req).getErrorCode(), is("ValidationException"));
         }
     }
 
@@ -1969,30 +2572,91 @@ class SecretsManagerJsonHandlerTest {
         assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
     }
 
-    @Test
-    void rotateSecretRejectsARateFasterThanFourHours() {
-        // AWS: "You can rotate a secret as often as every four hours."
-        createSecret("rot-fast");
-        ObjectNode req = rotateRequest("rot-fast", r -> r.put("ScheduleExpression", "rate(1 hours)"));
-        assertThat(expectAwsException("RotateSecret", req).getErrorCode(), is("InvalidParameterException"));
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "rate(3 hours) | | Rate in hour should be least 4 and less than 24.",
+            "rate(24 hours) | | Rate in hour should be least 4 and less than 24.",
+            "rate(4 hours) | 5h | Duration cannot be greater than Rate in hour.",
+            "rate(10 hours) | 11h | Duration cannot be greater than Rate in hour.",
+            "rate(4 hours) | 0h | Duration must be at least 1 hour, at most 24 hour.",
+            "rate(10 days) | 25h | Duration must be at least 1 hour, at most 24 hour.",
+            "cron(0 22 * * ? *) | 4h | Starting hour and duration must be within a day.",
+            "rate(0 days) | | Rate in day should be greater than 0 and less than 1000.",
+            "rate(30 minutes) | | Invalid schedule expression.",
+            "rate(2 weeks) | | Invalid schedule expression.",
+            "at(2030-01-01) | | Invalid schedule expression.",
+            "cron(0 16 1,15 * ?) | | Invalid schedule expression.",
+            "cron(0 8 1 * * *) | | Invalid schedule expression.",
+            "cron(0 * * * ? *) | | Invalid schedule expression.",
+            "cron(30 8 * * ? *) | | Invalid schedule expression.",
+            "cron(0 8 * * ? 2030) | | Invalid schedule expression.",
+            " | 2h | You must provide a schedule expression or rotation frequency when using the duration option."})
+    void rotateSecretRefusesRulesSecretsManagerDoesNotTake(String expression, String duration, String message) {
+        createSecret("rules");
+        AwsException refused = expectAwsException("RotateSecret", rotateRequest("rules", rules -> {
+            if (expression != null) {
+                rules.put("ScheduleExpression", expression);
+            }
+            if (duration != null) {
+                rules.put("Duration", duration);
+            }
+        }));
+        assertThat(refused.getErrorCode(), is("InvalidParameterException"));
+        assertThat(refused.getMessage(), is(message));
+        assertThat(describe("rules").has("RotationRules"), is(false));
     }
 
-    @Test
-    void rotateSecretRejectsRateUnitsSecretsManagerDoesNotSupport() {
-        // Secrets Manager rate() is hours or days only, unlike EventBridge Scheduler.
-        createSecret("rot-units");
-        for (String expression : new String[] { "rate(30 minutes)", "rate(2 weeks)" }) {
-            ObjectNode req = rotateRequest("rot-units", r -> r.put("ScheduleExpression", expression));
-            assertThat("expression " + expression,
-                    expectAwsException("RotateSecret", req).getErrorCode(), is("InvalidParameterException"));
-        }
-    }
-
-    @Test
-    void rotateSecretAcceptsAFourHourRate() {
-        createSecret("rot-four");
-        ObjectNode req = rotateRequest("rot-four", r -> r.put("ScheduleExpression", "rate(4 hours)"));
+    /** The bounds AWS takes, and the examples of the User Guide's "Rotation schedules". */
+    @ParameterizedTest
+    @ValueSource(strings = {"rate(4 hours)", "rate(23 hours)", "rate(1 day)", "rate(999 days)", "rate(1000 days)",
+            "cron(0 4 ? * MON *)", "cron(0 /8 * * ? *)", "cron(0 8/8 * * ? *)", "cron(0 2/10 * * ? *)",
+            "cron(0 10 * * ? *)", "cron(0 18 ? * SAT *)", "cron(0 8 1 * ? *)", "cron(0 1 ? 1/3 SUN#1 *)",
+            "cron(0 17 L * ? *)", "cron(0 8 ? * MON-FRI *)", "cron(0 16 1,15 * ? *)", "cron(0 0 ? * SUN#1 *)",
+            "cron(0 0 ? 1/11 2#1 *)"})
+    void rotateSecretTakesTheSchedulesOfTheUserGuide(String expression) {
+        createSecret("scheduled");
+        ObjectNode req = rotateRequest("scheduled", rules -> rules.put("ScheduleExpression", expression)
+                .put("Duration", "1h"));
         assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
+        assertThat(describe("scheduled").has("NextRotationDate"), is(true));
+    }
+
+    @Test
+    void rotateSecretTakesDaysOrAScheduleExpressionNotBoth() {
+        createSecret("both");
+        assertRefusal("InvalidParameterException",
+                "You cannot specify both rotation frequency and schedule expression together.", "RotateSecret",
+                rotateRequest("both", rules -> rules.put("AutomaticallyAfterDays", 30)
+                        .put("ScheduleExpression", "rate(10 days)")));
+    }
+
+    @Test
+    void aWindowEndsWithItsDayAndIsReportedAsTheNextRotationDate() {
+        createSecret("window");
+        ObjectNode req = rotateRequest("window", rules -> rules.put("ScheduleExpression", "cron(0 20 * * ? *)")
+                .put("Duration", "4h"));
+        assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
+
+        Instant closes = Instant.ofEpochSecond(describe("window").get("NextRotationDate").asLong());
+        assertThat(closes.atOffset(ZoneOffset.UTC).toLocalTime(), is(LocalTime.of(23, 59, 59)));
+    }
+
+    /** The first recorded by AWS, whose others are only known to lie within the window. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "cron(0 17 L * ? *) | | | 2026-12-31T23:59:59Z",
+            "cron(0 16 ? * SAT *) | | 3h | 2027-01-02T18:59:59Z",
+            "cron(0 /8 ? * SAT *) | | | 2027-01-02T00:59:59Z",
+            "cron(0 0 ? * SUN#1 *) | | | 2027-01-03T23:59:59Z",
+            "rate(4 hours) | | | 2026-12-29T17:59:59Z",
+            "rate(10 days) | | | 2027-01-08T23:59:59Z",
+            " | 30 | | 2027-01-28T23:59:59Z",
+            " | 30 | 12h | 2027-01-28T23:59:59Z"})
+    void aRotationIsDueBeforeTheEndOfItsWindow(String expression, Integer days, String duration, Instant closes) {
+        Secret.RotationRules rules = new Secret.RotationRules(days, duration, expression);
+        Instant due = SecretsManagerService.computeNextRotationDate(rules, Instant.parse("2026-12-29T13:00:00Z"));
+
+        assertThat(SecretsManagerService.rotationWindowEnd(rules, due), is(closes));
     }
 
     // ─── CreateSecret idempotency ──────────────────────────────────────────────
@@ -2109,7 +2773,7 @@ class SecretsManagerJsonHandlerTest {
         service.putSecretValue("rotating", null, null, pendingToken, REGION, List.of("AWSPENDING"));
         SecretKeyAccess refusing = mock(SecretKeyAccess.class);
         doThrow(new AwsException("AccessDeniedException", "kms:Decrypt", 400)).when(refusing).decrypt(any());
-        when(keys.access(any(), eq("PutSecretValue"))).thenReturn(refusing);
+        when(keys.requestAccess(any(), eq("PutSecretValue"))).thenReturn(refusing);
         ObjectNode put = MAPPER.createObjectNode();
         put.put("SecretId", "rotating");
         put.put("SecretString", "rotated");
@@ -2158,6 +2822,20 @@ class SecretsManagerJsonHandlerTest {
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
             "Principal":{"AWS":"arn:aws:iam::123456789012:root"},\
             "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}""";
+    private static final String SCOPED_RESOURCE_POLICY_RETURNED = """
+            {
+              "Version" : "2012-10-17",
+              "Statement" : [ {
+                "Effect" : "Allow",
+                "Principal" : {
+                  "AWS" : "arn:aws:iam::123456789012:root"
+                },
+                "Action" : "secretsmanager:GetSecretValue",
+                "Resource" : "*"
+              } ]
+            }""";
+    private static final String PUBLIC_ACCESS =
+            "You can not attach a resource policy that grants Public access to your secret.";
 
     @Test
     void validateResourcePolicyPassesAScopedPolicy() {
@@ -2182,9 +2860,18 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode body = (ObjectNode) handler.handle("ValidateResourcePolicy", req, REGION).getEntity();
         assertThat(body.get("PolicyValidationPassed").asBoolean(), is(false));
-        assertThat(body.get("ValidationErrors").size(), greaterThan(0));
-        assertThat(body.get("ValidationErrors").get(0).get("CheckName").asString(),
-                is("REFLEXIVE_PRINCIPAL_CHECK"));
+        assertThat(body.get("ValidationErrors").size(), is(1));
+        assertThat(body.get("ValidationErrors").get(0).get("CheckName").asString(), is("BlockPublicPolicyCheck"));
+        assertThat(body.get("ValidationErrors").get(0).get("ErrorMessage").asString(), is(PUBLIC_ACCESS));
+    }
+
+    @Test
+    void validateResourcePolicyFindsAStatementWithoutAnAction() {
+        ObjectNode body = answer("ValidateResourcePolicy", MAPPER.createObjectNode().put("ResourcePolicy",
+                SCOPED_RESOURCE_POLICY.replace("\"Action\":\"secretsmanager:GetSecretValue\",", "")));
+        assertThat(body.get("PolicyValidationPassed").asBoolean(), is(false));
+        assertThat(body.get("ValidationErrors").toString(),
+                is("[{\"CheckName\":\"MalformedCheck\",\"ErrorMessage\":\"Missing required field Action\"}]"));
     }
 
     @Test
@@ -2199,30 +2886,20 @@ class SecretsManagerJsonHandlerTest {
     }
 
     @Test
-    void validateResourcePolicyRejectsMalformedJson() {
-        ObjectNode req = MAPPER.createObjectNode();
-        req.put("ResourcePolicy", "not json at all");
-        Response response = handler.handle("ValidateResourcePolicy", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("MalformedPolicyDocumentException"));
-    }
-
-    @Test
     void validateResourcePolicyRequiresAPolicy() {
-        ObjectNode req = MAPPER.createObjectNode();
-        Response response = handler.handle("ValidateResourcePolicy", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertRefused("ValidationException", "ValidateResourcePolicy", MAPPER.createObjectNode());
     }
 
+    /** AWS was recorded passing a policy for a secret that does not exist, and for one pending deletion. */
     @Test
-    void validateResourcePolicyOnAnUnknownSecretThrowsResourceNotFound() {
-        // SecretId is optional, but when given it must resolve.
-        ObjectNode req = MAPPER.createObjectNode();
-        req.put("SecretId", "nope");
-        req.put("ResourcePolicy", SCOPED_RESOURCE_POLICY);
-        assertThat(expectAwsException("ValidateResourcePolicy", req).getErrorCode(),
-                is("ResourceNotFoundException"));
+    void validateResourcePolicyReadsThePolicyAlone() {
+        createSecret("deleted-secret");
+        answer("DeleteSecret", MAPPER.createObjectNode().put("SecretId", "deleted-secret"));
+        for (String secretId : List.of("nope", "deleted-secret")) {
+            ObjectNode request = MAPPER.createObjectNode().put("SecretId", secretId)
+                    .put("ResourcePolicy", SCOPED_RESOURCE_POLICY);
+            assertThat(answer("ValidateResourcePolicy", request).get("PolicyValidationPassed").asBoolean(), is(true));
+        }
     }
 
     @Test
@@ -2234,7 +2911,7 @@ class SecretsManagerJsonHandlerTest {
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("CreateSecret", req, REGION));
-        assertThat(ex.getErrorCode(), is("InvalidParameterException"));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
     }
 
     @Test

@@ -253,7 +253,7 @@ class EventsCfnProvisionerTest {
     @Test
     void anEventPatternWrittenAsAStringReachesPutRuleAsWritten() {
         // The defect: serializing the resolved node again turned a string pattern into a quoted
-        // JSON string, which PutRule refuses with "Event pattern must be a JSON object."
+        // JSON string, which PutRule refuses.
         stubPutRule();
         String pattern = "{ \"source\": [ \"aws.autoscaling\" ], \"detail-type\": [ \"EC2 Instance Launch Successful\" ]}";
 
@@ -736,6 +736,21 @@ class EventsCfnProvisionerTest {
         order.verify(events).putPermission("orders-bus", "events:PutEvents", "111122223333", "sid-1", null, null,
                 REGION);
         assertEquals("orders-bus|sid-1", policy.getPhysicalId());
+    }
+
+    // Catches: a rollback refused over the statement the bus had before, which PutPermission takes no more.
+    @Test
+    void aRollbackPutsTheEarlierStatementBackUnchecked() {
+        ObjectNode before = policyProps("sid-1");
+        before.remove("Principal");
+        ProvisionContext rollback = new ProvisionContext(ctx("orders-bus|sid-1").engine(), REGION, "000000000000",
+                "my-stack", "orders-bus|sid-1", event -> { }, null, null, null, null, null, null,
+                new CfnPassedRoles(null, true), null);
+
+        provisioner.provision(priorPolicy("orders-bus|sid-1"), before, rollback);
+
+        verify(events).restorePermission("orders-bus", "events:PutEvents", null, "sid-1", null, REGION);
+        verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
     // Catches: a stack writing over a statement it did not put, then taking it off with its own delete.

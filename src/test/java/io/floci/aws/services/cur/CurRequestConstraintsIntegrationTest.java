@@ -85,7 +85,7 @@ class CurRequestConstraintsIntegrationTest {
         .then()
                 .statusCode(400)
                 .body("__type", containsString("ValidationException"))
-                .body("message", containsString("S3Prefix"));
+                .body("Message", containsString("S3Prefix"));
         assertEquals(0, storedReports());
     }
 

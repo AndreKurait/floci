@@ -1,5 +1,9 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.elbv2.model.Action;
+import io.floci.aws.services.elbv2.model.Rule;
+import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.testing.AlbFixtures;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RealElbV2DataPlaneProfile;
@@ -7,18 +11,13 @@ import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.AuthenticateCognitoActionConfig;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.AuthenticateOidcActionConfig;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.FixedResponseActionConfig;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.JwtValidationActionConfig;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.RuleCondition;
 
 import java.io.IOException;
 import java.net.URI;
@@ -26,6 +25,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -35,14 +35,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 /**
  * A rule with an authenticate-oidc or authenticate-cognito action, or with an action of a type that is not carried
  * out, does not run its forward, redirect or fixed-response action for a request nobody checked. These listeners are
- * plain HTTP, where AWS would refuse the action: whatever a listener holds, the protected content is never served
- * without a check.
+ * plain HTTP, for which a request with such an action is refused, so the rules get theirs as a rollback gives a rule
+ * back what an earlier version stored: whatever a listener holds, the protected content is never served without a
+ * check.
  */
 @QuarkusTest
 @TestProfile(RealElbV2DataPlaneProfile.class)
 class ElbV2AuthenticateRefusedIntegrationTest {
 
+    private static final String ACCOUNT = "000000000000";
     private static final String PROTECTED_BODY = "protected-content";
+
+    @Inject
+    ElbV2Service service;
 
     private ElasticLoadBalancingV2Client elb;
     private String loadBalancerArn;
@@ -54,7 +59,7 @@ class ElbV2AuthenticateRefusedIntegrationTest {
 
     @BeforeEach
     void createLoadBalancer() throws IOException {
-        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), "000000000000", Region.US_EAST_1,
+        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), ACCOUNT, Region.US_EAST_1,
                 endpoint);
         loadBalancerArn = AlbFixtures.createLoadBalancer("authn-" + UUID.randomUUID().toString().substring(0, 8));
         listenerPort = FreePorts.anyInterfacePort();
@@ -69,7 +74,7 @@ class ElbV2AuthenticateRefusedIntegrationTest {
 
     @Test
     void aDefaultActionThatAuthenticatesWithOidcAnswers401InsteadOfItsFixedResponse() throws Exception {
-        createListener(oidcAction(1), protectedAnswer(2));
+        createListener(action("authenticate-oidc", 1), protectedAnswer(2));
 
         HttpResponse<String> response = get("/anything");
 
@@ -79,7 +84,7 @@ class ElbV2AuthenticateRefusedIntegrationTest {
 
     @Test
     void aDefaultActionThatAuthenticatesWithCognitoAnswers401InsteadOfItsFixedResponse() throws Exception {
-        createListener(cognitoAction(1), protectedAnswer(2));
+        createListener(action("authenticate-cognito", 1), protectedAnswer(2));
 
         HttpResponse<String> response = get("/anything");
 
@@ -89,10 +94,7 @@ class ElbV2AuthenticateRefusedIntegrationTest {
 
     @Test
     void anAuthenticatingRuleRefusesItsPathWhileTheOtherRulesStillAnswer() throws Exception {
-        String listener = createListener(openAnswer());
-        elb.createRule(r -> r.listenerArn(listener).priority(10)
-                .conditions(RuleCondition.builder().field("path-pattern").values("/private/*").build())
-                .actions(oidcAction(1), protectedAnswer(2)));
+        createListenerWithAPrivatePath(action("authenticate-oidc", 1), protectedAnswer(2));
 
         HttpResponse<String> open = get("/public/page");
         HttpResponse<String> refused = get("/private/page");
@@ -106,7 +108,7 @@ class ElbV2AuthenticateRefusedIntegrationTest {
 
     @Test
     void aRuleWhoseAuthenticateActionComesAfterItsFixedResponseIsRefusedAsWell() throws Exception {
-        createListener(protectedAnswer(1), cognitoAction(2));
+        createListener(protectedAnswer(1), action("authenticate-cognito", 2));
 
         HttpResponse<String> response = get("/anything");
 
@@ -116,7 +118,7 @@ class ElbV2AuthenticateRefusedIntegrationTest {
 
     @Test
     void aRuleThatValidatesTokensAnswers401InsteadOfItsFixedResponse() throws Exception {
-        createListener(jwtValidationAction(1), protectedAnswer(2));
+        createListener(action("jwt-validation", 1), protectedAnswer(2));
 
         HttpResponse<String> response = get("/anything");
 
@@ -126,7 +128,7 @@ class ElbV2AuthenticateRefusedIntegrationTest {
 
     @Test
     void aRuleWhoseTokenValidationComesAfterItsFixedResponseIsRefusedAsWell() throws Exception {
-        createListener(protectedAnswer(1), jwtValidationAction(2));
+        createListener(protectedAnswer(1), action("jwt-validation", 2));
 
         HttpResponse<String> response = get("/anything");
 
@@ -136,10 +138,7 @@ class ElbV2AuthenticateRefusedIntegrationTest {
 
     @Test
     void aRuleWithAnActionOfAnUnknownTypeRefusesItsPathWhileTheOtherRulesStillAnswer() throws Exception {
-        String listener = createListener(openAnswer());
-        elb.createRule(r -> r.listenerArn(listener).priority(10)
-                .conditions(RuleCondition.builder().field("path-pattern").values("/private/*").build())
-                .actions(Action.builder().type("a-later-type").order(1).build(), protectedAnswer(2)));
+        createListenerWithAPrivatePath(action("a-later-type", 1), protectedAnswer(2));
 
         HttpResponse<String> open = get("/public/page");
         HttpResponse<String> refused = get("/private/page");
@@ -151,53 +150,54 @@ class ElbV2AuthenticateRefusedIntegrationTest {
                 () -> assertFalse(refused.body().contains(PROTECTED_BODY)));
     }
 
-    private static Action openAnswer() {
-        return Action.builder().type(ActionTypeEnum.FIXED_RESPONSE).order(1)
-                .fixedResponseConfig(FixedResponseActionConfig.builder().statusCode("200")
-                        .contentType("text/plain").messageBody("open-content").build())
-                .build();
+    private static Action action(String type, int order) {
+        Action action = new Action();
+        action.setType(type);
+        action.setOrder(order);
+        return action;
     }
 
     private static Action protectedAnswer(int order) {
-        return Action.builder().type(ActionTypeEnum.FIXED_RESPONSE).order(order)
-                .fixedResponseConfig(FixedResponseActionConfig.builder().statusCode("200")
-                        .contentType("text/plain").messageBody(PROTECTED_BODY).build())
-                .build();
+        Action answer = action("fixed-response", order);
+        answer.setFixedResponseStatusCode("200");
+        answer.setFixedResponseContentType("text/plain");
+        answer.setFixedResponseMessageBody(PROTECTED_BODY);
+        return answer;
     }
 
-    private static Action jwtValidationAction(int order) {
-        return Action.builder().type(ActionTypeEnum.JWT_VALIDATION).order(order)
-                .jwtValidationConfig(JwtValidationActionConfig.builder()
-                        .issuer("https://idp.example.test")
-                        .jwksEndpoint("https://idp.example.test/jwks").build())
-                .build();
+    /** A listener whose default rule holds {@code actions}. */
+    private void createListener(Action... actions) {
+        createOpenListener();
+        String rule = elb.describeRules(r -> r.listenerArn(listenerArn)).rules().getFirst().ruleArn();
+        give(rule, new RuleCondition[0], actions);
     }
 
-    private static Action oidcAction(int order) {
-        return Action.builder().type(ActionTypeEnum.AUTHENTICATE_OIDC).order(order)
-                .authenticateOidcConfig(AuthenticateOidcActionConfig.builder()
-                        .issuer("https://idp.example.test")
-                        .authorizationEndpoint("https://idp.example.test/authorize")
-                        .tokenEndpoint("https://idp.example.test/token")
-                        .userInfoEndpoint("https://idp.example.test/userinfo")
-                        .clientId("client-one").clientSecret("secret-one").build())
-                .build();
+    /** A listener that answers for itself but below {@code /private/}, for which a rule holds {@code actions}. */
+    private void createListenerWithAPrivatePath(Action... actions) {
+        createOpenListener();
+        String rule = elb.createRule(r -> r.listenerArn(listenerArn).priority(10)
+                .conditions(c -> c.field("path-pattern").values("/private/*"))
+                .actions(a -> a.type(ActionTypeEnum.FIXED_RESPONSE).fixedResponseConfig(f -> f.statusCode("404"))))
+                .rules().getFirst().ruleArn();
+        RuleCondition path = new RuleCondition();
+        path.setField("path-pattern");
+        path.setPathPatternValues(List.of("/private/*"));
+        give(rule, new RuleCondition[] {path}, actions);
     }
 
-    private static Action cognitoAction(int order) {
-        return Action.builder().type(ActionTypeEnum.AUTHENTICATE_COGNITO).order(order)
-                .authenticateCognitoConfig(AuthenticateCognitoActionConfig.builder()
-                        .userPoolArn("arn:aws:cognito-idp:us-east-1:000000000000:userpool/us-east-1_NoSuchPool")
-                        .userPoolClientId("client-one").userPoolDomain("login-domain").build())
-                .build();
-    }
-
-    private String createListener(Action... defaultActions) {
-        listenerArn = elb.createListener(r -> r.loadBalancerArn(loadBalancerArn).protocol("HTTP")
-                        .port(listenerPort).defaultActions(defaultActions))
+    private void createOpenListener() {
+        listenerArn = elb.createListener(r -> r.loadBalancerArn(loadBalancerArn).protocol("HTTP").port(listenerPort)
+                .defaultActions(a -> a.type(ActionTypeEnum.FIXED_RESPONSE).fixedResponseConfig(
+                        f -> f.statusCode("200").contentType("text/plain").messageBody("open-content"))))
                 .listeners().getFirst().listenerArn();
         AlbFixtures.awaitListenerSocket(listenerPort);
-        return listenerArn;
+    }
+
+    private void give(String ruleArn, RuleCondition[] conditions, Action... actions) {
+        Rule stored = new Rule();
+        stored.setConditions(List.of(conditions));
+        stored.setActions(List.of(actions));
+        RequestScopes.runAs(ACCOUNT, "us-east-1", () -> service.restoreRuleSettings("us-east-1", ruleArn, stored));
     }
 
     private HttpResponse<String> get(String path) throws Exception {

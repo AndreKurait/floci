@@ -25,6 +25,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -281,7 +282,8 @@ class SqsSendMessageChecksIntegrationTest {
         json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"number\","
                 + sys("AWSTraceHeader", "Number", "1") + "}").statusCode(200);
         json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"good\","
-                + sys("AWSTraceHeader", "String", ROOT) + "}").statusCode(200);
+                + sys("AWSTraceHeader", "String", ROOT) + "}").statusCode(200)
+                .body("MD5OfMessageSystemAttributes", equalTo(SqsSystemAttributes.md5(ROOT)));
         json("ReceiveMessage", "{\"QueueUrl\":\"" + url + "\",\"MaxNumberOfMessages\":10,"
                 + "\"VisibilityTimeout\":0,\"MessageSystemAttributeNames\":[\"All\"]}")
                 .statusCode(200)
@@ -298,7 +300,10 @@ class SqsSendMessageChecksIntegrationTest {
         for (String[] c : cases) {
             query("SendMessage", url, params("MessageBody", c[0], "MessageSystemAttribute.1.Name", "AWSTraceHeader",
                     "MessageSystemAttribute.1.Value.DataType", c[1],
-                    "MessageSystemAttribute.1.Value.StringValue", c[2])).statusCode(200);
+                    "MessageSystemAttribute.1.Value.StringValue", c[2])).statusCode(200)
+                    .body("good".equals(c[0])
+                            ? containsString("<MD5OfMessageSystemAttributes>" + SqsSystemAttributes.md5(ROOT) + "<")
+                            : not(containsString("MD5OfMessageSystemAttributes")));
         }
         String xml = query("ReceiveMessage", url, params("MaxNumberOfMessages", "10", "VisibilityTimeout", "0",
                 "MessageSystemAttributeName.1", "All"))

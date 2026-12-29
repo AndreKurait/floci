@@ -607,7 +607,7 @@ class DynamoDbTableArnIntegrationTest {
                 ddb(parts[0], "{\"TableName\": \"" + other + "\"" + parts[1] + "}")
                     .statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", equalTo("Access is denied"));
+                    .body("Message", equalTo("Access is denied"));
             }
         }
         ddb("DescribeTable", """
@@ -639,7 +639,7 @@ class DynamoDbTableArnIntegrationTest {
             ddb(parts[0], "{\"TableName\": \"" + other + "\"" + parts[1] + "}")
                 .statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("The caller is not authorized to access the specified resource."));
+                .body("Message", equalTo("The caller is not authorized to access the specified resource."));
         }
         String item = "{\"TableName\": \"" + other + "\", \"%s\": {\"pk\": {\"S\": \"a\"}}}";
         for (String[] call : List.of(
@@ -649,7 +649,7 @@ class DynamoDbTableArnIntegrationTest {
             ddb(call[0], call[1])
                 .statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("The caller is not authorized to access the specified resource."));
+                .body("Message", equalTo("The caller is not authorized to access the specified resource."));
         }
         ddb("Scan", """
                 {"TableName": "%s", "Select": "COUNT"}
@@ -834,7 +834,7 @@ class DynamoDbTableArnIntegrationTest {
         ddb(action, body)
             .statusCode(400)
             .body("__type", equalTo(type))
-            .body("message", message);
+            .body("ValidationException".equals(type) ? "message" : "Message", message);
     }
 
     private static String batchWrite(String tables, String extra) {
@@ -927,7 +927,7 @@ class DynamoDbTableArnIntegrationTest {
         ddb("DescribeTable", "{\"TableName\": \"arn:aws:dynamodb:us-east-1:111111111111:tablex\"}")
             .statusCode(400)
             .body("__type", equalTo("AccessDeniedException"))
-            .body("message", equalTo("Access is denied"));
+            .body("Message", equalTo("Access is denied"));
     }
 
     private static String arnFormatMessage(String arn) {
@@ -1325,7 +1325,7 @@ class DynamoDbTableArnIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("AccessDeniedException"))
-            .body("message", equalTo("Access is denied"));
+            .body("Message", equalTo("Access is denied"));
         ddb("DescribeTable", """
                 {"TableName": "%s"}
                 """.formatted(tableName))

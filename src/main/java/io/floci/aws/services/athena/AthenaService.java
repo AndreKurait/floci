@@ -2304,8 +2304,8 @@ public class AthenaService {
      * The credentials of a query that sends floci-duck {@code sql}, {@code setupDdl} and {@code outputLocation}: under
      * IAM enforcement a forward access session of {@code caller} reaching what those name, where the tables of S3
      * Tables catalogs {@code s3Tables} attaches are, and, for a write to an Iceberg table, the table's location, the
-     * output and the written table being the paths it may write. A query with no caller to act for fails, and never
-     * falls back to the account.
+     * output and the written table being the paths it may write. The tables Lake Formation vends credentials for are
+     * read as the role registered with it. A query with no caller to act for fails, and never falls back to the account.
      */
     private QueryCredentials queryCredentials(String accountId, Optional<String> caller, String sql, String setupDdl,
                                               String outputLocation, AthenaIcebergStatements.IcebergWrite icebergWrite,
@@ -2324,8 +2324,13 @@ public class AthenaService {
             readPaths.addAll(FlociDuckClient.s3Paths(s3Tables.locations().toArray(String[]::new)));
             writePaths.addAll(FlociDuckClient.s3Paths(s3Tables.written()));
         }
+        Map<String, String> vended = new HashMap<>();
+        if (s3Tables != null) {
+            s3Tables.vended().forEach((location, role) -> FlociDuckClient.s3Paths(location)
+                    .forEach(path -> vended.put(path, role)));
+        }
         IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId, callerKey,
-                ATHENA_PRINCIPAL, readPaths, writePaths, FORWARD_ACCESS_LIFETIME);
+                ATHENA_PRINCIPAL, readPaths, writePaths, vended, FORWARD_ACCESS_LIFETIME);
         return new QueryCredentials(session.accessKeyId(), session.secretAccessKey(), session.sessionToken(),
                 accountId, iamEnforcementFilter);
     }

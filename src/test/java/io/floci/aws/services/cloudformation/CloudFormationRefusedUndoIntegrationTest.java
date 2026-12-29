@@ -363,7 +363,7 @@ class CloudFormationRefusedUndoIntegrationTest {
                   "MasterUsername": "dbadmin", "MasterUserPassword": "database-password",
                   "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20}},
                 "One": {"Type": "AWS::SecretsManager::Secret", "Properties": {
-                  "SecretString": "{\\"username\\":\\"one\\"}"}},
+                  "SecretString": "{\\"username\\":\\"one\\",\\"password\\":\\"own\\"}"}},
                 "Two": {"Type": "AWS::SecretsManager::Secret", "Properties": {
                   "SecretString": "{\\"username\\":\\"two\\",\\"password\\":\\"first\\",\\"host\\":\\"own.test\\"}"}},
                 "Subject": {"Type": "AWS::SecretsManager::SecretTargetAttachment", "Properties": {

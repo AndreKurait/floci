@@ -109,12 +109,12 @@ public class DelegationRequestService
     private static final int ROOT_APPROVAL_DURATION_MAX = 14400;
 
     /**
-     * {@code summaryStateType}, of which {@code FAILED} is unreachable here: it reports a
-     * generation that ran and did not finish, and nothing is generated asynchronously.
+     * {@code summaryStateType}, of which {@code FAILED} and {@code NOT_SUPPORTED} are unreachable here: the first
+     * reports a generation that ran and did not finish, and nothing is generated asynchronously, and AWS answers an
+     * entity it does not summarize with an error.
      */
     private static final String SUMMARY_AVAILABLE = "AVAILABLE";
     private static final String SUMMARY_NOT_AVAILABLE = "NOT_AVAILABLE";
-    private static final String SUMMARY_NOT_SUPPORTED = "NOT_SUPPORTED";
     /** {@code summaryContentType} holds the content to 10000 characters. */
     private static final int SUMMARY_MAX_CONTENT = 10000;
     /** "At this time, the only supported entity type is delegation-request". */
@@ -234,6 +234,13 @@ public class DelegationRequestService
             throw constraintViolation(command.ownerAccountId(), "ownerAccountId",
                     "Member must satisfy regular expression pattern: " + ACCOUNT_PATTERN.pattern());
         }
+        // AWS's evaluation suite records this one for a request whose every member fits the model.
+        String template = command.permissions().getPolicyTemplateArn();
+        if (template != null && AwsArnUtils.isArn(template)
+                && ACCOUNT_PATTERN.matcher(AwsArnUtils.parse(template).accountId()).matches()) {
+            throw new AwsException("ValidationError",
+                    "Invalid ARN: account numbers are not acceptable for template ARNs!", 400);
+        }
         // Last, because every check above enforces a declared constraint and this one enforces a
         // documented one: notificationChannelType is looser than an ARN, while the member's own
         // documentation says "At this time, only SNS topic ARNs are accepted for notification".
@@ -302,7 +309,7 @@ public class DelegationRequestService
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.CHANGED);
                 requireState(request, DelegationRequestState.UNASSIGNED);
                 request.setOwnerAccountId(callerAccountId);
                 request.setOwnerId(callerArn);
@@ -319,7 +326,7 @@ public class DelegationRequestService
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.READ);
                 requireState(request, DelegationRequestState.ASSIGNED,
                         DelegationRequestState.PENDING_APPROVAL);
                 requireApproverMayHoldItThatLong(request, callerArn);
@@ -341,7 +348,7 @@ public class DelegationRequestService
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.CHANGED);
                 requireState(request, DelegationRequestState.ASSIGNED,
                         DelegationRequestState.PENDING_APPROVAL, DelegationRequestState.ACCEPTED);
                 request.setRejectionReason(notes);
@@ -363,7 +370,7 @@ public class DelegationRequestService
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.CHANGED);
                 requireState(request, DelegationRequestState.ASSIGNED,
                         DelegationRequestState.PENDING_APPROVAL);
                 request.setNotes(notes);
@@ -400,7 +407,7 @@ public class DelegationRequestService
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.CHANGED);
                 requireState(request, DelegationRequestState.ACCEPTED);
                 if (Boolean.TRUE.equals(request.getOnlySendByOwner())
                         && !request.getOwnerId().equals(callerArn)) {
@@ -467,7 +474,7 @@ public class DelegationRequestService
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
             synchronized (requestLock) {
-                return visible(callerAccountId, id, clock.instant(), notices);
+                return visible(callerAccountId, id, clock.instant(), notices, Missing.READ);
             }
         } finally {
             notifier.publish(notices);
@@ -485,6 +492,9 @@ public class DelegationRequestService
      */
     public List<DelegationRequest> list(String callerAccountId, String ownerId) {
         checkText(ownerId, "ownerId", 20, 2048, OWNER_ID_PATTERN);
+        if (ownerId != null && !callerAccountId.equals(AwsArnUtils.accountOrDefault(ownerId, null))) {
+            throw new AwsException("InvalidInput", "Owner ID does not match the caller", 400);
+        }
         Instant now = clock.instant();
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
@@ -508,9 +518,10 @@ public class DelegationRequestService
      * human readable summary for that request", so the lookup is the same one and a request this
      * account cannot see is {@code NoSuchEntity} here too.
      *
-     * <p>The answers here that are chosen rather than read. An ARN naming any other entity type
-     * is {@code NOT_SUPPORTED}, which is the state the model publishes and the only thing a type
-     * AWS says it does not support can mean. A locale Floci does not write is
+     * <p>An ARN naming any other entity type is refused, "Invalid resource type in ARN", as AWS is recorded
+     * answering a role's and a policy's.
+     *
+     * <p>The answers here that are chosen rather than read. A locale Floci does not write is
      * {@code NOT_AVAILABLE} with no content, because "summary content is non-empty only if the
      * SummaryState is AVAILABLE" and answering English text under another locale would be a claim
      * the response itself contradicts. And a request id inside a well-formed ARN that no id could
@@ -529,17 +540,14 @@ public class DelegationRequestService
         checkText(locale, "locale", 2, 12, null);
         String answeredLocale = locale == null ? SUMMARY_LOCALE : locale;
         String id = summarizedRequestId(entityArn);
-        if (id == null) {
-            return new Summary(null, answeredLocale, SUMMARY_NOT_SUPPORTED);
-        }
         if (!namesARequest(id)) {
-            throw new AwsException("NoSuchEntity", "The delegation request named by " + entityArn
-                    + " cannot be found.", 404);
+            throw Missing.READ.of(id);
         }
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
             synchronized (requestLock) {
-                DelegationRequest request = visible(callerAccountId, id, clock.instant(), notices);
+                DelegationRequest request =
+                        visible(callerAccountId, id, clock.instant(), notices, Missing.READ);
                 if (!writtenIn(answeredLocale)) {
                     return new Summary(null, answeredLocale, SUMMARY_NOT_AVAILABLE);
                 }
@@ -666,22 +674,22 @@ public class DelegationRequestService
      * into the same answer.
      */
     private DelegationRequest visible(String callerAccountId, String id, Instant now,
-                                      List<DelegationNotifier.Notice> notices) {
+                                      List<DelegationNotifier.Notice> notices, Missing missing) {
         requirePresent(id, "delegationRequestId");
         checkText(id, "delegationRequestId", ID_MIN, ID_MAX, ID_PATTERN);
         DelegationRequest request = requests.scanAllAccounts().stream()
                 .filter(candidate -> id.equals(candidate.getDelegationRequestId()))
                 .findFirst()
-                .orElseThrow(() -> noSuchRequest(id));
+                .orElseThrow(() -> missing.of(id));
         if (request.getOwnerAccountId() != null
                 && !request.getOwnerAccountId().equals(callerAccountId)) {
-            throw noSuchRequest(id);
+            throw missing.of(id);
         }
         return expireIfDue(request, now, notices);
     }
 
     /**
-     * The request id an entity ARN names, or null when the ARN names another type of entity.
+     * The request id an entity ARN names. An ARN that names another type of entity is refused.
      *
      * <p>A value that is not an ARN at all is the modeled {@code InvalidInput}: {@code arnType}
      * declares a length and no pattern, so this cannot be a constraint failure, and it is the
@@ -700,7 +708,7 @@ public class DelegationRequestService
         return AwsArnUtils.resourceIfArnFor(entityArn, SUMMARY_ENTITY_SERVICE)
                 .filter(resource -> resource.startsWith(SUMMARY_ENTITY_TYPE + "/"))
                 .map(resource -> resource.substring(SUMMARY_ENTITY_TYPE.length() + 1))
-                .orElse(null);
+                .orElseThrow(() -> new AwsException("ValidationError", "Invalid resource type in ARN", 400));
     }
 
     /** Whether an id is inside {@code delegationRequestIdType} at all. */
@@ -947,9 +955,20 @@ public class DelegationRequestService
         return IamValidationErrors.validationError(member, value, constraint);
     }
 
-    private static AwsException noSuchRequest(String id) {
-        return new AwsException("NoSuchEntity",
-                "The delegation request with id " + id + " cannot be found.", 404);
+    /** How AWS spells a request that is not there: an operation that reads or accepts one differs from the others. */
+    private enum Missing {
+        READ("DelegationRequest"),
+        CHANGED("Delegation request");
+
+        private final String subject;
+
+        Missing(String subject) {
+            this.subject = subject;
+        }
+
+        AwsException of(String id) {
+            return new AwsException("NoSuchEntity", subject + " not found: " + id, 404);
+        }
     }
 
     private String newId() {

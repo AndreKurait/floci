@@ -14,6 +14,7 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.s3vectors.S3VectorsKeyAuthorizer;
 import io.floci.aws.services.s3vectors.S3VectorsService;
+import io.floci.aws.services.secretsmanager.ResourcePolicyValidator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
@@ -28,7 +29,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.json;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.provisionUpdate;
@@ -54,6 +57,7 @@ class ResourcePolicyCfnProvisionerTest {
     private S3VectorsService vectors;
     private ResourcePolicyCfnProvisioner provisioner;
     private String arn;
+    private final Set<String> absent = new HashSet<>();
 
     @BeforeEach
     void openSecrets() {
@@ -67,7 +71,7 @@ class ResourcePolicyCfnProvisionerTest {
                 mock(SnsService.class), mock(CloudWatchLogsService.class), mock(KinesisService.class),
                 vectors, mock(EcrService.class), mock(BedrockService.class),
                 mock(BedrockAgentCoreResourcePolicyService.class),
-                CfnResourceAccesses.unchecked()));
+                CfnResourceAccesses.unchecked(), new ResourcePolicyValidator(principal -> !absent.contains(principal))));
         arn = secrets.createSecret("app", "value", null, null, null, List.of(), REGION).getArn();
     }
 
@@ -121,6 +125,25 @@ class ResourcePolicyCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(updated));
         assertEquals(document("*"), policy());
+    }
+
+    /** A role that is gone since is no reason to leave the secret with the failed update's policy. */
+    @Test
+    void aPolicyForARoleThatDoesNotExistIsRefusedButPutBackByARollback() {
+        String role = "arn:aws:iam::000000000000:role/reader";
+        JsonNode before = props("app", document(role), "");
+        absent.add(role);
+        assertEquals("MalformedPolicyDocumentException",
+                assertThrows(AwsException.class, () -> created(before)).getErrorCode());
+        assertNull(policy());
+
+        absent.clear();
+        StackResource resource = created(before);
+        StackResource updated = provisionUpdate(provisioner, resource, props("app", document(TEAM), ""),
+                standalone(arn, before));
+        absent.add(role);
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertEquals(document(role), policy());
     }
 
     @Test

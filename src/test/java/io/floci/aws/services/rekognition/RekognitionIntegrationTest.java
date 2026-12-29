@@ -250,7 +250,7 @@ class RekognitionIntegrationTest {
         call("DetectModerationLabels", "{\"Image\":{\"Bytes\":\"" + webp + "\"}}")
             .statusCode(400)
             .body("__type", equalTo("InvalidImageFormatException"))
-            .body("message", equalTo("Request has invalid image format"));
+            .body("Message", equalTo("Request has invalid image format"));
         call("DetectModerationLabels", "{\"Image\":{\"S3Object\":{\"Bucket\":\"my-bucket\",\"Name\":\"upload.webp\"}}}")
             .statusCode(400)
             .body("__type", equalTo("InvalidImageFormatException"));
@@ -261,7 +261,7 @@ class RekognitionIntegrationTest {
         call("DetectModerationLabels", "{\"Image\":{\"S3Object\":{\"Bucket\":\"my-bucket\",\"Name\":\"never-uploaded.jpg\"}}}")
             .statusCode(400)
             .body("__type", equalTo("InvalidS3ObjectException"))
-            .body("message", equalTo("Unable to get object metadata from S3. Check object key, region and/or access permissions."));
+            .body("Message", equalTo("Unable to get object metadata from S3. Check object key, region and/or access permissions."));
     }
 
     @Test
@@ -319,7 +319,7 @@ class RekognitionIntegrationTest {
         call("DetectModerationLabels", panorama)
             .statusCode(400)
             .body("__type", equalTo("ImageTooLargeException"))
-            .body("message", equalTo("Input image dimensions 10001 x 100 exceed maximum dimension size of 10000 pixels"));
+            .body("Message", equalTo("Input image dimensions 10001 x 100 exceed maximum dimension size of 10000 pixels"));
         call("DetectText", panorama)
             .statusCode(400)
             .body("__type", equalTo("InvalidImageFormatException"));

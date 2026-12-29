@@ -128,6 +128,7 @@ public class CognitoOAuthController {
         }
         List<String> requestedScopes = splitScopes(scope);
         try {
+            requireSupportedProvider(check.client(), providerName);
             String location = federationService.beginAuthorization(check.client().getUserPoolId(), clientId,
                     redirectUri, requestedScopes, CognitoService.grantedScopes(check.client(), requestedScopes),
                     trimToNull(nonce), providerName, relyingPartyState, trimToNull(codeChallenge));
@@ -498,6 +499,7 @@ public class CognitoOAuthController {
             return oauthError("invalid_request", "code is required");
         }
         try {
+            requireSupportedProvider(transaction.get());
             String authorizationCode = federationService.completeAuthorization(transaction.get(), providerCode);
             Map<String, String> parameters = new LinkedHashMap<>();
             parameters.put("code", authorizationCode);
@@ -534,6 +536,7 @@ public class CognitoOAuthController {
             return oauthError("invalid_request", "Invalid relayState from identity provider");
         }
         try {
+            requireSupportedProvider(transaction.get());
             String authorizationCode = federationService.completeSamlAuthorization(transaction.get(), relayState,
                     samlResponse);
             Map<String, String> parameters = new LinkedHashMap<>();
@@ -1038,11 +1041,28 @@ public class CognitoOAuthController {
     private AuthorizationCheck checkManagedLoginRequest(ContainerRequestContext requestContext,
                                                         AuthorizationRequest request) {
         AuthorizationCheck check = checkAuthorizationRequest(requestContext, request);
-        if (check.error() == null && !check.client().getSupportedIdentityProviders().contains(COGNITO_PROVIDER)) {
-            return AuthorizationCheck.rejected(
-                    oauthError("invalid_request", "COGNITO is not a supported identity provider for this client"));
+        if (check.error() == null) {
+            try {
+                requireSupportedProvider(check.client(), COGNITO_PROVIDER);
+            } catch (AwsException e) {
+                return AuthorizationCheck.rejected(oauthError("invalid_request", e.getMessage()));
+            }
         }
         return check;
+    }
+
+    /** A provider signs users in to the app clients that list it, and to no other. */
+    private static void requireSupportedProvider(UserPoolClient client, String provider) {
+        if (!client.getSupportedIdentityProviders().contains(provider)) {
+            throw new AwsException("InvalidParameterException",
+                    provider + " is not a supported identity provider for this client", 400);
+        }
+    }
+
+    /** Asked again when the provider answers: the client can have changed since the browser was sent there. */
+    private void requireSupportedProvider(CognitoAuthorizationTransaction transaction) {
+        requireSupportedProvider(cognitoService.describeUserPoolClient(transaction.clientId()),
+                transaction.providerName());
     }
 
     /** As on AWS, a client of another pool does not exist on a pool's custom domain. */
@@ -1262,7 +1282,7 @@ public class CognitoOAuthController {
                 } catch (AwsException e) {
                     error = switch (e.getErrorCode()) {
                         case "InvalidPasswordException", "PasswordHistoryPolicyViolationException" ->
-                                "Password rejected. Request a new code and choose a different password.";
+                                "Password rejected. Choose a different password.";
                         case "LimitExceededException" -> "Too many attempts. Try again later.";
                         default -> "Could not reset the password. Check the code or request a new one.";
                     };

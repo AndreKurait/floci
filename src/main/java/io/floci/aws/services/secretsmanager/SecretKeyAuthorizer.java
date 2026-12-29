@@ -15,6 +15,7 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -28,14 +29,17 @@ import java.util.stream.Stream;
  * cryptographic operations, it acts on behalf of the user who is accessing or updating the secret value." Which
  * requests an operation makes and the encryption context they carry come from the generated table
  * ({@link IamAuthorizedActions#forwarded}); the key and the version are those {@link SecretsManagerService} is about to
- * use. A refusal is an {@code AccessDeniedException} in KMS's words. A key KMS no longer uses refuses the request with
- * IAM enforcement on or off, once the caller is allowed it.
+ * use. A refusal is an {@code AccessDeniedException}, in Secrets Manager's words for a request made to it and in KMS's
+ * for another service's. A key KMS no longer uses refuses the request with IAM enforcement on or off, once the caller is
+ * allowed it.
  *
  * <p>For another service reading a secret, it checks the caller for the secret itself first ({@link #getSecretValue}).
  * For one storing a secret it owns, it checks the key alone ({@link #createManagedSecret}).
  */
 @ApplicationScoped
 public class SecretKeyAuthorizer {
+
+    private static final Logger LOG = Logger.getLogger(SecretKeyAuthorizer.class);
 
     private static final String READ = "GetSecretValue";
     static final String GET_SECRET_VALUE = "secretsmanager:" + READ;
@@ -195,18 +199,33 @@ public class SecretKeyAuthorizer {
     }
 
     /** What {@code caller} may have done with a secret's keys for its request for {@code operation}. */
-    SecretKeyAccess access(Caller caller, String operation) {
-        return new CallerAccess(caller, operation);
+    private SecretKeyAccess access(Caller caller, String operation) {
+        return new CallerAccess(caller, operation, false);
+    }
+
+    /**
+     * As {@link #access}, for a request made to Secrets Manager itself, which answers a refusal without KMS's reason:
+     * that goes to the log.
+     */
+    SecretKeyAccess requestAccess(Caller caller, String operation) {
+        return new CallerAccess(caller, operation, true);
     }
 
     private final class CallerAccess implements SecretKeyAccess {
 
         private final Caller caller;
         private final String operation;
+        private final boolean request;
 
-        private CallerAccess(Caller caller, String operation) {
+        private CallerAccess(Caller caller, String operation, boolean request) {
             this.caller = caller;
             this.operation = operation;
+            this.request = request;
+        }
+
+        @Override
+        public boolean request() {
+            return request;
         }
 
         @Override
@@ -262,8 +281,13 @@ public class SecretKeyAuthorizer {
                              Supplier<AwsException> missingKey) {
             switch (decide(uses, key, secretArn, versionId)) {
                 case Decision.Allowed allowed -> { }
-                case Decision.Refused refused ->
+                case Decision.Refused refused -> {
+                    if (!request) {
                         throw new AwsException(ACCESS_DENIED, refused.message(), 400);
+                    }
+                    LOG.infov("{0} on the secret {1} refused: {2}", operation, secretArn, refused.message());
+                    throw new AwsException(ACCESS_DENIED, "Access to KMS is not allowed", 400);
+                }
                 case Decision.NoSuchKey missing -> throw missingKey.get();
             }
         }

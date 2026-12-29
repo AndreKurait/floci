@@ -90,6 +90,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private static final List<String> CONDITION_FIELDS = List.of("http-header", "http-request-method",
             "host-header", "query-string", "path-pattern", "source-ip");
+    /** The fields of which a rule has "zero or one", as the Application Load Balancers guide says. */
+    private static final List<String> SINGLE_CONDITION_FIELDS = List.of("host-header", "http-request-method",
+            "path-pattern", "source-ip");
+    private static final int MOST_CONDITIONS = 5;
+    private static final int MOST_CONDITION_VALUES = 5;
+    private static final int MOST_CONDITION_WILDCARDS = 6;
     /** A host-header value has a dot and, beside letters, digits, dots and hyphens, only wildcards. */
     private static final Pattern CONDITION_HOST_NAME = Pattern.compile("[A-Za-z0-9.*?-]*\\.[A-Za-z0-9.*?-]*");
     private static final Pattern CONDITION_METHOD = Pattern.compile("[A-Z_-]+");
@@ -111,6 +117,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public static final int CERTIFICATES_PER_LOAD_BALANCER = 25;
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
+    private static final List<String> TARGET_TYPES = List.of("lambda", "ip", "instance", "alb");
     private static final List<String> PREFIX_FOR_IPV6_SOURCE_NAT_VALUES = List.of("on", "off");
     private static final List<String> PRIVATE_LINK_RULES_VALUES = List.of("on", "off");
     private static final Pattern IPAM_POOL_ID = Pattern.compile("ipam-pool-[a-zA-Z0-9]+");
@@ -2079,6 +2086,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         validateHealthCheckPort(healthCheckPort);
         String groupProtocol = protocol != null ? protocol : "HTTP";
         String groupTargetType = targetType != null ? targetType : "instance";
+        if (!TARGET_TYPES.contains(groupTargetType)) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(groupTargetType, "targetType",
+                    TARGET_TYPES));
+        }
         validateHealthCheckProtocol(healthCheckProtocol, groupProtocol, groupTargetType);
         String checkProtocol = healthCheckProtocol != null ? healthCheckProtocol
                 : defaultHealthCheckProtocol(groupProtocol, groupTargetType);
@@ -2454,8 +2465,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                     List<Action> defaultActions, List<String> alpnPolicy,
                                     MutualAuthentication mutualAuthentication, Map<String, String> initialTags) {
         validatePort(port, "port");
+        ElbV2ActionRules.requireModel(defaultActions, "defaultActions");
         requireOneDefaultCertificate(certificates);
         requireGatewayListenerSettings(requireLoadBalancer(region, lbArn), protocol, port);
+        ElbV2ActionRules.require(defaultActions, protocol);
         requireForwardTargetGroups(region, defaultActions);
         MutualAuthentication clients = mutualAuthenticationOf(region, protocol, mutualAuthentication);
 
@@ -2673,8 +2686,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                     List<Action> defaultActions, List<String> alpnPolicy,
                                     MutualAuthentication mutualAuthentication, Listener prior) {
         validatePort(port, "port");
+        if (prior == null) {
+            ElbV2ActionRules.requireModel(defaultActions, "defaultActions");
+        }
         requireOneDefaultCertificate(certificates);
-        requireListener(region, listenerArn);
+        String presentProtocol = requireListener(region, listenerArn).getProtocol();
+        if (prior == null) {
+            ElbV2ActionRules.require(defaultActions, protocol != null ? protocol : presentProtocol);
+        }
         requireForwardTargetGroups(region, defaultActions);
         while (true) {
             Listener initial = requireListener(region, listenerArn);
@@ -2809,12 +2828,17 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public Rule createRule(String region, String listenerArn, List<RuleCondition> conditions, int priority,
                            List<Action> actions, List<RuleTransform> transforms, Map<String, String> initialTags) {
-        requireListener(region, listenerArn);
-        if (priority < 1 || priority > 50000) {
-            throw new AwsException("ValidationError", "Priority must be between 1 and 50000.", 400);
+        List<String> violations = ElbV2ActionRules.violations(actions, "actions");
+        if (conditions == null || conditions.isEmpty()) {
+            // A rule without conditions takes every request that reaches it.
+            violations.add(SmithyValidationErrors.notNull("conditions"));
         }
+        addPriorityViolation(violations, priority, "priority");
+        requireNone(violations);
+        String protocol = requireListener(region, listenerArn).getProtocol();
         requireConditions(conditions);
         ElbV2RuleTransforms.require(transforms);
+        ElbV2ActionRules.require(actions, protocol);
         requireForwardTargetGroups(region, actions);
 
         Map<String, Rule> regionRules = rules.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
@@ -2825,8 +2849,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 .filter(Objects::nonNull)
                 .anyMatch(r -> priorityStr.equals(r.getPriority()));
         if (priorityTaken) {
-            throw new AwsException("PriorityInUse",
-                    "The specified priority is already in use.", 400);
+            throw priorityInUse(priority);
         }
 
         Listener listener = requireListener(region, listenerArn);
@@ -2886,8 +2909,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             return;
         }
         if (rule.isDefault()) {
-            throw new AwsException("OperationNotPermitted",
-                    "The default rule for a listener cannot be deleted.", 400);
+            throw new AwsException("OperationNotPermitted", "Default rule '" + ruleArn + "' cannot be deleted", 400);
         }
         String listenerArn = rule.getListenerArn();
         Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);
@@ -2911,13 +2933,30 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** Changes a rule: null leaves its conditions, actions or transforms, and an empty list removes its transforms. */
     public Rule modifyRule(String region, String ruleArn, List<RuleCondition> conditions, List<Action> actions,
                            List<RuleTransform> transforms) {
+        ElbV2ActionRules.requireModel(actions, "actions");
         Rule rule = requireRule(region, ruleArn);
+        if (rule.isDefault()) {
+            // Not its actions either, which are the default actions ModifyListener changes.
+            throw new AwsException("OperationNotPermitted", "Default rule '" + ruleArn + "' cannot be modified", 400);
+        }
         requireConditions(conditions);
         ElbV2RuleTransforms.require(transforms);
-        if (rule.isDefault() && transforms != null && !transforms.isEmpty()) {
-            throw new AwsException("OperationNotPermitted",
-                    "The default rule for a listener cannot have transforms.", 400);
-        }
+        Listener listener = listeners.getOrDefault(region, Map.of()).get(rule.getListenerArn());
+        ElbV2ActionRules.require(actions, listener == null ? null : listener.getProtocol());
+        return changeRule(region, rule, conditions, actions, transforms);
+    }
+
+    /**
+     * Puts the rule back to the conditions, actions and transforms of {@code prior}, a copy of it from before
+     * {@link #modifyRule} changed it. They are what the rule had and are not checked as a request's are.
+     */
+    public void restoreRuleSettings(String region, String ruleArn, Rule prior) {
+        changeRule(region, requireRule(region, ruleArn), prior.getConditions(), prior.getActions(),
+                prior.getTransforms());
+    }
+
+    private Rule changeRule(String region, Rule rule, List<RuleCondition> conditions, List<Action> actions,
+                            List<RuleTransform> transforms) {
         requireForwardTargetGroups(region, actions);
         String listenerArn = rule.getListenerArn();
         Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);
@@ -2950,6 +2989,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (conditions == null) {
             return;
         }
+        if (conditions.isEmpty()) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("conditions"));
+        }
+        if (conditions.size() > MOST_CONDITIONS) {
+            throw invalidCondition("You can specify up to " + MOST_CONDITIONS + " conditions");
+        }
         for (RuleCondition condition : conditions) {
             String field = condition.getField();
             if (field == null || field.isBlank()) {
@@ -2961,6 +3006,43 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
             requireConditionValues(field, condition);
         }
+        requireConditionCounts(conditions);
+    }
+
+    /**
+     * What the conditions of a rule can have together.
+     *
+     * @see <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html">
+     *     Quotas for your Application Load Balancers</a>
+     */
+    private static void requireConditionCounts(List<RuleCondition> conditions) {
+        for (String field : SINGLE_CONDITION_FIELDS) {
+            if (conditions.stream().filter(condition -> field.equals(condition.getField())).count() > 1) {
+                throw invalidCondition("A rule can only have one '" + field + "' condition");
+            }
+        }
+        if (conditions.stream().mapToInt(RuleRegexValues::matchEvaluations).sum() > MOST_CONDITION_VALUES) {
+            throw invalidCondition("A rule can only have '" + MOST_CONDITION_VALUES
+                    + "' condition values and regex values");
+        }
+        if (conditions.stream().flatMap(ElbV2Service::wildcardValues).flatMapToInt(String::chars)
+                .filter(character -> character == '*' || character == '?').count() > MOST_CONDITION_WILDCARDS) {
+            throw invalidCondition("A rule can only have '" + MOST_CONDITION_WILDCARDS + "' condition wildcards");
+        }
+    }
+
+    /** The values of {@code condition} in which {@code *} and {@code ?} stand for other characters. */
+    private static Stream<String> wildcardValues(RuleCondition condition) {
+        return switch (condition.getField()) {
+            case "path-pattern" -> (condition.getPathPatternValues().isEmpty() ? condition.getValues()
+                    : condition.getPathPatternValues()).stream();
+            case "host-header" -> (condition.getHostHeaderValues().isEmpty() ? condition.getValues()
+                    : condition.getHostHeaderValues()).stream();
+            case "http-header" -> condition.getHttpHeaderValues().stream();
+            case "query-string" -> condition.getQueryStringValues().stream()
+                    .flatMap(pair -> Stream.of(pair.getKey(), pair.getValue())).filter(Objects::nonNull);
+            default -> Stream.of();
+        };
     }
 
     private static void requireConditionValues(String field, RuleCondition condition) {
@@ -3043,21 +3125,35 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
+    private static AwsException priorityInUse(int priority) {
+        return new AwsException("PriorityInUse", "Priority '" + priority + "' is currently in use", 400);
+    }
+
+    private static void addPriorityViolation(List<String> violations, int priority, String member) {
+        String violation = SmithyValidationErrors.outOfRange(member, priority, 1, 50000);
+        if (violation != null) {
+            violations.add(violation);
+        }
+    }
+
     public void setRulePriorities(String region, Map<String, Integer> arnToPriority) {
+        List<String> violations = new ArrayList<>();
+        int member = 1;
+        for (int priority : arnToPriority.values()) {
+            addPriorityViolation(violations, priority, "rulePriorities." + member++ + ".member.priority");
+        }
+        requireNone(violations);
         Map<String, Rule> regionRules = rules.getOrDefault(region, Map.of());
 
         // validate all rules exist and are not default before touching anything
         for (Map.Entry<String, Integer> e : arnToPriority.entrySet()) {
             Rule rule = regionRules.get(e.getKey());
             if (rule == null) {
-                throw new AwsException("RuleNotFound", "Rule not found: " + e.getKey(), 400);
+                throw new AwsException("RuleNotFound", "One or more rules not found", 400);
             }
             if (rule.isDefault()) {
-                throw new AwsException("OperationNotPermitted", "Cannot change priority of the default rule.", 400);
-            }
-            int p = e.getValue();
-            if (p < 1 || p > 50000) {
-                throw new AwsException("ValidationError", "Priority must be between 1 and 50000.", 400);
+                throw new AwsException("OperationNotPermitted", "The priority of a default rule cannot be changed",
+                        400);
             }
         }
 
@@ -3066,8 +3162,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         for (Map.Entry<String, Integer> e : arnToPriority.entrySet()) {
             String listenerArn = regionRules.get(e.getKey()).getListenerArn();
             if (!newPrioritiesByListener.computeIfAbsent(listenerArn, k -> new HashSet<>()).add(e.getValue())) {
-                throw new AwsException("PriorityInUse",
-                        "Priority " + e.getValue() + " is already in use.", 400);
+                throw new AwsException("ValidationError", "Priority '" + e.getValue() + "' was provided multiple times",
+                        400);
             }
         }
         // iterate the concurrent region map, not the listener index lists, which CreateRule/DeleteRule mutate
@@ -3081,8 +3177,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
             int existingPriority = Integer.parseInt(existing.getPriority());
             if (newPriorities.contains(existingPriority)) {
-                throw new AwsException("PriorityInUse",
-                        "Priority " + existingPriority + " is already in use.", 400);
+                throw new AwsException("PriorityInUse", "One or more priorities not found", 400);
             }
         }
 
@@ -3106,7 +3201,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         for (TargetDescription t : targets) {
             if ("lambda".equals(tg.getTargetType())) {
                 dataPlane.requireInvocable(t.getId(), tgArn);
-            } else {
+            } else if (!AwsArnUtils.isArn(t.getId())) {
                 requireNotMetadataAddress(t.getId());
             }
         }
@@ -3124,6 +3219,42 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             persistRegion(targetGroups, region);
             healthChecker.addTargets(tgArn, targets, tg);
         }
+    }
+
+    /**
+     * Refuses targets that a caller's request or a template may not register. Floci's own services register the
+     * addresses their containers have without it, and a rollback the targets there were.
+     */
+    public void requireAllowedTargets(String region, String tgArn, List<TargetDescription> targets) {
+        validateTargetPorts(targets);
+        TargetGroup group = requireTargetGroup(region, tgArn);
+        if (!"lambda".equals(group.getTargetType())) {
+            targets.stream().map(TargetDescription::getId).filter(ElbV2TargetIds::isAddress)
+                    .forEach(ElbV2Service::requireNotMetadataAddress);
+        }
+        String accountId = AwsArnUtils.parse(group.getTargetGroupArn()).accountId();
+        ElbV2TargetIds.require(group, targets, () -> targetBlocks(accountId, region, group),
+                id -> ec2Service.findInstanceById(accountId, id) != null,
+                id -> isApplicationLoadBalancer(region, id));
+    }
+
+    private boolean isApplicationLoadBalancer(String region, String arn) {
+        LoadBalancer found = arn == null ? null : getLoadBalancer(region, arn);
+        return found != null && "application".equals(found.getType());
+    }
+
+    /**
+     * The blocks an IP target of {@code group} may be in besides the private ones: for IPv4 those of the VPC's subnets,
+     * for IPv6 those of the VPC and of the VPCs peered with it.
+     * https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-register-targets.html
+     */
+    private List<String> targetBlocks(String accountId, String region, TargetGroup group) {
+        if (group.getVpcId() == null) {
+            return List.of();
+        }
+        return ElbV2TargetIds.isIpv6(group) ? ec2Service.ipv6BlocksWithPeers(accountId, region, group.getVpcId())
+                : ec2Service.describeSubnets(region, List.of(), Map.of("vpc-id", List.of(group.getVpcId()))).stream()
+                        .map(Subnet::getCidrBlock).toList();
     }
 
     private static void requireNotMetadataAddress(String targetId) {
@@ -4084,6 +4215,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         for (int i = 0; i < targets.size(); i++) {
             addPortViolation(violations, targets.get(i).getPort(), "targets." + (i + 1) + ".member.port");
         }
+        requireNone(violations);
+    }
+
+    private static void requireNone(List<String> violations) {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationError(violations);
         }
@@ -4092,9 +4227,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     static void validatePort(Integer port, String member) {
         List<String> violations = new ArrayList<>();
         addPortViolation(violations, port, member);
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationError(violations);
-        }
+        requireNone(violations);
     }
 
     private static void addPortViolation(List<String> violations, Integer port, String member) {

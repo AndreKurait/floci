@@ -25,6 +25,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLDecoder;
@@ -368,6 +370,17 @@ class EcrRegistryAuthenticationHttpTest {
     }
 
     // Catches: one account's password pulling or pushing another account's repository that grants it nothing.
+    // Catches: a push to a repository ECR creates refused over its name.
+    @ParameterizedTest
+    @ValueSource(strings = {"edge__scan", "team/edge--v1.0_rc"})
+    void aNameWithTwoUnderscoresOrHyphensInARowIsServed(String repository) throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+
+        assertEquals(200, request(HttpMethod.POST, "/v2/" + repository + "/blobs/uploads/", token));
+        assertEquals("/v2/111111111111/us-east-1/" + repository + "/blobs/uploads/", forwardedUri.get());
+        assertEquals(403, request(HttpMethod.POST, "/v2/" + repository + "___x/blobs/uploads/", token));
+    }
+
     @Test
     void anotherAccountsRepositoryWithoutAGrantRefusesPullAndPush() throws Exception {
         String token = "Basic " + auth.issue("us-east-1").authorizationToken();
