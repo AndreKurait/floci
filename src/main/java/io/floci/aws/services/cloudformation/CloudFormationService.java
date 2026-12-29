@@ -1461,7 +1461,8 @@ public class CloudFormationService implements ResourceProvider {
                     accountId, stack.getStackName(), stack.getStackId());
             if (samTransformProcessor.hasSamTransform(template)) {
                 template = samTransformProcessor.expandSamTemplate(template,
-                        samTransformParameters(template, given, region), aliasIds(stack));
+                        samTransformParameters(template, given, region), aliasIds(stack),
+                        regionResolver.partitionForRegion(region));
             }
             Map<String, String> parameters = resolveSsmParameters(template, resolveDefaultParameters(template, given),
                     region);
@@ -1649,7 +1650,8 @@ public class CloudFormationService implements ResourceProvider {
                     stack.getStackName(), stack.getStackId());
             if (samTransformProcessor.hasSamTransform(template)) {
                 return samTransformProcessor.expandSamTemplate(template,
-                        samTransformParameters(template, parameters, region), aliasIds(stack));
+                        samTransformParameters(template, parameters, region), aliasIds(stack),
+                        regionResolver.partitionForRegion(region));
             }
             return template;
         } catch (AwsException e) {
@@ -1845,7 +1847,8 @@ public class CloudFormationService implements ResourceProvider {
         if (sam) {
             try {
                 expanded = samTransformProcessor.expandSamTemplate(expanded,
-                        samTransformParameters(expanded, parameters, region), aliasIds(updated));
+                        samTransformParameters(expanded, parameters, region), aliasIds(updated),
+                        regionResolver.partitionForRegion(region));
             } catch (AwsException e) {
                 return new PreparedChangeSetTemplate(null,
                         "Transform AWS::Serverless-2016-10-31 failed with: Invalid Serverless "
@@ -1928,7 +1931,8 @@ public class CloudFormationService implements ResourceProvider {
                 // executeTemplate); comparing the change set's raw SAM source against it would
                 // report every SAM-generated resource as Add/Remove even on a no-op update.
                 newTemplate = samTransformProcessor.expandSamTemplate(newTemplate,
-                        samTransformParameters(newTemplate, cs.getParameters(), region), aliasIds(stack));
+                        samTransformParameters(newTemplate, cs.getParameters(), region), aliasIds(stack),
+                        regionResolver.partitionForRegion(region));
             }
             JsonNode newResources = newTemplate.path("Resources");
             boolean createType = "CREATE".equalsIgnoreCase(cs.getChangeSetType())
@@ -4879,7 +4883,8 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> supplied = changeSet.getParameters() == null ? Map.of() : changeSet.getParameters();
         if (samTransformProcessor.hasSamTransform(template)) {
             template = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, supplied, region),
-                    aliasIds(stack));
+                    aliasIds(stack),
+                        regionResolver.partitionForRegion(region));
         }
         requireValidConditionsIn(template);
         Map<String, String> parameters = resolveDefaultParameters(template, supplied);
@@ -5130,7 +5135,8 @@ public class CloudFormationService implements ResourceProvider {
             if (hasSamTransform) {
                 LOG.infov("Applying SAM transform for stack {0}", stack.getStackName());
                 template = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, params, region),
-                        aliasIds(stack));
+                        aliasIds(stack),
+                        regionResolver.partitionForRegion(region));
             }
 
             // Persist the merged/expanded tree, not the raw submitted body, whenever either

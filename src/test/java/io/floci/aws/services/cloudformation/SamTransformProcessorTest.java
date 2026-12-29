@@ -452,7 +452,8 @@ class SamTransformProcessorTest {
              {"Fn::Join": ["", [{"Ref": "FnAliaslive"}, {"Ref": "Fn.Alias"}, {"Fn::Sub": "${FnAliaslive}"}]]}}}
             """));
 
-        JsonNode resources = processor.expandSamTemplate(template, Map.of(), Set.of(deployed.split(","))).path("Resources");
+        JsonNode resources = processor.expandSamTemplate(template, Map.of(), Set.of(deployed.split(",")), null)
+                .path("Resources");
 
         assertEquals("AWS::Lambda::Alias", resources.path(logicalId).path("Type").asString(), resources.toString());
         assertEquals(1, resources.propertyStream().filter(resource ->

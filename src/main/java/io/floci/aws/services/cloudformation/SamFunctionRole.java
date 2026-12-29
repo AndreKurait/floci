@@ -6,7 +6,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
 
@@ -15,9 +14,6 @@ import java.util.function.UnaryOperator;
  * {@code Fn::If} that names one in one branch only.
  */
 final class SamFunctionRole {
-
-    private static final Map<String, String> DEAD_LETTER_ACTIONS = Map.of("SQS", "sqs:SendMessage",
-            "SNS", "sns:Publish");
 
     private final ObjectMapper mapper;
     private final UnaryOperator<JsonNode> parameters;
@@ -71,8 +67,13 @@ final class SamFunctionRole {
         return arn;
     }
 
-    /** The role to add to the template, empty where the function always names its own. */
-    Optional<ObjectNode> generate(List<ObjectNode> eventInvokePolicies) {
+    /**
+     * The role to add to the template, empty where the function always names its own.
+     *
+     * @param maker     the method of SAM's translator that makes the role, which decides its AWS managed policies
+     * @param partition the stack's partition
+     */
+    Optional<ObjectNode> generate(String maker, String partition, List<ObjectNode> eventInvokePolicies) {
         if (!generated) {
             return Optional.empty();
         }
@@ -82,16 +83,10 @@ final class SamFunctionRole {
         JsonNode trust = properties.path("AssumeRolePolicyDocument");
         roleProperties.set("AssumeRolePolicyDocument", absent(trust) ? SamPolicies.functionTrustPolicy()
                 : trust.deepCopy());
-        SamRolePolicies.addManaged(role, SamTransformProcessor.isTruthy(properties.path("DurableConfig"))
-                ? "AWSLambdaBasicDurableExecutionRolePolicy" : "AWSLambdaBasicExecutionRole");
-        if (traces(properties, parameters)) {
-            SamRolePolicies.addManaged(role, "/", "AWSXrayWriteOnlyAccess");
-        }
-        if (SamTransformProcessor.isTruthy(properties.path("VpcConfig"))) {
-            SamRolePolicies.addManaged(role, "AWSLambdaVPCAccessExecutionRole");
-        }
-        deadLetterArn().ifPresent(target -> SamRolePolicies.addInline(role, policies.policy("DeadLetterQueuePolicy",
-                List.of(policies.allow(DEAD_LETTER_ACTIONS.get(deadLetterType()), target)))));
+        SamPolicies.managedPolicies(maker, properties, parameters, partition)
+                .forEach(policy -> SamRolePolicies.addManaged(role, policy));
+        deadLetterArn().ifPresent(target -> SamRolePolicies.addInline(role,
+                (ObjectNode) SamPolicies.deadLetterQueuePolicy(deadLetterType(), target)));
         eventInvokePolicies.forEach(policy -> SamRolePolicies.inline(role).add(policy));
         policies.addDeclared(role, functionId, properties.path("Policies"));
         copy("RolePath", roleProperties, "Path");
@@ -117,14 +112,22 @@ final class SamFunctionRole {
         if (!SamTransformProcessor.isTruthy(queue)) {
             return Optional.empty();
         }
+        if (!queue.isObject()) {
+            throw SamTransformProcessor.invalidResource(functionId, "Type of property 'DeadLetterQueue' is invalid.");
+        }
         if (!SamTransformProcessor.isTruthy(queue.path("Type"))
                 || !SamTransformProcessor.isTruthy(queue.path("TargetArn"))) {
             throw SamTransformProcessor.invalidResource(functionId,
                     "'DeadLetterQueue' requires Type and TargetArn properties to be specified.");
         }
-        if (!DEAD_LETTER_ACTIONS.containsKey(deadLetterType())) {
+        if (!parameters.apply(queue.path("Type")).isString()) {
             throw SamTransformProcessor.invalidResource(functionId,
-                    "'DeadLetterQueue' requires Type of ['SQS', 'SNS']");
+                    "Property 'DeadLetterQueue.Type' should be a string.");
+        }
+        List<String> types = SamPolicies.deadLetterQueueTypes();
+        if (!types.contains(deadLetterType())) {
+            throw SamTransformProcessor.invalidResource(functionId,
+                    "'DeadLetterQueue' requires Type of " + SamTransformProcessor.pythonRepr(types));
         }
         return Optional.of(queue.get("TargetArn"));
     }

@@ -97,7 +97,7 @@ class SamTransformProcessor {
     /**
      * Expands the template with no parameter values: a parameter reference SAM resolves falls back
      * to the parameter's {@code Default}. Every stack operation passes its values to
-     * {@link #expandSamTemplate(JsonNode, Map, Set)} instead.
+     * {@link #expandSamTemplate(JsonNode, Map, Set, String)} instead.
      */
     JsonNode expandSamTemplate(JsonNode template) {
         return expandSamTemplate(template, Map.of());
@@ -108,11 +108,20 @@ class SamTransformProcessor {
      * parameter references against (falling back to each parameter's {@code Default}).
      */
     JsonNode expandSamTemplate(JsonNode template, Map<String, String> parameterValues) {
-        return expandSamTemplate(template, parameterValues, Set.of());
+        return expandSamTemplate(template, parameterValues, null);
+    }
+
+    /**
+     * As above, in the stack's {@code partition}, which decides the name of an AWS managed policy SAM attaches (its
+     * X-Ray policy). Without a partition, a template needing one is refused.
+     */
+    JsonNode expandSamTemplate(JsonNode template, Map<String, String> parameterValues, String partition) {
+        return expandSamTemplate(template, parameterValues, Set.of(), partition);
     }
 
     /** As above, for a stack that has the aliases with the logical ids {@code deployedAliasIds}. */
-    JsonNode expandSamTemplate(JsonNode template, Map<String, String> parameterValues, Set<String> deployedAliasIds) {
+    JsonNode expandSamTemplate(JsonNode template, Map<String, String> parameterValues, Set<String> deployedAliasIds,
+                               String partition) {
         if (!hasSamTransform(template)) {
             return template;
         }
@@ -202,7 +211,8 @@ class SamTransformProcessor {
                     JsonNode functionProperties = mergeGlobals(globals, "Function", properties);
                     Set<String> others = new HashSet<>(expandedResources.propertyNames());
                     ExpandedFunction function = expandServerlessFunction(logicalId, functionProperties,
-                            resDef, expanded, expandedResources, conditions, parameterValues, deployedAliases);
+                            resDef, expanded, expandedResources, conditions, parameterValues, deployedAliases,
+                            partition);
                     String aliasId = function.aliasId();
                     deployments.add(logicalId, aliasId, resDef, functionProperties,
                             value -> resolveParameterRefs(value, expanded, parameterValues));
@@ -224,7 +234,7 @@ class SamTransformProcessor {
                 }
                 case "AWS::Serverless::WebFunction" ->
                         expandWebFunction(logicalId, resDef, mergeGlobals(globals, "WebFunction", properties),
-                                expandedResources, template, parameterValues);
+                                expandedResources, template, parameterValues, partition);
                 case "AWS::Serverless::SimpleTable" -> {
                     expandedResources.set(logicalId, SamSimpleTable.table(objectMapper, parameters, logicalId,
                             mergeGlobals(globals, "SimpleTable", properties)));
@@ -1119,6 +1129,10 @@ class SamTransformProcessor {
         return key.equals("Ref") || key.startsWith("Fn::");
     }
 
+    /** The methods of SAM's translator that make an execution role, by which {@link SamPolicies} has its policies. */
+    private static final String FUNCTION_ROLE = "SamFunction._construct_role";
+    private static final String WEB_FUNCTION_ROLE = "SamWebFunction._construct_role";
+
     /** The alias of a function's {@code AutoPublishAlias} and the role generated for it, each {@code null} without. */
     private record ExpandedFunction(String aliasId, ObjectNode role) {
     }
@@ -1127,7 +1141,7 @@ class SamTransformProcessor {
                                                       ObjectNode template, ObjectNode resources,
                                                       SamConditions conditions,
                                                       Map<String, String> parameterValues,
-                                                      DeployedAliases deployedAliases) {
+                                                      DeployedAliases deployedAliases, String partition) {
         resources.remove(logicalId);
         ObjectNode passthrough = passthroughAttributes(source);
 
@@ -1142,7 +1156,7 @@ class SamTransformProcessor {
         List<ObjectNode> eventInvokePolicies = expandEventInvokeConfig(
                 logicalId, properties, aliasLogicalId, passthrough, template, resources, parameterValues);
 
-        ObjectNode roleResource = role.generate(eventInvokePolicies).orElse(null);
+        ObjectNode roleResource = role.generate(FUNCTION_ROLE, partition, eventInvokePolicies).orElse(null);
         if (roleResource != null) {
             requireUnused(resources, logicalId, logicalId + "Role", "AWS::IAM::Role");
             resources.set(logicalId + "Role", roleResource);
@@ -1748,7 +1762,7 @@ class SamTransformProcessor {
         return value.isString() ? JsonNodes.asText(value) : pythonNested(value);
     }
 
-    private static String pythonRepr(List<String> values) {
+    static String pythonRepr(List<String> values) {
         StringBuilder out = new StringBuilder("[");
         for (int i = 0; i < values.size(); i++) {
             out.append(i == 0 ? "" : ", ").append('\'').append(values.get(i)).append('\'');
@@ -1784,7 +1798,7 @@ class SamTransformProcessor {
     }
 
     private void expandWebFunction(String id, JsonNode source, JsonNode properties, ObjectNode resources,
-                                   JsonNode template, Map<String, String> parameterValues) {
+                                   JsonNode template, Map<String, String> parameterValues, String partition) {
         JsonNode resolved = resolveParameterRefs(properties, template, parameterValues);
         validateWebRouting(id, properties, resolved);
         String revisionId = id + "Revision";
@@ -1798,7 +1812,7 @@ class SamTransformProcessor {
             ObjectNode own = objectMapper.createObjectNode();
             copyIfPresent(properties, "Tags", own);
             resources.set(roleId, new SamFunctionRole(objectMapper, null, UnaryOperator.identity(), id, source, own)
-                    .generate(List.of()).orElseThrow());
+                    .generate(WEB_FUNCTION_ROLE, partition, List.of()).orElseThrow());
             roleArn = getAtt(roleId, "Arn");
         }
 

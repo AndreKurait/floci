@@ -2217,7 +2217,7 @@ Function `App`, revision `AppRevision` and endpoint `AppEndpoint`. Use
 `!GetAtt AppEndpoint.DomainName` for the domain name. The endpoint defaults
 to `prod` in the home Region and routes all traffic to the new revision.
 If you omit `ExecutionRoleArn`, SAM creates `AppRole` with the
-`AWSLambdaBasicExecutionRole` managed policy.
+`AWSLambdaBasicExecutionRole` managed policy, the one SAM's translator attaches.
 
 Use a packaged `CodeUri` such as `s3://bucket/app.zip` or a map with
 `Bucket`, `Key` and optional `Version`. As in SAM, a parameter reference can
@@ -2250,7 +2250,9 @@ An explicit resource `DeletionPolicy` is preserved unless `RetentionPolicy` over
 An [`AWS::Serverless::Function`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-function.html)
 without a `Role` gets one with the logical ID `<Function>Role`, also when `Role` is an `Fn::If` with
 `AWS::NoValue` in one branch. It takes `AssumeRolePolicyDocument`, `RolePath`, `PermissionsBoundary` and `Tags`
-from the function, and AWS managed policies for its logs, a `Tracing` other than `Disabled` and a `VpcConfig`.
+from the function. The AWS managed policies are the ones SAM's translator attaches, read from its source:
+`AWSLambdaBasicExecutionRole` (`AWSLambdaBasicDurableExecutionRolePolicy` with a `DurableConfig`), the X-Ray policy of
+the stack's partition with a `Tracing` other than `Disabled`, and `AWSLambdaVPCAccessExecutionRole` with a `VpcConfig`.
 `Policies` is one or a list of:
 
 - the ARN of a managed policy, or the name of an AWS managed policy
@@ -2261,7 +2263,7 @@ from the function, and AWS managed policies for its logs, a `Tracing` other than
 - an `Fn::If` with one kind of these in its branches
 
 Anything else fails the template, as in SAM. `DeadLetterQueue` sets the function's `DeadLetterConfig` and lets the
-generated role send to it. The function and the role have the tag `lambda:createdBy: SAM`, and with
+generated role send to it: `sqs:SendMessage` on an `SQS` target, `sns:Publish` on an `SNS` one. The function and the role have the tag `lambda:createdBy: SAM`, and with
 `PropagateTags: true` the queues, topics and roles that the function generates have the function's `Tags`.
 
 `FunctionUrlConfig` creates `<Function>Url`, for the alias of an `AutoPublishAlias` if there is one. An `AuthType` of
@@ -2336,8 +2338,11 @@ Each event of an `AWS::Serverless::Function` adds what SAM adds for its
 | `AlexaSkill` | only the permission |
 | `Api`, `HttpApi` | an operation or route of the API |
 
-A service that calls the function gets an `AWS::Lambda::Permission`. The resource has the logical ID
-`<Function><Event>`. `DeadLetterConfig: {Type: SQS}` creates the queue, and a `Type` in
+A service that calls the function gets an `AWS::Lambda::Permission`, with the principal and source that SAM's translator
+gives the event. The queue of `SqsSubscription: true` is FIFO when the template's topic is, the topic may send to it,
+and its mapping is enabled with a batch size of 10; a map names an existing queue by its `QueueArn` and `QueueUrl`.
+The resource has the logical ID
+`<Function><Event>`. `DeadLetterConfig: {Type: SQS}` creates the queue, to which only the rule may send, and a `Type` in
 `DestinationConfig.OnFailure` gives the generated role the policy to deliver there. Where the function has a
 `Condition`, everything its events add has it too. An unknown property, a missing required one, and an `S3` or
 `Cognito` event whose bucket or user pool is not in the template fail the template.
