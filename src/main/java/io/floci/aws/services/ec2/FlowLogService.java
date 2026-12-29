@@ -424,9 +424,8 @@ public class FlowLogService {
 
     /** Delivers a file of every flow log, each in the account and Region it is of: the scheduler's thread has none. */
     void generateForAll() {
-        List<FlowLog> logs = flowLogs instanceof AccountAwareStorageBackend<FlowLog> accounts
-                ? accounts.scanAllAccounts() : flowLogs.scan(k -> true);
-        for (FlowLog fl : logs) {
+        for (FlowLog fl : flowLogs instanceof AccountAwareStorageBackend<FlowLog> accounts
+                ? namedForTheirAccounts(accounts) : flowLogs.scan(k -> true)) {
             if (!"s3".equals(fl.getLogDestinationType()) || fl.getBucketName() == null) {
                 continue;
             }
@@ -436,6 +435,16 @@ public class FlowLogService {
                 LOG.warnv("Scheduled flow-log delivery failed for {0}: {1}", fl.getFlowLogId(), e.getMessage());
             }
         }
+    }
+
+    /** Earlier versions named the default account on every flow log, though each is in its own account's store. */
+    private static List<FlowLog> namedForTheirAccounts(AccountAwareStorageBackend<FlowLog> accounts) {
+        List<FlowLog> logs = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<FlowLog> entry : accounts.scanAllAccountEntries(k -> true)) {
+            entry.value().setAccountId(entry.accountId());
+            logs.add(entry.value());
+        }
+        return logs;
     }
 
     /**

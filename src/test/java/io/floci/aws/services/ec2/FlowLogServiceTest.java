@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Placement;
@@ -25,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -57,6 +59,24 @@ class FlowLogServiceTest {
                 "ALL", "s3", "arn:aws:s3:::flow-bucket", null, null, 600);
 
         assertEquals("444444444444", fl.getAccountId());
+    }
+
+    @Test
+    void aFlowLogThatNamesTheDefaultAccountIsDeliveredForTheAccountThatHasIt() {
+        AccountAwareStorageBackend<FlowLog> store = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        when(ec2Service.callerAccountId()).thenReturn("000000000000");
+        FlowLogBucketAccess bucketAccess = mock(FlowLogBucketAccess.class);
+        FlowLogService service = new FlowLogService(ec2Service, bucketAccess, store);
+        FlowLog created = service.createFlowLog("us-east-1", "vpc-123", "VPC", "ALL", "s3",
+                "arn:aws:s3:::flow-bucket", null, null, 600);
+        store.delete(created.getFlowLogId());
+        store.putForAccount("444444444444", created.getFlowLogId(), created);
+        when(ec2Service.describeInstances(any(), any(), anyMap())).thenReturn(List.of(reservation("us-east-1")));
+
+        service.generateForAll();
+
+        verify(bucketAccess).write(ofBucket("flow-bucket"), contains("AWSLogs/444444444444/"), any());
     }
 
     @Test
