@@ -10277,6 +10277,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return findUser(AwsArnUtils.accountOrDefault(userArnOrName, regionResolver.getAccountId()), userName);
     }
 
+    /** The ARN of the role {@code roleArnOrName} names, as it is stored. */
+    Optional<String> roleArn(String roleArnOrName) {
+        return roleFromArnOrName(roleArnOrName).map(IamRole::getArn);
+    }
+
     /** Role-side counterpart of {@link #userFromArnOrName(String)}. */
     private Optional<IamRole> roleFromArnOrName(String roleArnOrName) {
         if (roleArnOrName == null) {

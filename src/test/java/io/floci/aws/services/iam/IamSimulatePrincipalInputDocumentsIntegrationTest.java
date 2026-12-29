@@ -267,9 +267,10 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 () -> assertEquals("explicitDeny", notPrincipalDenyWithBoundary,
                         "NotPrincipal deny for a listed user with a permissions boundary"),
                 () -> assertEquals("implicitDeny", conditionalResult.getString(DECISION)),
-                () -> assertEquals(List.of("aws:SourceVpce"), strings(conditionalResult,
+                () -> assertEquals(List.of(), strings(conditionalResult,
                         "SimulatePrincipalPolicyResponse.SimulatePrincipalPolicyResult"
-                                + ".EvaluationResults.member.MissingContextValues.member")));
+                                + ".EvaluationResults.member.MissingContextValues.member"),
+                        "A resource policy's keys are not named"));
     }
 
     @Test

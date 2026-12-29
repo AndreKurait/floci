@@ -2475,8 +2475,6 @@ public class IamQueryHandler {
         PolicyExclusions exclusions = PolicyExclusions.from(params);
         SuppliedPolicies inputDocuments = readablePolicyInputList(params);
         String inputBoundary = inputBoundaryDocument(params);
-        // Read for every source and applied to a user's only: the reference says simulation of
-        // resource-based policies "isn't supported for IAM roles" and names no error for one.
         String suppliedResourcePolicy = readableResourcePolicy(params);
         // Read where the other handed-in documents are, ahead of the lookup, so a principal that
         // does not exist cannot answer for an input this operation refuses.
@@ -2517,9 +2515,12 @@ public class IamQueryHandler {
         // ones the source's own account is under. Levels the call hands in stand for them.
         List<List<String>> levels = scpLevels == null && sourceAccount != null
                 ? iamService.effectiveScpLevels(sourceAccount) : scpLevels;
-        // CallerArn simulates calling as that user with the source user's policies, and defaults to the source user.
-        String callerArn = Optional.ofNullable(getParam(params, "CallerArn")).orElse(userArn);
-        SimulatedResourcePolicy resourcePolicy = userArn == null ? null
+        // CallerArn simulates calling as that user with the source's policies, and defaults to the source. A group is
+        // no principal, so its simulation leaves the resource policy out unless the call names a caller.
+        String callerArn = Optional.ofNullable(getParam(params, "CallerArn")).orElseGet(() ->
+                IamArnShapes.policySourceType(policySourceArn) == IamResourceType.ROLE
+                        ? iamService.roleArn(policySourceArn).orElse(policySourceArn) : userArn);
+        SimulatedResourcePolicy resourcePolicy = callerArn == null ? null
                 : simulatedResourcePolicy(params, suppliedResourcePolicy, callerArn, sourceAccount, resourceArns);
         return simulationResults("SimulatePrincipalPolicy", params, caller.withScpLevels(levels),
                 resourcePolicy, actionNames, resourceArns, context);
@@ -2749,7 +2750,9 @@ public class IamQueryHandler {
      * <p>The top-level decision is the aggregate, "the most restrictive decision across all
      * resources (for example, if any resource produces {@code explicitDeny}, the top-level
      * decision is {@code explicitDeny})", so a call naming resources that answer differently is
-     * told the worst of them and reads the rest below. {@code EvalResourceName} is the resource where
+     * told the worst of them and reads the rest below. A resource of another service than the action's answers
+     * {@code implicitDeny} for itself and stays out of the aggregate unless the call names no other, as AWS's
+     * evaluation suite records it. {@code EvalResourceName} is the resource where
      * the call named one, {@code *} where it named none, and the action's own ARN template, which
      * {@link SimulatedResourceTemplates} reads, where it named several: AWS's evaluation suite records
      * the three. The resources the call named carry their ARNs under {@code ResourceSpecificResults}.
@@ -2778,11 +2781,16 @@ public class IamQueryHandler {
     private void evaluationResult(XmlBuilder xml, CallerContext caller, SimulatedResourcePolicy resourcePolicy,
                                   String actionName, List<String> resourceArns, Map<String, List<String>> context) {
         List<IamPolicyEvaluator.SimulationReport> reports = resourceArns.stream()
-                .map(resourceArn -> policyEvaluator.simulate(caller, resourcePolicy, actionName, resourceArn,
-                        resourceSimulationContext(context, resourceArn)))
+                .map(resourceArn -> SimulatedResourceTemplates.takes(actionName, resourceArn)
+                        ? policyEvaluator.simulate(caller, resourcePolicy, actionName, resourceArn,
+                                resourceSimulationContext(context, resourceArn))
+                        : IamPolicyEvaluator.SimulationReport.NOT_EVALUATED)
                 .toList();
-        IamPolicyEvaluator.SimulationDecision decision = mostRestrictive(
-                reports.stream().map(IamPolicyEvaluator.SimulationReport::decision).toList());
+        List<IamPolicyEvaluator.SimulationDecision> evaluated = reports.stream()
+                .filter(report -> report != IamPolicyEvaluator.SimulationReport.NOT_EVALUATED)
+                .map(IamPolicyEvaluator.SimulationReport::decision).toList();
+        IamPolicyEvaluator.SimulationDecision decision = evaluated.isEmpty()
+                ? IamPolicyEvaluator.SimulationDecision.IMPLICIT_DENY : mostRestrictive(evaluated);
         xml.start("member")
                 .elem("EvalActionName", actionName)
                 .elem("EvalResourceName", resourceArns.size() == 1
@@ -2964,7 +2972,7 @@ public class IamQueryHandler {
      * The worst of the resources' decisions, which is the aggregate the top-level result reports:
      * an explicit deny on any resource is the published example, and an implicit deny on one
      * refuses the request as surely as it would alone, so only an action allowed on every resource
-     * the call named is allowed here.
+     * it can be on is allowed here.
      */
     private static IamPolicyEvaluator.SimulationDecision mostRestrictive(
             List<IamPolicyEvaluator.SimulationDecision> decisions) {

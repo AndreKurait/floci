@@ -1574,15 +1574,16 @@ name longer than any can be. One that isn't there is a 404 `NoSuchEntity`, "Unab
 Both are recorded in AWS's evaluation suite. Either simulation action
 accepts only one `PermissionsBoundaryPolicyInputList` document, matching AWS's own documented
 limit. Extra documents beyond the first are ignored. `SimulatePrincipalPolicy` evaluates
-`ResourcePolicy` for an IAM user source and ignores it for a role source. It reads `CallerArn`
-as the principal for the resource policy, defaulting to the source user. The reference says an
+`ResourcePolicy` for an IAM user source and for a role source. The reference says simulation of resource-based
+policies isn't supported for roles, while AWS's evaluation suite records a role that is allowed by one. It reads
+`CallerArn` as the principal for the resource policy, defaulting to the source. A group is no principal, so without a
+`CallerArn` its simulation leaves the resource policy out. The reference says an
 assumed role, federated user or service principal cannot be the `CallerArn` and names no error
-for one, so Floci evaluates it as written. The source user supplies the
+for one, so Floci evaluates it as written. The source supplies the
 identity policies and the populated principal condition keys. Each resource ARN supplies its
 owner account when present. Otherwise the simulator reads `ResourceOwner` as an account ID or
 account ARN, defaulting to the caller's account. Across accounts, both the identity policies and
 the resource policy must allow access. Identity-only simulations use same-account rules.
-Resource policy condition keys count toward `MissingContextValues`.
 `SimulateCustomPolicy` evaluates `ResourcePolicy` in the same way for the IAM user its `CallerArn` names. Without a
 `CallerArn`, which the reference requires beside one, or with a role's, it leaves the policy out.
 A `ResourcePolicy` that is no policy document is an `InvalidInput`, "Invalid Resource Policy.", and so is one beside
@@ -1605,10 +1606,10 @@ who holds it before its own, `user_alice_read-logs` or `role_deployer_read-logs`
 `IAM Policy`. AWS's evaluation suite records these, where the published list of types has `user`, `role`,
 `user-managed` and others; a group's embedded policy is named in the same form. A grant the account applies
 without attaching anything, such as the password self-service grant, is named by neither: no policy names it and AWS
-publishes no spelling for one, so only its position is reported. The positions are the published
-convention, which AWS's own example fixes to the character: its document opens the statement with a
-brace in column 15 of line 3 and the response reports column 16, so each position is the character
-just past the statement's braces. An explicit deny from either policy
+publishes no spelling for one, so only its position is reported. A position is a line and a column of the document as
+it was sent, as AWS's evaluation suite records them. A statement ends just past its closing brace. A `Statement` that
+is a single object starts just past its opening brace. In a list, the first statement starts just past the opening
+bracket and each other one just past the closing brace of the one before it. An explicit deny from either policy
 reports the one that denied, "the deny statement is the only entry included in the result".
 If an SCP and an identity policy both explicitly deny the action, the result lists the matching identity deny.
 The top-level list is "the union of matched statements across all
@@ -1627,12 +1628,11 @@ The [Statement data type](https://docs.aws.amazon.com/IAM/latest/APIReference/AP
 lists `resource`, and Floci follows the example's response spelling, `Resource Policy`.
 
 `MissingContextValues` names the "context keys that are required by the included input policies but
-that were not provided by one of the input parameters". A key is wanted when a statement the
-evaluation reaches for the action names it: the variables its resources are written with, whichever
-element it writes them in, `Resource` or `NotResource`, since both are resolved before a resource can
-be compared at all and a value supplied for either can change the answer, and, for a statement whose
-resources match, the keys its conditions compare. A statement the action does not match is reached by nothing
-and wants nothing, which is what gives each resource's list its own content, and the top-level list
+that were not provided by one of the input parameters". AWS's evaluation suite records when: an implicit deny
+names the keys of every statement of the principal's policies, whatever action and resource the statement is about, and
+an allowed action names none. Floci names none for an explicit deny either, which is not recorded. The keys are those
+a statement's conditions compare and the variables its `Resource` or `NotResource` is written with. A resource policy's
+keys are not named. The top-level list
 is "the deduplicated set of missing context values across all requested resources", one key however
 two statements spell it, a context key not being case sensitive. A key the call supplied with no
 values at all counts as supplied, an empty set being a value rather than an absence, and a `${...}`
@@ -1656,7 +1656,10 @@ are provided", its top-level fields carrying "the aggregate decision across all 
 resources" and its `EvalDecision` "the most restrictive decision across all resources (for example,
 if any resource produces `explicitDeny`, the top-level decision is `explicitDeny`)". So an action
 allowed on one resource and denied on another answers the deny at the top, and only an action
-allowed on every resource the call named answers `allowed` there. Each named resource answers for
+allowed on every resource it can be on answers `allowed` there. A resource of another service than the resource types
+AWS's Service Reference publishes for the action, such as a KMS key for `secretsmanager:GetSecretValue`, is not
+evaluated: it answers `implicitDeny` with no matched statement, and counts at the top only when the call names no
+other. Each named resource answers for
 itself under `ResourceSpecificResults`, carrying its own ARN and `EvalResourceDecision`, which is
 where the reference sends a client that read them off the top-level result before: "if your
 application parses evaluation results per resource ARN, update your code to read per-resource
