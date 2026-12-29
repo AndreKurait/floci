@@ -136,7 +136,8 @@ Snapshot identifiers and ARNs are scoped to the caller's account and region. RDS
 select the store that owns the snapshot; ambiguous identifiers in legacy stores are refused.
 The snapshot retains backup, placement, encryption and log settings. Restore request values can
 override supported cluster settings; deletion protection defaults to false and restore tags come
-from the request. Restoring creates no DB instances.
+from the request. A restored cluster is encrypted when its snapshot is, with the snapshot's key, or under the
+[key](#kms-keys) the restore names, also from a snapshot that is not encrypted. Restoring creates no DB instances.
 
 `FLOCI_SERVICES_NEPTUNE_MOCK=true` explicitly enables metadata-only snapshots without Docker.
 Such snapshots can only be restored in mock mode. With mock mode disabled, capture requires a
@@ -151,11 +152,33 @@ or subnet groups explicitly supplied by the request. An unfiltered family listin
 This covers Neptune's snapshot requests; it does not change other RDS-family authorization paths
 or model permissions on unspecified default groups.
 
+## KMS keys {#kms-keys}
+
+`CreateDBCluster` and `RestoreDBClusterFromSnapshot` take the key for a cluster's storage in `KmsKeyId`, as a key ID, a
+key ARN, an alias or an alias ARN. The ARN of the key it names at the time is stored and returned, and stays when an
+alias moves. The key has to be an enabled symmetric encryption key of the request's Region. Any other is refused with
+`KMSKeyNotAccessibleFault` (400), and no cluster is made. The error's text is that of [RDS](rds.md#kms-keys), as the
+Neptune API reference gives none.
+
+With IAM enforcement on, the caller also needs what the user guide lists under
+[Key permissions needed when enabling encryption](https://docs.aws.amazon.com/neptune/latest/userguide/encrypt.html#encrypt-key-permissions)
+on a customer managed key, the one the request names or its snapshot's: `kms:Encrypt`, `kms:Decrypt`,
+`kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext`, `kms:ReEncryptFrom`, `kms:ReEncryptTo`,
+`kms:CreateGrant` and `kms:DescribeKey`. One who lacks any is answered with the same fault. A cluster of a stack needs
+them of whoever the stack acts as. Each request carries `kms:ViaService` as `rds.<region>.amazonaws.com`, as the
+guide's example of a key policy reads it, and the one for the grant carries `kms:GrantIsForAWSResource`. The guide
+doesn't say what else they carry, so a policy that limits one of them by another key of AWS KMS, such as
+`kms:EncryptionContext:<key>`, refuses the request, and Floci creates no grant on the key. The AWS managed key
+`aws/rds`, Neptune's default, needs none of the permissions.
+
+Floci does not encrypt the graph it stores, so a key disabled later does not stop a cluster. A cluster stored by an
+earlier Floci version keeps its key as the request gave it.
+
 ## Terraform and the `aws_neptune_cluster` resource
 
 `DescribeDBClusters` returns every field the Terraform AWS provider's `aws_neptune_cluster` resource reads back, with the values the request set and the AWS defaults otherwise, so a `terraform plan` straight after `terraform apply` reports no changes:
 
-- `StorageEncrypted` defaults to `false`, as on AWS; pass `StorageEncrypted=true` (and optionally `KmsKeyId`) to encrypt.
+- `StorageEncrypted` defaults to `false`, as on AWS; pass `StorageEncrypted=true` (and optionally a [`KmsKeyId`](#kms-keys)) to encrypt.
 - `AvailabilityZones` echoes the requested zones and otherwise contains the emulator's default zone.
 - `BackupRetentionPeriod` (default 1), `PreferredBackupWindow`, `PreferredMaintenanceWindow`, `DBSubnetGroup` (default `default`), `DBClusterParameterGroup` (default `default.neptune<major>.<minor>` for the engine version), `DeletionProtection`, `CopyTagsToSnapshot`, `StorageType`, `EnabledCloudwatchLogsExports`, `VpcSecurityGroups`, `ServerlessV2ScalingConfiguration` and `AssociatedRoles` are all stored and read back.
 - `DBSubnetGroupName` must name a DB subnet group that exists (`CreateDBSubnetGroup`) or `default`; otherwise the create, restore or `ModifyDBInstance` fails with `DBSubnetGroupNotFoundFault`, as on AWS.

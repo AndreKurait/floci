@@ -3931,6 +3931,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   [AWS KMS keys](ecr.md#kms-keys).
   RDS's come from the user guides of Amazon RDS and Amazon Aurora, for each operation with a `KmsKeyId`. Neither says
   what the grant holds, so the condition keys on it are undecided: see [Customer managed keys](rds.md#kms-keys).
+  Neptune's come from its user guide, for the operations of `rds` that make a DB cluster, under `neptune`, as it asks
+  more. What it doesn't say of a request is `undocumented`: see [KMS keys](neptune.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

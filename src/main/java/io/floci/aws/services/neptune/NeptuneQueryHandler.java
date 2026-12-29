@@ -10,6 +10,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.RdsFamilyQuerySupport;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneClusterSettings;
 import io.floci.aws.services.neptune.model.NeptuneClusterSnapshot;
@@ -45,18 +46,20 @@ public class NeptuneQueryHandler {
         this.config = config;
     }
 
-    public Response handle(String action, MultivaluedMap<String, String> params) {
+    /** Serves a request for the caller signing it, {@code authorization} as the enforcement filter reads it. */
+    public Response handle(String action, MultivaluedMap<String, String> params, String authorization) {
         LOG.infov("Neptune action: {0}", action);
+        Caller caller = Caller.signer(authorization);
         try {
             return switch (action) {
-                case "CreateDBCluster"    -> handleCreateDbCluster(params);
+                case "CreateDBCluster"    -> handleCreateDbCluster(params, caller);
                 case "DescribeDBClusters" -> handleDescribeDbClusters(params);
                 case "DeleteDBCluster"    -> handleDeleteDbCluster(params);
                 case "ModifyDBCluster"    -> handleModifyDbCluster(params);
                 case "CreateDBClusterSnapshot" -> handleCreateDbClusterSnapshot(params);
                 case "DescribeDBClusterSnapshots" -> handleDescribeDbClusterSnapshots(params);
                 case "DeleteDBClusterSnapshot" -> handleDeleteDbClusterSnapshot(params);
-                case "RestoreDBClusterFromSnapshot" -> handleRestoreDbClusterFromSnapshot(params);
+                case "RestoreDBClusterFromSnapshot" -> handleRestoreDbClusterFromSnapshot(params, caller);
                 case "AddRoleToDBCluster" -> handleAddRoleToDbCluster(params);
                 case "RemoveRoleFromDBCluster" -> handleRemoveRoleFromDbCluster(params);
                 case "DescribeGlobalClusters" -> handleDescribeGlobalClusters(params);
@@ -81,7 +84,7 @@ public class NeptuneQueryHandler {
 
     // ── Clusters ──────────────────────────────────────────────────────────────
 
-    private Response handleCreateDbCluster(MultivaluedMap<String, String> params) {
+    private Response handleCreateDbCluster(MultivaluedMap<String, String> params, Caller caller) {
         String id = params.getFirst("DBClusterIdentifier");
         if (id == null || id.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue",
@@ -92,7 +95,7 @@ public class NeptuneQueryHandler {
         boolean iamEnabled = "true".equalsIgnoreCase(params.getFirst("EnableIAMDatabaseAuthentication"));
 
         NeptuneCluster cluster = service.createDbCluster(id, engineVersion, iamEnabled,
-                clusterSettings(params, true), parseTags(params));
+                clusterSettings(params, true), parseTags(params), caller);
         return Response.ok(AwsQueryResponse.envelope("CreateDBCluster", AwsNamespaces.RDS,
                 clusterXml(cluster))).build();
     }
@@ -265,7 +268,7 @@ public class NeptuneQueryHandler {
                 snapshotXml(snapshot))).build();
     }
 
-    private Response handleRestoreDbClusterFromSnapshot(MultivaluedMap<String, String> params) {
+    private Response handleRestoreDbClusterFromSnapshot(MultivaluedMap<String, String> params, Caller caller) {
         requireParameter(params, "DBClusterIdentifier");
         requireParameter(params, "SnapshotIdentifier");
         requireParameter(params, "Engine");
@@ -275,7 +278,7 @@ public class NeptuneQueryHandler {
         NeptuneCluster restored = service.restoreDbClusterFromSnapshot(params.getFirst("DBClusterIdentifier"),
                 params.getFirst("SnapshotIdentifier"), params.getFirst("EngineVersion"),
                 optionalBoolean(params.getFirst("EnableIAMDatabaseAuthentication")),
-                clusterSettings(params, true), parseTags(params));
+                clusterSettings(params, true), parseTags(params), caller);
         return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterFromSnapshot", AwsNamespaces.RDS,
                 clusterXml(restored))).build();
     }

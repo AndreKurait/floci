@@ -325,7 +325,7 @@ public class AwsQueryController {
                                 && neptuneService.hasClusterSnapshot(formParams.getFirst("DBClusterSnapshotIdentifier")))
                         || neptuneService.hasClusterSnapshot(formParams.getFirst("SnapshotIdentifier"))
                         || neptuneService.hasResourceWithArn(formParams.getFirst("ResourceName"))) {
-                    yield neptuneQueryHandler.handle(action, formParams);
+                    yield neptuneQueryHandler.handle(action, formParams, authorization);
                 }
 
                 if ("docdb".equalsIgnoreCase(engine)
@@ -345,7 +345,7 @@ public class AwsQueryController {
                 requireFreeIdentifier(action, formParams, region);
                 yield isFamilyListing(action, formParams)
                         ? rdsQueryHandler.handle(action, formParams, region, authorization)
-                        : neptuneQueryHandler.handle(action, formParams);
+                        : neptuneQueryHandler.handle(action, formParams, authorization);
             }
             case "docdb" -> {
                 // The same check as on the rds scope: DocumentDB is reachable under either, and a

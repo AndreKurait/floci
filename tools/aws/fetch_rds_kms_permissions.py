@@ -57,11 +57,13 @@ ITEM_RE = re.compile(r"<li\b[^>]*>(.*?)</li>", re.S)
 ACTION_RE = re.compile(r"kms:[A-Z]\w+")
 
 
-def creates(fragment: str, url: str) -> dict:
-    """The sentence on what a user creating a resource must be allowed, and the actions of the list it leads."""
-    led = [(inline_text(match.group("lead")), [inline_text(item) for item in ITEM_RE.findall(match.group("items"))])
+def creates(fragment: str, url: str, sentence: re.Pattern = CREATES_RE) -> dict:
+    """The sentence on what a user creating a resource must be allowed, and the actions of the list it leads, without
+    the quotes the Amazon Neptune user guide, read with this too, puts them in."""
+    led = [(inline_text(match.group("lead")),
+            [inline_text(item).strip('"') for item in ITEM_RE.findall(match.group("items"))])
            for match in LEAD_AND_LIST_RE.finditer(fragment)]
-    found = [(lead, items) for lead, items in led if CREATES_RE.match(lead)]
+    found = [(lead, items) for lead, items in led if sentence.match(lead)]
     if len(found) != 1 or not found[0][1] or not all(ACTION_RE.fullmatch(item) for item in found[0][1]):
         raise ValueError(f"{url} gives {found} as what a user creating a resource must be allowed, not one list of AWS "
                          f"KMS actions: its layout changed")

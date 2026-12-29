@@ -6402,6 +6402,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return storageKeyArn(operation, caller, kmsKeyId, clusterArn(effectiveRegion(region), clusterId));
     }
 
+    /** As {@link #newClusterKeyArn}, for the {@code operation} of Neptune that makes the cluster. */
+    public String newNeptuneClusterKeyArn(String operation, String clusterId, String kmsKeyId, String region,
+                                          Caller caller) {
+        return storageKeyArn(RdsStorageKeys.NEPTUNE, operation, caller, kmsKeyId,
+                clusterArn(effectiveRegion(region), clusterId), SPECIFIED_KEY);
+    }
+
     private String clusterArn(String region, String clusterId) {
         return regionResolver.buildArn("rds", region, RdsResourceType.DB_CLUSTER.resource(clusterId));
     }
@@ -6432,14 +6439,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return storageKeyArn(operation, caller, kmsKeyId, resourceArn, SPECIFIED_KEY);
     }
 
+    private String storageKeyArn(String operation, Caller caller, String kmsKeyId, String resourceArn, String words) {
+        return storageKeyArn(RdsStorageKeys.RDS, operation, caller, kmsKeyId, resourceArn, words);
+    }
+
     /**
      * The ARN of the key {@code kmsKeyId} names for the storage of {@code resourceArn}, null where it names none, used
-     * by the {@code caller} of {@code operation} ({@link RdsStorageKeys}). Without one, as where RDS restores a
-     * database under the key of its source, the key is looked up alone.
+     * by the {@code caller} of {@code service}'s {@code operation} ({@link RdsStorageKeys}). Without one, as where RDS
+     * restores a database under the key of its source, the key is looked up alone.
      *
      * @param words what the operation's fault calls the key
      */
-    private String storageKeyArn(String operation, Caller caller, String kmsKeyId, String resourceArn, String words) {
+    private String storageKeyArn(String service, String operation, Caller caller, String kmsKeyId, String resourceArn,
+                                 String words) {
         if (isBlank(kmsKeyId)) {
             return null;
         }
@@ -6449,7 +6461,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return resolveKmsKeyArn(kmsKeyId, () -> kmsService.describeKeyOfAnyAccount(kmsKeyId, region));
         }
         try {
-            return storageKeys.require(operation, caller, kmsKeyId, resourceArn);
+            return storageKeys.require(service, operation, caller, kmsKeyId, resourceArn);
         } catch (AwsException refusal) {
             LOG.infov("{0} of {1} may not use the KMS key {2}: {3}", operation, resourceArn, kmsKeyId,
                     refusal.getMessage());

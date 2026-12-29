@@ -38,7 +38,7 @@ class RdsFamilyListMarkerTest {
                 mock(ElastiCacheService.class), mock(ElastiCacheMemcachedService.class), mock(RegionResolver.class),
                 mock(ElastiCacheServerlessQueryHandler.class));
         Function<String, Response> docDbCall = action -> docDb.handle(action, new MultivaluedHashMap<>(), null);
-        Function<String, Response> neptuneCall = action -> neptune.handle(action, new MultivaluedHashMap<>());
+        Function<String, Response> neptuneCall = action -> neptune.handle(action, new MultivaluedHashMap<>(), null);
         Function<String, Response> elastiCacheCall =
                 action -> elastiCache.handle(action, new MultivaluedHashMap<>(), "us-east-1");
         return Stream.of(

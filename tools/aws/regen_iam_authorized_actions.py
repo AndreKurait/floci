@@ -588,6 +588,9 @@ ECR_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ecr-kms-permissions.json"
 # What a user who creates an RDS or Aurora resource under a customer managed key needs of AWS KMS, from the two user
 # guides, as tools/aws/fetch_rds_kms_permissions.py copies them.
 RDS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-kms-permissions.json"
+# What who creates a Neptune DB cluster under a KMS key needs on it: the user guide's page, as
+# tools/aws/fetch_neptune_kms_permissions.py copies it.
+NEPTUNE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/neptune-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2579,6 +2582,13 @@ def load_rds_kms_permissions(source: Path = RDS_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_neptune_kms_permissions(source: Path = NEPTUNE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Neptune user guide's sentence on the permissions who creates a DB cluster must have on its
+    KMS key. The file is required: without it a caller could have a cluster encrypted with a key that caller may not
+    use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3119,6 +3129,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **codeartifact_forwarded(documents, load_codeartifact_kms_permissions(), via_services),
             **ecr_forwarded(documents, load_ecr_kms_permissions(), via_services),
             **rds_forwarded(documents, load_rds_kms_permissions(), via_services),
+            **neptune_forwarded(documents, load_neptune_kms_permissions(), via_services),
             **route53_forwarded(documents)}
 
 
@@ -8621,6 +8632,68 @@ def rds_forwarded(documents: list[dict], source: dict, via_services: dict[str, s
     return {"rds": {name: [dict(use) for use in uses] for name in names}}
 
 
+NEPTUNE_VIA_SERVICE_NAME = "Amazon Neptune"
+# botocore's name of the DB cluster an operation answers with.
+NEPTUNE_CLUSTER_MEMBER = "DBCluster"
+
+
+def neptune_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None
+                      ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS permissions an operation that makes a Neptune DB cluster needs of its caller on the cluster's key,
+    from the user guide (`source`, `load_neptune_kms_permissions`): "The IAM user or role creating a Neptune DB Cluster
+    must have at least the following permissions for the KMS key". Neptune's operations are those of `rds`, as the
+    Service Reference lists and botocore's model of Neptune (`model`, unless given) signs them, but what the guide asks
+    differs from what the RDS guides do, so they are under botocore's name of Neptune, `neptune`. They are those whose
+    request has a `KmsKeyId` and whose answer the `DBCluster` made: "The KMS key identifier is managed by the DB
+    cluster" where an instance is made.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint the AWS KMS guide's row for Neptune names (`via_services`, `load_via_services`). The guide says nothing
+    of the requests the permissions are for: `undocumented` names the other condition keys the reference gives an
+    action, and each member of the grant is None, which leaves a condition on one undecided. None carries `calledVia`.
+
+    Another endpoint than an RDS one, no operation making a cluster, or an action the reference does not give a key
+    alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    rds = by_name.get("rds")
+    if rds is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("neptune")
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(NEPTUNE_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives {NEPTUNE_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(NEPTUNE_VIA_SERVICE_NAME)}, not the endpoint of its operations in the "
+                         f"Region, {model['metadata']['endpointPrefix']}")
+    uses = []
+    for action in source["creates"]["actions"]:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"creating a Neptune DB cluster needs {action}, an action the Service Reference does not "
+                             f"give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], via.group("endpoint"))
+        if action == CREATE_GRANT:
+            uses.append({**use, "request": dict.fromkeys((*UNDOCUMENTED_GRANT, "Operations"))})
+            continue
+        # A key of several parts, kms:EncryptionContext:${EncryptionContextKey}, stands for every key of its map.
+        keys = {":".join(key.split(":")[:2]) + (":*" if key.count(":") > 1 else "")
+                for key in listed.get("ActionConditionKeys") or []}
+        unsaid = sorted(keys - {use.get("viaService"), CALLER_ACCOUNT_KEY})
+        uses.append({**use, **({"undocumented": unsaid} if unsaid else {})})
+    listed = {operation.get("Name") for operation in rds.get("Operations") or []}
+    names = [name for name in sorted(listed.intersection(_operations_taking(model, RDS_KEY_MEMBER)))
+             if NEPTUNE_CLUSTER_MEMBER in _answered_members(model, name)]
+    if not names:
+        raise ValueError(f"botocore's model of Neptune gives no operation the Service Reference lists for RDS a "
+                         f"{RDS_KEY_MEMBER} and a {NEPTUNE_CLUSTER_MEMBER} it makes")
+    return {"neptune": {name: [dict(use) for use in uses] for name in names}}
+
+
+def _answered_members(model: dict, operation: str) -> set[str]:
+    """The members of `operation`'s answer in botocore's `model`."""
+    output = (model["operations"][operation].get("output") or {}).get("shape")
+    return set((model["shapes"].get(output) or {}).get("members") or {})
+
+
 ECR_VIA_SERVICE_NAME = "Amazon Elastic Container Registry (Amazon ECR)"
 # How many requests the ECR user guide's sentences say it sends.
 ECR_REQUEST_COUNTS = {"one": 1, "two": 2}
@@ -13140,6 +13213,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_ecr_kms_permissions
+                import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
@@ -13190,6 +13264,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_ecr_kms_permissions.fetch_all, "Amazon ECR user guide"),
                     (RDS_KMS_PERMISSIONS, load_rds_kms_permissions(), fetch_rds_kms_permissions,
                      fetch_rds_kms_permissions.fetch_all, "Amazon RDS and Amazon Aurora user guides"),
+                    (NEPTUNE_KMS_PERMISSIONS, load_neptune_kms_permissions(), fetch_neptune_kms_permissions,
+                     fetch_neptune_kms_permissions.fetch_all, "Amazon Neptune user guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),
