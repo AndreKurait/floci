@@ -585,6 +585,9 @@ CODEARTIFACT_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codeartifact-kms-p
 # What the callers creating and deleting an ECR repository need of its KMS key, and the grants ECR makes on it: the user
 # guide's pages, as tools/aws/fetch_ecr_kms_permissions.py copies them.
 ECR_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ecr-kms-permissions.json"
+# What a user who creates an RDS or Aurora resource under a customer managed key needs of AWS KMS, from the two user
+# guides, as tools/aws/fetch_rds_kms_permissions.py copies them.
+RDS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2569,6 +2572,13 @@ def load_ecr_kms_permissions(source: Path = ECR_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_rds_kms_permissions(source: Path = RDS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon RDS and Amazon Aurora user guides' sentences on what a user who creates a resource under a
+    customer managed key must be allowed on it. The file is required: without it a caller could have a database
+    encrypted with a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3108,6 +3118,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **appconfig_forwarded(documents, load_appconfig_kms_permissions(), via_services),
             **codeartifact_forwarded(documents, load_codeartifact_kms_permissions(), via_services),
             **ecr_forwarded(documents, load_ecr_kms_permissions(), via_services),
+            **rds_forwarded(documents, load_rds_kms_permissions(), via_services),
             **route53_forwarded(documents)}
 
 
@@ -8559,6 +8570,57 @@ def codeartifact_forwarded(documents: list[dict], source: dict, via_services: di
     return {"codeartifact": {name: uses}}
 
 
+RDS_VIA_SERVICE_NAME = "Amazon Relational Database Service (Amazon RDS)"
+# botocore documents the member as the "KMS key identifier" of what each of the operations taking it makes.
+RDS_KEY_MEMBER = "KmsKeyId"
+
+
+def rds_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None
+                  ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an RDS operation that names the key of what it makes has RDS make as the caller, from the
+    Amazon RDS and Amazon Aurora user guides (`source`, `load_rds_kms_permissions`), which say the same of both: "When
+    RDS uses a customer managed key in cryptographic operations, it acts on behalf of the user who is creating or
+    changing the RDS resource", who "must have permissions to call the following operations on the customer managed
+    key". The operations are those the Service Reference lists for RDS whose request has a `KmsKeyId` in botocore's
+    model of RDS (`model`, unless given); the keys a request names for other things have members of other names.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint the AWS KMS guide's row for RDS names (`via_services`, `load_via_services`), which the guides' sentence
+    on the key names too. Neither guide says what the grant holds, its operations and its grantee included, so each of
+    those members is None, which leaves a condition on it undecided. None carries `calledVia`: neither names the
+    principal RDS makes the request as.
+
+    Guides that differ or name another endpoint, no operation taking a key, or an action the reference does not give a
+    key alone, fail rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    rds = by_name.get("rds")
+    if rds is None or "kms" not in by_name:
+        return {}
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(RDS_VIA_SERVICE_NAME, ""))
+    if via is None:
+        raise ValueError(f"the AWS KMS guide gives {RDS_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(RDS_VIA_SERVICE_NAME)}, not an endpoint in the Region")
+    endpoint = via.group("endpoint")
+    said = [(guide["creates"]["actions"], guide["viaService"]["value"]) for guide in (source["rds"], source["aurora"])]
+    if said[0] != said[1] or said[0][1] != f"{endpoint}.<region>.amazonaws.com":
+        raise ValueError(f"the Amazon RDS and Amazon Aurora user guides give who creates a resource {said}, not the "
+                         f"same actions through {endpoint}")
+    uses = []
+    for action in said[0][0]:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"RDS makes {action} as the caller, an action the Service Reference does not give a key "
+                             f"alone")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        uses.append({**use, "request": dict.fromkeys((*UNDOCUMENTED_GRANT, "Operations"))}
+                    if action == CREATE_GRANT else use)
+    listed = {operation.get("Name") for operation in rds.get("Operations") or []}
+    names = sorted(listed.intersection(_operations_taking(model or _botocore_model("rds"), RDS_KEY_MEMBER)))
+    if not names:
+        raise ValueError(f"botocore's model of RDS gives no operation the Service Reference lists a {RDS_KEY_MEMBER}")
+    return {"rds": {name: [dict(use) for use in uses] for name in names}}
+
+
 ECR_VIA_SERVICE_NAME = "Amazon Elastic Container Registry (Amazon ECR)"
 # How many requests the ECR user guide's sentences say it sends.
 ECR_REQUEST_COUNTS = {"one": 1, "two": 2}
@@ -13078,6 +13140,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_ecr_kms_permissions
+                import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
                 import fetch_s3_object_lambda
@@ -13125,6 +13188,8 @@ def main(argv: list[str] | None = None) -> int:
                      "CodeArtifact user guide and the AWS evaluation suite"),
                     (ECR_KMS_PERMISSIONS, load_ecr_kms_permissions(), fetch_ecr_kms_permissions,
                      fetch_ecr_kms_permissions.fetch_all, "Amazon ECR user guide"),
+                    (RDS_KMS_PERMISSIONS, load_rds_kms_permissions(), fetch_rds_kms_permissions,
+                     fetch_rds_kms_permissions.fetch_all, "Amazon RDS and Amazon Aurora user guides"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),

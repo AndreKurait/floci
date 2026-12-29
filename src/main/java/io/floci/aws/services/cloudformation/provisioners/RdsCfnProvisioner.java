@@ -1735,7 +1735,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private void startBackupReplication(DbInstance instance, BackupReplication wanted) {
         rdsService.startDbInstanceAutomatedBackupsReplication(wanted.region(), instance.getDbInstanceArn(),
-                wanted.retentionDays(instance.getBackupRetentionPeriod()), wanted.kmsKeyId());
+                wanted.retentionDays(instance.getBackupRetentionPeriod()), wanted.kmsKeyId(),
+                operationCaller.caller(wanted.region()));
     }
 
     /**
@@ -2513,7 +2514,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
                 String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
                 String kmsKeyId = blankToNull(resolveOptional(props, "KmsKeyId", engine));
-                // checked before the cluster exists, so a zone outside the subnet group leaves none behind
+                // checked before the cluster exists: neither a key nor a zone it can't have leaves one behind
+                String kmsKeyArn = rdsService.newClusterKeyArn(id, kmsKeyId, region, operationCaller.caller(region));
                 List<String> zones = gateway ? List.of()
                         : rdsService.requireClusterAvailabilityZones(region, subnetGroup, null, availabilityZones);
                 if (gateway) {
@@ -2528,7 +2530,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             iamEnabled, parameterGroup, subnetGroup, RdsService.clusterWriterZone(null, false, zones),
                             false, serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                             Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, encrypted,
-                            kmsKeyId, requestedPort, deletionProtection, declaredTags), region,
+                            kmsKeyArn, requestedPort, deletionProtection, declaredTags), region,
                             operationCaller.caller(region));
                 } else if (globalClusterId == null || globalClusterId.isBlank()) {
                     cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
@@ -2547,8 +2549,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             requestedPort, deletionProtection, declaredTags, operationCaller.caller(region),
                             signIn);
                 }
-                if (kmsKeyId != null) {
-                    cluster = rdsService.setNewDbClusterKmsKeyId(region, cluster.getDbClusterIdentifier(), kmsKeyId);
+                if (kmsKeyArn != null) {
+                    cluster = rdsService.setNewDbClusterKmsKeyId(region, cluster.getDbClusterIdentifier(), kmsKeyArn);
                 }
                 if (!zones.isEmpty()) {
                     cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
@@ -2824,13 +2826,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     latest ? null : restoreTime("RestoreToTime", blankToNull(resolveOptional(props, "RestoreToTime",
                             engine))),
                     latest ? Boolean.TRUE : null, port, subnetGroup, parameterGroup, iamAuthentication, null, false,
-                    tags, region, kmsKeyId, gateway);
+                    tags, region, kmsKeyId, gateway, operationCaller.caller(region));
         } else {
             rdsService.restoreDbClusterFromSnapshot(id, resolveOptional(props, "SnapshotIdentifier", engine),
                     resolveOptional(props, "Engine", engine), resolveOptional(props, "EngineVersion", engine), port,
                     resolveOptional(props, "DatabaseName", engine), subnetGroup, parameterGroup, zones,
                     iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region, kmsKeyId,
-                    gateway);
+                    gateway, operationCaller.caller(region));
         }
         try {
             return rdsService.modifyDbCluster(id, masterPassword(props, engine, region),
