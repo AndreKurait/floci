@@ -507,6 +507,7 @@ AWS::Redshift::ClusterParameterGroup	provisioner
 AWS::Redshift::ClusterSecurityGroup	unchecked:not read yet
 AWS::Redshift::ClusterSubnetGroup	engine
 AWS::Redshift::EventSubscription	provisioner
+AWS::Redshift::Integration	engine
 AWS::Redshift::ScheduledAction	engine
 AWS::Redshift::Snapshot	engine
 AWS::Redshift::SnapshotCopyGrant	engine

@@ -324,6 +324,7 @@ RESOURCE_TYPES = [
     'AWS::RDS::ClusterSnapshot',
     'AWS::RDS::DBSnapshot',
     'AWS::RUM::AppMonitor',
+    'AWS::Redshift::Integration',
     'AWS::Redshift::ScheduledAction',
     'AWS::Redshift::Snapshot',
     'AWS::Redshift::SnapshotCopyGrant',

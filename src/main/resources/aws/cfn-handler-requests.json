@@ -32604,6 +32604,61 @@
         ]
       }
     },
+    "AWS::Redshift::Integration": {
+      "identifier": [
+        "IntegrationArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "redshift:CreateIntegration",
+            "call": "redshift:CreateIntegration",
+            "members": {
+              "SourceArn": "SourceArn",
+              "TargetArn": "TargetArn",
+              "IntegrationName": "IntegrationName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "redshift:ModifyIntegration",
+            "call": "redshift:ModifyIntegration",
+            "members": {
+              "IntegrationArn": "IntegrationArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "redshift:DeleteIntegration",
+            "call": "redshift:DeleteIntegration",
+            "members": {
+              "IntegrationArn": "IntegrationArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "redshift:CreateTags",
+            "call": "redshift:CreateTags",
+            "members": {
+              "ResourceName": "IntegrationArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "redshift:DeleteTags",
+            "call": "redshift:DeleteTags",
+            "members": {
+              "ResourceName": "IntegrationArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Redshift::ScheduledAction": {
       "identifier": [
         "ScheduledActionName"
