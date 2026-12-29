@@ -319,6 +319,25 @@ cycles involving both volume inheritance and log routing are rejected before con
 
 `RegisterTaskDefinition` without a `family` is refused with `ClientException`, `Family should not be null or empty.`
 
+A definition Amazon ECS does not take is refused with `ClientException` and AWS's message, and adds no revision to its
+family. Stored definitions are not checked again. Whatever the launch type:
+
+- One to ten containers, at least one of them essential, each with a unique `name` and an `image`. A family, a
+  container and a volume have a name of up to 255 letters, digits, underscores and hyphens.
+- A task-level `cpu` of at least 128, no less than what the containers reserve together, a container's `memory` no
+  larger than the task's and no smaller than its own `memoryReservation`.
+- A `healthCheck` within AWS's bounds: `interval` 5 to 300, `timeout` 2 to 60, `retries` 1 to 10, `startPeriod` 0 to
+  300.
+- `mountPoints` name volumes of the definition, `volumesFrom` its containers. A `dependsOn` with `HEALTHY` waits for a
+  container with a `healthCheck`, one with `SUCCESS` or `COMPLETE` for a container that is not essential.
+- With `awsvpc` or `host`, a `hostPort` is left out or the `containerPort`. With `awsvpc`, no `links`, `hostname`,
+  `dnsServers` or `extraHosts`
+  ([AWS](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerDefinition.html)).
+- An execution role with `secrets` or `repositoryCredentials`, and a role of the caller's own account (`Role is
+  not valid`).
+- No `dockerLabels` under `com.amazonaws.ecs`, no soft `ulimits` limit above the hard one, `systemControls` of the
+  container's own namespaces, a FireLens router with the `awsfirelens` log driver.
+
 ### Tasks
 
 | Operation | Description |
@@ -342,9 +361,13 @@ at registration:
   32768 (the 32 vCPU tier offers only 60 GB, 120 GB and 244 GB), in CPU units or the `1 vCPU` and
   `1 GB` string forms. Windows rules out the sub-vCPU sizes.
 - An `ephemeralStorage.sizeInGiB` between 21 and 200.
+- An execution role for an image of an ECR repository and for the `awslogs` log driver
+  ([AWS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html)), which also needs
+  an `awslogs-stream-prefix`.
+- A `stopTimeout` between 2 and 120.
 - None of the parameters that are not valid in a Fargate task: `disableNetworking`,
-  `dnsSearchDomains`, `dnsServers`, `dockerSecurityOptions`, `extraHosts`, a `GPU`
-  `resourceRequirements` entry, `ipcMode`, `links`, `placementConstraints`, `privileged`,
+  `dnsSearchDomains`, `dockerSecurityOptions`, a `GPU`
+  `resourceRequirements` entry, `ipcMode`, `placementConstraints`, `privileged`,
   `linuxParameters.devices` (an empty list passes), `linuxParameters.sharedMemorySize`,
   `linuxParameters.maxSwap`, `linuxParameters.swappiness`, a `linuxParameters.capabilities.add`
   entry other than `SYS_PTRACE` as written (`sys_ptrace` is refused by name), a `pidMode` other

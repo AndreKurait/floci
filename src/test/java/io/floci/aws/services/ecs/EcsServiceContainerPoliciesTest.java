@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.model.ContainerRestartPolicy;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.HealthCheck;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
@@ -238,6 +239,7 @@ class EcsServiceContainerPoliciesTest {
         sidecar.setName("sidecar");
         sidecar.setImage("sidecar:1");
         sidecar.setEssential(false);
+        sidecar.setHealthCheck(new HealthCheck(List.of("CMD-SHELL", "true"), null, null, null, null));
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");
         app.setImage("app:1");

@@ -280,6 +280,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public static final int MAX_TASKS_PER_RUN = 10;
     /** A listing returns at most a hundred ARNs per page. */
     private static final int MAX_LIST_RESULTS = 100;
+    /** "Supported values are between 128 CPU units (0.125 vCPUs)" and more, for a task on instances. */
+    private static final int MIN_TASK_CPU = 128;
     /** How long a CloudFormation-provisioned service may take to reach a steady state. */
     private static final Duration SERVICE_STABLE_TIMEOUT = Duration.ofMinutes(5);
     private static final long SERVICE_STABLE_POLL_MILLIS = 50;
@@ -1366,8 +1368,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         List<ContainerDefinition> containerDefs = request.getContainerDefinitions();
         boolean fargate = request.isFargate();
+        TaskDefinitionRules.check(request, regionResolver.getAccountId());
         validateHealthChecks(containerDefs);
         validateRestartPolicies(containerDefs);
+        validateContainersFitTask(request);
         validateTaskSize(request, fargate);
         validateEphemeralStorage(request.getEphemeralStorage());
         validateContainerDependencies(containerDefs);
@@ -1376,6 +1380,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsLinuxParameters.validate(containerDefs);
         if (fargate) {
             validateFargateUnsupportedParameters(request);
+            TaskDefinitionRules.checkFargate(request, this::isEcrImage);
         }
         if (containerDefs != null) {
             containerDefs.forEach(containerManager::checkDeviceHostPaths);
@@ -1453,12 +1458,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             validateEphemeralStorage(request.getEphemeralStorage());
             validateFirelensS3Config(request.getContainerDefinitions(), true);
             validateFargateUnsupportedParameters(request);
+            TaskDefinitionRules.checkFargate(request, this::isEcrImage);
             return true;
         } catch (AwsException notFargateCompatible) {
             LOG.debugv("Task definition {0} is not Fargate compatible: {1}",
                     request.getFamily(), notFargateCompatible.getMessage());
             return false;
         }
+    }
+
+    /** Whether an image is one of an ECR repository, AWS's or the emulator's, which a pull needs credentials for. */
+    private boolean isEcrImage(String image) {
+        return EcrRegistryManager.ecrImage(image, config).isPresent();
     }
 
     /** The Docker remote API version every task definition needs, per the RegisterTaskDefinition sample. */
@@ -1512,7 +1523,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         if (request.getNetworkMode() != NetworkMode.awsvpc) {
-            throw new AwsException("ClientException", "Fargate only supports network mode 'awsvpc'.", 400);
+            throw new AwsException("ClientException", "Fargate only supports network mode \u2018awsvpc\u2019.", 400);
         }
         if (request.getCpu() == null) {
             throw new AwsException("ClientException",
@@ -1523,13 +1534,47 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "Fargate requires that 'memory' be defined at the task level.", 400);
         }
         if (!isValidFargateCpuMemory(request.getCpu(), request.getMemory())) {
-            throw new AwsException("ClientException", "No Fargate configuration exists for given values.", 400);
+            throw noFargateConfiguration(request);
         }
         RuntimePlatform platform = request.getRuntimePlatform();
         boolean windows = platform != null && platform.operatingSystemFamily() != null
                 && platform.operatingSystemFamily().startsWith("WINDOWS");
         if (windows && parseCpu(request.getCpu()) < 1024) {
-            throw new AwsException("ClientException", "No Fargate configuration exists for given values.", 400);
+            throw noFargateConfiguration(request);
+        }
+    }
+
+    private AwsException noFargateConfiguration(RegisterTaskDefinitionRequest request) {
+        return new AwsException("ClientException", "No Fargate configuration exists for given values: "
+                + parseCpu(request.getCpu()) + " CPU, " + parseMemory(request.getMemory())
+                + " memory. See the Amazon ECS documentation for the valid values.", 400);
+    }
+
+    /**
+     * The task's own size, whatever launch type it is for: a CPU value ECS takes at all, and one its containers fit in,
+     * as each container's memory fits in the task's.
+     */
+    private void validateContainersFitTask(RegisterTaskDefinitionRequest request) {
+        List<ContainerDefinition> containers = request.getContainerDefinitions();
+        if (request.getCpu() != null) {
+            int cpu = parseCpu(request.getCpu());
+            if (cpu < MIN_TASK_CPU) {
+                throw new AwsException("ClientException", "Invalid 'cpu' setting for task. For more information, see"
+                        + " the Troubleshooting section of the Amazon ECS Developer Guide.", 400);
+            }
+            long reserved = containers.stream().map(ContainerDefinition::getCpu).filter(Objects::nonNull)
+                    .mapToLong(Integer::longValue).sum();
+            if (reserved > cpu) {
+                throw new AwsException("ClientException", "The sum of all container 'cpu' values cannot be greater than"
+                        + " the value of the task 'cpu'.", 400);
+            }
+        }
+        int memory = request.getMemory() == null ? 0 : parseMemory(request.getMemory());
+        for (ContainerDefinition container : containers) {
+            if (memory > 0 && container.getMemory() != null && container.getMemory() > memory) {
+                throw new AwsException("ClientException", "The 'memory' setting for container '" + container.getName()
+                        + "' is greater than for the task.", 400);
+            }
         }
     }
 
@@ -1541,12 +1586,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (storage == null) {
             return;
         }
-        if (storage.sizeInGiB() <= EphemeralStorage.DEFAULT_SIZE_IN_GIB
-                || storage.sizeInGiB() > EphemeralStorage.MAX_SIZE_IN_GIB) {
-            throw new AwsException("ClientException",
-                    "Invalid setting for ephemeral storage. Size must be between "
-                            + (EphemeralStorage.DEFAULT_SIZE_IN_GIB + 1) + " GiB and "
-                            + EphemeralStorage.MAX_SIZE_IN_GIB + " GiB.", 400);
+        if (storage.sizeInGiB() <= EphemeralStorage.DEFAULT_SIZE_IN_GIB) {
+            throw new AwsException("ClientException", "EphemeralStorage size should be at least "
+                    + (EphemeralStorage.DEFAULT_SIZE_IN_GIB + 1), 400);
+        }
+        if (storage.sizeInGiB() > EphemeralStorage.MAX_SIZE_IN_GIB) {
+            throw new AwsException("ClientException", "EphemeralStorage size should be at most "
+                    + EphemeralStorage.MAX_SIZE_IN_GIB, 400);
         }
     }
 
@@ -1562,7 +1608,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** The bounds the ContainerRestartPolicy reference gives. The refusals are in Floci's words, not measured. */
+    /** The bounds the ContainerRestartPolicy reference gives. */
     private static void validateRestartPolicies(List<ContainerDefinition> containerDefs) {
         if (containerDefs == null) {
             return;
@@ -1575,15 +1621,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             Integer period = policy.restartAttemptPeriod();
             if (period != null && (period < ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS
                     || period > ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS)) {
-                throw new AwsException("ClientException", "The restartAttemptPeriod of container '" + def.getName()
-                        + "' must be between " + ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS + " and "
-                        + ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS + " seconds.", 400);
+                throw new AwsException("ClientException", "The 'restartAttemptPeriod' setting for container '"
+                        + def.getName() + "' must be between " + ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS
+                        + " and " + ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS + ".", 400);
             }
             if (policy.ignoredExitCodes() != null
                     && policy.ignoredExitCodes().size() > ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES) {
-                throw new AwsException("ClientException", "The restartPolicy of container '" + def.getName()
-                        + "' can name at most " + ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES
-                        + " ignoredExitCodes.", 400);
+                throw new AwsException("ClientException", "'ignoredExitCodes' for container '" + def.getName()
+                        + "' exceeds the maximum limit of " + ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES
+                        + " values", 400);
             }
         }
     }
@@ -1684,11 +1730,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The task definition parameters that are not valid in a Fargate task, as the Fargate task
      * definition differences document lists them: {@code disableNetworking},
-     * {@code dnsSearchDomains}, {@code dnsServers}, {@code dockerSecurityOptions},
-     * {@code extraHosts}, {@code gpu}, {@code ipcMode}, {@code links},
+     * {@code dnsSearchDomains}, {@code dockerSecurityOptions}, {@code gpu}, {@code ipcMode},
      * {@code placementConstraints}, {@code privileged}, {@code maxSwap} and {@code swappiness},
      * plus the {@code pidMode} values other than {@code task} and the host bind mounts Fargate
      * cannot provide. ECS rejects each of them at registration rather than failing the task later.
+     * {@code dnsServers}, {@code extraHosts} and {@code links} are refused for {@code awsvpc} already.
      */
     private static void validateFargateUnsupportedParameters(RegisterTaskDefinitionRequest request) {
         if (request.getIpcMode() != null) {
@@ -1697,7 +1743,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (request.getPidMode() != null && !"task".equals(request.getPidMode())) {
             throw new AwsException("ClientException",
-                    "Fargate compatible task definitions only support the 'task' pidMode.", 400);
+                    "Tasks using the Fargate launch type do not support pidMode '" + request.getPidMode()
+                            + "'. The supported value for pidMode is 'task'.", 400);
         }
         if (notEmpty(request.getUnparsed(), "placementConstraints")) {
             throw new AwsException("ClientException",
@@ -1707,7 +1754,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             for (Volume volume : request.getVolumes()) {
                 if (volume.hostSourcePath() != null && !volume.hostSourcePath().isBlank()) {
                     throw new AwsException("ClientException",
-                            "Fargate compatible task definitions do not support host volume sourcePath.", 400);
+                            "Fargate compatible task definitions do not support sourcePath", 400);
                 }
             }
         }
@@ -1717,13 +1764,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (ContainerDefinition def : request.getContainerDefinitions()) {
             rejectOnFargate(Boolean.TRUE.equals(def.getPrivileged()), "privileged");
             rejectOnFargate(Boolean.TRUE.equals(def.getDisableNetworking()), "disableNetworking");
-            rejectOnFargate(def.getLinks() != null && !def.getLinks().isEmpty(), "links");
-            rejectOnFargate(def.getDnsServers() != null && !def.getDnsServers().isEmpty(), "dnsServers");
             rejectOnFargate(def.getDnsSearchDomains() != null && !def.getDnsSearchDomains().isEmpty(),
                     "dnsSearchDomains");
             rejectOnFargate(def.getDockerSecurityOptions() != null && !def.getDockerSecurityOptions().isEmpty(),
                     "dockerSecurityOptions");
-            rejectOnFargate(notEmpty(def.getUnparsed(), "extraHosts"), "extraHosts");
             EcsLinuxParameters.validateFargate(def);
             validateFargateResourceRequirements(def);
         }
@@ -1745,7 +1789,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (Object entry : entries) {
             if (entry instanceof Map<?, ?> requirement && "GPU".equals(requirement.get("type"))) {
                 throw new AwsException("ClientException",
-                        "Fargate compatible task definitions do not support gpu.", 400);
+                        "Tasks using the Fargate launch type do not support GPU resource requirements.", 400);
             }
         }
     }

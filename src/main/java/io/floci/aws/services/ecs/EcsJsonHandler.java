@@ -339,7 +339,6 @@ public class EcsJsonHandler {
         request.setRequiresCompatibilities(parseCompatibilities(req.path("requiresCompatibilities")));
         request.setVolumes(parseVolumes(req.path("volumes"),
                 () -> !request.isFargate() && service.canRunTasksOnInstances()));
-        validateMountSources(request.getContainerDefinitions(), request.getVolumes());
         request.setRuntimePlatform(parseRuntimePlatform(req.path("runtimePlatform")));
         request.setEphemeralStorage(parseEphemeralStorage(req.path("ephemeralStorage")));
         request.setPidMode(parseChoice(req, "pidMode", PID_MODES));
@@ -1647,25 +1646,6 @@ public class EcsJsonHandler {
         if (configurationCount > 1) {
             throw new AwsException("InvalidParameterException",
                     "A task definition volume can specify only one volume configuration.", 400);
-        }
-    }
-
-    private static void validateMountSources(List<ContainerDefinition> containers, List<Volume> volumes) {
-        if (containers == null) {
-            return;
-        }
-        for (ContainerDefinition container : containers) {
-            if (container.getMountPoints() == null) {
-                continue;
-            }
-            for (MountPoint mount : container.getMountPoints()) {
-                String source = mount.sourceVolume();
-                if (source != null && !source.isBlank()
-                        && (volumes == null || volumes.stream().noneMatch(volume -> source.equals(volume.name())))) {
-                    throw new AwsException("InvalidParameterException",
-                            "Mount point sourceVolume must reference a task definition volume: " + source, 400);
-                }
-            }
         }
     }
 

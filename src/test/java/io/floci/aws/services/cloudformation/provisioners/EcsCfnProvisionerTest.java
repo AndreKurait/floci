@@ -439,21 +439,6 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
-    void taskDefinitionRejectsMountFromUnknownVolume() {
-        ObjectNode props = mapper.createObjectNode().put("Family", "web");
-        props.putArray("Volumes").addObject().put("Name", "shared");
-        props.putArray("ContainerDefinitions").addObject().put("Name", "app").put("Image", "nginx:1")
-                .putArray("MountPoints").addObject().put("SourceVolume", "missing")
-                .put("ContainerPath", "/mnt/data");
-
-        AwsException failure = assertThrows(AwsException.class,
-                () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
-
-        assertEquals("InvalidParameterException", failure.getErrorCode());
-        verifyNoInteractions(ecs);
-    }
-
-    @Test
     void taskDefinitionKeepsUnsupportedVolumeKindsForDescribeRoundTrip() {
         TaskDefinition td = new TaskDefinition();
         td.setTaskDefinitionArn(TASK_DEF_ARN);

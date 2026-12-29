@@ -7764,6 +7764,7 @@ class CloudFormationIntegrationTest {
                   "Type": "AWS::ECS::TaskDefinition",
                   "Properties": {
                     "Family": "cfn-ecs-secrets-taskdef",
+                    "ExecutionRoleArn": "arn:aws:iam::000000000000:role/ecs-secrets",
                     "ContainerDefinitions": [
                       {
                         "Name": "web",

@@ -137,10 +137,12 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .then().body("message", containsString("dockerSecurityOptions"));
         call("RegisterTaskDefinition",
                 container.formatted("hosts", "\"extraHosts\":[{\"hostname\":\"db\",\"ipAddress\":\"10.0.0.9\"}]"), 400)
-                .then().body("message", containsString("extraHosts"));
+                .then().body("message", equalTo(
+                        "Extra hosts are not supported on container when networkMode=awsvpc."));
         call("RegisterTaskDefinition",
                 container.formatted("gpu", "\"resourceRequirements\":[{\"type\":\"GPU\",\"value\":\"1\"}]"), 400)
-                .then().body("message", containsString("gpu"));
+                .then().body("message", equalTo(
+                        "Tasks using the Fargate launch type do not support GPU resource requirements."));
         call("RegisterTaskDefinition",
                 container.formatted("swap", "\"linuxParameters\":{\"maxSwap\":128,\"swappiness\":10}"), 400)
                 .then().body("message", containsString("maxSwap"));
