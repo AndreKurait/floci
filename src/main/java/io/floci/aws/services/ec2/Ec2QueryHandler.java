@@ -3265,11 +3265,11 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReleaseIpamPoolAllocation(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p, "IpamPoolId", "Cidr", "IpamPoolAllocationId");
-        ipamService.releaseIpamPoolAllocation(region,
-                p.getFirst("IpamPoolId"),
-                p.getFirst("IpamPoolAllocationId"),
-                p.getFirst("Cidr"));
+        String pool = requiredParam(p, "IpamPoolId");
+        String cidr = requiredParam(p, "Cidr");
+        String allocation = requiredParam(p, "IpamPoolAllocationId");
+        checkDryRun(p);
+        ipamService.releaseIpamPoolAllocation(region, pool, allocation, cidr);
         XmlBuilder xml = new XmlBuilder()
                 .start("ReleaseIpamPoolAllocationResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

@@ -1507,35 +1507,30 @@ public class Ec2IpamService {
         }
     }
 
-    public synchronized boolean releaseIpamPoolAllocation(String region, String ipamPoolId,
-                                             String ipamPoolAllocationId, String cidr) {
+    /**
+     * Gives the block of an allocation back to its pool. A VPC keeps the block it has when its allocation is released,
+     * and the pool can give it out again; the VPC's deletion then has nothing more to release.
+     */
+    public synchronized void releaseIpamPoolAllocation(String region, String ipamPoolId,
+                                                       String ipamPoolAllocationId, String cidr) {
         OwnedPool ownedPool = requireUsablePool(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();
-        List<IpamPoolAllocation> released = liveAllocations(pool).stream()
-                .filter(a -> (ipamPoolAllocationId != null && ipamPoolAllocationId.equals(a.getIpamPoolAllocationId()))
-                        || (ipamPoolAllocationId == null && cidr != null && cidr.equals(a.getCidr())))
-                .toList();
-        if (released.isEmpty()) {
-            String identifier = ipamPoolAllocationId != null
-                    ? ipamPoolAllocationId
-                    : "for CIDR " + cidr;
-            throw new AwsException("InvalidIpamPoolAllocationId.NotFound",
-                    "Allocation " + identifier + " not found in pool " + ipamPoolId + ".", 400);
-        }
-        if (released.stream().anyMatch(allocation -> allocation.getResourceId() != null)) {
+        IpamPoolAllocation released = liveAllocations(pool).stream()
+                .filter(allocation -> allocation.getIpamPoolAllocationId().equals(ipamPoolAllocationId)
+                        && CidrCanonicalizer.sameBlock(allocation.getCidr(), cidr))
+                .findFirst().orElseThrow(() -> new AwsException("InvalidParameterCombination",
+                        "No allocation found with ID " + ipamPoolAllocationId + " and CIDR " + cidr + ".", 400));
+        if (released.getResourceId() != null && !VPC.equals(released.getResourceType())) {
             // "You can only use this action to release manual allocations."
-            throw new AwsException("InvalidParameterValue", "The allocation of a VPC, subnet or Elastic IP address "
-                    + "is released by deleting or releasing it or disassociating the CIDR block, not by "
-                    + "ReleaseIpamPoolAllocation.", 400);
+            throw new AwsException("InvalidParameterValue", "The allocation of a subnet or Elastic IP address is "
+                    + "released by deleting the subnet or releasing the address, not by ReleaseIpamPoolAllocation.",
+                    400);
         }
         List<IpamPoolAllocation> kept = new ArrayList<>(pool.getAllocations());
-        kept.removeAll(released);
+        kept.remove(released);
         pool.setAllocations(kept);
         savePool(ownedPool);
-        for (IpamPoolAllocation allocation : released) {
-            deleteAllocationTags(ownedPool.accountId(), pool.getRegion(), allocation);
-        }
-        return true;
+        deleteAllocationTags(ownedPool.accountId(), pool.getRegion(), released);
     }
 
     public List<IpamPoolAllocation> getIpamPoolAllocations(String region, String ipamPoolId) {

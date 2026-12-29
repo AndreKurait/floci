@@ -428,7 +428,8 @@ class Ec2IpamServiceTest {
                 null, null, null, List.of(new Tag("team", "red")));
         assertEquals("red", ec2.resourceTags(REGION, allocation.getIpamPoolAllocationId()).getFirst().getValue());
 
-        service.releaseIpamPoolAllocation(REGION, pool.getIpamPoolId(), allocation.getIpamPoolAllocationId(), null);
+        service.releaseIpamPoolAllocation(REGION, pool.getIpamPoolId(), allocation.getIpamPoolAllocationId(),
+                allocation.getCidr());
         assertTrue(ec2.resourceTags(REGION, allocation.getIpamPoolAllocationId()).isEmpty());
     }
 
@@ -476,7 +477,7 @@ class Ec2IpamServiceTest {
                 null, null, null, List.of(new Tag("team", "red")));
         String allocationId = allocation.getIpamPoolAllocationId();
         assertEquals(1, ec2.resourceTags("us-west-2", allocationId).size());
-        service.releaseIpamPoolAllocation(REGION, poolId, allocationId, null);
+        service.releaseIpamPoolAllocation(REGION, poolId, allocationId, allocation.getCidr());
         assertTrue(ec2.resourceTags("us-west-2", allocationId).isEmpty());
 
         assertEquals(1, service.describeIpamPools(REGION, List.of(poolId),
@@ -513,7 +514,7 @@ class Ec2IpamServiceTest {
                 () -> service.provisionIpamPoolCidr(REGION, null, "10.0.0.0/8"),
                 () -> service.getIpamPoolCidrs(REGION, ""),
                 () -> service.allocateIpamPoolCidr(REGION, null, 24, null, null),
-                () -> service.releaseIpamPoolAllocation(REGION, "", "alloc", null),
+                () -> service.releaseIpamPoolAllocation(REGION, "", "alloc", "10.0.0.0/24"),
                 () -> service.getIpamPoolAllocations(REGION, null))) {
             AwsException error = assertThrows(AwsException.class, call);
             assertEquals("MissingParameter", error.getErrorCode());
@@ -603,8 +604,8 @@ class Ec2IpamServiceTest {
         IpamPool pool = poolWith("10.0.0.0/24");
         IpamPoolAllocation alloc =
                 service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), 24, null, null);
-        assertTrue(service.releaseIpamPoolAllocation(REGION, pool.getIpamPoolId(),
-                alloc.getIpamPoolAllocationId(), alloc.getCidr()));
+        service.releaseIpamPoolAllocation(REGION, pool.getIpamPoolId(),
+                alloc.getIpamPoolAllocationId(), alloc.getCidr());
         IpamPoolAllocation again =
                 service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), 24, null, null);
         assertEquals("10.0.0.0/24", again.getCidr());
@@ -717,7 +718,8 @@ class Ec2IpamServiceTest {
                 () -> service.deleteIpamPool(REGION, pool.getIpamPoolId(), false)).getErrorCode());
         assertEquals(2, service.getIpamPoolCidrs(REGION, pool.getIpamPoolId()).size());
 
-        service.releaseIpamPoolAllocation(REGION, pool.getIpamPoolId(), allocation.getIpamPoolAllocationId(), null);
+        service.releaseIpamPoolAllocation(REGION, pool.getIpamPoolId(), allocation.getIpamPoolAllocationId(),
+                allocation.getCidr());
         service.deprovisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.0.0.0/16");
         assertThrows(AwsException.class,
                 () -> service.deprovisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.0.0.0/16"));
@@ -899,11 +901,13 @@ class Ec2IpamServiceTest {
         SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
         String poolId = fixture.pool().getIpamPoolId();
         List<String> ids = new ArrayList<>(List.of(poolId));
+        List<String> cidrs = new ArrayList<>(List.of("10.0.0.0/16"));
         for (int i = 0; i < 2; i++) {
             IpamPoolAllocation allocation = fixture.service().allocateIpamPoolCidr(REGION, poolId, 24,
                     null, null, null, List.of(new Tag("team", "workload")));
             assertEquals("222222222222", allocation.getResourceOwner());
             ids.add(allocation.getIpamPoolAllocationId());
+            cidrs.add(allocation.getCidr());
         }
         fixture.caller().set("111111111111");
         fixture.ec2().createTags(REGION, ids, List.of(new Tag("team", "owner")));
@@ -911,7 +915,7 @@ class Ec2IpamServiceTest {
                 fixture.tags().scanAllAccountEntries(key -> key.endsWith(id)).size();
         assertEquals(2, entries.apply(ids.get(1)));
 
-        fixture.service().releaseIpamPoolAllocation(REGION, poolId, ids.get(1), null);
+        fixture.service().releaseIpamPoolAllocation(REGION, poolId, ids.get(1), cidrs.get(1));
         assertEquals(0, entries.apply(ids.get(1)));
         assertEquals(2, entries.apply(ids.get(2)));
 
@@ -932,7 +936,7 @@ class Ec2IpamServiceTest {
                 .getAllocations().getFirst().setResourceOwner(null);
 
         fixture.caller().set("222222222222");
-        fixture.service().releaseIpamPoolAllocation(REGION, poolId, allocationId, null);
+        fixture.service().releaseIpamPoolAllocation(REGION, poolId, allocationId, "10.0.0.0/24");
 
         assertTrue(fixture.tags().scanAllAccountEntries(key -> key.endsWith(allocationId)).isEmpty());
     }
@@ -1029,7 +1033,7 @@ class Ec2IpamServiceTest {
         fixture.service().ramServices = null;
         List<Executable> uses = List.of(
                 () -> fixture.service().allocateIpamPoolCidr(REGION, pool, 24, null, null),
-                () -> fixture.service().releaseIpamPoolAllocation(REGION, pool, allocation, null),
+                () -> fixture.service().releaseIpamPoolAllocation(REGION, pool, allocation, "10.0.0.0/24"),
                 () -> fixture.service().getIpamPoolCidrs(REGION, pool),
                 () -> fixture.service().getIpamPoolAllocations(REGION, pool),
                 () -> fixture.service().describeIpamPools(REGION, List.of(pool), List.of()));
