@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -275,31 +276,15 @@ public class FlowLogService {
                                  Boolean perHourPartition, FlowLogExtras extras,
                                  FlowLogBucketAccess.Creator creator) {
         validateTagFieldSpecifications(extras.tagFieldSpecifications());
-        String groupName = effectiveLogGroupName(logDestination, logGroupName);
-        FlowLog fl = new FlowLog();
+        FlowLog fl = configured(trafficType, logDestinationType, logDestination, logGroupName,
+                deliverLogsPermissionArn, logFormat, maxAggregationInterval, fileFormat, hiveCompatiblePartitions,
+                perHourPartition, extras);
         fl.setFlowLogId("fl-" + randomHex(17));
         fl.setResourceId(resourceId);
         fl.setResourceType(resourceType != null ? resourceType : "VPC");
-        fl.setTrafficType(trafficType != null ? trafficType : "ALL");
-        fl.setLogDestinationType(effectiveLogDestinationType(logDestinationType, logDestination, logGroupName));
-        fl.setLogGroupName(groupName);
-        fl.setLogDestination(logDestination);
-        fl.setDeliverLogsPermissionArn(deliverLogsPermissionArn);
-        fl.setBucketName(bucketFromArn(logDestination));
-        fl.setLogFormat(logFormat);
-        fl.setMaxAggregationInterval(maxAggregationInterval);
-        fl.setDeliverCrossAccountRole(extras.deliverCrossAccountRole());
-        fl.setTagFieldSpecifications(copyOf(extras.tagFieldSpecifications()));
-        // AWS reports options only for an s3 destination, with plain-text/false/false when none were sent.
-        boolean s3 = "s3".equals(fl.getLogDestinationType());
-        if (s3 || fileFormat != null || hiveCompatiblePartitions != null || perHourPartition != null) {
-            fl.setDestinationFileFormat(effectiveFileFormat(fileFormat));
-            fl.setHiveCompatiblePartitions(Boolean.TRUE.equals(hiveCompatiblePartitions));
-            fl.setPerHourPartition(Boolean.TRUE.equals(perHourPartition));
-        }
         fl.setRegion(region);
         fl.setAccountId(ec2Service.callerAccountId());
-        boolean deliversToS3 = s3 && fl.getBucketName() != null;
+        boolean deliversToS3 = "s3".equals(fl.getLogDestinationType()) && fl.getBucketName() != null;
         if (deliversToS3) {
             bucketAccess.requireDeliverable(fl, creator);
         }
@@ -317,6 +302,61 @@ public class FlowLogService {
             }
         }
         return fl;
+    }
+
+    /** A flow log of these settings, of no resource yet. */
+    private static FlowLog configured(String trafficType, String logDestinationType, String logDestination,
+                                      String logGroupName, String deliverLogsPermissionArn, String logFormat,
+                                      int maxAggregationInterval, String fileFormat,
+                                      Boolean hiveCompatiblePartitions, Boolean perHourPartition,
+                                      FlowLogExtras extras) {
+        FlowLog fl = new FlowLog();
+        fl.setTrafficType(trafficType != null ? trafficType : "ALL");
+        fl.setLogDestinationType(effectiveLogDestinationType(logDestinationType, logDestination, logGroupName));
+        fl.setLogGroupName(effectiveLogGroupName(logDestination, logGroupName));
+        fl.setLogDestination(logDestination);
+        fl.setDeliverLogsPermissionArn(deliverLogsPermissionArn);
+        fl.setBucketName(bucketFromArn(logDestination));
+        fl.setLogFormat(logFormat);
+        fl.setMaxAggregationInterval(maxAggregationInterval);
+        fl.setDeliverCrossAccountRole(extras.deliverCrossAccountRole());
+        fl.setTagFieldSpecifications(copyOf(extras.tagFieldSpecifications()));
+        // AWS reports options only for an s3 destination, with plain-text/false/false when none were sent.
+        boolean s3 = "s3".equals(fl.getLogDestinationType());
+        if (s3 || fileFormat != null || hiveCompatiblePartitions != null || perHourPartition != null) {
+            fl.setDestinationFileFormat(effectiveFileFormat(fileFormat));
+            fl.setHiveCompatiblePartitions(Boolean.TRUE.equals(hiveCompatiblePartitions));
+            fl.setPerHourPartition(Boolean.TRUE.equals(perHourPartition));
+        }
+        return fl;
+    }
+
+    /**
+     * Refuses a request for flow logs of which one is there already: on the same resource, with the same settings and
+     * the same destination. AWS refuses the request whole then.
+     */
+    public void requireNew(String region, List<String> resourceIds, String trafficType, String logDestinationType,
+                           String logDestination, String logGroupName, String deliverLogsPermissionArn,
+                           String logFormat, int maxAggregationInterval, String fileFormat,
+                           Boolean hiveCompatiblePartitions, Boolean perHourPartition, FlowLogExtras extras) {
+        List<Object> settings = settings(configured(trafficType, logDestinationType, logDestination, logGroupName,
+                deliverLogsPermissionArn, logFormat, maxAggregationInterval, fileFormat, hiveCompatiblePartitions,
+                perHourPartition, extras));
+        boolean there = flowLogs.scan(k -> true).stream()
+                .anyMatch(held -> region.equals(held.getRegion()) && resourceIds.contains(held.getResourceId())
+                        && settings.equals(settings(held)));
+        if (there) {
+            throw new AwsException("FlowLogAlreadyExists", "Error. There is an existing Flow Log with the same "
+                    + "configuration and log destination.", 400);
+        }
+    }
+
+    private static List<Object> settings(FlowLog fl) {
+        return Arrays.asList(fl.getTrafficType(), fl.getLogDestinationType(), fl.getLogDestination(),
+                fl.getLogGroupName(), fl.getDeliverLogsPermissionArn(), fl.getLogFormat(),
+                fl.getMaxAggregationInterval(), fl.getDestinationFileFormat(), fl.getHiveCompatiblePartitions(),
+                fl.getPerHourPartition(), fl.getDeliverCrossAccountRole(), fl.getTagFieldSpecifications().stream()
+                        .map(tags -> Arrays.asList(tags.getResourceType(), tags.getTagKeys())).toList());
     }
 
     public List<FlowLog> describeFlowLogs(String region, List<String> flowLogIds) {

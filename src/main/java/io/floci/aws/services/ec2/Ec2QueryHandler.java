@@ -2748,6 +2748,9 @@ public class Ec2QueryHandler {
                     // A batch naming a resource that doesn't exist is refused whole, before any flow log is created,
                     // dry run or not, as AWS refuses it.
                     service.requireFlowLogResources(region, resourceType, resourceIds);
+                    flowLogService.requireNew(region, resourceIds, trafficType, logDestinationType, destination,
+                            logGroupName, deliverLogsPermissionArn, logFormat, maxAgg, fileFormat, hive, perHour,
+                            flowLogExtras);
                     // Once the request is one Floci would carry out, as AWS answers a valid one (measured in
                     // us-east-1).
                     checkDryRun(p);

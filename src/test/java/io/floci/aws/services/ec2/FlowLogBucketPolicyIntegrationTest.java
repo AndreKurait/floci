@@ -81,7 +81,7 @@ class FlowLogBucketPolicyIntegrationTest {
                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}}"""
                 .formatted(ACCOUNT, name));
 
-        create(EC2, "/team/").body(CREATED, startsWith("fl-"));
+        String first = create(EC2, "/team/").body(CREATED, startsWith("fl-")).extract().xmlPath().getString(CREATED);
 
         JsonPath policy = policy().then().statusCode(200).extract().jsonPath();
         assertEquals(List.of("Mine", ADDED.get(0), ADDED.get(1)), policy.getList("Statement.Sid"));
@@ -90,6 +90,8 @@ class FlowLogBucketPolicyIntegrationTest {
         assertEquals("bucket-owner-full-control",
                 policy.getString("Statement[2].Condition.StringEquals.'s3:x-amz-acl'"));
 
+        // Only one flow log at a time gives a VPC's traffic to a folder.
+        query(port, EC2, "DeleteFlowLogs", "FlowLogId.1", first).statusCode(200);
         create(EC2, "/team/").body(CREATED, startsWith("fl-"));
         assertEquals(3, policy().jsonPath().getList("Statement").size());
         create(EC2, "").body(CREATED, startsWith("fl-"));

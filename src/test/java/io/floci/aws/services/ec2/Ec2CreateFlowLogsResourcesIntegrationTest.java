@@ -53,6 +53,26 @@ class Ec2CreateFlowLogsResourcesIntegrationTest {
     }
 
     @Test
+    void aBatchWithAFlowLogThatIsThereAlreadyIsRefusedAndCreatesNothing() {
+        String first = ec2(account, "CreateVpc", "CidrBlock", "10.94.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String second = ec2(account, "CreateVpc", "CidrBlock", "10.93.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String held = createFlowLogs("VPC", first).post("/").then().statusCode(200).extract()
+                .path("CreateFlowLogsResponse.flowLogIdSet.item");
+
+        createFlowLogs("VPC", second, first).post("/").then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("FlowLogAlreadyExists"))
+                .body("Response.Errors.Error.Message", equalTo("Error. There is an existing Flow Log with the same "
+                        + "configuration and log destination."));
+
+        assertEquals(List.of(held), ec2(account,
+                "DescribeFlowLogs").getList("DescribeFlowLogsResponse.flowLogSet.item.flowLogId"));
+        createFlowLogs("VPC", first).formParam("MaxAggregationInterval", "60").post("/").then().statusCode(200);
+        ec2(account, "DeleteFlowLogs", "FlowLogId.1", held);
+        createFlowLogs("VPC", second, first).post("/").then().statusCode(200)
+                .body("CreateFlowLogsResponse.flowLogIdSet.item.size()", equalTo(2));
+    }
+
+    @Test
     void aResourceOfEachTypeThatExistsIsAccepted() {
         String vpc = ec2(account, "CreateVpc", "CidrBlock", "10.98.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
         String subnet = ec2(account, "CreateSubnet", "VpcId", vpc, "CidrBlock", "10.98.1.0/24", "AvailabilityZone",
