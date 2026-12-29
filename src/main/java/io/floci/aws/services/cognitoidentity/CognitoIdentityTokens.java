@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CompactJws;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.StsRefusals;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -137,6 +138,9 @@ public class CognitoIdentityTokens {
     }
 
     public Verified verify(String token) {
+        if (verifier.isUnsigned(token)) {
+            throw invalid(StsRefusals.UNSIGNED);
+        }
         String keyId = part(token, 0).path("kid").asString();
         List<CognitoIdentityKey> matches = keys instanceof AccountAwareStorageBackend<CognitoIdentityKey> aware
                 ? aware.findAllAccountEntries(keyId).stream()
@@ -145,7 +149,7 @@ public class CognitoIdentityTokens {
         List<TrustedSigningKey> poolKeys = identities == null
                 ? List.of() : identities.trustedSigningKeys(keyId);
         if (matches.size() + poolKeys.size() != 1) {
-            throw invalid("The Cognito token signing key is not trusted.");
+            throw invalid(StsRefusals.KEY_NOT_FOUND);
         }
         CognitoIdentityKey key = matches.isEmpty() ? null : matches.getFirst();
         TrustedSigningKey poolKey = poolKeys.isEmpty() ? null : poolKeys.getFirst();
@@ -160,7 +164,9 @@ public class CognitoIdentityTokens {
                             new X509EncodedKeySpec(Base64.getDecoder().decode(key.publicKey())));
             verified = verifier.verifyRs512(token, publicKey, expectedIssuer, poolId);
         } catch (WebIdentityTokenVerifier.ExpiredTokenException e) {
-            throw new AwsException("ExpiredTokenException", "The Cognito identity token has expired.", 400);
+            throw new AwsException("ExpiredTokenException", StsRefusals.EXPIRED, 400);
+        } catch (WebIdentityTokenVerifier.InvalidSignatureException e) {
+            throw invalid(StsRefusals.NOT_VALIDATED);
         } catch (GeneralSecurityException | WebIdentityTokenVerifier.InvalidTokenException | IllegalArgumentException e) {
             throw invalid("The Cognito identity token is invalid.");
         }

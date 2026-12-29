@@ -76,8 +76,10 @@ sessions with expiration, session-token authentication, role policies, and Cogni
 context. Enhanced guest permissions are restricted to the combined documented inline and
 managed guest policy allow sets, intersected with role permissions. Enhanced sessions cannot
 call identity-pool or Cognito Sync APIs. Classic sessions retain role grants and any requested
-inline session-policy restriction. Each classic exchange requires an active identity and a
-pool with `AllowClassicFlow` enabled, including exchanges using a previously issued token.
+inline session-policy restriction. Each classic exchange requires an active identity. A token of
+`GetOpenIdToken` also requires a pool with `AllowClassicFlow` enabled, a previously issued one too;
+a token of `GetOpenIdTokenForDeveloperIdentity` is taken by `AssumeRoleWithWebIdentity` without it,
+as on AWS. STS answers a refusal in the words it has for every web identity token.
 
 Identity records, developer links, and signing keys persist through storage reloads. Removing
 the last developer link disables new public token and credential access; it never turns an

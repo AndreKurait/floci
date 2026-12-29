@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.StsRefusals;
 import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
@@ -168,13 +169,17 @@ public class CognitoIdentityCredentials {
     /**
      * The basic flow's AssumeRoleWithWebIdentity, which the application sends STS itself: {@code requestKeys} are that
      * request's own global keys, which the role's trust policy reads.
+     *
+     * <p>A pool that hasn't turned the basic flow on gives out no token by {@code GetOpenIdToken}. A developer's token
+     * comes from a call that IAM authorizes and is taken all the same, as AWS's evaluation suite records it.
      */
     public Credentials assumeRole(String token, String roleArn, String sessionName, int duration, String policy,
                                    int minimumSessionTokenSize, Map<String, List<String>> requestKeys) {
         CognitoIdentityTokens.Verified verified = tokens.verify(token);
         CognitoIdentity identity = identities.publicIdentity(verified.identityId(), verified.region());
         IdentityPool pool = identities.publicPool(identity.identityPoolId(), verified.region());
-        if (!identity.active() || isOfUnlinkedDeveloper(verified, pool, identity) || !pool.isAllowClassicFlow()
+        if (!identity.active() || isOfUnlinkedDeveloper(verified, pool, identity)
+                || !pool.isAllowClassicFlow() && !isOfDeveloper(verified, pool)
                 || !verified.poolId().equals(identity.identityPoolId())
                 || !verified.poolId().equals(pool.getIdentityPoolId())
                 || !verified.accountId().equals(identity.accountId())
@@ -205,10 +210,15 @@ public class CognitoIdentityCredentials {
     /** Whether the token is of the developer provider, but of no developer user the identity has now. */
     private static boolean isOfUnlinkedDeveloper(CognitoIdentityTokens.Verified verified, IdentityPool pool,
                                                  CognitoIdentity identity) {
-        String developer = pool.getDeveloperProviderName();
-        return developer != null && verified.methods().contains(developer)
+        return isOfDeveloper(verified, pool)
                 && identity.developerUserIdentifiers().stream().noneMatch(user -> verified.methods()
                         .contains(CognitoIdentityService.developerUserMethod(pool, user)));
+    }
+
+    /** Whether the token names the pool's developer provider, which GetOpenIdTokenForDeveloperIdentity signs in. */
+    private static boolean isOfDeveloper(CognitoIdentityTokens.Verified verified, IdentityPool pool) {
+        String developer = pool.getDeveloperProviderName();
+        return developer != null && verified.methods().contains(developer);
     }
 
     private IamRole role(String roleArn) {
@@ -312,7 +322,7 @@ public class CognitoIdentityCredentials {
                               int duration, String policy, int minimumSessionTokenSize) {
         int maximum = role.getMaxSessionDuration();
         if (duration < 900 || duration > maximum || duration > 43200) {
-            throw new AwsException("ValidationError", "The requested duration exceeds the role session limit.", 400);
+            throw new AwsException("ValidationError", StsRefusals.LONGER_THAN_THE_ROLE_ALLOWS, 400);
         }
         if (sessionName == null || !sessionName.matches("[A-Za-z0-9_+=,.@-]{2,64}")) {
             throw new AwsException("ValidationError", "A valid RoleSessionName is required.", 400);
@@ -340,7 +350,7 @@ public class CognitoIdentityCredentials {
                     verified.principalTags(), verified.transitiveTagKeys());
         }
         return new Credentials(verified.identityId(), accessKey, secret, sessionToken, expiration,
-                assumedArn, assumedId, verified.issuer(), verified.poolId());
+                assumedArn, assumedId, verified.issuerHost(), verified.poolId());
     }
 
     String enhancedPolicy(boolean authenticated, String region) {
