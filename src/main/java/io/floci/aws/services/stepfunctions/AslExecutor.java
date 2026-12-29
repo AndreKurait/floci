@@ -29,7 +29,6 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
-import io.floci.aws.services.dynamodb.DynamoDbNullMembers;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -204,6 +203,7 @@ public class AslExecutor {
     // AWS's default Task budget, still bounded by the workflow's maximum execution time.
     private static final int DEFAULT_TASK_TIMEOUT_SECONDS = 99_999_999;
     private static final Duration STANDARD_MAX_EXECUTION_TIME = Duration.ofDays(365);
+    private static final long MAX_TASK_TIME_SECONDS = 99_999_999;
     // AWS's hard quota on an Express execution, synchronous or not.
     private static final Duration EXPRESS_MAX_EXECUTION_TIME = Duration.ofMinutes(5);
     private static final Set<String> TERMINAL_STATUSES = Set.of("SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED");
@@ -1230,8 +1230,8 @@ public class AslExecutor {
                                      long executionDeadlineNanos) throws Exception {
         return switch (type) {
             case "Pass" -> executePassState(stateDef, input, jsonata, context, variables);
-            case "Task" -> executeTaskState(name, stateDef, input, chain, sm,
-                    jsonata, context, variables, executionDeadlineNanos);
+            case "Task" -> executeTaskState(name, withTaskTimes(stateDef, input, jsonata, context, variables), input,
+                    chain, sm, jsonata, context, variables, executionDeadlineNanos);
             case "Choice" -> executeChoiceState(stateDef, input, jsonata, context, variables);
             case "Wait" -> executeWaitState(stateDef, input, jsonata, context, variables, executionDeadlineNanos);
             case "Succeed" -> executeSucceedState(stateDef, input, jsonata, context, variables);
@@ -1334,6 +1334,62 @@ public class AslExecutor {
         inspect(inspection, "afterResultPath", output);
         output = applyOutputPath(stateDef, output, context);
         return new StateResult(output, JsonNodes.asText(stateDef.path("Next"), null));
+    }
+
+    /**
+     * The Task state with the number its {@code TimeoutSecondsPath}, {@code HeartbeatSecondsPath} or JSONata expression
+     * gives in place of {@code TimeoutSeconds} and {@code HeartbeatSeconds}, where the waits and the scheduled event
+     * read it.
+     */
+    private JsonNode withTaskTimes(JsonNode stateDef, JsonNode input, boolean jsonata, JsonNode context,
+                                   ObjectNode variables) {
+        ObjectNode resolved = null;
+        for (String field : List.of("TimeoutSeconds", "HeartbeatSeconds")) {
+            JsonNode declared = stateDef.path(field);
+            long seconds;
+            if (jsonata && declared.isString() && JsonataEvaluator.isExpression(JsonNodes.asText(declared))) {
+                seconds = taskTimeOfExpression(jsonataEvaluator.evaluateField(JsonNodes.asText(declared), field,
+                        buildStatesVar(input, null, context), variables), field);
+            } else if (!jsonata && stateDef.has(field + "Path")) {
+                seconds = taskTimeAtPath(JsonNodes.asText(stateDef.get(field + "Path")), field + "Path",
+                        applyInputPath(stateDef, input, context), context);
+            } else {
+                continue;
+            }
+            if (resolved == null) {
+                resolved = ((ObjectNode) stateDef).deepCopy();
+            }
+            resolved.put(field, seconds);
+        }
+        return resolved == null ? stateDef : resolved;
+    }
+
+    private static long taskTimeOfExpression(JsonNode value, String field) {
+        if (!value.isIntegralNumber() || value.bigIntegerValue().signum() < 0
+                || value.bigIntegerValue().compareTo(BigInteger.valueOf(MAX_TASK_TIME_SECONDS)) > 0) {
+            throw new FailStateException("States.QueryEvaluationError",
+                    field + " must evaluate to an integer between 0 and " + MAX_TASK_TIME_SECONDS, field);
+        }
+        return JsonNodes.longValue(value);
+    }
+
+    private long taskTimeAtPath(String path, String field, JsonNode input, JsonNode context) {
+        JsonNode value = resolvePath(path, input, context);
+        if (value.isMissingNode() || value.isNull()) {
+            throw unresolvedPayloadTemplateReference(path, field, input);
+        }
+        long seconds;
+        try {
+            seconds = Long.parseLong(JsonNodes.asText(value));
+        } catch (NumberFormatException e) {
+            throw new FailStateException("States.Runtime",
+                    "The " + field + " parameter cannot be parsed as a long value: " + path + " == " + value);
+        }
+        if (seconds < 0 || seconds > MAX_TASK_TIME_SECONDS) {
+            throw new FailStateException("States.Runtime", "The value referenced by " + field
+                    + " must be an integer between 0 and " + MAX_TASK_TIME_SECONDS + " but was " + seconds);
+        }
+        return seconds;
     }
 
     private StateResult executeTaskState(String stateName, JsonNode stateDef, JsonNode input,
@@ -2090,15 +2146,11 @@ public class AslExecutor {
 
         String taskRoleArn = callingRole(sm, credentialsRoleArn);
 
-        // DynamoDB optimized integrations (4 actions)
+        // DynamoDB optimized integrations
         if (integration.isOptimizedService("dynamodb")) {
             String operation = integration.api();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            try {
-                return invokeDynamoDb(operation, input, region, taskRoleArn);
-            } catch (AwsException e) {
-                throw new FailStateException(RefusedTaskError.named("DynamoDB.", e.getErrorCode()), e.getMessage());
-            }
+            return invokeDynamoDb(operation, input, region, taskRoleArn);
         }
 
         // AWS SDK service integrations: DynamoDB
@@ -3312,91 +3364,21 @@ public class AslExecutor {
                 && !parts[4].isEmpty();
     }
 
-    private JsonNode invokeDynamoDb(String operation, JsonNode given, String region, String roleArn) {
-        JsonNode input = DynamoDbNullMembers.drop(given);
-        String tableName = JsonNodes.asText(input.path("TableName"));
-        Scope scope = dynamoDb.scope(region);
-        switch (operation) {
-            case "putItem" -> {
-                requireTableKeys("PutItem", input, region, roleArn);
-                JsonNode item = input.path("Item");
-                String conditionExpr = input.hasNonNull("ConditionExpression")
-                        ? JsonNodes.asText(input.get("ConditionExpression")) : null;
-                JsonNode exprAttrNames = input.has("ExpressionAttributeNames")
-                        ? input.get("ExpressionAttributeNames") : null;
-                JsonNode exprAttrValues = input.has("ExpressionAttributeValues")
-                        ? input.get("ExpressionAttributeValues") : null;
-                dynamoDb.items().putItem(scope, tableName, item, conditionExpr, exprAttrNames, exprAttrValues);
-                return objectMapper.createObjectNode();
-            }
-            case "getItem" -> {
-                // The GetItem request as DynamoDB reads it, so ProjectionExpression and AttributesToGet decide
-                // which attributes come back, as the dynamodb:Attributes the task was authorized for say.
-                return dynamoDbRequest("GetItem", input, region, roleArn, "DynamoDB.");
-            }
-            case "deleteItem" -> {
-                requireTableKeys("DeleteItem", input, region, roleArn);
-                JsonNode key = input.path("Key");
-                String conditionExpr = input.hasNonNull("ConditionExpression")
-                        ? JsonNodes.asText(input.get("ConditionExpression")) : null;
-                JsonNode exprAttrNames = input.has("ExpressionAttributeNames")
-                        ? input.get("ExpressionAttributeNames") : null;
-                JsonNode exprAttrValues = input.has("ExpressionAttributeValues")
-                        ? input.get("ExpressionAttributeValues") : null;
-                dynamoDb.items().deleteItem(scope, tableName, key, conditionExpr, exprAttrNames, exprAttrValues);
-                return objectMapper.createObjectNode();
-            }
-            case "scan" -> {
-                // As getItem: the Scan request as DynamoDB reads it, so ProjectionExpression, AttributesToGet and
-                // Select decide what each item returns.
-                return dynamoDbRequest("Scan", input, region, roleArn, "DynamoDB.");
-            }
-            case "updateItem" -> {
-                requireTableKeys("UpdateItem", input, region, roleArn);
-                JsonNode key = input.path("Key");
-                JsonNode attributeUpdates = input.has("AttributeUpdates")
-                        ? input.get("AttributeUpdates") : null;
-                String updateExpression = input.hasNonNull("UpdateExpression")
-                        ? JsonNodes.asText(input.get("UpdateExpression")) : null;
-                JsonNode exprAttrNames = input.has("ExpressionAttributeNames")
-                        ? input.get("ExpressionAttributeNames") : null;
-                JsonNode exprAttrValues = input.has("ExpressionAttributeValues")
-                        ? input.get("ExpressionAttributeValues") : null;
-                String conditionExpression = input.hasNonNull("ConditionExpression")
-                        ? JsonNodes.asText(input.get("ConditionExpression")) : null;
-                String returnValues = JsonNodes.asText(input.path("ReturnValues"), "NONE");
-
-                JsonNode attributes = dynamoDb.items().updateItem(
-                        scope, tableName, key, attributeUpdates, updateExpression,
-                        exprAttrNames, exprAttrValues, returnValues, conditionExpression);
-
-                ObjectNode response = objectMapper.createObjectNode();
-                if (attributes != null) {
-                    response.set("Attributes", attributes);
-                }
-                return response;
-            }
+    /**
+     * The optimized DynamoDB integration: the request as DynamoDB reads it, so its projection, conditions and
+     * {@code ReturnValues} decide what comes back, as the condition keys the task was authorized for say.
+     */
+    private JsonNode invokeDynamoDb(String operation, JsonNode input, String region, String roleArn) {
+        return switch (operation) {
+            case "getItem", "putItem", "updateItem", "deleteItem", "scan" ->
+                    dynamoDbRequest(capitalizeFirst(operation), input, region, roleArn, "DynamoDB.");
             default -> throw new FailStateException("States.TaskFailed",
                     "Unsupported DynamoDB operation: " + operation);
-        }
+        };
     }
 
     private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region, String roleArn) {
-        // Convert camelCase to PascalCase (e.g., putItem → PutItem)
-        String pascalAction = Character.toUpperCase(camelCaseAction.charAt(0)) + camelCaseAction.substring(1);
-        return dynamoDbRequest(pascalAction, input, region, roleArn, "DynamoDb.");
-    }
-
-    /** Checks the task's role on the KMS key of the table a write names, as {@link #dynamoDbRequest} does. */
-    private void requireTableKeys(String action, JsonNode input, String region, String roleArn) {
-        try {
-            dynamoDbJsonHandler.requireTableKeys(action, input, region, roleArn);
-        } catch (AwsException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new FailStateException("DynamoDB.InternalServerError",
-                    e.getMessage() != null ? e.getMessage() : "DynamoDB error");
-        }
+        return dynamoDbRequest(capitalizeFirst(camelCaseAction), input, region, roleArn, "DynamoDb.");
     }
 
     /** One DynamoDB request as the task's role through its JSON handler, a failure named with {@code errorPrefix}. */
@@ -3897,12 +3879,31 @@ public class AslExecutor {
         return JsonNodes.asText(resolved);
     }
 
+    /**
+     * What every branch gets: the state's input as its {@code InputPath} and {@code Parameters}, or its
+     * {@code Arguments}, shape it. It is read before the state's Started event, so a field that can't be read fails the
+     * state before a branch runs.
+     */
+    private JsonNode parallelInput(JsonNode stateDef, JsonNode input, boolean jsonata, JsonNode context,
+                                   ObjectNode variables) throws Exception {
+        if (jsonata) {
+            return stateDef.has("Arguments")
+                    ? jsonataEvaluator.resolveTemplate(stateDef.get("Arguments"), "Arguments",
+                            buildStatesVar(input, null, context), variables)
+                    : input;
+        }
+        JsonNode selected = applyInputPath(stateDef, input, context);
+        return stateDef.has("Parameters")
+                ? resolveParameters(stateDef.get("Parameters"), selected, context)
+                : selected;
+    }
+
     private StateResult executeParallelState(String name, JsonNode stateDef, JsonNode input,
                                               HistoryChain chain, StateMachine sm, boolean jsonata,
                                               String topLevelQueryLanguage, JsonNode context,
                                               ObjectNode variables, long executionDeadlineNanos)
             throws Exception {
-        JsonNode effectiveInput = jsonata ? input : applyInputPath(stateDef, input, context);
+        JsonNode effectiveInput = parallelInput(stateDef, input, jsonata, context, variables);
         JsonNode branches = stateDef.path("Branches");
         chain.publish("ParallelStateStarted", null);
         ArrayList<HistoryChain> branchChains = new ArrayList<>();
@@ -5003,14 +5004,10 @@ public class AslExecutor {
     private ResolvedMapItems resolveMapItems(JsonNode stateDef, JsonNode input, boolean jsonata, JsonNode context,
                                              ObjectNode variables, StateMachine sm) throws Exception {
         if (jsonata && stateDef.has("Items")) {
-            JsonNode itemsNode = stateDef.get("Items");
-            if (itemsNode.isString() && JsonataEvaluator.isExpression(JsonNodes.asText(itemsNode))) {
-                JsonNode statesVar = buildStatesVar(input, null, context);
-                return new ResolvedMapItems(
-                        jsonataEvaluator.evaluateField(JsonNodes.asText(itemsNode), "Items", statesVar, variables),
-                        MapItemsSource.DEFAULT);
-            }
-            return new ResolvedMapItems(itemsNode, MapItemsSource.DEFAULT);
+            return new ResolvedMapItems(
+                    jsonataEvaluator.resolveTemplate(stateDef.get("Items"), "Items",
+                            buildStatesVar(input, null, context), variables),
+                    MapItemsSource.DEFAULT);
         }
 
         if (stateDef.has("ItemReader")) {

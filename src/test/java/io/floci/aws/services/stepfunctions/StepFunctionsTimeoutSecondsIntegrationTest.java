@@ -250,8 +250,11 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
     @Test
     void taskHeartbeatSecondsBoundsTheGapBetweenHeartbeats() throws Exception {
         String activityArn = createActivity("heartbeat-seconds-gap");
-        String smArn = createStateMachine("task-heartbeat-gap", activityTask(activityArn, 10, 1));
-        String execArn = startExecution(smArn, "{}");
+        String smArn = createStateMachine("task-heartbeat-gap", """
+                {"StartAt": "Await", "States": {"Await": {"Type": "Task", "Resource": "%s",
+                 "TimeoutSecondsPath": "$.timeout", "HeartbeatSecondsPath": "$.gap", "End": true}}}
+                """.formatted(activityArn));
+        String execArn = startExecution(smArn, "{\"timeout\": 10, \"gap\": 1}");
 
         // A worker picks the task up and then goes silent, so the gap HeartbeatSeconds allows runs
         // out long before the state's TimeoutSeconds does.

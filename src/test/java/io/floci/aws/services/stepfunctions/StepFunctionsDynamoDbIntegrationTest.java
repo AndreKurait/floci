@@ -553,6 +553,24 @@ class StepFunctionsDynamoDbIntegrationTest {
         assertFalse(item.has("value"), output);
     }
 
+    @Test
+    @Order(75)
+    void optimizedPutAndDeleteReturnTheItemTheyReplaceWhenAsked() throws Exception {
+        String key = "\"pk\": {\"S\": \"opt-old\"}, \"sk\": {\"S\": \"row\"}";
+        String put = """
+                {"TableName": "%s", "Item": {%s, "value": {"S": "%s"}}, "ReturnValues": "ALL_OLD"}
+                """;
+        String first = executeSfnOptimized("opt-put-first", "dynamodb:putItem", put.formatted(TABLE_NAME, key, "a"));
+        String second = executeSfnOptimized("opt-put-again", "dynamodb:putItem", put.formatted(TABLE_NAME, key, "b"));
+        String deleted = executeSfnOptimized("opt-delete", "dynamodb:deleteItem", """
+                {"TableName": "%s", "Key": {%s}, "ReturnValues": "ALL_OLD"}
+                """.formatted(TABLE_NAME, key));
+
+        assertFalse(mapper.readTree(first).has("Attributes"), first);
+        assertEquals("a", mapper.readTree(second).path("Attributes").path("value").path("S").asString());
+        assertEquals("b", mapper.readTree(deleted).path("Attributes").path("value").path("S").asString());
+    }
+
     /**
      * The optimized scan takes the Scan request too, so its ProjectionExpression decides which attributes each item
      * returns.

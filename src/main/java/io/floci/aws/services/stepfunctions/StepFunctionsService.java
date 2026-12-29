@@ -758,9 +758,12 @@ public class StepFunctionsService
     UpdateStateMachineResult updateStateMachine(
             String arn, UpdateStateMachineRequest request, Consumer<EncryptionKey> keyCheck) {
         validateUpdateStateMachineArn(arn);
-        if (request.definition() == null && request.roleArn() == null) {
-            throw new AwsException("MissingRequiredParameter",
-                    "Either the definition or the roleArn must be specified.", 400);
+        if (request.definition() == null && request.roleArn() == null
+                && !request.loggingConfigurationProvided() && !request.tracingConfigurationProvided()) {
+            throw new AwsException("MissingRequiredParameter", request.encryptionConfigurationProvided()
+                    ? "The definition must be specified when updating the EncryptionConfiguration"
+                    : "Either the definition, the role ARN, the LoggingConfiguration, or the TracingConfiguration"
+                            + " must be specified", 400);
         }
         if (request.definition() != null) {
             validateDefinition(request.definition());
