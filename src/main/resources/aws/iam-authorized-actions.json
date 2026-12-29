@@ -12254,6 +12254,83 @@
         }
       ]
     },
+    "kafka": {
+      "CreateCluster": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kafka",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kafka",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreateClusterV2": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kafka",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kafka",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateSecurity": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kafka",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kafka",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {

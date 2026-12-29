@@ -192,6 +192,31 @@ cluster, both adjustable. A 30-broker cluster is an ordinary thing to have.
 Unlike AWS, the *presence* of `kafkaVersion`, `numberOfBrokerNodes` and `brokerNodeGroupInfo` is
 not required — the emulator defaults them so that a minimal create request still works.
 
+### KMS keys {#kms-keys}
+
+`CreateCluster` and `CreateClusterV2` store the key that encrypts a cluster's data at rest,
+`encryptionInfo.encryptionAtRest.dataVolumeKMSKeyId`, as the request gives it. The
+[API Reference](https://docs.aws.amazon.com/msk/1.0/apireference/clusters.html) calls it the key's ARN; Floci
+takes a key ID, an alias or an alias ARN too.
+
+- **The caller's permissions.** With IAM enforcement on, a caller who names a customer managed key also
+  needs `kms:CreateGrant` and `kms:DescribeKey` on it, and one who lacks either is answered
+  `AccessDeniedException` (403). The create and update handlers of
+  [`AWS::MSK::Cluster`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-msk-cluster.html)
+  need both, and the managed policy
+  [AmazonMSKFullAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonMSKFullAccess.html)
+  allows them. A cluster of a stack needs them of whoever the stack acts as. A request that names no key, or
+  MSK's own AWS managed key, `alias/aws/kafka`, asks for nothing.
+- **The key itself.** With IAM enforcement on, a key that is disabled, pending deletion or asymmetric, or that
+  does not exist in the cluster's Region, is refused with `BadRequestException` (400), and so no cluster is
+  made. With enforcement off every key is taken: AWS documents no answer for one MSK cannot use.
+- **Conditions.** Both requests carry `kms:ViaService` as `kafka.<region>.amazonaws.com`, and the grant
+  carries `kms:GrantIsForAWSResource` as `true`. AWS does not document what the grant holds, so a policy that
+  limits it by anything else, such as `kms:GrantOperations`, refuses the request.
+
+The error codes, and the messages, which are those of AWS KMS, are Floci's choice. Floci creates no grant and
+does not encrypt what a cluster stores.
+
 ### Tags
 
 Cluster and configuration tags are managed through `/v1/tags/{resourceArn}`
@@ -427,7 +452,8 @@ on, the stack's role, or who runs the stack operation, needs `kafka:BatchAssocia
 `kafka:BatchDisassociateScramSecret` for the secrets it adds and takes away, in a rollback too, as in the direct calls.
 A `ClusterPolicy` is refused for a cluster that has a policy, and its delete takes the policy off. It needs
 `kafka:PutClusterPolicy` and `kafka:DeleteClusterPolicy` on the cluster.
-The keys a cluster names are not checked, as in `CreateCluster`. The other `AWS::MSK` types do nothing yet.
+The key a cluster names is checked as in `CreateCluster`, see [KMS keys](#kms-keys). The other `AWS::MSK` types do
+nothing yet.
 
 ## Examples
 

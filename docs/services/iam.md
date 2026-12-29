@@ -3964,6 +3964,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   OpenSearch Service's come from its developer guide's page on encryption at rest, for each operation with a `KmsKeyId`
   in `EncryptionAtRestOptions`. It doesn't say what the grant holds, so the condition keys on it are undecided: see
   [KMS keys](opensearch.md#kms-keys).
+  Amazon MSK's come from the create and update handlers of `AWS::MSK::Cluster`, for each operation with a
+  `dataVolumeKMSKeyId`, where the managed policy `AmazonMSKFullAccess` allows them too: see
+  [KMS keys](msk.md#kms-keys).
   What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
   by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
   [Customer managed keys](pipes.md#kms-keys).

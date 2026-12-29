@@ -104,7 +104,7 @@ class MskDockerNetworkTest {
     /** A Floci that starts on the clusters stored so far. */
     private MskService startedFloci() {
         return new MskService(storageFactory, config, regionResolver, redpandaManager,
-                mock(MskBrokerAddresses.class));
+                mock(MskBrokerAddresses.class), mock(MskClusterKeys.class));
     }
 
     // Catches: a Floci with a hostname of its own that creates no cluster, or fails its stored ones as it restarts,
