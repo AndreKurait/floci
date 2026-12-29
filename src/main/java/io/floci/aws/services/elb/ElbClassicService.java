@@ -245,109 +245,120 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
                                                   String scheme,
                                                   Map<String, String> tags) {
         try (RuntimeWrite ignored = runtimeWrite(region, name)) {
-            validateName(name);
-            if (listeners == null || listeners.isEmpty()) {
-                // Listeners is a required member of CreateAccessPointInput, and unlike LoadBalancerName
-                // the model gives its member shape required fields, so an empty list cannot be honoured.
-                throw new AwsException("ValidationError",
-                        "At least one listener must be specified.", 400);
-            }
-            for (ClassicListener listener : listeners) {
-                validateListener(listener);
-            }
-            requireCertificates(region, listeners);
+            return createLoadBalancerLocked(region, name, listeners, availabilityZones, subnets, securityGroups, scheme,
+                    tags);
+        }
+    }
 
-            Map<String, ClassicLoadBalancer> regionLbs =
-                    loadBalancers.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
-            if (regionLbs.containsKey(name)) {
-                throw duplicateLoadBalancerName(name);
-            }
+    private ClassicLoadBalancer createLoadBalancerLocked(String region, String name,
+                                                         List<ClassicListener> listeners,
+                                                         List<String> availabilityZones,
+                                                         List<String> subnets,
+                                                         List<String> securityGroups,
+                                                         String scheme,
+                                                         Map<String, String> tags) {
+        validateName(name);
+        if (listeners == null || listeners.isEmpty()) {
+            // Listeners is a required member of CreateAccessPointInput, and unlike LoadBalancerName
+            // the model gives its member shape required fields, so an empty list cannot be honoured.
+            throw new AwsException("ValidationError",
+                    "At least one listener must be specified.", 400);
+        }
+        for (ClassicListener listener : listeners) {
+            validateListener(listener);
+        }
+        requireCertificates(region, listeners);
 
-            String id = randomHex();
-            String dnsName = name + "-" + id + ".elb." + dnsSuffix();
+        Map<String, ClassicLoadBalancer> regionLbs =
+                loadBalancers.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
+        if (regionLbs.containsKey(name)) {
+            throw duplicateLoadBalancerName(name);
+        }
 
-            ClassicLoadBalancer lb = new ClassicLoadBalancer();
-            lb.setLoadBalancerName(name);
-            lb.setRegion(region);
-            if (regionResolver != null && regionResolver.getAccountId() != null) {
-                lb.setAccountId(regionResolver.getAccountId());
-            }
-            lb.setDnsName(dnsName);
-            lb.setCanonicalHostedZoneName(dnsName);
-            lb.setCanonicalHostedZoneNameId(AwsRegionFacts.classicElbHostedZoneId(region).orElse(null));
-            lb.setScheme(scheme != null && !scheme.isBlank() ? scheme : "internet-facing");
-            lb.setCreatedTime(Instant.now());
-            lb.setListeners(new ArrayList<>(listeners));
-            attachDefaultPolicies(lb, listeners);
-            lb.setSecurityGroups(securityGroups != null ? new ArrayList<>(securityGroups) : new ArrayList<>());
-            lb.setHealthCheck(ClassicHealthCheck.defaults());
-            if (tags != null && !tags.isEmpty()) {
-                lb.setTags(new LinkedHashMap<>(tags));
-            }
+        String id = randomHex();
+        String dnsName = name + "-" + id + ".elb." + dnsSuffix();
 
-            if (subnets != null && !subnets.isEmpty()) {
-                lb.setSubnets(new ArrayList<>(subnets));
-                Map<String, Subnet> byId = resolveSubnets(region, subnets);
-                lb.setVpcId(singleVpcId(byId.values()));
-                lb.setAvailabilityZones(byId.values().stream()
-                        .map(Subnet::getAvailabilityZone)
-                        .distinct()
-                        .collect(Collectors.toCollection(ArrayList::new)));
-            } else if (availabilityZones != null) {
-                lb.setAvailabilityZones(new ArrayList<>(availabilityZones));
-            }
-            if (lb.getVpcId() != null && lb.getSecurityGroups().isEmpty()) {
-                // AWS associates a security group with a VPC load balancer created without one; for a
-                // non-default VPC that is the VPC's default group. (In a default VPC AWS creates a
-                // default_elb_<id> group instead; not modelled, see docs/services/elb-classic.md.)
-                ec2Service.defaultSecurityGroupOf(region, lb.getVpcId())
-                        .ifPresent(sg -> lb.getSecurityGroups().add(sg.getGroupId()));
-            }
-            populateSourceSecurityGroup(region, lb);
+        ClassicLoadBalancer lb = new ClassicLoadBalancer();
+        lb.setLoadBalancerName(name);
+        lb.setRegion(region);
+        if (regionResolver != null && regionResolver.getAccountId() != null) {
+            lb.setAccountId(regionResolver.getAccountId());
+        }
+        lb.setDnsName(dnsName);
+        lb.setCanonicalHostedZoneName(dnsName);
+        lb.setCanonicalHostedZoneNameId(AwsRegionFacts.classicElbHostedZoneId(region).orElse(null));
+        lb.setScheme(scheme != null && !scheme.isBlank() ? scheme : "internet-facing");
+        lb.setCreatedTime(Instant.now());
+        lb.setListeners(new ArrayList<>(listeners));
+        attachDefaultPolicies(lb, listeners);
+        lb.setSecurityGroups(securityGroups != null ? new ArrayList<>(securityGroups) : new ArrayList<>());
+        lb.setHealthCheck(ClassicHealthCheck.defaults());
+        if (tags != null && !tags.isEmpty()) {
+            lb.setTags(new LinkedHashMap<>(tags));
+        }
 
-            if (frontends != null) {
-                frontends.reconcile(lb);
-            }
-            try {
-                whileCertificatesHeld(listeners, () -> {
-                    // Recheck publication after startup without holding certificate or DNS locks during I/O.
-                    requireCertificates(region, listeners);
-                    synchronized (dnsIndexLock) {
-                        if (regionLbs.putIfAbsent(name, lb) != null) {
-                            throw duplicateLoadBalancerName(name);
-                        }
+        if (subnets != null && !subnets.isEmpty()) {
+            lb.setSubnets(new ArrayList<>(subnets));
+            Map<String, Subnet> byId = resolveSubnets(region, subnets);
+            lb.setVpcId(singleVpcId(byId.values()));
+            lb.setAvailabilityZones(byId.values().stream()
+                    .map(Subnet::getAvailabilityZone)
+                    .distinct()
+                    .collect(Collectors.toCollection(ArrayList::new)));
+        } else if (availabilityZones != null) {
+            lb.setAvailabilityZones(new ArrayList<>(availabilityZones));
+        }
+        if (lb.getVpcId() != null && lb.getSecurityGroups().isEmpty()) {
+            // AWS associates a security group with a VPC load balancer created without one; for a
+            // non-default VPC that is the VPC's default group. (In a default VPC AWS creates a
+            // default_elb_<id> group instead; not modelled, see docs/services/elb-classic.md.)
+            ec2Service.defaultSecurityGroupOf(region, lb.getVpcId())
+                    .ifPresent(sg -> lb.getSecurityGroups().add(sg.getGroupId()));
+        }
+        populateSourceSecurityGroup(region, lb);
+
+        if (frontends != null) {
+            frontends.reconcile(lb);
+        }
+        try {
+            whileCertificatesHeld(listeners, () -> {
+                // Recheck publication after startup without holding certificate or DNS locks during I/O.
+                requireCertificates(region, listeners);
+                synchronized (dnsIndexLock) {
+                    if (regionLbs.putIfAbsent(name, lb) != null) {
+                        throw duplicateLoadBalancerName(name);
+                    }
+                    try {
+                        persistRegion(region, regionLbs);
+                    } catch (RuntimeException failure) {
+                        regionLbs.remove(name, lb);
                         try {
                             persistRegion(region, regionLbs);
-                        } catch (RuntimeException failure) {
-                            regionLbs.remove(name, lb);
-                            try {
-                                persistRegion(region, regionLbs);
-                            } catch (RuntimeException compensation) {
-                                if (compensation != failure) {
-                                    failure.addSuppressed(compensation);
-                                }
+                        } catch (RuntimeException compensation) {
+                            if (compensation != failure) {
+                                failure.addSuppressed(compensation);
                             }
-                            throw failure;
                         }
-                        indexDnsName(lb);
+                        throw failure;
                     }
-                });
-            } catch (RuntimeException failure) {
-                if (frontends != null) {
-                    try {
-                        frontends.remove(lb);
-                    } catch (RuntimeException cleanupFailure) {
-                        if (cleanupFailure != failure) {
-                            failure.addSuppressed(cleanupFailure);
-                        }
+                    indexDnsName(lb);
+                }
+            });
+        } catch (RuntimeException failure) {
+            if (frontends != null) {
+                try {
+                    frontends.remove(lb);
+                } catch (RuntimeException cleanupFailure) {
+                    if (cleanupFailure != failure) {
+                        failure.addSuppressed(cleanupFailure);
                     }
                 }
-                throw failure;
             }
-            healthChecker.startMonitoring(lb);
-            emulatorOriginsChanged(lb);
-            return lb;
+            throw failure;
         }
+        healthChecker.startMonitoring(lb);
+        emulatorOriginsChanged(lb);
+        return lb;
     }
 
     public List<ClassicLoadBalancer> describeLoadBalancers(String region, List<String> names) {
@@ -501,41 +512,45 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
 
     public void createLoadBalancerListeners(String region, String name, List<ClassicListener> listeners) {
         try (RuntimeWrite ignored = runtimeWrite(region, name)) {
-            ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
-            for (ClassicListener listener : listeners) {
-                validateListener(listener);
-            }
-            requireCertificates(region, listeners);
-            whileCertificatesHeld(listeners, () -> {
-                requireCertificates(region, listeners);
-                // The port of an existing listener decides whether this one is added, so the walk and
-                // the add are one step. Two threads adding the same port would otherwise both find it
-                // absent and both add it, and a removal landing in between would drop a listener this
-                // call has already decided to keep.
-                synchronized (listenerLock) {
-                    for (ClassicListener listener : listeners) {
-                        ClassicListener existing = lb.getListeners().stream()
-                                .filter(l -> l.getLoadBalancerPort().equals(listener.getLoadBalancerPort()))
-                                .findFirst()
-                                .orElse(null);
-                        if (existing != null) {
-                            // AWS accepts a repeat of an identical listener and rejects a conflicting one.
-                            if (!sameListener(existing, listener)) {
-                                throw new AwsException("DuplicateListener",
-                                        "A listener already exists for " + name + " with LoadBalancerPort "
-                                                + listener.getLoadBalancerPort()
-                                                + ", but with a different InstancePort, Protocol, or "
-                                                + "SSLCertificateId", 400);
-                            }
-                            continue;
-                        }
-                        lb.getListeners().add(listener);
-                        attachDefaultPolicies(lb, List.of(listener));
-                    }
-                    persist(region, lb);
-                }
-            });
+            createLoadBalancerListenersLocked(region, name, listeners);
         }
+    }
+
+    private void createLoadBalancerListenersLocked(String region, String name, List<ClassicListener> listeners) {
+        ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
+        for (ClassicListener listener : listeners) {
+            validateListener(listener);
+        }
+        requireCertificates(region, listeners);
+        whileCertificatesHeld(listeners, () -> {
+            requireCertificates(region, listeners);
+            // The port of an existing listener decides whether this one is added, so the walk and
+            // the add are one step. Two threads adding the same port would otherwise both find it
+            // absent and both add it, and a removal landing in between would drop a listener this
+            // call has already decided to keep.
+            synchronized (listenerLock) {
+                for (ClassicListener listener : listeners) {
+                    ClassicListener existing = lb.getListeners().stream()
+                            .filter(l -> l.getLoadBalancerPort().equals(listener.getLoadBalancerPort()))
+                            .findFirst()
+                            .orElse(null);
+                    if (existing != null) {
+                        // AWS accepts a repeat of an identical listener and rejects a conflicting one.
+                        if (!sameListener(existing, listener)) {
+                            throw new AwsException("DuplicateListener",
+                                    "A listener already exists for " + name + " with LoadBalancerPort "
+                                            + listener.getLoadBalancerPort()
+                                            + ", but with a different InstancePort, Protocol, or "
+                                            + "SSLCertificateId", 400);
+                        }
+                        continue;
+                    }
+                    lb.getListeners().add(listener);
+                    attachDefaultPolicies(lb, List.of(listener));
+                }
+                persist(region, lb);
+            }
+        });
     }
 
     public void deleteLoadBalancerListeners(String region, String name, List<Integer> loadBalancerPorts) {
