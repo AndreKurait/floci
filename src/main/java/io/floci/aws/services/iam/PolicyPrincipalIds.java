@@ -18,15 +18,14 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * The unique id a bucket, access point or queue policy keeps each role or user it names by, the S3 User Guide naming
- * "S3 resource-based policies (bucket policies and access point policies)". The IAM User Guide says such an ARN
- * "transforms to the role's unique principal ID when you save the policy", that it is shown by "a reverse
- * transformation back to the role ARN", and that once the principal is deleted "The policy no longer applies, even if
- * you recreate the role" and "the principal ID appears in resource-based policies because AWS can no longer map it back
- * to a valid ARN". AWS's evaluation suite records {@code GetBucketPolicy} answering so for a deleted user, and
- * {@code GetQueueAttributes} for a deleted user, a deleted role and a session of one. A user renamed is mapped back to
- * its new ARN, the guide saying "resource-based policies in Amazon S3 are automatically updated to use the new name and
- * path".
+ * The unique id a resource's policy keeps each role or user it names by. The IAM User Guide says a role's ARN in a
+ * {@code Principal} element "transforms to the role's unique principal ID when you save the policy", that it is shown
+ * by "a reverse transformation back to the role ARN", and that once the principal is deleted "The policy no longer
+ * applies, even if you recreate the role" and "the principal ID appears in resource-based policies because AWS can no
+ * longer map it back to a valid ARN". AWS's evaluation suite records {@code GetBucketPolicy} answering so for a deleted
+ * user, and {@code GetQueueAttributes} for a deleted user, a deleted role and a session of one. A user renamed is
+ * mapped back to its new ARN, the guide saying "resource-based policies in Amazon S3 are automatically updated to use
+ * the new name and path".
  */
 public final class PolicyPrincipalIds {
 

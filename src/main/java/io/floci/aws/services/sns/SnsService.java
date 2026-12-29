@@ -32,7 +32,9 @@ import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PolicyDocument;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.sns.model.ArchivedMessage;
@@ -233,6 +235,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     // Accounts purged since the last reset, whose deliveries still in flight are dropped the same way.
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private static final HexFormat HEX = HexFormat.of();
+    /** Holds the principals topic policies name; null where nothing does, as in tests of the topics alone. */
+    private IamService iamService;
     
     @Inject
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
@@ -865,7 +869,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         requireTagLimit(tags);
         Topic topic = new Topic(name, topicArn);
-        if (attributes != null) topic.getAttributes().putAll(attributes);
+        if (attributes != null) {
+            topic.getAttributes().putAll(attributes);
+            topic.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, attributes.get("Policy")));
+        }
         if (!SnsMessageArchive.archives(topic)) {
             topic.getAttributes().remove(SnsMessageArchive.ARCHIVE_POLICY);
         }
@@ -986,16 +993,16 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         attrs.putIfAbsent("DisplayName", "");
         attrs.putIfAbsent("Owner", owner);
         attrs.putIfAbsent("EffectiveDeliveryPolicy", "{\"http\":{\"defaultHealthyRetryPolicy\":{\"minDelayTarget\":20,\"maxDelayTarget\":20,\"numRetries\":3,\"numMaxDelayRetries\":0,\"numNoDelayRetries\":0,\"numMinDelayRetries\":0,\"backoffFunction\":\"linear\"},\"disableSubscriptionOverrides\":false}}");
-        if (!attrs.containsKey("Policy") || attrs.get("Policy") == null || attrs.get("Policy").isBlank()) {
-            attrs.put("Policy", defaultTopicPolicy(topicArn, owner).toString());
-        }
+        String policy = shownPolicy(topic);
+        attrs.put("Policy", policy == null || policy.isBlank()
+                ? defaultTopicPolicy(topicArn, owner).toString() : policy);
         return attrs;
     }
 
     /**
      * The access policy of the topic an ARN names, read in the account and Region the ARN names
-     * rather than the caller's: its {@code Policy} attribute, or the default a new topic has when
-     * that is not set. Empty when there is no such topic.
+     * rather than the caller's: its {@code Policy} attribute as it is shown, or the default a new
+     * topic has when that is not set. Empty when there is no such topic.
      */
     public Optional<String> findTopicPolicy(String topicArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(topicArn);
@@ -1005,7 +1012,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                         stored -> topicArn.equals(stored.getTopicArn()))
                 : topicStore.get(key);
         return topic.map(stored -> {
-            String policy = stored.getAttributes().get("Policy");
+            String policy = shownPolicy(stored);
             return policy == null || policy.isBlank()
                     ? defaultTopicPolicy(topicArn, arn.accountId()).toString()
                     : policy;
@@ -1069,9 +1076,23 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             // The topic of an empty policy has none, as GetTopicAttributes answers it.
             commitArchivePolicy(topicArn, region, topic,
                     SnsMessageArchive.archives(attributeValue) ? attributeValue : null);
+        } else if ("Policy".equals(attributeName)) {
+            commitAttributes(topicArn, region, topic, PolicyPrincipalIds.keptBy(iamService, attributeValue),
+                    changed -> changed.put(attributeName, attributeValue));
         } else {
             commitAttributes(topicArn, region, topic, changed -> changed.put(attributeName, attributeValue));
         }
+    }
+
+    @Inject
+    void policyPrincipals(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /** The policy set on the topic as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). */
+    private String shownPolicy(Topic topic) {
+        Map<String, String> ids = topic.getPolicyPrincipalIds();
+        return PolicyPrincipalIds.shownBy(iamService, topic.getAttributes().get("Policy"), ids);
     }
 
     /** Stores the policy, null for none; one that no longer archives takes the archived messages with it. */
@@ -1114,9 +1135,23 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * Callers hold the service monitor, which every write of a stored topic takes.
      */
     private void commitAttributes(String topicArn, String region, Topic topic, Consumer<Map<String, String>> change) {
+        commitAttributes(topicArn, region, topic, topic.getPolicyPrincipalIds(), change);
+    }
+
+    /**
+     * As above, {@code policyIds} being the unique ids of the principals of the policy the topic has then. They are
+     * set after the policy and read before it ({@link #shownPolicy}), so no policy is read with the ids of a later one.
+     */
+    private void commitAttributes(String topicArn, String region, Topic topic, Map<String, String> policyIds,
+                                  Consumer<Map<String, String>> change) {
         Map<String, String> previous = topic.getAttributes();
+        Map<String, String> previousIds = topic.getPolicyPrincipalIds();
         topic.setAttributes(changed(previous, change));
-        TagCommits.commit(() -> saveTopic(topicArn, region, topic), previous, topic::setAttributes);
+        topic.setPolicyPrincipalIds(policyIds);
+        TagCommits.commit(() -> saveTopic(topicArn, region, topic), previous, restored -> {
+            topic.setPolicyPrincipalIds(previousIds);
+            topic.setAttributes(restored);
+        });
     }
 
     private void saveTopic(String topicArn, String region, Topic topic) {
@@ -1205,7 +1240,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             runAsTopicOwner(topicArn, () -> commitArchivePolicy(topicArn, region, topic, null));
             return;
         }
-        commitAttributes(topicArn, region, topic, changed -> changed.remove(attributeName));
+        commitAttributes(topicArn, region, topic,
+                "Policy".equals(attributeName) ? null : topic.getPolicyPrincipalIds(),
+                changed -> changed.remove(attributeName));
     }
 
     /**

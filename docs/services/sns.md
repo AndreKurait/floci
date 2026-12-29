@@ -93,6 +93,11 @@ caller's request the way any [resource-based policy](iam.md#resource-based-polic
 Query protocol and SNS's JSON protocol alike. A Query-protocol request that IAM enforcement refuses
 answers `AuthorizationError` (HTTP 403), the error every SNS operation lists for a caller denied
 access, which SDKs raise as `AuthorizationErrorException`.
+A topic's policy keeps each role, user or role session its `Principal` element names by the
+principal's unique ID, as [a queue's does](sqs.md#queue-policies-under-iam-enforcement):
+`GetTopicAttributes` shows the ID once IAM holds the principal no more, a role or user made again
+under the same name is neither granted nor denied by what the policy said of the one before, and a
+policy set by an earlier Floci version names its principals by their ARNs until it is set again.
 
 S3 object-event notifications require a topic policy allowing the S3 service principal
 (`s3.amazonaws.com`) `sns:Publish` when IAM enforcement is enabled. The bucket ARN and the bucket owner supply

@@ -3,12 +3,14 @@ package io.floci.aws.services.sns;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.Session;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
@@ -42,6 +44,9 @@ class SnsTopicPolicyEnforcementIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String OWNER = "121212121212";
     private static final String OTHER = "343434343434";
+    private static final String BUCKETS_ONLY = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}""";
 
     @Inject
     ServiceCallAuthorizer authorizer;
@@ -171,6 +176,50 @@ class SnsTopicPolicyEnforcementIntegrationTest {
     }
 
     /**
+     * IAM User Guide, "AWS JSON policy elements: Principal": a role's ARN "transforms to the role's unique principal ID
+     * when you save the policy", so once the role is deleted "The policy no longer applies, even if you recreate the
+     * role".
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:iam::%s:role/%s", "arn:aws:sts::%s:assumed-role/%s/sx"})
+    void aRoleMadeAgainUnderItsNameIsNotGrantedWhatThePolicyGrantedTheOneBefore(String principalForm) {
+        String topicArn = createTopic(OWNER, "again-" + suffix());
+        String name = "sns-again-" + suffix();
+        String principal = principalForm.formatted(OWNER, name);
+        String session = principal.endsWith("/sx") ? ":sx" : "";
+        Session before = roleSession(name);
+        String id = roleId(name);
+        setTopicPolicy(OWNER, topicArn, policy(granting(principal, topicArn)));
+        publish(before, topicArn).statusCode(200);
+        assertEquals(principal, shownPrincipal(topicArn));
+
+        EnforcementFixtures.removeRole(baseUri.getPort(), EnforcementFixtures.auth(OWNER, "iam"), name);
+        assertEquals(id + session, shownPrincipal(topicArn));
+        Session again = roleSession(name);
+
+        publish(again, topicArn).statusCode(403);
+        assertEquals(id + session, shownPrincipal(topicArn));
+        setTopicPolicy(OWNER, topicArn, policy(granting(principal, topicArn)));
+        publish(again, topicArn).statusCode(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "query"})
+    void aUserMadeAgainUnderItsNameIsNotGrantedWhatThePolicyGrantedTheOneBefore(String protocol) {
+        String topicArn = createTopic(OWNER, "again-" + suffix());
+        String name = "sns-again-" + suffix();
+        String before = createUser(OWNER, name, BUCKETS_ONLY);
+        setTopicPolicy(OWNER, topicArn, policy(granting("arn:aws:iam::" + OWNER + ":user/" + name, topicArn)));
+        publish(protocol, before, topicArn).statusCode(200);
+
+        EnforcementFixtures.removeUser(baseUri.getPort(), EnforcementFixtures.auth(OWNER, "iam"), name);
+        String again = createUser(OWNER, name, BUCKETS_ONLY);
+
+        publish(protocol, again, topicArn).statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
+        assertTrue(shownPrincipal(topicArn).startsWith("AIDA"), shownPrincipal(topicArn));
+    }
+
+    /**
      * IAM User Guide, "AWS JSON policy elements: NotPrincipal": a Deny's NotPrincipal naming a user
      * without its account "might deny access to the entire account", and it "will always deny any IAM
      * principal that has a permissions boundary policy attached".
@@ -282,6 +331,32 @@ class SnsTopicPolicyEnforcementIntegrationTest {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
     }
 
+    private static String granting(String principal, String topicArn) {
+        return """
+                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sns:Publish","Resource":"%s"}"""
+                .formatted(principal, topicArn);
+    }
+
+    /** The principal the first statement of the topic's policy names, as GetTopicAttributes shows it. */
+    private String shownPrincipal(String topicArn) {
+        String policy = sns(OWNER, "GetTopicAttributes", "TopicArn", topicArn).statusCode(200).extract().xmlPath()
+                .getString("GetTopicAttributesResponse.GetTopicAttributesResult.Attributes.entry"
+                        + ".find { it.key == 'Policy' }.value");
+        return JsonPath.from(policy).getString("Statement[0].Principal.AWS");
+    }
+
+    /** A session named {@code sx} of a new role {@code name}, whose own policy doesn't allow a publish. */
+    private Session roleSession(String name) {
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), OWNER, "/", name, BUCKETS_ONLY);
+        return EnforcementFixtures.assumeRole(baseUri.getPort(), OWNER, roleArn);
+    }
+
+    private String roleId(String name) {
+        return EnforcementFixtures.query(baseUri.getPort(), EnforcementFixtures.auth(OWNER, "iam"), "GetRole",
+                "RoleName", name).statusCode(200).extract().xmlPath()
+                .getString("GetRoleResponse.GetRoleResult.Role.RoleId");
+    }
+
     private static String denyAllBut(String topicArn, String... spared) {
         return """
                 {"Version":"2012-10-17","Statement":[
@@ -306,9 +381,19 @@ class SnsTopicPolicyEnforcementIntegrationTest {
         EnforcementFixtures.setTopicPolicy(baseUri.getPort(), EnforcementFixtures.auth(account, "sns"), topicArn, policy);
     }
 
-    /** Publishes through SNS's JSON protocol, or its Query protocol, which carries the topic in a form body. */
+    private static ValidatableResponse publish(Session session, String topicArn) {
+        return publish(given().header("X-Amz-Security-Token", session.sessionToken()), "query", session.accessKeyId(),
+                topicArn);
+    }
+
     private static ValidatableResponse publish(String protocol, String accessKeyId, String topicArn) {
-        RequestSpecification request = given().header("Authorization", EnforcementFixtures.auth(accessKeyId, "sns"));
+        return publish(given(), protocol, accessKeyId, topicArn);
+    }
+
+    /** Publishes through SNS's JSON protocol, or its Query protocol, which carries the topic in a form body. */
+    private static ValidatableResponse publish(RequestSpecification unsigned, String protocol, String accessKeyId,
+                                               String topicArn) {
+        RequestSpecification request = unsigned.header("Authorization", EnforcementFixtures.auth(accessKeyId, "sns"));
         if ("query".equals(protocol)) {
             request = request.contentType("application/x-www-form-urlencoded")
                     .formParam("Action", "Publish").formParam("Version", "2010-03-31")

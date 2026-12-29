@@ -33,6 +33,11 @@ public class Topic {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Instant archivedSince;
 
+    /** The unique id of each role, user and role session the topic's policy names, by the ARN it names it by. */
+    @JsonProperty("PolicyPrincipalIds")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile Map<String, String> policyPrincipalIds;
+
     public Topic() {}
 
     public Topic(String name, String topicArn) {
@@ -63,4 +68,9 @@ public class Topic {
 
     public Instant getArchivedSince() { return archivedSince; }
     public void setArchivedSince(Instant archivedSince) { this.archivedSince = archivedSince; }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 }
