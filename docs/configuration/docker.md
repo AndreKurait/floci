@@ -175,7 +175,9 @@ Docker pools: control-plane leased=2 available=6 pending=0 max=1024; streaming l
 
 A stream is `unattributed` when it follows no container (an exec, an image pull or build, daemon events), or a container this Floci process did not start with a service label: one started before a restart, by a tool other than Floci, or by a Floci helper that labels no service.
 
-Each open stream is read on a virtual thread of its own, so `stream threads` counts the streams being read and costs no platform thread each. Virtual threads do not appear in a plain `jstack`; `jcmd <pid> Thread.dump_to_file -format=json <file>` lists them.
+Each open stream has its own virtual reader thread. For routine monitoring, use `stream threads` in the pool log to count active readers without collecting stack traces.
+
+When you need individual stacks, `jcmd <pid> Thread.dump_to_file -format=json <file>` includes virtual threads that a plain `jstack` omits. The JDK rates this dump as medium impact, with the cost depending on the number of threads. [Java 25 `jcmd` reference](https://docs.oracle.com/en/java/javase/25/docs/specs/man/jcmd.html)
 
 !!! warning "This dump can crash Floci"
     On a busy Floci, `Thread.dump_to_file` can crash the JVM, and Floci with it. It was seen once in 148 dumps, taken every 10 seconds in the plain format, with Temurin 25.0.5.1+2 while many EC2 instances launched and terminated. The fault is in the JVM. Do not take this dump of a Floci that has to keep running.
