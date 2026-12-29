@@ -370,6 +370,34 @@ class SecretTargetAttachmentCfnProvisionerTest {
         verifyNoInteractions(secretsManagerService);
     }
 
+    /** Recorded by AWS for a secret without a password, whose value stays as it is. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"username\":\"admin\"}", "{\"password\":\"secret\"}", "{}"})
+    void aSecretWithoutAUserOrAPasswordIsNotAttached(String value) {
+        stubSecretValues(value);
+        when(rdsService.getDbInstance("database", REGION)).thenReturn(dbInstance());
+
+        StackResource resource = provision(instanceProperties());
+
+        assertEquals("CREATE_FAILED", resource.getStatus());
+        assertEquals("The keys \"username\" and \"password\" must exist in the secret to attach a target.",
+                resource.getStatusReason());
+        verify(secretsManagerService, never()).putSecretValue(any(), any(), any(), any(), any(), any());
+        verify(secretsManagerService).releaseTargetAttachment(SECRET_ARN, "stack/Attachment", REGION);
+    }
+
+    @Test
+    void anAttachedSecretWithoutAPasswordTakesAnotherTarget() {
+        stubSecretValues("{\"username\":\"admin\",\"host\":\"old.local\"}");
+        when(rdsService.getDbInstance("database", REGION)).thenReturn(dbInstance());
+
+        StackResource resource = provision(instanceProperties(), SECRET_ARN,
+                Map.of("__FlociSecretTargetManagedKeys", "host"));
+
+        assertEquals("CREATE_COMPLETE", resource.getStatus());
+        verify(secretsManagerService).putSecretValue(eq(SECRET_ARN), any(), isNull(), isNull(), eq(REGION), isNull());
+    }
+
     @Test
     void replacingTheSecretAttachesTheNewSecretBeforeDetachingTheOldSecret() throws Exception {
         String oldArn = "arn:aws:secretsmanager:eu-west-1:000000000000:secret:old-a1b2c3";

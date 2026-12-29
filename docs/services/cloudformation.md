@@ -1836,7 +1836,7 @@ deletion removes the archive and tolerates one that was already deleted.
 `AWS::SecretsManager::SecretTargetAttachment` adds the target's database connection fields to the
 referenced secret while preserving credentials and custom fields. `Ref` and `Fn::GetAtt Id` return
 the complete secret ARN, only one attachment can own a secret, and deleting the attachment removes
-only its managed connection fields.
+only its managed connection fields. A secret to attach needs the keys `username` and `password`, as on AWS.
 
 Supported target types are:
 
