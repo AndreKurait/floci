@@ -571,7 +571,9 @@ public class CfnResourceDispatcher {
             if (!restores && keptItsPlace(resource, properties, ctx)) {
                 boolean recordedNothing = CfnHandlerWork.recordedNothing(resource, before);
                 if (resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
-                        || owner.leavesUndoToTheStack(resource) && !recordedNothing) {
+                        || !recordedNothing && (owner.leavesUndoToTheStack(resource)
+                                || (ctx.handlerWork().changeStands() || MovedTags.recorded(resource))
+                                        && !CfnRollbackPolicy.replays(resource.getResourceType()))) {
                     CfnHandlerWork.oweUndo(resource);
                 } else if (CfnRollbackPolicy.replays(resource.getResourceType())
                         && !(e instanceof CfnRequestRefusedException)

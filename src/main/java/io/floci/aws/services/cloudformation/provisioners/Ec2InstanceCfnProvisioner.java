@@ -418,6 +418,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 undoFailedInPlaceUpdate(r, ctx, failure);
                 throw failure;
             }
+            ctx.noteChange(true);
             Instance reconciled = findInstance(region, prior.getInstanceId());
             Instance current = reconciled != null ? reconciled : prior;
             r.setPhysicalId(current.getInstanceId());
