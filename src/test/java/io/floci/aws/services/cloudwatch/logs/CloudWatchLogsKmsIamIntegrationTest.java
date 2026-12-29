@@ -1,29 +1,26 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.AccessKey;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamTestPolicies;
+import io.floci.aws.testing.ServiceKeyTestSupport;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.CloudWatchLogsException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InputLogEvent;
+import software.amazon.awssdk.services.cloudwatchlogs.model.InvalidParameterException;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
-import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -43,47 +40,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class CloudWatchLogsKmsIamIntegrationTest {
+class CloudWatchLogsKmsIamIntegrationTest extends ServiceKeyTestSupport<CloudWatchLogsClient> {
 
-    private static final String LOGS = "{\"Effect\":\"Allow\",\"Action\":\"logs:*\",\"Resource\":\"*\"}";
-    private static final String ALLOWED = policy(LOGS, allowed("kms:*", "*"));
-    private static final String ACCOUNT = "000000000000";
-    private static final String GROUP_ARN = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:";
     /** What the guide's key policy allows CloudWatch Logs. */
     private static final String USE = "\"kms:Encrypt\",\"kms:Decrypt\",\"kms:ReEncrypt*\",\"kms:GenerateDataKey*\","
             + "\"kms:Describe*\"";
 
-    /** The account holding a key that another account's log group names. */
-    private static final String OWNER = "000000004813";
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    @TestHTTPResource("/")
-    URI endpoint;
-
-    @Inject
-    IamService iam;
+    private final String groupArn = "arn:aws:logs:us-east-1:" + account.id() + ":log-group:";
 
     @Inject
     ContainerLogStreamer containerLogs;
 
+    CloudWatchLogsKmsIamIntegrationTest() {
+        super(CloudWatchLogsClient::builder, "logs:*");
+    }
+
     @Test
-    void associatingAKeyNeedsDescribeKeyOnIt() throws Exception {
+    void associatingAKeyNeedsDescribeKeyOnIt() {
         String key = key();
         String group = group(null);
         String created = name();
-        for (String policy : List.of(policy(LOGS), denied("kms:DescribeKey", key))) {
+        for (String policy : List.of(service(), denied("kms:DescribeKey", key))) {
             asUser(policy, user -> {
                 assertDenied("kms:DescribeKey", () -> user.createLogGroup(r -> r.logGroupName(created).kmsKeyId(key)));
                 assertDenied("kms:DescribeKey", () -> user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key)));
                 assertDenied("kms:DescribeKey",
-                        () -> user.associateKmsKey(r -> r.resourceIdentifier(GROUP_ARN + group).kmsKeyId(key)));
+                        () -> user.associateKmsKey(r -> r.resourceIdentifier(groupArn + group).kmsKeyId(key)));
                 assertTrue(user.describeLogGroups(r -> r.logGroupNamePrefix(created)).logGroups().isEmpty());
                 assertEquals(null, keyOf(user, group));
             });
         }
-        asUser(policy(LOGS, allowed("kms:DescribeKey", key)), user -> {
+        asUser(service(allowed("kms:DescribeKey", key)), user -> {
             user.createLogGroup(r -> r.logGroupName(created).kmsKeyId(key));
             user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key));
             assertEquals(key, keyOf(user, created));
@@ -92,32 +79,32 @@ class CloudWatchLogsKmsIamIntegrationTest {
     }
 
     @Test
-    void readingEncryptedEventsNeedsDecryptOnTheKey() throws Exception {
+    void readingEncryptedEventsNeedsDecryptOnTheKey() {
         String key = key();
         String group = group(key);
         store(group, "secret");
-        for (String policy : List.of(policy(LOGS), denied("kms:Decrypt", key))) {
+        for (String policy : List.of(service(), denied("kms:Decrypt", key))) {
             asUser(policy, user -> assertUnreadable(user, group));
         }
-        asUser(policy(LOGS, allowed("kms:Decrypt", key)), user -> assertReadable(user, group));
+        asUser(service(allowed("kms:Decrypt", key)), user -> assertReadable(user, group));
         // CloudWatch Logs' own encryption needs nothing of AWS KMS.
         String plain = group(null);
         store(plain, "secret");
-        asUser(policy(LOGS), user -> assertReadable(user, plain));
+        asUser(service(), user -> assertReadable(user, plain));
     }
 
     /** The guide names no action a write needs apart from a read, so only a caller allowed none of them is refused. */
     @Test
-    void writingEncryptedEventsNeedsOneOfTheKeysPermissions() throws Exception {
+    void writingEncryptedEventsNeedsOneOfTheKeysPermissions() {
         String key = key();
         String group = group(key);
-        for (String policy : List.of(policy(LOGS), denied("kms:*", key),
-                policy(LOGS, allowed("kms:DescribeKey", key)))) {
+        for (String policy : List.of(service(), denied("kms:*", key),
+                service(allowed("kms:DescribeKey", key)))) {
             asUser(policy, user -> assertDenied("kms:", () -> put(user, group, "refused")));
         }
-        asUser(policy(LOGS, allowed("kms:GenerateDataKey", key)), user -> put(user, group, "stored"));
-        asUser(policy(LOGS), user -> put(user, group(null), "stored"));
-        asUser(ALLOWED, user -> assertEquals(List.of("stored"), messages(user, group)));
+        asUser(service(allowed("kms:GenerateDataKey", key)), user -> put(user, group, "stored"));
+        asUser(service(), user -> put(user, group(null), "stored"));
+        asUser(everything(), user -> assertEquals(List.of("stored"), messages(user, group)));
     }
 
     /**
@@ -125,17 +112,17 @@ class CloudWatchLogsKmsIamIntegrationTest {
      * AWS Lambda and Amazon ECS guides give the role the CloudWatch Logs actions its logs need and no AWS KMS one.
      */
     @Test
-    void whatAContainerLogsReachesAnEncryptedLogGroupWhateverItsRoleMayDo() throws Exception {
+    void whatAContainerLogsReachesAnEncryptedLogGroupWhateverItsRoleMayDo() {
         String group = group(key());
-        containerLogs.ensureLogGroupAndStreamForAccount(ACCOUNT, group, "s", "us-east-1");
-        containerLogs.streamToCloudWatchLogsForAccount(ACCOUNT, group, "s", "us-east-1", "secret");
-        asUser(policy(LOGS), user -> assertUnreadable(user, group));
-        asUser(ALLOWED, user -> assertReadable(user, group));
+        containerLogs.ensureLogGroupAndStreamForAccount(account.id(), group, "s", "us-east-1");
+        containerLogs.streamToCloudWatchLogsForAccount(account.id(), group, "s", "us-east-1", "secret");
+        asUser(service(), user -> assertUnreadable(user, group));
+        asUser(everything(), user -> assertReadable(user, group));
     }
 
     /** "All previously ingested data that was encrypted with the KMS key remains encrypted with the KMS key." */
     @Test
-    void anEventNeedsTheKeyItWasStoredUnderOnceTheLogGroupHasAnotherOrNone() throws Exception {
+    void anEventNeedsTheKeyItWasStoredUnderOnceTheLogGroupHasAnotherOrNone() {
         String first = key();
         String next = key();
         String group = group(first);
@@ -152,14 +139,14 @@ class CloudWatchLogsKmsIamIntegrationTest {
     }
 
     @Test
-    void anAliasIsStoredAsTheKeyItNames() throws Exception {
+    void anAliasIsStoredAsTheKeyItNames() {
         String key = key();
         String other = key();
         String alias = "alias/logs-" + UUID.randomUUID();
-        kms(kms -> kms.createAlias(r -> r.aliasName(alias).targetKeyId(key)));
-        String group = group("arn:aws:kms:us-east-1:" + ACCOUNT + ":" + alias);
+        kms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
+        String group = group("arn:aws:kms:us-east-1:" + account.id() + ":" + alias);
         store(group, "secret");
-        kms(kms -> kms.updateAlias(r -> r.aliasName(alias).targetKeyId(other)));
+        kms.updateAlias(r -> r.aliasName(alias).targetKeyId(other));
         asUser(denied("kms:Decrypt", key), user -> {
             assertEquals(key, keyOf(user, group));
             assertUnreadable(user, group);
@@ -168,7 +155,7 @@ class CloudWatchLogsKmsIamIntegrationTest {
     }
 
     @Test
-    void theRequestsNameTheLogGroupAndCloudWatchLogs() throws Exception {
+    void theRequestsNameTheLogGroupAndCloudWatchLogs() {
         String key = key();
         String group = group(key);
         String other = group(key);
@@ -176,16 +163,16 @@ class CloudWatchLogsKmsIamIntegrationTest {
         store(other, "secret");
         String conditions = "\"kms:ViaService\":\"logs.us-east-1.amazonaws.com\","
                 + "\"aws:CalledViaLast\":\"logs.amazonaws.com\"";
-        asUser(policy(LOGS, allowed("kms:*", key, conditions + ",\"kms:EncryptionContext:aws:logs:arn\":\""
-                + GROUP_ARN + group + "\"")), user -> {
+        asUser(service(allowed("kms:*", key, conditions + ",\"kms:EncryptionContext:aws:logs:arn\":\""
+                + groupArn + group + "\"")), user -> {
             assertReadable(user, group);
             put(user, group, "more");
             assertUnreadable(user, other);
             assertDenied("kms:", () -> put(user, other, "refused"));
         });
-        asUser(policy(LOGS, allowed("kms:DescribeKey", key, conditions)), user ->
+        asUser(service(allowed("kms:DescribeKey", key, conditions)), user ->
                 user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key)));
-        asUser(policy(LOGS, allowed("kms:*", key, "\"kms:ViaService\":\"s3.us-east-1.amazonaws.com\"")), user -> {
+        asUser(service(allowed("kms:*", key, "\"kms:ViaService\":\"s3.us-east-1.amazonaws.com\"")), user -> {
             assertUnreadable(user, group);
             assertDenied("kms:DescribeKey", () -> user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key)));
         });
@@ -193,32 +180,26 @@ class CloudWatchLogsKmsIamIntegrationTest {
 
     /** A key in another account needs its own policy to allow the caller's account as well as the caller's policies. */
     @Test
-    void anotherAccountsKeyNeedsItsPolicyToAllowTheCaller() throws Exception {
-        AccessKey owner = SignedIamUsers.createUser(iam, cleanup, OWNER,
-                "logs-kms-owner-" + UUID.randomUUID().toString().substring(0, 8), "p", ALLOWED);
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), owner.getAccessKeyId(),
-                owner.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            String key = kms.createKey(r -> r.policy(keyPolicy(OWNER, USE, "*"))).keyMetadata().arn();
-            String group = group(null);
-            asUser(ALLOWED, user -> assertDenied("kms:DescribeKey",
-                    () -> user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key))));
+    void anotherAccountsKeyNeedsItsPolicyToAllowTheCaller() {
+        KmsClient keys = owner.client(KmsClient.builder());
+        String key = keys.createKey(r -> r.policy(keyPolicy(USE, "*", owner))).keyMetadata().arn();
+        String group = group(null);
+        asUser(everything(), user -> assertDenied("kms:DescribeKey",
+                () -> user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key))));
 
-            String sharing = keyPolicy(OWNER, USE, "*").replace("\"arn:aws:iam::" + OWNER + ":root\"",
-                    "[\"arn:aws:iam::" + OWNER + ":root\",\"arn:aws:iam::" + ACCOUNT + ":root\"]");
-            kms.putKeyPolicy(r -> r.keyId(key).policy(sharing));
-            asUser(ALLOWED, user -> {
-                user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key));
-                put(user, group, "secret");
-                assertReadable(user, group);
-            });
-            asUser(policy(LOGS), user -> assertUnreadable(user, group));
+        keys.putKeyPolicy(r -> r.keyId(key).policy(keyPolicy(USE, "*", owner, account)));
+        asUser(everything(), user -> {
+            user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key));
+            put(user, group, "secret");
+            assertReadable(user, group);
+        });
+        asUser(service(), user -> assertUnreadable(user, group));
 
-            kms.putKeyPolicy(r -> r.keyId(key).policy(keyPolicy(OWNER, USE, "*")));
-            asUser(ALLOWED, user -> {
-                assertUnreadable(user, group);
-                assertDenied("kms:", () -> put(user, group, "refused"));
-            });
-        }
+        keys.putKeyPolicy(r -> r.keyId(key).policy(keyPolicy(USE, "*", owner)));
+        asUser(everything(), user -> {
+            assertUnreadable(user, group);
+            assertDenied("kms:", () -> put(user, group, "refused"));
+        });
     }
 
     /**
@@ -226,25 +207,25 @@ class CloudWatchLogsKmsIamIntegrationTest {
      * CloudWatch Logs can no longer be retrieved."
      */
     @Test
-    void theKeyPolicyMustLetCloudWatchLogsUseTheKeyForTheLogGroup() throws Exception {
+    void theKeyPolicyMustLetCloudWatchLogsUseTheKeyForTheLogGroup() {
         String key = key();
         String group = group(key);
         store(group, "secret");
         String unassociated = group(null);
-        Consumer<String> keyPolicy = document -> kms(kms -> kms.putKeyPolicy(r -> r.keyId(key).policy(document)));
-        asUser(ALLOWED, user -> {
+        Consumer<String> keyPolicy = document -> kms.putKeyPolicy(r -> r.keyId(key).policy(document));
+        asUser(everything(), user -> {
             // Only for another log group.
-            keyPolicy.accept(keyPolicy(ACCOUNT, USE, GROUP_ARN + unassociated));
+            keyPolicy.accept(keyPolicy(USE, groupArn + unassociated, account));
             assertDenied("KMS key", () -> messages(user, group));
             assertDenied("KMS key", () -> user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key)));
             user.associateKmsKey(r -> r.logGroupName(unassociated).kmsKeyId(key));
 
             // What the guide leaves an old key: enough to read with, not to associate.
-            keyPolicy.accept(keyPolicy(ACCOUNT, "\"kms:Decrypt\"", "*"));
+            keyPolicy.accept(keyPolicy("\"kms:Decrypt\"", "*", account));
             assertReadable(user, group);
             assertDenied("KMS key", () -> user.associateKmsKey(r -> r.logGroupName(group).kmsKeyId(key)));
 
-            keyPolicy.accept(keyPolicy(ACCOUNT, null, "*"));
+            keyPolicy.accept(keyPolicy(account));
             assertDenied("KMS key", () -> messages(user, group));
             assertDenied("KMS key", () -> user.filterLogEvents(r -> r.logGroupName(group)));
             assertDenied("KMS key", () -> query(user, group));
@@ -258,27 +239,24 @@ class CloudWatchLogsKmsIamIntegrationTest {
      * Logs is unable to read the logs that were encrypted with that key", disassociated or not.
      */
     @Test
-    void aKeyKmsDoesNotUseRefusesAssociatingItAndReadingWhatItEncrypted() throws Exception {
+    void aKeyKmsDoesNotUseRefusesAssociatingItAndReadingWhatItEncrypted() {
         String key = key();
         String group = group(key);
         store(group, "secret");
         String detached = group(key);
         store(detached, "secret");
-        String[] asymmetric = new String[1];
-        kms(kms -> {
-            asymmetric[0] = kms.createKey(r -> r.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT)
-                    .policy(keyPolicy(ACCOUNT, USE, "*"))).keyMetadata().arn();
-            kms.disableKey(r -> r.keyId(key));
-        });
+        String asymmetric = kms.createKey(r -> r.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT)
+                .policy(keyPolicy(USE, "*", account))).keyMetadata().arn();
+        kms.disableKey(r -> r.keyId(key));
         String missing = key.substring(0, key.lastIndexOf('/') + 1) + UUID.randomUUID();
-        asUser(ALLOWED, user -> {
+        asUser(everything(), user -> {
             user.disassociateKmsKey(r -> r.logGroupName(detached));
             for (String each : List.of(group, detached)) {
                 assertInvalid(() -> messages(user, each));
                 assertInvalid(() -> user.filterLogEvents(r -> r.logGroupName(each)));
                 assertInvalid(() -> query(user, each));
             }
-            for (String each : List.of(key, asymmetric[0], missing, key.replace("us-east-1", "eu-west-1"))) {
+            for (String each : List.of(key, asymmetric, missing, key.replace("us-east-1", "eu-west-1"))) {
                 assertInvalid(() -> user.createLogGroup(r -> r.logGroupName(name()).kmsKeyId(each)));
                 assertInvalid(() -> user.associateKmsKey(r -> r.logGroupName(detached).kmsKeyId(each)));
             }
@@ -294,9 +272,9 @@ class CloudWatchLogsKmsIamIntegrationTest {
         query(user, group);
     }
 
-    private static void assertUnreadable(CloudWatchLogsClient user, String group) {
+    private void assertUnreadable(CloudWatchLogsClient user, String group) {
         assertDenied("kms:Decrypt", () -> messages(user, group));
-        assertDenied("kms:Decrypt", () -> user.getLogEvents(r -> r.logGroupIdentifier(GROUP_ARN + group)
+        assertDenied("kms:Decrypt", () -> user.getLogEvents(r -> r.logGroupIdentifier(groupArn + group)
                 .logStreamName("s")));
         assertDenied("kms:Decrypt", () -> user.filterLogEvents(r -> r.logGroupName(group)));
         // A pattern matching nothing would still tell the caller what the events do not hold.
@@ -309,57 +287,39 @@ class CloudWatchLogsKmsIamIntegrationTest {
      * interruption" to change. A stack's log group has its key like any other, so CloudWatch Logs has to be allowed it.
      */
     @Test
-    void aStacksLogGroupHasTheKeyItsTemplateDeclares() throws Exception {
+    void aStacksLogGroupHasTheKeyItsTemplateDeclares() {
         String key = key();
         String next = key();
-        String[] shut = new String[1];
         String disabled = key();
-        kms(kms -> {
-            shut[0] = kms.createKey(r -> r.policy(keyPolicy(ACCOUNT, null, null))).keyMetadata().arn();
-            kms.disableKey(r -> r.keyId(disabled));
-        });
-        try (CloudFormationClient stacks = AwsTestClients.create(CloudFormationClient.builder(), "test",
-                Region.US_EAST_1, endpoint)) {
-            for (String refused : List.of(shut[0], disabled, "alias/" + UUID.randomUUID())) {
-                String group = name();
-                String stack = "logs-kms-" + UUID.randomUUID();
-                cleanup.register(() -> stacks(admin -> admin.deleteStack(r -> r.stackName(stack))));
-                stacks.createStack(r -> r.stackName(stack).templateBody(template(group, refused)));
-                CfnStackWaits.awaitStatus(stacks, stack, "ROLLBACK_COMPLETE");
-                asAdmin(admin -> assertTrue(admin.describeLogGroups(r -> r.logGroupNamePrefix(group)).logGroups()
-                        .isEmpty()));
-            }
-
+        String shut = kms.createKey(r -> r.policy(keyPolicy(account))).keyMetadata().arn();
+        kms.disableKey(r -> r.keyId(disabled));
+        CloudFormationClient stacks = account.client(CloudFormationClient.builder());
+        for (String refused : List.of(shut, disabled, "alias/" + UUID.randomUUID())) {
             String group = name();
             String stack = "logs-kms-" + UUID.randomUUID();
-            cleanup.register(() -> stacks(admin -> admin.deleteStack(r -> r.stackName(stack))));
-            stacks.createStack(r -> r.stackName(stack).templateBody(template(group, key)));
-            CfnStackWaits.awaitStatus(stacks, stack, "CREATE_COMPLETE");
-            asAdmin(admin -> {
-                assertEquals(key, keyOf(admin, group));
-                admin.createLogStream(r -> r.logGroupName(group).logStreamName("s"));
-            });
-            store(group, "secret");
-            asUser(denied("kms:Decrypt", key), user -> assertUnreadable(user, group));
-
-            stacks.updateStack(r -> r.stackName(stack).templateBody(template(group, next)));
-            CfnStackWaits.awaitStatus(stacks, stack, "UPDATE_COMPLETE");
-            asAdmin(admin -> assertEquals(next, keyOf(admin, group)));
-
-            stacks.updateStack(r -> r.stackName(stack).templateBody(template(group, null)));
-            CfnStackWaits.awaitStatus(stacks, stack, "UPDATE_COMPLETE");
-            asAdmin(admin -> {
-                assertEquals(null, keyOf(admin, group));
-                assertReadable(admin, group);
-            });
+            stacks.createStack(r -> r.stackName(stack).templateBody(template(group, refused)));
+            CfnStackWaits.awaitStatus(stacks, stack, "ROLLBACK_COMPLETE");
+            assertTrue(admin.describeLogGroups(r -> r.logGroupNamePrefix(group)).logGroups()
+                    .isEmpty());
         }
-    }
 
-    private void stacks(Consumer<CloudFormationClient> body) {
-        try (CloudFormationClient admin = AwsTestClients.create(CloudFormationClient.builder(), "test",
-                Region.US_EAST_1, endpoint)) {
-            body.accept(admin);
-        }
+        String group = name();
+        String stack = "logs-kms-" + UUID.randomUUID();
+        stacks.createStack(r -> r.stackName(stack).templateBody(template(group, key)));
+        CfnStackWaits.awaitStatus(stacks, stack, "CREATE_COMPLETE");
+        assertEquals(key, keyOf(admin, group));
+        admin.createLogStream(r -> r.logGroupName(group).logStreamName("s"));
+        store(group, "secret");
+        asUser(denied("kms:Decrypt", key), user -> assertUnreadable(user, group));
+
+        stacks.updateStack(r -> r.stackName(stack).templateBody(template(group, next)));
+        CfnStackWaits.awaitStatus(stacks, stack, "UPDATE_COMPLETE");
+        assertEquals(next, keyOf(admin, group));
+
+        stacks.updateStack(r -> r.stackName(stack).templateBody(template(group, null)));
+        CfnStackWaits.awaitStatus(stacks, stack, "UPDATE_COMPLETE");
+        assertEquals(null, keyOf(admin, group));
+        assertReadable(admin, group);
     }
 
     private static void assertDenied(String said, Runnable call) {
@@ -399,53 +359,17 @@ class CloudWatchLogsKmsIamIntegrationTest {
         return user.describeLogGroups(r -> r.logGroupNamePrefix(group)).logGroups().getFirst().kmsKeyId();
     }
 
-    private static String policy(String... statements) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+    /** The guide's key policy: {@code accounts}, and {@code actions} for CloudWatch Logs on {@code groupArn}. */
+    private static String keyPolicy(String actions, String groupArn, TestAccount... accounts) {
+        return IamTestPolicies.both(keyPolicy(accounts), EnforcementFixtures.policyOf("""
+                {"Effect":"Allow","Principal":{"Service":"logs.us-east-1.amazonaws.com"},"Action":[%s],"Resource":"*",
+                  "Condition":{"ArnLike":{"kms:EncryptionContext:aws:logs:arn":"%s"}}}"""
+                .formatted(actions, "*".equals(groupArn) ? "arn:aws:logs:us-east-1:*:*" : groupArn)));
     }
 
-    private static String allowed(String action, String key) {
-        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + key + "\"}";
-    }
-
-    private static String allowed(String action, String key, String conditions) {
-        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + key
-                + "\",\"Condition\":{\"StringEquals\":{" + conditions + "}}}";
-    }
-
-    /** A policy allowing every CloudWatch Logs and KMS action, and denying {@code action} on {@code key}. */
-    private static String denied(String action, String key) {
-        return policy(LOGS, allowed("kms:*", "*"), "{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\""
-                + key + "\"}");
-    }
-
-    /** The guide's key policy: the account's own, and {@code actions} for CloudWatch Logs on {@code groupArn}. */
-    private static String keyPolicy(String account, String actions, String groupArn) {
-        String root = "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + account
-                + ":root\"},\"Action\":\"kms:*\",\"Resource\":\"*\"}";
-        return actions == null ? policy(root) : policy(root, "{\"Effect\":\"Allow\",\"Principal\":{\"Service\":"
-                + "\"logs.us-east-1.amazonaws.com\"},\"Action\":[" + actions + "],\"Resource\":\"*\",\"Condition\":"
-                + "{\"ArnLike\":{\"kms:EncryptionContext:aws:logs:arn\":\""
-                + ("*".equals(groupArn) ? "arn:aws:logs:us-east-1:*:*" : groupArn) + "\"}}}");
-    }
-
-    private void asUser(String policy, Consumer<CloudWatchLogsClient> body) throws Exception {
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "logs-kms-", "p", policy);
-                CloudWatchLogsClient client = AwsTestClients.create(CloudWatchLogsClient.builder(), user.accessKeyId(),
-                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
-            body.accept(client);
-        }
-    }
-
-    private void kms(Consumer<KmsClient> body) {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            body.accept(kms);
-        }
-    }
-
-    private String key() {
-        String[] key = new String[1];
-        kms(kms -> key[0] = kms.createKey(r -> r.policy(keyPolicy(ACCOUNT, USE, "*"))).keyMetadata().arn());
-        return key[0];
+    @Override
+    protected String key() {
+        return kms.createKey(r -> r.policy(keyPolicy(USE, "*", account))).keyMetadata().arn();
     }
 
     private static String name() {
@@ -455,21 +379,13 @@ class CloudWatchLogsKmsIamIntegrationTest {
     /** A log group with a stream {@code s}, encrypted with {@code key}, or as CloudWatch Logs does for null. */
     private String group(String key) {
         String group = name();
-        asAdmin(admin -> {
-            admin.createLogGroup(r -> r.logGroupName(group).kmsKeyId(key));
-            admin.createLogStream(r -> r.logGroupName(group).logStreamName("s"));
-        });
+        admin.createLogGroup(r -> r.logGroupName(group).kmsKeyId(key));
+        admin.createLogStream(r -> r.logGroupName(group).logStreamName("s"));
         return group;
     }
 
     private void store(String group, String message) {
-        asAdmin(admin -> put(admin, group, message));
+        put(admin, group, message);
     }
 
-    private void asAdmin(Consumer<CloudWatchLogsClient> body) {
-        try (CloudWatchLogsClient admin = AwsTestClients.create(CloudWatchLogsClient.builder(), "test",
-                Region.US_EAST_1, endpoint)) {
-            body.accept(admin);
-        }
-    }
 }

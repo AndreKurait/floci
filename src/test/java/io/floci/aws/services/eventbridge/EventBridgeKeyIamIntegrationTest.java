@@ -1,11 +1,10 @@
 package io.floci.aws.services.eventbridge;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.KeyCaller;
 import io.floci.aws.testing.KmsKeyFixtures;
-import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -15,7 +14,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.EventBridgeException;
 import software.amazon.awssdk.services.kms.KmsClient;
@@ -23,9 +21,7 @@ import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
@@ -71,12 +67,9 @@ class EventBridgeKeyIamIntegrationTest {
     }
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller user = new KeyCaller("events:*", "secretsmanager:*", "cloudformation:*");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(780000000000L, 789999999999L));
-    private final String user = uniqueName("encrypts");
     private final String name = uniqueName("keyed");
-    private String accessKeyId;
     private EventBridgeClient root;
     private EventBridgeClient caller;
     private KmsClient kms;
@@ -84,22 +77,15 @@ class EventBridgeKeyIamIntegrationTest {
 
     @BeforeEach
     void open() {
-        EnforcementFixtures.UserCredentials credentials =
-                EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user);
-        accessKeyId = credentials.accessKeyId();
-        root = AwsTestClients.create(EventBridgeClient.builder(), account, Region.US_EAST_1);
-        caller = AwsTestClients.create(EventBridgeClient.builder(), accessKeyId, credentials.secretAccessKey(),
-                Region.US_EAST_1);
-        kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1);
+        root = user.admin(EventBridgeClient.builder());
+        caller = user.client(EventBridgeClient.builder());
+        kms = user.admin(KmsClient.builder());
         key = key();
     }
 
     @AfterEach
     void deleteWhatWasMade() {
         EventBridgeKeyRequest.deleteAll(root);
-        root.close();
-        caller.close();
-        kms.close();
     }
 
     // Catches: something encrypted for a caller who may not use the key, or one of the permissions not asked for.
@@ -108,11 +94,11 @@ class EventBridgeKeyIamIntegrationTest {
     void whoeverNamesAKeyNeedsWhatAwsListsOnIt(EventBridgeKeyRequest request) {
         request.prepare(root, name);
         for (String missing : needed(request)) {
-            allow(statement("Allow", without(needed(request), missing), key),
+            user.allow(statement("Allow", without(needed(request), missing), key),
                     statement("Allow", missing, key + "-other"));
             assertNotAllowed(request, missing);
         }
-        allow(statement("Allow", needed(request), key));
+        user.allow(statement("Allow", needed(request), key));
         request.send(caller, name, key);
         assertEquals(key, request.keyOf(root, name));
     }
@@ -126,14 +112,14 @@ class EventBridgeKeyIamIntegrationTest {
                 || request == EventBridgeKeyRequest.UPDATE_CONNECTION;
         String through = like("kms:ViaService", (connection ? "secretsmanager" : "events") + ".%s.amazonaws.com");
         String encrypts = like("kms:EncryptionContext:" + (connection ? "SecretARN" : ENCRYPTS_A_BUS), "%s");
-        String holder = request.encrypts(account, name);
+        String holder = request.encrypts(user.account(), name);
         String describes = statement("Allow", DESCRIBE_KEY, key);
         request.prepare(root, name);
         for (String refusing : List.of(through.formatted("us-west-2"), encrypts.formatted(holder + "-other"))) {
-            allow(describes, onlyWith(refusing));
+            user.allow(describes, onlyWith(refusing));
             assertNotAllowed(request, without(needed(request), DESCRIBE_KEY).getFirst());
         }
-        allow(describes, onlyWith(through.formatted("us-east-1") + "," + encrypts.formatted(holder)));
+        user.allow(describes, onlyWith(through.formatted("us-east-1") + "," + encrypts.formatted(holder)));
         request.send(caller, name, key);
         assertEquals(key, request.keyOf(root, name));
     }
@@ -143,7 +129,7 @@ class EventBridgeKeyIamIntegrationTest {
     @EnumSource
     void aRequestWithoutAKeyNeedsNothingOfAwsKms(EventBridgeKeyRequest request) {
         request.prepare(root, name);
-        allow();
+        user.allow();
         request.send(caller, name, null);
         assertNull(request.keyOf(root, name));
     }
@@ -153,14 +139,15 @@ class EventBridgeKeyIamIntegrationTest {
     @EnumSource(names = {"CREATE_EVENT_BUS", "UPDATE_EVENT_BUS", "CREATE_ARCHIVE", "UPDATE_ARCHIVE"})
     void theKeyPolicyHasToLetEventBridgeUseTheKey(EventBridgeKeyRequest request) {
         request.prepare(root, name);
-        allow(statement("Allow", "kms:*", "*"));
-        putKeyPolicy(KmsKeyFixtures.defaultPolicy(account));
+        user.allow(statement("Allow", "kms:*", "*"));
+        putKeyPolicy(KmsKeyFixtures.defaultPolicy(user.account()));
         assertRefusedForEventBridge(request, "GenerateDataKey");
         for (String missing : neededByEventBridge(request)) {
-            putKeyPolicy(KmsKeyFixtures.allowing(account, EVENTS, without(neededByEventBridge(request), missing)));
+            putKeyPolicy(KmsKeyFixtures.allowing(user.account(), EVENTS,
+                    without(neededByEventBridge(request), missing)));
             assertRefusedForEventBridge(request, missing.substring("kms:".length()));
         }
-        putKeyPolicy(KmsKeyFixtures.allowing(account, EVENTS, neededByEventBridge(request)));
+        putKeyPolicy(KmsKeyFixtures.allowing(user.account(), EVENTS, neededByEventBridge(request)));
         request.send(caller, name, key);
         assertEquals(key, request.keyOf(root, name));
     }
@@ -170,19 +157,19 @@ class EventBridgeKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource(names = {"CREATE_EVENT_BUS", "UPDATE_EVENT_BUS", "CREATE_ARCHIVE", "UPDATE_ARCHIVE"})
     void theConditionsOfTheGuidesKeyPoliciesHold(EventBridgeKeyRequest request) {
-        String bus = request.encrypts(account, name);
+        String bus = request.encrypts(user.account(), name);
         String encrypts = like("kms:EncryptionContext:" + ENCRYPTS_A_BUS, "%s");
         String source = like("aws:SourceArn", "%s");
         String sourceAccount = like("aws:SourceAccount", "%s");
         request.prepare(root, name);
-        allow(statement("Allow", "kms:*", "*"));
+        user.allow(statement("Allow", "kms:*", "*"));
         for (String refusing : List.of(encrypts.formatted(bus + "-other"), source.formatted(bus + "-other"),
                 sourceAccount.formatted("000000000000"))) {
             putKeyPolicy(eventBridgeOnlyWith(refusing));
             assertRefusedForEventBridge(request, "GenerateDataKey");
         }
         putKeyPolicy(eventBridgeOnlyWith(String.join(",", encrypts.formatted(bus), source.formatted(bus),
-                sourceAccount.formatted(account))));
+                sourceAccount.formatted(user.account()))));
         request.send(caller, name, key);
         assertEquals(key, request.keyOf(root, name));
     }
@@ -192,9 +179,9 @@ class EventBridgeKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource(names = {"CREATE_CONNECTION", "UPDATE_CONNECTION"})
     void aConnectionsKeyIsUsedForItsCallerAlone(EventBridgeKeyRequest request) {
-        putKeyPolicy(KmsKeyFixtures.defaultPolicy(account));
+        putKeyPolicy(KmsKeyFixtures.defaultPolicy(user.account()));
         request.prepare(root, name);
-        allow(statement("Allow", needed(request), key));
+        user.allow(statement("Allow", needed(request), key));
         request.send(caller, name, key);
         assertEquals(key, request.keyOf(root, name));
     }
@@ -207,19 +194,19 @@ class EventBridgeKeyIamIntegrationTest {
         List<String> onSecret = List.of(request == EventBridgeKeyRequest.CREATE_CONNECTION
                 ? "secretsmanager:CreateSecret" : "secretsmanager:UpdateSecret", "secretsmanager:GetSecretValue",
                 "secretsmanager:PutSecretValue");
-        String secret = request.encrypts(account, name);
+        String secret = request.encrypts(user.account(), name);
         request.prepare(root, name);
         for (String missing : onSecret) {
-            allowAlone("events:*", statement("Allow", without(onSecret, missing), secret),
+            user.allowAlone(statement("Allow", "events:*", "*"), statement("Allow", without(onSecret, missing), secret),
                     statement("Allow", missing, secret.replace(name, name + "-other")));
             EventBridgeException refused = refusal(request, null);
             assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
             assertEquals(400, refused.statusCode());
             assertTrue(refused.awsErrorDetails().errorMessage().contains(
-                    refused(missing, secret.substring(0, secret.length() - 1))), refused.getMessage());
+                    user.refusal(missing, secret.substring(0, secret.length() - 1))), refused.getMessage());
             assertUntouched(request, missing);
         }
-        allowAlone("events:*", statement("Allow", onSecret, secret));
+        user.allowAlone(statement("Allow", "events:*", "*"), statement("Allow", onSecret, secret));
         request.send(caller, name, null);
         assertTrue(request.isMade(root, name));
     }
@@ -231,15 +218,16 @@ class EventBridgeKeyIamIntegrationTest {
         EventBridgeKeyRequest.CREATE_CONNECTION.send(root, name, key);
         List<String> needed = needed(EventBridgeKeyRequest.CREATE_CONNECTION);
         for (String missing : needed) {
-            allow(statement("Allow", without(needed, missing), key));
+            user.allow(statement("Allow", without(needed, missing), key));
             EventBridgeException refused = assertThrows(EventBridgeException.class, () -> giveAnotherValue("refused"));
             assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
-            assertTrue(refused.awsErrorDetails().errorMessage().contains(refused(missing, key)), refused.getMessage());
+            assertTrue(refused.awsErrorDetails().errorMessage().contains(user.refusal(missing, key)),
+                    refused.getMessage());
             assertNull(root.describeConnection(read -> read.name(name)).description());
         }
-        allow();
+        user.allow();
         caller.updateConnection(update -> update.name(name).description("the same value"));
-        allow(statement("Allow", needed, key));
+        user.allow(statement("Allow", needed, key));
         giveAnotherValue("changed");
         assertEquals("changed", root.describeConnection(read -> read.name(name)).description());
     }
@@ -247,7 +235,9 @@ class EventBridgeKeyIamIntegrationTest {
     // Catches: a connection refused to a user with AWS's own policy for EventBridge.
     @Test
     void theManagedPolicyForEventBridgeIsEnoughForAConnection() {
-        EnforcementFixtures.query(RestAssured.port, auth(account, "iam"), "AttachUserPolicy", "UserName", user,
+        user.allowAlone();
+        EnforcementFixtures.query(RestAssured.port, user.rootAuth("iam"), "AttachUserPolicy",
+                "UserName", user.userName(),
                 "PolicyArn", "arn:aws:iam::aws:policy/AmazonEventBridgeFullAccess").statusCode(200);
         EventBridgeKeyRequest.CREATE_CONNECTION.send(caller, name, null);
         EventBridgeKeyRequest.UPDATE_CONNECTION.send(caller, name, null);
@@ -259,16 +249,17 @@ class EventBridgeKeyIamIntegrationTest {
         EventBridgeKeyRequest update = EventBridgeKeyRequest.UPDATE_EVENT_BUS;
         EventBridgeKeyRequest.CREATE_EVENT_BUS.send(root, name, key);
         for (String missing : needed(update)) {
-            allow(statement("Allow", without(needed(update), missing), key));
+            user.allow(statement("Allow", without(needed(update), missing), key));
             EventBridgeException refused = refusal(update, "");
             assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
-            assertTrue(refused.awsErrorDetails().errorMessage().contains(refused(missing, key)), refused.getMessage());
+            assertTrue(refused.awsErrorDetails().errorMessage().contains(user.refusal(missing, key)),
+                    refused.getMessage());
             assertEquals(key, update.keyOf(root, name));
         }
-        allow(statement("Allow", needed(update), key));
+        user.allow(statement("Allow", needed(update), key));
         update.send(caller, name, "");
         assertNull(update.keyOf(root, name));
-        allow();
+        user.allow();
         update.send(caller, name, "");
     }
 
@@ -278,7 +269,7 @@ class EventBridgeKeyIamIntegrationTest {
     @EnumSource
     void aKeyThatCannotBeUsedIsRefused(EventBridgeKeyRequest request) {
         request.prepare(root, name);
-        allow(statement("Allow", "kms:*", "*"));
+        user.allow(statement("Allow", "kms:*", "*"));
         String asymmetric = kms.createKey(create -> create.keySpec(KeySpec.RSA_2048)
                 .keyUsage(KeyUsageType.ENCRYPT_DECRYPT).policy(usedByEvents())).keyMetadata().arn();
         String disabled = key();
@@ -296,31 +287,31 @@ class EventBridgeKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource(names = {"CREATE_EVENT_BUS", "CREATE_ARCHIVE", "CREATE_CONNECTION"})
     void aStackNeedsThemOfItsCaller(EventBridgeKeyRequest request) {
-        String stacks = auth(account, "cloudformation");
+        String stacks = user.rootAuth("cloudformation");
         String other = key();
         request.prepare(root, name);
 
-        allow();
+        user.allow();
         deploy("CreateStack", request, key, "first", "");
         assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(name, stacks).status());
         String reason = CfnStackWaits.failedResourceReason(name, stacks);
-        assertTrue(reason.contains(refused(needed(request).getFirst(), key)), reason);
+        assertTrue(reason.contains(user.refusal(needed(request).getFirst(), key)), reason);
         assertFalse(request.isMade(root, name));
         CfnStackWaits.deleteStack(name, stacks);
 
-        allow(statement("Allow", needed(request), key));
+        user.allow(statement("Allow", needed(request), key));
         deploy("CreateStack", request, key, "first", "");
         CfnStackWaits.awaitStatus(name, "CREATE_COMPLETE", stacks);
         assertEquals(key, request.keyOf(root, name));
 
-        allow();
+        user.allow();
         deploy("UpdateStack", request, key, "second", "");
         CfnStackWaits.awaitStatus(name, "UPDATE_COMPLETE", stacks);
         deploy("UpdateStack", request, other, "third", "");
         CfnStackWaits.awaitStatus(name, "UPDATE_ROLLBACK_COMPLETE", stacks);
         assertEquals(key, request.keyOf(root, name));
 
-        allow(statement("Allow", "kms:*", other));
+        user.allow(statement("Allow", "kms:*", other));
         deploy("UpdateStack", request, other, "third", """
                 ,"Fails": {"Type": "AWS::Events::EventBus", "DependsOn": "Made",
                 "Properties": {"Description": "has no name"}}""");
@@ -341,17 +332,17 @@ class EventBridgeKeyIamIntegrationTest {
                     "AuthParameters": {"ApiKeyAuthParameters": {"ApiKeyName": "x-orders",
                     "ApiKeyValue": "not-a-key"}}""";
         };
-        EnforcementFixtures.query(RestAssured.port, auth(accessKeyId, "cloudformation"), operation, "StackName", name,
+        EnforcementFixtures.query(RestAssured.port, user.auth("cloudformation"), operation, "StackName", name,
                 "TemplateBody", "{\"Resources\": {\"Made\": {\"Type\": "
-                        + made.formatted(name, request.encrypts(account, name)) + ", \"Description\": \"" + description
-                        + "\", \"KmsKeyIdentifier\": \"" + named + "\"}}" + more + "}}").statusCode(200);
+                        + made.formatted(name, request.encrypts(user.account(), name)) + ", \"Description\": \""
+                        + description + "\", \"KmsKeyIdentifier\": \"" + named + "\"}}" + more + "}}").statusCode(200);
     }
 
     private void assertNotAllowed(EventBridgeKeyRequest request, String action) {
         EventBridgeException refused = refusal(request, key);
         assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
         assertEquals(400, refused.statusCode());
-        assertTrue(refused.awsErrorDetails().errorMessage().contains(refused(action, key)), refused.getMessage());
+        assertTrue(refused.awsErrorDetails().errorMessage().contains(user.refusal(action, key)), refused.getMessage());
         assertUntouched(request, action);
     }
 
@@ -386,10 +377,6 @@ class EventBridgeKeyIamIntegrationTest {
         return assertThrows(EventBridgeException.class, () -> request.send(caller, name, named));
     }
 
-    private String refused(String action, String named) {
-        return "user/" + user + " is not authorized to perform: " + action + " on resource: " + named;
-    }
-
     private static List<String> without(List<String> actions, String action) {
         return actions.stream().filter(listed -> !listed.equals(action)).toList();
     }
@@ -410,11 +397,11 @@ class EventBridgeKeyIamIntegrationTest {
                 {"Effect":"Allow","Principal":{"Service":"%s"},"Action":"kms:DescribeKey","Resource":"*"},
                 {"Effect":"Allow","Principal":{"Service":"%s"},"Action":["kms:GenerateDataKey","kms:Decrypt",
                   "kms:ReEncrypt*"],"Resource":"*","Condition":{"StringLike":{%s}}}"""
-                .formatted(account, EVENTS, EVENTS, condition));
+                .formatted(user.account(), EVENTS, EVENTS, condition));
     }
 
     private String usedByEvents() {
-        return KmsKeyFixtures.allowing(account, EVENTS, List.of("kms:*"));
+        return KmsKeyFixtures.allowing(user.account(), EVENTS, List.of("kms:*"));
     }
 
     private void giveAnotherValue(String description) {
@@ -430,18 +417,4 @@ class EventBridgeKeyIamIntegrationTest {
         kms.putKeyPolicy(put -> put.keyId(key).policy(policy));
     }
 
-    /** Gives the user the permissions of EventBridge and CloudFormation and {@code statements} alone. */
-    private void allow(String... statements) {
-        put(statement("Allow", List.of("events:*", "secretsmanager:*", "cloudformation:*"), "*"), statements);
-    }
-
-    /** Gives the user {@code own} on everything and {@code statements} alone. */
-    private void allowAlone(String own, String... statements) {
-        put(statement("Allow", own, "*"), statements);
-    }
-
-    private void put(String own, String... statements) {
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "only",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
-    }
 }

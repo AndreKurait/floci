@@ -1,10 +1,9 @@
 package io.floci.aws.services.sagemaker;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -17,9 +16,8 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.kms.model.KeySpec;
-import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.sagemaker.SageMakerClient;
 import software.amazon.awssdk.services.sagemaker.model.AuthMode;
 import software.amazon.awssdk.services.sagemaker.model.DescribeTrainingJobResponse;
@@ -32,10 +30,7 @@ import software.amazon.awssdk.services.sagemaker.model.TrainingInstanceType;
 import software.amazon.awssdk.services.sagemaker.model.TrainingJobStatus;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -74,16 +69,12 @@ class SageMakerKeyIamIntegrationTest {
     }
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
+    final KeyCaller user = new KeyCaller("sagemaker:*", "iam:*", "ec2:*", "elasticfilesystem:*", "cloudformation:*");
     @InjectMock
     SageMakerTrainingRunner trainer;
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(770000000000L, 779999999999L));
-    private final String user = uniqueName("encrypts");
     private final String name = uniqueName("keyed");
-    private final String role = uniqueName("trains");
-    private String accessKeyId;
+    private Role role;
     private String roleArn;
     private SageMakerClient root;
     private SageMakerClient caller;
@@ -92,16 +83,12 @@ class SageMakerKeyIamIntegrationTest {
 
     @BeforeEach
     void open() {
-        String iam = auth(account, "iam");
-        EnforcementFixtures.UserCredentials credentials =
-                EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
-        accessKeyId = credentials.accessKeyId();
-        roleArn = createRole(role, "sagemaker.amazonaws.com", statement("Allow", "s3:*", "*"));
-        root = AwsTestClients.create(SageMakerClient.builder(), account, Region.US_EAST_1);
-        caller = AwsTestClients.create(SageMakerClient.builder(), accessKeyId, credentials.secretAccessKey(),
-                Region.US_EAST_1);
-        kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1);
-        key = kms.createKey().keyMetadata().arn();
+        role = user.role("sagemaker.amazonaws.com", statement("Allow", "s3:*", "*"));
+        roleArn = role.arn();
+        root = user.admin(SageMakerClient.builder());
+        caller = user.client(SageMakerClient.builder());
+        kms = user.admin(KmsClient.builder());
+        key = user.key();
     }
 
     @AfterEach
@@ -110,9 +97,6 @@ class SageMakerKeyIamIntegrationTest {
                 root.deleteEndpoint(delete -> delete.endpointName(made.endpointName())));
         root.listDomains(all -> { }).domains().forEach(made ->
                 root.deleteDomain(delete -> delete.domainId(made.domainId())));
-        root.close();
-        caller.close();
-        kms.close();
     }
 
     // Catches: a volume encrypted for a caller who may not use the key, or one of the permissions not asked for.
@@ -121,11 +105,11 @@ class SageMakerKeyIamIntegrationTest {
     void whoeverNamesAKeyNeedsWhatTheReferenceListsOnIt(Request request) {
         prepare(request, key);
         for (String missing : request.needed) {
-            allow(statement("Allow", request.needed.stream().filter(action -> !action.equals(missing))
+            user.allow(statement("Allow", request.needed.stream().filter(action -> !action.equals(missing))
                     .toList(), key), statement("Allow", missing, key + "-other"));
             assertNotAllowed(request, missing);
         }
-        allow(statement("Allow", request.needed, key));
+        user.allow(statement("Allow", request.needed, key));
         send(request, key);
         assertTrue(isMade(request));
     }
@@ -138,10 +122,10 @@ class SageMakerKeyIamIntegrationTest {
         prepare(request, key);
         for (String condition : List.of(equal("kms:ViaService", "sagemaker.us-west-2.amazonaws.com"),
                 equal("kms:GranteePrincipal", "sagemaker.amazonaws.com"))) {
-            allow(onlyWith(condition));
+            user.allow(onlyWith(condition));
             assertNotAllowed(request, CREATE_GRANT);
         }
-        allow(onlyWith(equal("kms:ViaService", THROUGH_SAGEMAKER)));
+        user.allow(onlyWith(equal("kms:ViaService", THROUGH_SAGEMAKER)));
         send(request, key);
         assertTrue(isMade(request));
     }
@@ -151,7 +135,7 @@ class SageMakerKeyIamIntegrationTest {
     @EnumSource
     void aRequestWithoutAKeyNeedsNothingOfAwsKms(Request request) {
         prepare(request, null);
-        allow();
+        user.allow();
         send(request, null);
         assertTrue(isMade(request));
     }
@@ -160,12 +144,8 @@ class SageMakerKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aKeyThatCannotBeUsedIsRefused(Request request) {
-        allow(statement("Allow", "kms:*", "*"));
-        String asymmetric = kms.createKey(create -> create.keySpec(KeySpec.RSA_2048)
-                .keyUsage(KeyUsageType.ENCRYPT_DECRYPT)).keyMetadata().arn();
-        String disabled = kms.createKey().keyMetadata().arn();
-        kms.disableKey(disable -> disable.keyId(disabled));
-        for (String unusable : List.of("alias/none", asymmetric, disabled)) {
+        user.allow(statement("Allow", "kms:*", "*"));
+        for (String unusable : user.unusableKeys(Region.US_EAST_1).subList(0, 3)) {
             prepare(request, unusable);
             assertEquals("ValidationException", refusal(() -> send(request, unusable)).awsErrorDetails().errorCode());
             assertFalse(isMade(request), unusable);
@@ -176,18 +156,16 @@ class SageMakerKeyIamIntegrationTest {
     // asked for a permission the role has.
     @Test
     void aTrainingJobNeedsThePermissionOfItsRoleOrItsCaller() {
-        allow();
+        user.allow();
         assertStarts(null, roleArn);
         assertFails(DENIED, key, roleArn);
-        allow(statement("Allow", CREATE_GRANT, key));
+        user.allow(statement("Allow", CREATE_GRANT, key));
         assertStarts(key, roleArn);
-        allow();
-        allowRole(statement("Allow", CREATE_GRANT, key));
+        user.allow();
+        user.allow(role, statement("Allow", CREATE_GRANT, key));
         assertStarts(key, roleArn);
         // SageMaker gets no credentials of a role that doesn't trust it.
-        String untrusting = createRole(uniqueName("computes"), "lambda.amazonaws.com",
-                statement("Allow", CREATE_GRANT, key));
-        assertFails(DENIED, key, untrusting);
+        assertFails(DENIED, key, user.role("lambda.amazonaws.com", statement("Allow", CREATE_GRANT, key)).arn());
     }
 
     // Catches: SageMaker taken for what the role's request comes through, though it "calls CreateGrant directly with
@@ -196,21 +174,21 @@ class SageMakerKeyIamIntegrationTest {
     void theGrantForAVolumeIsWhatTheGuideSaysOfIt() {
         String operations = "{\"ForAllValues:StringEquals\":{\"kms:GrantOperations\":[\"Encrypt\",\"Decrypt\","
                 + "\"ReEncryptFrom\",\"ReEncryptTo\",\"GenerateDataKeyWithoutPlaintext\"%s]}}";
-        allow();
+        user.allow();
         for (String refusing : List.of(equal("kms:ViaService", THROUGH_SAGEMAKER), operations.formatted(""),
                 equal("kms:GranteePrincipal", "sagemaker.amazonaws.com"))) {
-            allowRole(onlyWith(refusing));
+            user.allow(role, onlyWith(refusing));
             assertFails(DENIED, key, roleArn);
         }
         for (String met : List.of("{\"Null\":{\"kms:ViaService\":\"true\"}}",
                 operations.formatted(",\"CreateGrant\""))) {
-            allowRole(onlyWith(met));
+            user.allow(role, onlyWith(met));
             assertStarts(key, roleArn);
         }
-        allowRole(statement("Allow", "s3:*", "*"));
-        allow(onlyWith(equal("kms:ViaService", "sagemaker.us-west-2.amazonaws.com")));
+        user.allow(role, statement("Allow", "s3:*", "*"));
+        user.allow(onlyWith(equal("kms:ViaService", "sagemaker.us-west-2.amazonaws.com")));
         assertFails(DENIED, key, roleArn);
-        allow(onlyWith(equal("kms:ViaService", THROUGH_SAGEMAKER)));
+        user.allow(onlyWith(equal("kms:ViaService", THROUGH_SAGEMAKER)));
         assertStarts(key, roleArn);
     }
 
@@ -222,10 +200,10 @@ class SageMakerKeyIamIntegrationTest {
                 "{\"Bool\":{\"aws:ViaAWSService\":\"true\"}}",
                 "{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"sagemaker.amazonaws.com\"}}");
         for (String condition : throughAService) {
-            allow();
-            allowRole(onlyWith(condition));
+            user.allow();
+            user.allow(role, onlyWith(condition));
             assertFails(DENIED, key, roleArn);
-            allow(onlyWith(condition));
+            user.allow(onlyWith(condition));
             assertStarts(key, roleArn);
         }
     }
@@ -233,11 +211,10 @@ class SageMakerKeyIamIntegrationTest {
     // Catches: a training job run with a key that isn't there or can't be used, for a role and a caller allowed all.
     @Test
     void aTrainingJobFailsForAKeyThatCannotBeUsed() {
-        allow(statement("Allow", "kms:*", "*"));
-        allowRole(statement("Allow", "kms:*", "*"));
+        user.allow(statement("Allow", "kms:*", "*"));
+        user.allow(role, statement("Allow", "kms:*", "*"));
         assertFails("KMS Key not found", "00000000-0000-0000-0000-000000000000", roleArn);
-        String asymmetric = kms.createKey(create -> create.keySpec(KeySpec.RSA_2048)
-                .keyUsage(KeyUsageType.ENCRYPT_DECRYPT)).keyMetadata().arn();
+        String asymmetric = user.asymmetricKey(Region.US_EAST_1);
         assertFails("Unable to use KMS key " + asymmetric + ": You cannot generate a data key with an asymmetric CMK",
                 asymmetric, roleArn);
         kms.disableKey(disable -> disable.keyId(key));
@@ -249,7 +226,7 @@ class SageMakerKeyIamIntegrationTest {
     // Catches: the deprecated name of a domain's key taken without a check.
     @Test
     void aDomainsKeyByItsFormerNameNeedsTheSame() {
-        allow();
+        user.allow();
         Executable create = () -> caller.createDomain(domain -> domain.domainName(name).authMode(AuthMode.IAM)
                 .defaultUserSettings(settings -> settings.executionRole(roleArn)).homeEfsFileSystemKmsKeyId(key));
         assertDenied(CREATE_GRANT, refusal(create));
@@ -259,9 +236,9 @@ class SageMakerKeyIamIntegrationTest {
     // Catches: a stack that has a domain or an endpoint encrypted with a key its caller may not use.
     @Test
     void aStackNeedsThemOfItsCaller() {
-        String stacks = auth(account, "cloudformation");
+        String stacks = user.rootAuth("cloudformation");
         prepare(Request.CREATE_ENDPOINT, key);
-        allow();
+        user.allow();
         for (String made : List.of("""
                 "AWS::SageMaker::Domain", "Properties": {"DomainName": "%1$s", "AuthMode": "IAM", "KmsKeyId": "%2$s",
                 "DefaultUserSettings": {"ExecutionRole": "%3$s"}}""", """
@@ -273,7 +250,7 @@ class SageMakerKeyIamIntegrationTest {
             assertFalse(isMade(Request.CREATE_DOMAIN) || isMade(Request.CREATE_ENDPOINT));
             CfnStackWaits.deleteStack(name, stacks);
         }
-        allow(statement("Allow", Request.CREATE_DOMAIN.needed, key));
+        user.allow(statement("Allow", Request.CREATE_DOMAIN.needed, key));
         createStack("""
                 "AWS::SageMaker::Domain", "Properties": {"DomainName": "%1$s", "AuthMode": "IAM", "KmsKeyId": "%2$s",
                 "DefaultUserSettings": {"ExecutionRole": "%3$s"}}""");
@@ -282,7 +259,7 @@ class SageMakerKeyIamIntegrationTest {
     }
 
     private void createStack(String resource) {
-        EnforcementFixtures.query(RestAssured.port, auth(accessKeyId, "cloudformation"), "CreateStack", "StackName",
+        EnforcementFixtures.query(RestAssured.port, user.auth("cloudformation"), "CreateStack", "StackName",
                 name, "TemplateBody", "{\"Resources\": {\"Made\": {\"Type\": "
                         + resource.formatted(name, key, roleArn) + "}}}").statusCode(200);
     }
@@ -366,44 +343,24 @@ class SageMakerKeyIamIntegrationTest {
         assertFalse(isMade(request), request + " without " + action);
     }
 
+    private static SageMakerException refusal(Executable request) {
+        return assertThrows(SageMakerException.class, request);
+    }
+
     private void assertDenied(String action, SageMakerException refusal) {
         assertEquals("AccessDeniedException", refusal.awsErrorDetails().errorCode());
         assertTrue(refusal.awsErrorDetails().errorMessage().contains(refused(action)), refusal.getMessage());
     }
 
     private String refused(String action) {
-        return "user/" + user + " is not authorized to perform: " + action + " on resource: " + key;
-    }
-
-    private static SageMakerException refusal(Executable request) {
-        return assertThrows(SageMakerException.class, request);
-    }
-
-    private static String equal(String conditionKey, String value) {
-        return "{\"StringEquals\":{\"%s\":\"%s\"}}".formatted(conditionKey, value);
+        return user.refusal(action, key);
     }
 
     private static String onlyWith(String condition) {
         return "{\"Effect\":\"Allow\",\"Action\":\"kms:*\",\"Resource\":\"*\",\"Condition\":" + condition + "}";
     }
 
-    private String createRole(String roleName, String trusted, String statement) {
-        return EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/", roleName, """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Principal":{"Service":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(trusted), policyOf(statement));
-    }
-
-    /** Gives the execution role {@code statement} alone. */
-    private void allowRole(String statement) {
-        EnforcementFixtures.query(RestAssured.port, auth(account, "iam"), "PutRolePolicy", "RoleName", role,
-                "PolicyName", "p", "PolicyDocument", policyOf(statement)).statusCode(200);
-    }
-
-    /** Gives the user the permissions of SageMaker, its role and CloudFormation and {@code statements} alone. */
-    private void allow(String... statements) {
-        String own = statement("Allow", List.of("sagemaker:*", "iam:*", "ec2:*", "elasticfilesystem:*",
-                "cloudformation:*"), "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "only",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
+    private static String equal(String conditionKey, String value) {
+        return "{\"StringEquals\":{\"%s\":\"%s\"}}".formatted(conditionKey, value);
     }
 }

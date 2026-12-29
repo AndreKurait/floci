@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.testing.TestAccounts;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.SigV4aSigning;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -9,7 +10,6 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -17,23 +17,27 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(IssuedSessionIntegrationTest.Enabled.class)
 class IssuedSessionIntegrationTest {
     private static final String BASE = "/_floci/iam/issued-sessions/";
-    private final List<String> roleNames = new ArrayList<>();
-    private final List<String> issuedKeys = new ArrayList<>();
-    private final List<String> policyArns = new ArrayList<>();
+    private final String account = TestAccounts.randomId();
+    /** What {@link #assume} made last. */
+    private String role;
+    private String policyArn;
     @Inject
     IamService iam;
 
@@ -45,20 +49,6 @@ class IssuedSessionIntegrationTest {
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci.services.iam.issued-session-verification-enabled", "true",
                     "floci.auth.validate-signatures", "false");
-        }
-    }
-
-    @AfterEach
-    void deleteRoles() {
-        for (String key : issuedKeys) {
-            iam.unregisterSession("000000000000", key);
-            assertTrue(iam.issuedSessionCandidates(key).isEmpty());
-        }
-        for (String name : roleNames) {
-            query("iam", Map.of("Action", "DeleteRole", "RoleName", name)).statusCode(200);
-        }
-        for (String arn : policyArns) {
-            query("iam", Map.of("Action", "DeletePolicy", "PolicyArn", arn)).statusCode(200);
         }
     }
 
@@ -134,7 +124,7 @@ class IssuedSessionIntegrationTest {
         ValidatableResponse assumed = assume(null, false);
         Map<String, String> request = proof(field(assumed, "Credentials.AccessKeyId"), field(assumed, "Credentials.SessionToken"),
                 field(assumed, "Credentials.SecretAccessKey"));
-        String name = roleNames.getFirst();
+        String name = role;
         query("iam", Map.of("Action", "DeleteRole", "RoleName", name)).statusCode(200);
         given().contentType("application/json").body(request).post(BASE + "verify").then().statusCode(403);
         createRole(name);
@@ -168,7 +158,7 @@ class IssuedSessionIntegrationTest {
                         .extract().as(Map.class);
                 assertEquals(policy != null, verified.containsKey("sessionPolicy"));
                 assertEquals(policy, verified.get("sessionPolicy"));
-                assertEquals(managed ? List.of(policyArns.getLast()) : null, verified.get("sessionPolicyArns"));
+                assertEquals(managed ? List.of(policyArn) : null, verified.get("sessionPolicyArns"));
 
                 Map<String, Object> found = given().filter(signed(assumed)).contentType("application/json")
                         .body(Map.of("correlationId", "restricted", "accessKeyId", key)).post(BASE + "lookup")
@@ -182,12 +172,12 @@ class IssuedSessionIntegrationTest {
     @Test
     void verifyNamesTheTagsOfTheSessionAndOfTheOnesBeforeIt() throws Exception {
         assume(null, false);
-        String role = "arn:aws:iam::000000000000:role/" + roleNames.getFirst();
-        ValidatableResponse first = query("sts", Map.of("Action", "AssumeRole", "RoleArn", role,
+        String arn = "arn:aws:iam::" + account + ":role/" + role;
+        ValidatableResponse first = query("sts", Map.of("Action", "AssumeRole", "RoleArn", arn,
                 "RoleSessionName", "first", "Tags.member.1.Key", "client", "Tags.member.1.Value", "a1",
                 "Tags.member.2.Key", "team", "Tags.member.2.Value", "blue",
                 "TransitiveTagKeys.member.1", "client")).statusCode(200);
-        ValidatableResponse second = given().formParams(Map.of("Action", "AssumeRole", "RoleArn", role,
+        ValidatableResponse second = given().formParams(Map.of("Action", "AssumeRole", "RoleArn", arn,
                 "RoleSessionName", "second"))
                 .header("Authorization", authorization("sts", field(first, "Credentials.AccessKeyId")))
                 .header("X-Amz-Security-Token", field(first, "Credentials.SessionToken")).post("/")
@@ -273,15 +263,15 @@ class IssuedSessionIntegrationTest {
 
     @Test
     void aSessionOfTheAccountsRootIsRefusedEvenWithItsRealTokenAndSecret() throws Exception {
-        verified(sessionToken("test"), null).statusCode(403).body("code", equalTo("IssuedSessionVerificationFailed"));
+        verified(sessionToken(account), null).statusCode(403).body("code", equalTo("IssuedSessionVerificationFailed"));
     }
 
     @Test
     void aUserIsVerifiedByItsOwnKeyAndByASessionOfGetSessionToken() throws Exception {
         String name = "verify-" + UUID.randomUUID();
-        String arn = query("iam", Map.of("Action", "CreateUser", "UserName", name)).statusCode(200)
-                .extract().path("CreateUserResponse.CreateUserResult.User.Arn");
-        String id = iam.getUser(name).getUserId();
+        ValidatableResponse user = query("iam", Map.of("Action", "CreateUser", "UserName", name)).statusCode(200);
+        String arn = user.extract().path("CreateUserResponse.CreateUserResult.User.Arn");
+        String id = user.extract().path("CreateUserResponse.CreateUserResult.User.UserId");
         ValidatableResponse created = query("iam", Map.of("Action", "CreateAccessKey", "UserName", name)).statusCode(200);
         String prefix = "CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.";
         String key = created.extract().path(prefix + "AccessKeyId");
@@ -289,7 +279,7 @@ class IssuedSessionIntegrationTest {
         List<String> session = sessionToken(key);
         for (List<String> credential : List.of(own, session)) {
             Map<String, Object> identity = verified(credential, null).statusCode(200).body("kind", equalTo("USER"))
-                    .body("accountId", equalTo("000000000000")).body("principalArn", equalTo(arn))
+                    .body("accountId", equalTo(account)).body("principalArn", equalTo(arn))
                     .body("principalId", equalTo(id)).body("sessionPolicyPresent", equalTo(false)).extract().as(Map.class);
             assertEquals(credential == session, identity.containsKey("expiresAt"));
             assertEquals(credential == session, identity.containsKey("issuedAt"));
@@ -311,10 +301,8 @@ class IssuedSessionIntegrationTest {
     private List<String> sessionToken(String caller) {
         ValidatableResponse issued = given().header("Authorization", authorization("sts", caller))
                 .formParams(Map.of("Action", "GetSessionToken")).post("/").then().statusCode(200);
-        List<String> found = List.of("AccessKeyId", "SessionToken", "SecretAccessKey").stream().map(field ->
+        return Stream.of("AccessKeyId", "SessionToken", "SecretAccessKey").map(field ->
                 issued.extract().<String>path("GetSessionTokenResponse.GetSessionTokenResult.Credentials." + field)).toList();
-        issuedKeys.add(found.getFirst());
-        return found;
     }
 
     private static ValidatableResponse verified(List<String> credential, Map<String, String> changed) throws Exception {
@@ -331,7 +319,7 @@ class IssuedSessionIntegrationTest {
 
     private ValidatableResponse assume(String policy, boolean managed) {
         String name = "verify-" + UUID.randomUUID();
-        roleNames.add(name);
+        role = name;
         String arn = createRole(name);
         Map<String, String> params = new HashMap<>(Map.of("Action", "AssumeRole", "RoleArn", arn,
                 "RoleSessionName", "integration-session"));
@@ -339,17 +327,14 @@ class IssuedSessionIntegrationTest {
             params.put("Policy", policy);
         }
         if (managed) {
-            String policyArn = query("iam", Map.of("Action", "CreatePolicy", "PolicyName", name,
+            policyArn = query("iam", Map.of("Action", "CreatePolicy", "PolicyName", name,
                     "PolicyDocument", """
                             {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}
                             """))
                     .statusCode(200).extract().path("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
-            policyArns.add(policyArn);
             params.put("PolicyArns.member.1.arn", policyArn);
         }
-        ValidatableResponse response = query("sts", params).statusCode(200);
-        issuedKeys.add(field(response, "Credentials.AccessKeyId"));
-        return response;
+        return query("sts", params).statusCode(200);
     }
 
     private String createRole(String name) {
@@ -358,8 +343,8 @@ class IssuedSessionIntegrationTest {
                 .statusCode(200).extract().path("CreateRoleResponse.CreateRoleResult.Role.Arn");
     }
 
-    private static ValidatableResponse query(String service, Map<String, String> params) {
-        return given().header("Authorization", authorization(service, "test")).formParams(params)
+    private ValidatableResponse query(String service, Map<String, String> params) {
+        return given().header("Authorization", authorization(service, account)).formParams(params)
                 .post("/").then();
     }
 

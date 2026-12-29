@@ -1,9 +1,8 @@
 package io.floci.aws.services.pipes;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -15,20 +14,15 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.kms.model.KeySpec;
-import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
-import static io.floci.aws.testing.EnforcementFixtures.serviceTrust;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.KeyCaller.onlyWith;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -53,29 +47,23 @@ class PipeKeyIamIntegrationTest {
         CREATE, UPDATE_KEY, UPDATE_ROLE
     }
 
+    /** Has no permission on the key: the pipe's role is asked for them. */
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller user = new KeyCaller("pipes:*", "iam:PassRole");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(770000000000L, 779999999999L));
     private final String pipe = uniqueName("keyed-");
-    private String caller;
     private String key;
     private String first;
 
     @BeforeEach
     void open() {
-        String user = uniqueName("pipes-");
-        caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user).accessKeyId();
-        // Not a permission on the key: the pipe's role is asked for them.
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "pipes",
-                policyOf(statement("Allow", List.of("pipes:*", "iam:PassRole"), "*")));
-        key = key(Region.US_EAST_1);
+        key = user.key();
         first = role(PIPES, statement("Allow", NEEDED, "*"));
     }
 
     @AfterEach
     void close() {
-        given().header("Authorization", auth(account, "pipes")).delete("/v1/pipes/" + pipe);
+        given().header("Authorization", user.rootAuth("pipes")).delete("/v1/pipes/" + pipe);
     }
 
     // Catches: a permission the guide requires that the role is not asked for, one asked for that it doesn't require,
@@ -130,7 +118,7 @@ class PipeKeyIamIntegrationTest {
     void aRoleThatDoesNotTrustPipesUsesNoKey(Request request) {
         prepare(request);
         for (String role : List.of(role("events.amazonaws.com", statement("Allow", "*", "*")),
-                "arn:aws:iam::" + account + ":role/" + uniqueName("none-"))) {
+                "arn:aws:iam::" + user.account() + ":role/" + uniqueName("none-"))) {
             send(request, key, role).statusCode(400)
                     .header("X-Amzn-ErrorType", containsString("ValidationException"));
             assertNothingChanged(request);
@@ -142,16 +130,9 @@ class PipeKeyIamIntegrationTest {
     @EnumSource(value = Request.class, names = {"CREATE", "UPDATE_KEY"})
     void aKeyThatCannotEncryptAPipeIsRefused(Request request) {
         prepare(request);
-        String elsewhere = key(Region.US_WEST_2);
-        String disabled = key(Region.US_EAST_1);
-        try (KmsClient kms = kms(Region.US_EAST_1)) {
-            kms.disableKey(disable -> disable.keyId(disabled));
-            String asymmetric = kms.createKey(create -> create.keyUsage(KeyUsageType.ENCRYPT_DECRYPT)
-                    .keySpec(KeySpec.RSA_2048)).keyMetadata().arn();
-            for (String unusable : List.of("alias/none", disabled, asymmetric, elsewhere)) {
-                send(request, unusable, first).statusCode(400)
-                        .header("X-Amzn-ErrorType", containsString("ValidationException"));
-            }
+        for (String unusable : user.unusableKeys(Region.US_EAST_1)) {
+            send(request, unusable, first).statusCode(400)
+                    .header("X-Amzn-ErrorType", containsString("ValidationException"));
         }
         assertNothingChanged(request);
     }
@@ -161,7 +142,7 @@ class PipeKeyIamIntegrationTest {
     void anUpdateOfNeitherKeyNorRoleAndTheKeyOfAwsNeedNoPermission() {
         String role = role(PIPES, statement("Allow", NEEDED, key));
         assertGiven(Request.CREATE, role);
-        EnforcementFixtures.query(RestAssured.port, auth(account, "iam"), "PutRolePolicy", "RoleName",
+        EnforcementFixtures.query(RestAssured.port, user.rootAuth("iam"), "PutRolePolicy", "RoleName",
                 role.substring(role.lastIndexOf('/') + 1), "PolicyName", "p", "PolicyDocument",
                 policyOf(statement("Deny", "kms:*", "*"))).statusCode(200);
 
@@ -186,7 +167,7 @@ class PipeKeyIamIntegrationTest {
 
     private void assertNothingChanged(Request request) {
         if (request == Request.CREATE) {
-            given().header("Authorization", auth(account, "pipes")).get("/v1/pipes/" + pipe).then().statusCode(404);
+            given().header("Authorization", user.rootAuth("pipes")).get("/v1/pipes/" + pipe).then().statusCode(404);
             return;
         }
         read().body("RoleArn", equalTo(first))
@@ -206,45 +187,28 @@ class PipeKeyIamIntegrationTest {
         if (request != Request.CREATE) {
             return put(body);
         }
-        body.putAll(Map.of("Source", "arn:aws:sqs:us-east-1:" + account + ":source", "Target",
-                "arn:aws:sqs:us-east-1:" + account + ":target", "DesiredState", "STOPPED"));
-        return given().contentType("application/json").header("Authorization", auth(caller, "pipes")).body(body)
+        body.putAll(Map.of("Source", "arn:aws:sqs:us-east-1:" + user.account() + ":source", "Target",
+                "arn:aws:sqs:us-east-1:" + user.account() + ":target", "DesiredState", "STOPPED"));
+        return given().contentType("application/json").header("Authorization", user.auth("pipes")).body(body)
                 .post("/v1/pipes/" + pipe).then();
     }
 
     private ValidatableResponse put(Map<String, Object> body) {
-        return given().contentType("application/json").header("Authorization", auth(caller, "pipes")).body(body)
+        return given().contentType("application/json").header("Authorization", user.auth("pipes")).body(body)
                 .put("/v1/pipes/" + pipe).then();
     }
 
     private ValidatableResponse read() {
-        return given().header("Authorization", auth(account, "pipes")).get("/v1/pipes/" + pipe).then()
+        return given().header("Authorization", user.rootAuth("pipes")).get("/v1/pipes/" + pipe).then()
                 .statusCode(200);
     }
 
     private String arn(String name) {
-        return "arn:aws:pipes:us-east-1:" + account + ":pipe/" + name;
+        return "arn:aws:pipes:us-east-1:" + user.account() + ":pipe/" + name;
     }
 
     private String role(String trusted, String... statements) {
-        return EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/", uniqueName("pipe-role-"),
-                serviceTrust(trusted), policyOf(String.join(",", statements)));
+        return user.role(trusted, statements).arn();
     }
 
-    /** A new key of the account. */
-    private String key(Region region) {
-        try (KmsClient kms = kms(region)) {
-            return kms.createKey().keyMetadata().arn();
-        }
-    }
-
-    private KmsClient kms(Region region) {
-        return AwsTestClients.create(KmsClient.builder(), account, region);
-    }
-
-    private static String onlyWith(List<String> actions, String conditionKey, String value) {
-        String allowed = statement("Allow", actions, "*");
-        return allowed.substring(0, allowed.lastIndexOf('}')) + """
-                ,"Condition":{"ForAnyValue:StringLike":{"%s":"%s"}}}""".formatted(conditionKey, value);
-    }
 }

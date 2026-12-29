@@ -1,13 +1,12 @@
 package io.floci.aws.services.msk;
 
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.services.msk.MskNetworkChecks.Cluster;
 import io.floci.aws.testing.CfnStackWaits;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.KeyCaller;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,17 +15,13 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.kms.model.KeySpec;
-import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.KeyCaller.onlyWith;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -61,20 +56,18 @@ class MskClusterKeyIamIntegrationTest {
     }
 
     @RegisterExtension
+    final KeyCaller caller = new KeyCaller("kafka:*", "cloudformation:*");
+    @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(750000000000L, 759999999999L));
-    private final String user = uniqueName("streams-");
     private final String cluster = uniqueName("keyed-");
-    private String caller;
     private String key;
 
     @BeforeEach
     void open() {
-        caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user).accessKeyId();
         cleanup.register(() -> clusters().extract().<List<String>>path("clusterInfoList.clusterArn")
-                .forEach(arn -> kafka(account).delete("/v1/clusters/{arn}", arn)));
-        key = key(Region.US_EAST_1);
+                .forEach(arn -> kafka(caller.account()).delete("/v1/clusters/{arn}", arn)));
+        key = caller.key();
     }
 
     // Catches: a cluster encrypted for a caller who may not use the key, or a grant asked for that is through another
@@ -82,16 +75,17 @@ class MskClusterKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aClusterUnderAKeyNeedsWhatAwsHandlersNeedOnIt(Request request) {
-        allow(statement("Allow", List.of("kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", DESCRIBE), key));
+        caller.allow(statement("Allow", List.of("kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", DESCRIBE), key));
         assertRefused(request, GRANT);
-        allow(statement("Allow", GRANT, key));
+        caller.allow(statement("Allow", GRANT, key));
         assertRefused(request, DESCRIBE);
-        allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:ViaService", "kafka.us-west-2.amazonaws.com"));
+        caller.allow(statement("Allow", DESCRIBE, key),
+                onlyWith(GRANT, "kms:ViaService", "kafka.us-west-2.amazonaws.com"));
         assertRefused(request, GRANT);
-        allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantIsForAWSResource", "false"));
+        caller.allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantIsForAWSResource", "false"));
         assertRefused(request, GRANT);
 
-        allow(onlyWith(DESCRIBE, "kms:ViaService", "kafka.us-east-1.amazonaws.com"),
+        caller.allow(onlyWith(DESCRIBE, "kms:ViaService", "kafka.us-east-1.amazonaws.com"),
                 onlyWith(GRANT, "kms:GrantIsForAWSResource", "true"));
         send(request, key).statusCode(200);
         assertEncryptedWith(key);
@@ -100,9 +94,9 @@ class MskClusterKeyIamIntegrationTest {
     // Catches: a condition on what no page says of the grant taken as met.
     @Test
     void aConditionOnWhatNoPageSaysOfTheGrantRefuses() {
-        allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GranteePrincipal", "*"));
+        caller.allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GranteePrincipal", "*"));
         assertRefused(Request.V1, GRANT);
-        allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantOperations", "*"));
+        caller.allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantOperations", "*"));
         assertRefused(Request.V1, GRANT);
     }
 
@@ -111,14 +105,8 @@ class MskClusterKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aKeyThatCannotEncryptAClusterIsRefused(Request request) {
-        allow(statement("Allow", "kms:*", "*"));
-        String asymmetric;
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1)) {
-            asymmetric = kms.createKey(create -> create.keySpec(KeySpec.RSA_2048)
-                    .keyUsage(KeyUsageType.ENCRYPT_DECRYPT)).keyMetadata().arn();
-            kms.disableKey(disable -> disable.keyId(key));
-        }
-        for (String unusable : List.of("alias/none", key(Region.US_WEST_2), asymmetric, key)) {
+        caller.allow(statement("Allow", "kms:*", "*"));
+        for (String unusable : caller.unusableKeys(Region.US_EAST_1)) {
             send(request, unusable).statusCode(400).header("X-Amzn-Errortype", equalTo("BadRequestException"))
                     .body("invalidParameter", equalTo("encryptionInfo.encryptionAtRest.dataVolumeKMSKeyId"));
             assertNoCluster();
@@ -128,49 +116,45 @@ class MskClusterKeyIamIntegrationTest {
     // Catches: the permissions asked for where nothing is encrypted with a customer managed key.
     @Test
     void aClusterUnderTheKeyOfMskItselfNeedsNoPermission() {
-        allow();
+        caller.allow();
         send(Request.V1, "alias/aws/kafka").statusCode(200);
         assertEncryptedWith("alias/aws/kafka");
         String unnamed = uniqueName("unnamed-");
-        String arn = kafka(caller).body(Request.V2.body.formatted(unnamed, "\"numberOfBrokerNodes\": 1"))
+        String arn = kafka(caller.accessKeyId()).body(Request.V2.body.formatted(unnamed, "\"numberOfBrokerNodes\": 1"))
                 .post(Request.V2.path).then().statusCode(200).extract().path("clusterArn");
-        kafka(account).delete("/v1/clusters/{arn}", arn).then().statusCode(200);
+        kafka(caller.account()).delete("/v1/clusters/{arn}", arn).then().statusCode(200);
     }
 
     // Catches: a stack that has a cluster encrypted with a key its caller may not use, or the permissions asked for
     // again by an update that leaves the key.
     @Test
     void aStacksClusterNeedsThemOfTheStacksCaller() {
-        String stacks = auth(account, "cloudformation");
-        cleanup.register(() -> stack(account, "DeleteStack", null));
-        allow(statement("Allow", DESCRIBE, key));
-        stack(caller, "CreateStack", "DEFAULT");
+        String stacks = caller.rootAuth("cloudformation");
+        cleanup.register(() -> stack(caller.account(), "DeleteStack", null));
+        caller.allow(statement("Allow", DESCRIBE, key));
+        stack(caller.accessKeyId(), "CreateStack", "DEFAULT");
         assertThat(CfnStackWaits.awaitTerminal(cluster, stacks).status(), equalTo("ROLLBACK_COMPLETE"));
-        assertThat(CfnStackWaits.failedResourceReason(cluster, stacks), containsString(refusal(GRANT)));
+        assertThat(CfnStackWaits.failedResourceReason(cluster, stacks), containsString(caller.refusal(GRANT, key)));
         assertNoCluster();
-        stack(account, "DeleteStack", null);
+        stack(caller.account(), "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(cluster, stacks);
 
-        allow(statement("Allow", List.of(GRANT, DESCRIBE), key));
-        stack(caller, "CreateStack", "DEFAULT");
+        caller.allow(statement("Allow", List.of(GRANT, DESCRIBE), key));
+        stack(caller.accessKeyId(), "CreateStack", "DEFAULT");
         assertThat(CfnStackWaits.awaitTerminal(cluster, stacks).status(), equalTo("CREATE_COMPLETE"));
         assertEncryptedWith(key);
 
-        allow();
-        stack(caller, "UpdateStack", "PER_BROKER");
+        caller.allow();
+        stack(caller.accessKeyId(), "UpdateStack", "PER_BROKER");
         assertThat(CfnStackWaits.awaitTerminal(cluster, stacks).status(), equalTo("UPDATE_COMPLETE"));
-        stack(account, "DeleteStack", null);
+        stack(caller.account(), "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(cluster, stacks);
     }
 
     private void assertRefused(Request request, String action) {
         send(request, key).statusCode(403).header("X-Amzn-Errortype", equalTo("AccessDeniedException"))
-                .body("message", containsString(refusal(action)));
+                .body("message", containsString(caller.refusal(action, key)));
         assertNoCluster();
-    }
-
-    private String refusal(String action) {
-        return "user/" + user + " is not authorized to perform: " + action + " on resource: " + key;
     }
 
     private void assertNoCluster() {
@@ -183,11 +167,11 @@ class MskClusterKeyIamIntegrationTest {
     }
 
     private ValidatableResponse clusters() {
-        return kafka(account).get("/v1/clusters").then().statusCode(200);
+        return kafka(caller.account()).get("/v1/clusters").then().statusCode(200);
     }
 
     private ValidatableResponse send(Request request, String named) {
-        return kafka(caller).body(request.body.formatted(cluster, """
+        return kafka(caller.accessKeyId()).body(request.body.formatted(cluster, """
                 "numberOfBrokerNodes": 1, "encryptionInfo": {"encryptionAtRest": {"dataVolumeKMSKeyId": "%s"}}"""
                 .formatted(named))).post(request.path).then();
     }
@@ -212,22 +196,4 @@ class MskClusterKeyIamIntegrationTest {
         request.post("/").then().statusCode(200);
     }
 
-    private String key(Region region) {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, region)) {
-            return kms.createKey().keyMetadata().arn();
-        }
-    }
-
-    private static String onlyWith(String action, String conditionKey, String value) {
-        return """
-                {"Effect":"Allow","Action":"%s","Resource":"*","Condition":{"ForAnyValue:StringLike":{"%s":"%s"}}}"""
-                .formatted(action, conditionKey, value);
-    }
-
-    /** Gives the calling user MSK's and CloudFormation's permissions and {@code statements} alone. */
-    private void allow(String... statements) {
-        String own = statement("Allow", List.of("kafka:*", "cloudformation:*"), "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "only",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
-    }
 }

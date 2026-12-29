@@ -3,204 +3,362 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.services.apigatewayv2.websocket.ConnectionInfo;
 import io.floci.aws.services.apigatewayv2.websocket.WebSocketConnectionManager;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
-import io.floci.aws.testutil.AwsRequestSigner;
+import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.response.Response;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.specification.RequestSpecification;
 import io.vertx.core.http.ServerWebSocket;
-import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentials;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigatewaymanagementapi.ApiGatewayManagementApiClient;
+import software.amazon.awssdk.services.apigatewaymanagementapi.model.ApiGatewayManagementApiException;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
+import software.amazon.awssdk.services.iam.model.AccessKey;
+import software.amazon.awssdk.services.iam.model.Role;
+import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.Credentials;
 
 import java.net.URI;
-import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
+/** Who may read, write to and close a WebSocket API's connections, through the SDK and by requests signed here. */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class ManageConnectionsIamIntegrationTest {
-    private static final String OWNER = "000000000000";
 
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+    @InjectSpy
+    WebSocketConnectionManager connections;
     @TestHTTPResource("/")
     URI endpoint;
 
-    @Inject
-    WebSocketConnectionManager connections;
+    @Test
+    void sdkGetPostDeleteRequireGrantAndRecheckRevocation() {
+        Connection c = connection();
+        AccessKey user = account.user(IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+        ApiGatewayManagementApiClient client = client(c, basic(user));
+        assertStatus(403, () -> client.getConnection(b -> b.connectionId(c.id())));
+        assertStatus(403, () -> post(client, c.id(), "denied"));
+        assertStatus(403, () -> client.deleteConnection(b -> b.connectionId(c.id())));
+        assertFalse(connections.isServerInitiatedClose(c.id()));
+        verifyNoInteractions(c.socket());
+        account.setPolicy(user, c.policy("*").replace("ManageConnections", "Invoke"));
+        assertStatus(403, () -> client.getConnection(b -> b.connectionId(c.id())));
+        account.setPolicy(user, c.policy("*"));
+        assertNotNull(client.getConnection(b -> b.connectionId(c.id())).connectedAt());
+        post(client, c.id(), "allowed");
+        verify(c.socket()).writeTextMessage("allowed");
+        account.setPolicy(user, IamTestPolicies.deny(c.policy("*")));
+        assertStatus(403, () -> client.deleteConnection(b -> b.connectionId(c.id())));
+        assertFalse(connections.isServerInitiatedClose(c.id()));
+        account.setPolicy(user, c.policy("*"));
+        client.deleteConnection(b -> b.connectionId(c.id()));
+        assertTrue(connections.isServerInitiatedClose(c.id()));
+        verify(c.socket()).close();
+    }
 
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    @Test
+    void unsignedMalformedAndIncorrectMethodGrantsCannotReadMetadata() {
+        Connection c = connection();
+        given().get(c.path()).then().statusCode(403);
+        given().header("Authorization", "AWS4-HMAC-SHA256 invalid").get(c.path()).then().statusCode(403);
+        AccessKey user = account.user(c.policy("POST"));
+        ApiGatewayManagementApiClient client = client(c, basic(user));
+        assertStatus(403, () -> client.getConnection(b -> b.connectionId(c.id())));
+        account.setPolicy(user, c.policy("*").replace("/prod/", "/other/"));
+        assertStatus(403, () -> client.deleteConnection(b -> b.connectionId(c.id())));
+        assertFalse(connections.isServerInitiatedClose(c.id()));
+        verifyNoInteractions(c.socket());
+    }
+
+    @Test
+    void issuedStsSessionUsesFullRolePathSessionPolicyTokenAndCurrentRoleGrant() {
+        Connection c = connection();
+        Role role = role(c.policy("*"));
+        AwsSessionCredentials allowed = assume(role, null);
+        for (AwsCredentials refused : List.of(assume(role, IamTestPolicies.deny(c.policy("*"))),
+                AwsBasicCredentials.create(allowed.accessKeyId(), allowed.secretAccessKey()),
+                AwsSessionCredentials.create(allowed.accessKeyId(), allowed.secretAccessKey(), "wrong"))) {
+            ApiGatewayManagementApiClient client = client(c, refused);
+            assertStatus(403, () -> client.getConnection(b -> b.connectionId(c.id())));
+        }
+        ApiGatewayManagementApiClient valid = client(c, allowed);
+        assertNotNull(valid.getConnection(b -> b.connectionId(c.id())).identity());
+        account.setPolicy(role, IamTestPolicies.deny(c.policy("*")));
+        assertStatus(403, () -> valid.deleteConnection(b -> b.connectionId(c.id())));
+        assertFalse(connections.isServerInitiatedClose(c.id()));
+    }
+
+    @Test
+    void connectionFromDifferentApiIsNotReachableThroughPermittedApi() {
+        Connection permitted = connection();
+        Connection other = connection();
+        ApiGatewayManagementApiClient client = client(permitted, basic(account.user(permitted.policy("*"))));
+        assertStatus(410, () -> post(client, other.id(), "wrong-api"));
+        verifyNoInteractions(other.socket());
+    }
+
+    @Test
+    void presignedManagementRequestStillRequiresCurrentGrant() throws Exception {
+        Connection c = connection();
+        AccessKey user = account.user(c.policy("*"));
+        String query = ExecuteApiRequestSigner.presignedQueryString("GET", c.path(), host(), user.accessKeyId(),
+                user.secretAccessKey(), "us-east-1", Instant.now(), 60);
+        given().urlEncodingEnabled(false).get(c.path() + "?" + query).then().statusCode(200);
+        account.setPolicy(user, IamTestPolicies.deny(c.policy("*")));
+        given().urlEncodingEnabled(false).get(c.path() + "?" + query).then().statusCode(403);
+    }
+
+    /** In the default account, in which Floci looks for the API that a client opens a socket to. */
+    @Test
+    void actualSocketReceivesOnlyAuthorizedMessagesAndAuthorizedClose() throws Exception {
+        ApiGatewayV2Client apis = AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1);
+        cleanup.register(apis::close);
+        Connection c = connection("000000000000", apis);
+        cleanup.register(() -> apis.deleteApi(b -> b.apiId(c.api())));
+        CompletableFuture<String> registered = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            Object result = invocation.callRealMethod();
+            ConnectionInfo info = invocation.getArgument(1);
+            if (c.api().equals(info.getApiId())) {
+                registered.complete(invocation.getArgument(0));
+            }
+            return result;
+        }).when(connections).register(anyString(), any());
+        CompletableFuture<String> message = new CompletableFuture<>();
+        CompletableFuture<Integer> closed = new CompletableFuture<>();
+        try (HttpClient http = HttpClient.newHttpClient();
+                SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "socket-", "test", c.policy("*"))) {
+            ApiGatewayManagementApiClient client = client(c,
+                    AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()));
+            WebSocket socket = http.newWebSocketBuilder().buildAsync(
+                    URI.create("ws://" + host() + "/ws/" + c.api() + "/prod"), new WebSocket.Listener() {
+                        @Override
+                        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+                            message.complete(data.toString());
+                            webSocket.request(1);
+                            return null;
+                        }
+
+                        @Override
+                        public CompletionStage<?> onClose(WebSocket webSocket, int status, String reason) {
+                            closed.complete(status);
+                            return null;
+                        }
+                    }).get(10, TimeUnit.SECONDS);
+            try {
+                String id = registered.get(10, TimeUnit.SECONDS);
+                assertNotNull(client.getConnection(b -> b.connectionId(id)).identity());
+                setPolicy(user, IamTestPolicies.deny(c.policy("*")));
+                assertStatus(403, () -> post(client, id, "denied"));
+                assertStatus(403, () -> client.deleteConnection(b -> b.connectionId(id)));
+                assertTrue(connections.isConnected(id));
+                assertFalse(closed.isDone());
+                setPolicy(user, c.policy("*"));
+                post(client, id, "allowed");
+                assertEquals("allowed", message.get(10, TimeUnit.SECONDS));
+                client.deleteConnection(b -> b.connectionId(id));
+                closed.get(10, TimeUnit.SECONDS);
+            } finally {
+                socket.abort();
+            }
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"GET", "POST", "DELETE"})
     void signedCallerNeedsMethodGrantAndRevocationStopsSocketAccess(String method) throws Exception {
-        Fixture fixture = fixture();
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "connections-", "invoke", "{\"Statement\":[]}")) {
-            Key key = new Key(user.accessKeyId(), user.secretAccessKey(), null);
-            invoke(fixture, method, key, 403);
-            putPolicy(user, policy(fixture.arn(method)).replace("ManageConnections", "Invoke"));
-            invoke(fixture, method, key, 403);
-            verifyNoInteractions(fixture.socket());
-            putPolicy(user, policy(fixture.arn(method)));
-            invoke(fixture, method, key, "DELETE".equals(method) ? 204 : 200);
-            if ("POST".equals(method)) {
-                verify(fixture.socket()).writeTextMessage("hello");
-            } else if ("DELETE".equals(method)) {
-                verify(fixture.socket()).close();
-            }
-            clearInvocations(fixture.socket());
-            putPolicy(user, policy(fixture.arn(method)).replace("Allow", "Deny"));
-            invoke(fixture, method, key, 403);
-            verifyNoInteractions(fixture.socket());
+        Connection c = connection();
+        AccessKey user = account.user(IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+        assertEquals(403, send(c.path(), method, basic(user)));
+        account.setPolicy(user, c.policy(method).replace("ManageConnections", "Invoke"));
+        assertEquals(403, send(c.path(), method, basic(user)));
+        verifyNoInteractions(c.socket());
+        account.setPolicy(user, c.policy(method));
+        assertEquals("DELETE".equals(method) ? 204 : 200, send(c.path(), method, basic(user)));
+        if ("POST".equals(method)) {
+            verify(c.socket()).writeTextMessage("hello");
+        } else if ("DELETE".equals(method)) {
+            verify(c.socket()).close();
         }
+        clearInvocations(c.socket());
+        account.setPolicy(user, IamTestPolicies.deny(c.policy(method)));
+        assertEquals(403, send(c.path(), method, basic(user)));
+        verifyNoInteractions(c.socket());
     }
 
     @Test
     void unsignedOrTamperedRequestCannotUseConnection() throws Exception {
-        Fixture fixture = fixture();
-        given().body("hello").post(fixture.path()).then().statusCode(403);
-        Map<String, String> headers = signed(fixture.path(), "POST", new Key("test", "test", null));
-        given().headers(headers).body("changed").post(fixture.path()).then().statusCode(403);
-        verifyNoInteractions(fixture.socket());
-        invoke(fixture, "POST", new Key("test", "test", null), 200);
+        Connection c = connection();
+        given().body("hello").post(c.path()).then().statusCode(403);
+        AwsCredentials user = basic(account.user(c.policy("*")));
+        given().headers(signed(c.path(), "POST", user)).body("changed").post(c.path()).then().statusCode(403);
+        verifyNoInteractions(c.socket());
+        assertEquals(200, send(c.path(), "POST", user));
     }
 
     @Test
     void issuedSessionPolicyAndTokenAreEnforced() throws Exception {
-        Fixture fixture = fixture();
-        String name = "connections-role-" + UUID.randomUUID();
-        String trust = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
-                + OWNER + ":root\"},\"Action\":\"sts:AssumeRole\"}}";
-        cleanup.register(() -> cleanupIam("DeleteRole", Map.of("RoleName", name)));
-        String role = SignedIamUsers.iam(endpoint, "CreateRole", Map.of("RoleName", name, "Path", "/service-role/",
-                "AssumeRolePolicyDocument", trust)).then().statusCode(200).extract().xmlPath()
-                .getString("CreateRoleResponse.CreateRoleResult.Role.Arn");
-        cleanup.register(() -> cleanupIam("DeleteRolePolicy", Map.of("RoleName", name, "PolicyName", "invoke")));
-        SignedIamUsers.iam(endpoint, "PutRolePolicy", Map.of("RoleName", name, "PolicyName", "invoke",
-                "PolicyDocument", policy(fixture.arn("POST")))).then().statusCode(200);
-        invoke(fixture, "POST", assume(role, policy(fixture.arn("POST")).replace("Allow", "Deny")), 403);
-        Key allowed = assume(role, null);
-        invoke(fixture, "POST", new Key(allowed.accessKey(), allowed.secret(), null), 403);
-        invoke(fixture, "POST", new Key(allowed.accessKey(), allowed.secret(), "wrong-token"), 403);
-        verifyNoInteractions(fixture.socket());
-        invoke(fixture, "POST", allowed, 200);
-        verify(fixture.socket()).writeTextMessage("hello");
+        Connection c = connection();
+        Role role = role(c.policy("POST"));
+        assertEquals(403, send(c.path(), "POST", assume(role, IamTestPolicies.deny(c.policy("POST")))));
+        AwsSessionCredentials allowed = assume(role, null);
+        assertEquals(403, send(c.path(), "POST",
+                AwsBasicCredentials.create(allowed.accessKeyId(), allowed.secretAccessKey())));
+        assertEquals(403, send(c.path(), "POST",
+                AwsSessionCredentials.create(allowed.accessKeyId(), allowed.secretAccessKey(), "wrong-token")));
+        verifyNoInteractions(c.socket());
+        assertEquals(200, send(c.path(), "POST", allowed));
+        verify(c.socket()).writeTextMessage("hello");
     }
 
     @Test
     void virtualHostRewriteRetainsSignedPathAndApiOwner() throws Exception {
-        Fixture fixture = fixture();
-        String host = fixture.apiId() + ".execute-api.us-east-1.amazonaws.com";
-        String path = "/prod/@connections/" + fixture.connectionId();
-        byte[] body = "hello".getBytes(StandardCharsets.UTF_8);
-        Map<String, String> headers = ExecuteApiRequestSigner.signedHeaders("POST", path.replace("@", "%40"), Map.of(), host,
-                body, "test", "test", "us-east-1", Instant.now());
-        given().headers(headers).header("Host", host).body(body).post(path).then().statusCode(200);
-        verify(fixture.socket()).writeTextMessage("hello");
+        Connection c = connection();
+        AccessKey user = account.user(c.policy("*"));
+        String host = c.api() + ".execute-api.us-east-1.amazonaws.com";
+        String path = "/prod/@connections/" + c.id();
+        given().headers(ExecuteApiRequestSigner.signedHeaders("POST", path.replace("@", "%40"), Map.of(), host,
+                        "hello".getBytes(StandardCharsets.UTF_8), user.accessKeyId(), user.secretAccessKey(),
+                        "us-east-1", Instant.now()))
+                .header("Host", host).body("hello").post(path).then().statusCode(200);
+        verify(c.socket()).writeTextMessage("hello");
     }
 
     @Test
     void connectionCannotBeRetargetedThroughAnotherApiOrStage() throws Exception {
-        Fixture first = fixture();
-        Fixture second = fixture();
-        String wrongApi = "/execute-api/" + second.apiId() + "/prod/@connections/" + first.connectionId();
-        String wrongStage = first.path().replace("/prod/", "/other/");
-        for (String path : new String[]{wrongApi, wrongStage}) {
-            given().headers(signed(path, "POST", new Key("test", "test", null))).body("hello")
-                    .post(path).then().statusCode(410);
-        }
+        Connection first = connection();
+        Connection second = connection();
+        AwsCredentials user = basic(account.user(IamTestPolicies.allow("\"execute-api:ManageConnections\"", "*")));
+        assertEquals(410, send(first.path().replace(first.api(), second.api()), "POST", user));
+        assertEquals(410, send(first.path().replace("/prod/", "/other/"), "POST", user));
         verifyNoInteractions(first.socket(), second.socket());
     }
 
-    private void cleanupIam(String action, Map<String, String> parameters) {
-        try {
-            SignedIamUsers.iam(endpoint, action, parameters).then().statusCode(200);
-        } catch (Exception failure) {
-            throw new AssertionError("IAM cleanup failed for " + action, failure);
-        }
-    }
-
-    private Key assume(String role, String policy) throws Exception {
-        String body = "Action=AssumeRole&Version=2011-06-15&RoleSessionName=route-session&RoleArn="
-                + URLEncoder.encode(role, StandardCharsets.UTF_8);
-        if (policy != null) {
-            body += "&Policy=" + URLEncoder.encode(policy, StandardCharsets.UTF_8);
-        }
-        Response response = given().headers(AwsRequestSigner.signedAs("test", "test", "sts")
-                        .headersFor("POST", endpoint, Map.of(), body.getBytes(StandardCharsets.UTF_8)))
-                .contentType("application/x-www-form-urlencoded").body(body).post(endpoint)
-                .then().statusCode(200).extract().response();
-        String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
-        return new Key(response.xmlPath().getString(prefix + "AccessKeyId"),
-                response.xmlPath().getString(prefix + "SecretAccessKey"),
-                response.xmlPath().getString(prefix + "SessionToken"));
-    }
-
-    private void putPolicy(SignedIamUsers.User user, String policy) throws Exception {
-        SignedIamUsers.iam(endpoint, "PutUserPolicy", Map.of("UserName", user.name(), "PolicyName", "invoke",
+    private void setPolicy(SignedIamUsers.User user, String policy) throws Exception {
+        SignedIamUsers.iam(endpoint, "PutUserPolicy", Map.of("UserName", user.name(), "PolicyName", "test",
                 "PolicyDocument", policy)).then().statusCode(200);
     }
 
-    private static String policy(String arn) {
-        return "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"execute-api:ManageConnections\",\"Resource\":\"" + arn + "\"}}";
+    private Connection connection() {
+        return connection(account.id(), account.client(ApiGatewayV2Client.builder()));
     }
 
-    private Fixture fixture() {
-        ApiGatewayV2Client api = AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1);
-        cleanup.register(api::close);
-        String id = api.createApi(request -> request.name("connections-iam-" + UUID.randomUUID())
-                .protocolType("WEBSOCKET").routeSelectionExpression("$request.body.action")).apiId();
-        cleanup.register(() -> api.deleteApi(request -> request.apiId(id)));
-        api.createStage(request -> request.apiId(id).stageName("prod"));
-        String connectionId = UUID.randomUUID().toString();
+    /** A connection of the stage prod of a new API of {@code owner}, whose other end is a mock. */
+    private Connection connection(String owner, ApiGatewayV2Client apis) {
+        String api = apis.createApi(b -> b.name("connections").protocolType("WEBSOCKET")
+                .routeSelectionExpression("$request.body.action")).apiId();
+        apis.createStage(b -> b.apiId(api).stageName("prod"));
+        String id = UUID.randomUUID().toString();
         ServerWebSocket socket = mock(ServerWebSocket.class);
-        cleanup.register(() -> connections.unregister(connectionId));
-        connections.register(connectionId, new ConnectionInfo(connectionId, id, "prod", "us-east-1",
-                0, 0, "127.0.0.1", "fixture"), socket);
-        return new Fixture(id, connectionId, socket);
+        cleanup.register(() -> connections.unregister(id));
+        connections.register(id,
+                new ConnectionInfo(id, api, "prod", "us-east-1", 1, 2, "127.0.0.1", "fixture"), socket);
+        return new Connection(owner, api, id, socket);
     }
 
-    private Map<String, String> signed(String path, String method, Key key) throws Exception {
-        byte[] body = "POST".equals(method) ? "hello".getBytes(StandardCharsets.UTF_8) : new byte[0];
-        return ExecuteApiRequestSigner.signedHeaders(method, path.replace("@", "%40"), Map.of(), endpoint.getHost() + ":" + endpoint.getPort(),
-                body, key.accessKey(), key.secret(), "us-east-1", Instant.now());
+    private record Connection(String account, String api, String id, ServerWebSocket socket) {
+        String path() {
+            return "/execute-api/" + api + "/prod/@connections/" + id;
+        }
+
+        /** Allows {@code method} on every connection of the stage. */
+        String policy(String method) {
+            return IamTestPolicies.allow("\"execute-api:ManageConnections\"",
+                    "arn:aws:execute-api:us-east-1:" + account + ":" + api + "/prod/" + method + "/@connections/*");
+        }
     }
 
-    private void invoke(Fixture fixture, String method, Key key, int status) throws Exception {
-        RequestSpecification request = given().headers(signed(fixture.path(), method, key));
-        if (key.token() != null) {
-            request.header("X-Amz-Security-Token", key.token());
+    private ApiGatewayManagementApiClient client(Connection c, AwsCredentials credentials) {
+        ApiGatewayManagementApiClient client = AwsTestClients.create(ApiGatewayManagementApiClient.builder(),
+                credentials, Region.US_EAST_1, endpoint.resolve("execute-api/" + c.api() + "/prod"));
+        cleanup.register(client::close);
+        return client;
+    }
+
+    private static void post(ApiGatewayManagementApiClient client, String id, String data) {
+        client.postToConnection(b -> b.connectionId(id).data(SdkBytes.fromUtf8String(data)));
+    }
+
+    private Role role(String policy) {
+        return account.role(IamTestPolicies.trust(account.id(), "\"sts:AssumeRole\""), policy);
+    }
+
+    private AwsSessionCredentials assume(Role role, String policy) {
+        Credentials issued = account.client(StsClient.builder()).assumeRole(b -> b.roleArn(role.arn())
+                .roleSessionName("manage-session").policy(policy)).credentials();
+        return AwsSessionCredentials.create(issued.accessKeyId(), issued.secretAccessKey(), issued.sessionToken());
+    }
+
+    private static AwsCredentials basic(AccessKey user) {
+        return AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey());
+    }
+
+    private String host() {
+        return endpoint.getHost() + ":" + endpoint.getPort();
+    }
+
+    private Map<String, String> signed(String path, String method, AwsCredentials caller) throws Exception {
+        byte[] body = ("POST".equals(method) ? "hello" : "").getBytes(StandardCharsets.UTF_8);
+        return ExecuteApiRequestSigner.signedHeaders(method, path.replace("@", "%40"), Map.of(), host(), body,
+                caller.accessKeyId(), caller.secretAccessKey(), "us-east-1", Instant.now());
+    }
+
+    /** The status of a request to {@code path} that {@code caller} signed. A POST sends hello. */
+    private int send(String path, String method, AwsCredentials caller) throws Exception {
+        RequestSpecification request = given().headers(signed(path, method, caller));
+        if (caller instanceof AwsSessionCredentials session) {
+            request.header("X-Amz-Security-Token", session.sessionToken());
         }
         if ("POST".equals(method)) {
             request.body("hello");
         }
-        request.request(method, fixture.path()).then().statusCode(status);
+        return request.request(method, path).statusCode();
     }
 
-    private record Fixture(String apiId, String connectionId, ServerWebSocket socket) {
-        String path() {
-            return "/execute-api/" + apiId + "/prod/@connections/" + connectionId;
-        }
-
-        String arn(String method) {
-            return "arn:aws:execute-api:us-east-1:" + OWNER + ":" + apiId + "/prod/" + method + "/@connections/*";
-        }
+    private static void assertStatus(int status, Executable call) {
+        assertEquals(status, assertThrows(ApiGatewayManagementApiException.class, call).statusCode());
     }
-
-    private record Key(String accessKey, String secret, String token) { }
 }

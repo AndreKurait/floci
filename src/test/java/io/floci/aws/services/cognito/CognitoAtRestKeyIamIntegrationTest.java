@@ -1,27 +1,16 @@
 package io.floci.aws.services.cognito;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.kms.KmsClient;
 
-import java.util.concurrent.ThreadLocalRandom;
-
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
-import static io.floci.aws.testing.EnforcementFixtures.statement;
-import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -43,14 +32,14 @@ class CognitoAtRestKeyIamIntegrationTest {
     private static final String SERVICE = "{\"Service\": [\"cognito-idp.amazonaws.com\", "
             + "\"identitystore.amazonaws.com\"]}";
     private static final String EVERYBODY = "{\"AWS\": \"*\"}";
-    private static final String THROUGH = "\"StringEquals\": {\"kms:ViaService\": \"cognito-idp.us-east-1.amazonaws.com\"}";
+    private static final String THROUGH = "\"StringEquals\": "
+            + "{\"kms:ViaService\": \"cognito-idp.us-east-1.amazonaws.com\"}";
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller user = new KeyCaller("cognito-idp:*");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(780000000000L, 789999999999L));
-    private final String root = auth(account, "cognito-idp");
-    private final String user = uniqueName("pools-");
+    private final String account = user.account();
+    private final String root = user.rootAuth("cognito-idp");
     private String caller;
     private String key;
 
@@ -61,13 +50,8 @@ class CognitoAtRestKeyIamIntegrationTest {
 
     @BeforeEach
     void createUserAndKey() {
-        caller = auth(EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user)
-                .accessKeyId(), "cognito-idp");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "pools",
-                policyOf(statement("Allow", "cognito-idp:*", "*")));
-        try (KmsClient kms = kms()) {
-            key = kms.createKey().keyMetadata().arn();
-        }
+        caller = user.auth("cognito-idp");
+        key = user.key();
     }
 
     // Catches: a user pool with a key whose policy gives Cognito nothing, a refusal in other words than AWS's or one
@@ -97,7 +81,8 @@ class CognitoAtRestKeyIamIntegrationTest {
     // whom the guide's example key policy allows the key through Cognito.
     @Test
     void whoeverNamesTheKeyNeedsItToo() {
-        String cognito = allowed(SERVICE, DESCRIBE + ", " + USE, "\"StringEquals\": {\"aws:SourceAccount\": \"" + account
+        String cognito = allowed(SERVICE, DESCRIBE + ", " + USE,
+                "\"StringEquals\": {\"aws:SourceAccount\": \"" + account
                 + "\"}");
         keyPolicy(cognito);
         String pool = call(root, "CreateUserPool", "{\"PoolName\": \"plain\"}").statusCode(200)
@@ -123,15 +108,9 @@ class CognitoAtRestKeyIamIntegrationTest {
     @Test
     void aDisabledKeyIsRefused() {
         String pool = trusting();
-        try (KmsClient kms = kms()) {
-            kms.disableKey(disable -> disable.keyId(key));
-        }
+        user.disable(key);
         assertInvalid(create(root)).body("message", equalTo(key + " is disabled."));
         assertInvalid(update(root, pool)).body("message", equalTo(key + " is disabled."));
-    }
-
-    private KmsClient kms() {
-        return AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1);
     }
 
     /** A new user pool with the key, whose policy lets Cognito use it for every pool of the account from then on. */
@@ -163,24 +142,18 @@ class CognitoAtRestKeyIamIntegrationTest {
 
     private void assertCognitoRefused(ValidatableResponse response, String action) {
         assertInvalid(response).body("message", equalTo("Cognito is not authorized to perform: " + action
-                + " on KMS Key " + key + " because the resource does not exist in this Region, no resource-based policies "
-                + "allow access, or a resource-based policy explicitly denies access"));
+                + " on KMS Key " + key + " because the resource does not exist in this Region, no resource-based "
+                + "policies allow access, or a resource-based policy explicitly denies access"));
     }
 
     private void assertCallerRefused(ValidatableResponse response, String action) {
-        assertInvalid(response).body("message", startsWith("User: arn:aws:iam::" + account + ":user/" + user
+        assertInvalid(response).body("message", startsWith("User: " + user.userArn()
                 + " is not authorized to perform: " + action + " on resource: " + key));
     }
 
     /** Gives the key {@code statements} beside the one for the account's own administrators. */
     private void keyPolicy(String... statements) {
-        String administrators = "{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::" + account
-                + ":root\"}, \"Action\": \"kms:*\", \"Resource\": \"*\"}";
-        String policy = "{\"Version\": \"2012-10-17\", \"Statement\": [" + administrators + ", "
-                + String.join(", ", statements) + "]}";
-        try (KmsClient kms = kms()) {
-            kms.putKeyPolicy(put -> put.keyId(key).policyName("default").policy(policy));
-        }
+        user.setKeyPolicy(key, statements);
     }
 
     private static String allowed(String principal, String actions, String conditions) {
@@ -189,8 +162,8 @@ class CognitoAtRestKeyIamIntegrationTest {
     }
 
     private String ofThisAccount(String pool) {
-        return "\"ArnLike\": {\"aws:SourceArn\": \"" + poolArn(pool) + "\"}, \"StringEquals\": {\"aws:SourceAccount\": \""
-                + account + "\"}";
+        return "\"ArnLike\": {\"aws:SourceArn\": \"" + poolArn(pool) + "\"}, "
+                + "\"StringEquals\": {\"aws:SourceAccount\": \"" + account + "\"}";
     }
 
     private String context(String pool) {

@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -13,7 +12,6 @@ import software.amazon.awssdk.services.redshift.model.SnapshotCopyGrant;
 
 import java.util.List;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,13 +35,13 @@ class RedshiftKeyIntegrationTest extends RedshiftKeyTestSupport {
         assertNull(keyOf(Request.CREATE_CLUSTER));
 
         String arn = "arn:aws:kms:us-east-1:" + account + ":key/" + MISSING;
-        for (String key : List.of(arn, asymmetricKey())) {
+        for (String key : List.of(arn, user.asymmetricKey(Region.US_EAST_1))) {
             assertRefusal("InvalidParameterValue", "Unable to create snapshot copy grant. The KMS key '" + key
                     + "' does not exist or is inaccessible.",
                     assertThrows(AwsServiceException.class, () -> grant(key)));
         }
         assertEquals(List.of(), grants());
-        String key = key(Region.US_EAST_1);
+        String key = user.key();
         grant(key);
         assertEquals(List.of(key), grants().stream().map(SnapshotCopyGrant::kmsKeyId).toList());
     }
@@ -70,14 +68,14 @@ class RedshiftKeyIntegrationTest extends RedshiftKeyTestSupport {
     @EnumSource
     void anAsymmetricKeyIsRefusedAndOneNoSourceSpeaksOfIsTaken(Request request) {
         prepare(request);
-        String asymmetric = asymmetricKey();
+        String asymmetric = user.asymmetricKey(Region.US_EAST_1);
         AwsServiceException refused = refusal(request, root, asymmetric);
         assertEquals(request.unusable(), refused.awsErrorDetails().errorCode());
         assertTrue(refused.awsErrorDetails().errorMessage().endsWith("The key '" + asymmetric + "' is inaccessible."),
                 refused.getMessage());
         assertNull(keyOf(request));
 
-        String taken = request == Request.CREATE_CLUSTER ? disabledKey() : MISSING;
+        String taken = request == Request.CREATE_CLUSTER ? user.disabledKey(Region.US_EAST_1) : MISSING;
         send(request, root, taken);
         assertEquals(taken, keyOf(request));
     }
@@ -91,12 +89,10 @@ class RedshiftKeyIntegrationTest extends RedshiftKeyTestSupport {
     }
 
     private void assertRolledBack(String template, String reason) {
-        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), account,
-                Region.US_EAST_1)) {
-            CfnStackWaits.createStack(cfn, name, template, "ROLLBACK_COMPLETE");
-            String failed = CfnStackWaits.failedResourceReason(name, auth(account, "cloudformation"));
-            assertTrue(failed.contains(reason), failed);
-            CfnStackWaits.deleteStack(cfn, name);
-        }
+        CloudFormationClient cfn = user.admin(CloudFormationClient.builder());
+        CfnStackWaits.createStack(cfn, name, template, "ROLLBACK_COMPLETE");
+        String failed = CfnStackWaits.failedResourceReason(name, user.rootAuth("cloudformation"));
+        assertTrue(failed.contains(reason), failed);
+        CfnStackWaits.deleteStack(cfn, name);
     }
 }
