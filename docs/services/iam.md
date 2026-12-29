@@ -3670,7 +3670,10 @@ does one naming a single action of another name: Glue's `GetColumnStatisticsForT
 `UpdateColumnStatisticsForTable`, `GetColumnStatisticsForPartition` and `UpdateColumnStatisticsForPartition` need
 `glue:GetTable`, `glue:UpdateTable`, `glue:GetPartition` and `glue:UpdatePartition` ("The Identity and Access Management
 (IAM) permission required for this operation is GetTable"), and SageMaker's `InvokeEndpointWithResponseStream` needs
-`sagemaker:InvokeEndpoint` ("your IAM permissions must allow the sagemaker:InvokeEndpoint action"). An
+`sagemaker:InvokeEndpoint` ("your IAM permissions must allow the sagemaker:InvokeEndpoint action"). Where the Service
+Reference does not list the action such a sentence names, but one other alone, the operation needs that one: Glue's
+`DeleteColumnStatisticsForTable` and `DeleteColumnStatisticsForPartition` need `glue:UpdateTable` and
+`glue:UpdatePartition`, as AWS answers, and not the `DeleteTable` and `DeletePartition` of their documentation. An
 entry saying none of these is not read ("Permission to retrieve cluster information", `dsql:GetCluster`): the Aurora
 DSQL guide's policy allowing a user to create clusters grants `dsql:CreateCluster` without the actions such entries
 list beside it. A guide's

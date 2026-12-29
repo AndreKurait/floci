@@ -20948,8 +20948,6 @@
     "glue:CreateJob": {"glue:GetUsageProfile": "listed"},
     "glue:CreatePartitionIndex": {"glue:UpdateTable": "listed"},
     "glue:CreateSession": {"glue:GetUsageProfile": "listed"},
-    "glue:DeleteColumnStatisticsForPartition": {"glue:UpdatePartition": "listed"},
-    "glue:DeleteColumnStatisticsForTable": {"glue:UpdateTable": "listed"},
     "glue:DeletePartitionIndex": {"glue:UpdateTable": "listed"},
     "glue:GetSystemLogsForJobRun": {"glue:GetDatabases": "listed", "glue:SearchTables": "listed"},
     "glue:GetSystemLogsForSession": {"glue:GetDatabases": "listed", "glue:SearchTables": "listed"},
