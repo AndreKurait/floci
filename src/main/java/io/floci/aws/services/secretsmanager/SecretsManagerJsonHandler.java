@@ -187,7 +187,7 @@ public class SecretsManagerJsonHandler {
             }
             SecretsManagerService.BatchGetSecretValueResult result = service.batchGetSecretValue(secretIdList,
                     region, secret -> authorizeEntry(caller, perEntry, secret.getArn(), region),
-                    keys.access(caller, "BatchGetSecretValue"));
+                    keys.requestAccess(caller, "BatchGetSecretValue"));
             values = result.values();
             errors = result.errors();
         } else {
@@ -219,7 +219,7 @@ public class SecretsManagerJsonHandler {
             for (SecretsManagerService.BatchSecretValue value : values) {
                 try {
                     authorizeEntry(caller, perEntry, value.arn(), region);
-                    keys.access(caller, "BatchGetSecretValue").decrypt(value.encrypted());
+                    keys.requestAccess(caller, "BatchGetSecretValue").decrypt(value.encrypted());
                     readable.add(value);
                 } catch (AwsException e) {
                     refused.add(new SecretsManagerService.BatchGetSecretValueError(value.arn(), e.getErrorCode(),
@@ -290,7 +290,7 @@ public class SecretsManagerJsonHandler {
             });
             Secret replica = service.createCrossAccountReplica(name,
                     JsonNodes.asText(request.path("CrossAccountPrimaryARN")), kmsKeyId, tags, clientRequestToken,
-                    region, keys.access(caller, "CreateSecret"));
+                    region, keys.requestAccess(caller, "CreateSecret"));
             return Response.ok(objectMapper.createObjectNode().put("ARN", replica.getArn())
                     .put("Name", replica.getName())).build();
         }
@@ -298,14 +298,14 @@ public class SecretsManagerJsonHandler {
         List<SecretsManagerService.ReplicaRegion> replicaRegions = parseReplicaRegions(request);
         SecretsManagerService.requireReplicaRegions(replicaRegions, region);
         Secret secret = service.createSecret(name, secretString, secretBinary, description, kmsKeyId,
-                type, tags, null, clientRequestToken, region, keys.access(caller, "CreateSecret"));
+                type, tags, null, clientRequestToken, region, keys.requestAccess(caller, "CreateSecret"));
 
         // AddReplicaRegions is the same work ReplicateSecretToRegions does, so the secret is
         // created first and then replicated, exactly as AWS documents the combined call.
         if (!replicaRegions.isEmpty()) {
             secret = service.replicateSecretToRegions(secret.getArn(), replicaRegions,
                     JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret")), region,
-                    keys.access(caller, "ReplicateSecretToRegions"));
+                    keys.requestAccess(caller, "ReplicateSecretToRegions"));
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -327,7 +327,7 @@ public class SecretsManagerJsonHandler {
 
         Secret secret = service.describeSecret(secretId, region);
         SecretVersion version = service.getSecretValue(secretId, versionId, versionStage, region,
-                keys.access(caller, "GetSecretValue"));
+                keys.requestAccess(caller, "GetSecretValue"));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -374,7 +374,7 @@ public class SecretsManagerJsonHandler {
                 : null;
 
         SecretVersion version = service.putSecretValue(secretId, secretString, secretBinary, clientRequestToken, region,
-                versionStages, keys.access(caller, "PutSecretValue"));
+                versionStages, keys.requestAccess(caller, "PutSecretValue"));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -396,7 +396,7 @@ public class SecretsManagerJsonHandler {
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
                 ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
         SecretsManagerService.UpdatedSecret updated = service.updateSecret(secretId, description, kmsKeyId,
-                type, secretString, secretBinary, clientRequestToken, region, keys.access(caller, "UpdateSecret"));
+                type, secretString, secretBinary, clientRequestToken, region, keys.requestAccess(caller, "UpdateSecret"));
         Secret secret = updated.secret();
         String versionId = updated.version() == null ? null : updated.version().getVersionId();
 
@@ -1099,7 +1099,7 @@ public class SecretsManagerJsonHandler {
         boolean force = JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret"));
         List<SecretsManagerService.ReplicaRegion> replicaRegions = parseReplicaRegions(request);
         Secret primary = service.replicateSecretToRegions(secretId, replicaRegions, force, region,
-                keys.access(caller, "ReplicateSecretToRegions"));
+                keys.requestAccess(caller, "ReplicateSecretToRegions"));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", primary.getArn());

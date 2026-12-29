@@ -62,7 +62,7 @@ class SecretsManagerJsonHandlerTest {
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30);
         keys = mock(SecretKeyAuthorizer.class);
-        when(keys.access(any(), any())).thenReturn(SecretKeyAccess.UNCHECKED);
+        when(keys.requestAccess(any(), any())).thenReturn(SecretKeyAccess.UNCHECKED);
         handler = new Requests(new SecretsManagerJsonHandler(service, MAPPER, mock(IamEnforcementFilter.class),
                 mock(RoleResourceAccessAuthorizer.class), mock(ServiceCallAuthorizer.class),
                 mock(IamConditionContextResolver.class), keys, mock(SecretsManagerEventPublisher.class),
@@ -2730,7 +2730,7 @@ class SecretsManagerJsonHandlerTest {
         service.putSecretValue("rotating", null, null, pendingToken, REGION, List.of("AWSPENDING"));
         SecretKeyAccess refusing = mock(SecretKeyAccess.class);
         doThrow(new AwsException("AccessDeniedException", "kms:Decrypt", 400)).when(refusing).decrypt(any());
-        when(keys.access(any(), eq("PutSecretValue"))).thenReturn(refusing);
+        when(keys.requestAccess(any(), eq("PutSecretValue"))).thenReturn(refusing);
         ObjectNode put = MAPPER.createObjectNode();
         put.put("SecretId", "rotating");
         put.put("SecretString", "rotated");

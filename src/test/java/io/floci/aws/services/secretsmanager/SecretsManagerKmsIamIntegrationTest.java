@@ -12,9 +12,12 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeySpec;
+import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.BatchGetSecretValueResponse;
 import software.amazon.awssdk.services.secretsmanager.model.ReplicationStatusType;
@@ -461,6 +464,41 @@ class SecretsManagerKmsIamIntegrationTest {
         });
     }
 
+    /** Recorded for CreateSecret, and for UpdateSecret with a disabled key. */
+    @Test
+    void aRequestNamingAKeyKmsMakesNoDataKeyWithIsRefused() throws Exception {
+        String key = key();
+        String secret = secret(key);
+        String disabled = key();
+        String doomed = key();
+        String asymmetric;
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            kms.disableKey(r -> r.keyId(disabled));
+            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+            asymmetric = kms.createKey(r -> r.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT))
+                    .keyMetadata().arn();
+        }
+        asUser(ALLOWED, user -> {
+            assertKeyRefused(user, secret, disabled, "InvalidParameterException",
+                    "The operation failed because the specified KMS key is disabled.");
+            assertKeyRefused(user, secret, doomed, "PreconditionNotMetException", doomed + " is pending deletion.");
+            assertKeyRefused(user, secret, asymmetric, "InvalidRequestException",
+                    "You cannot generate a data key with an asymmetric CMK");
+            assertEquals(key, user.describeSecret(r -> r.secretId(secret)).kmsKeyId());
+        });
+    }
+
+    private static void assertKeyRefused(SecretsManagerClient user, String secret, String key, String code,
+                                         String message) {
+        for (Executable request : List.<Executable>of(
+                () -> user.createSecret(r -> r.name("refused-" + UUID.randomUUID()).secretString("v").kmsKeyId(key)),
+                () -> user.updateSecret(r -> r.secretId(secret).kmsKeyId(key)))) {
+            AwsErrorDetails refused = assertThrows(SecretsManagerException.class, request).awsErrorDetails();
+            assertEquals(code, refused.errorCode());
+            assertEquals(message, refused.errorMessage());
+        }
+    }
+
     @Test
     void theRequestCarriesTheSecretsArnAsItsEncryptionContext() throws Exception {
         String key = key();
@@ -709,7 +747,7 @@ class SecretsManagerKmsIamIntegrationTest {
     private static void assertDenied(Runnable call) {
         SecretsManagerException refused = assertThrows(SecretsManagerException.class, call::run);
         assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
-        assertTrue(refused.getMessage().contains("kms:"), refused.getMessage());
+        assertEquals("Access to KMS is not allowed", refused.awsErrorDetails().errorMessage());
     }
 
     private void asUser(String policy, Consumer<SecretsManagerClient> body) throws Exception {

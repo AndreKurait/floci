@@ -361,7 +361,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                                 String region, SecretKeyAccess access) {
         requireTokenLength(clientRequestToken);
         requireTypeLength(type);
-        validateKmsKey(kmsKeyId, null, region);
+        validateKmsKey(kmsKeyId, null, region, access.request());
 
         synchronized (nameLockFor(currentAccountId(), region, name)) {
             return createSecretLocked(name, secretString, secretBinary, description, kmsKeyId, type, tags,
@@ -704,7 +704,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             String versionId = clientRequestToken != null ? clientRequestToken : UUID.randomUUID().toString();
             boolean storesValue = secretString != null || secretBinary != null;
             AtomicReference<String> key = new AtomicReference<>();
-            Secret secret = rewriteSecret(arn, kmsKeyId, region, stored -> {
+            Secret secret = rewriteSecret(arn, kmsKeyId, region, access.request(), stored -> {
                 requireTokenLength(clientRequestToken);
                 requireTypeLength(type);
                 throwIfBothSecretValues(secretString, secretBinary);
@@ -811,7 +811,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * "keep". Only a CloudFormation update that drops the description calls it.
      */
     public Secret replaceSecretDescription(String secretId, String description, String region) {
-        Secret secret = rewriteSecret(secretId, null, region, stored -> stored.setDescription(description));
+        Secret secret = rewriteSecret(secretId, null, region, false, stored -> stored.setDescription(description));
         LOG.infov("Replaced secret description: {0}", secret.getName());
         return secret;
     }
@@ -824,7 +824,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             if (!Objects.equals(resolveSecret(arn, region).getKmsKeyId(), kmsKeyId)) {
                 updateSecret(arn, null, kmsKeyId == null ? "" : kmsKeyId, region);
             }
-            rewriteSecret(arn, null, region, stored -> {
+            rewriteSecret(arn, null, region, false, stored -> {
                 stored.setDescription(description);
                 stored.setType(type);
             });
@@ -832,15 +832,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /**
-     * Checks the secret and {@code kmsKeyId} (null for none), then under the secret's lock applies
-     * {@code change} to it, stamps the change date and persists it.
+     * Checks the secret and {@code kmsKeyId} (null for none; {@code request} as in {@link #validateKmsKey}), then under
+     * the secret's lock applies {@code change} to it, stamps the change date and persists it.
      */
-    private Secret rewriteSecret(String secretId, String kmsKeyId, String region, Consumer<Secret> change) {
+    private Secret rewriteSecret(String secretId, String kmsKeyId, String region, boolean request,
+                                 Consumer<Secret> change) {
         Secret secret = resolveSecret(secretId, region);
         throwIfPendingDeletion(secret);
         throwIfReplica(secret);
 
-        validateKmsKey(kmsKeyId, secret.getArn(), region);
+        validateKmsKey(kmsKeyId, secret.getArn(), region, request);
 
         synchronized (lockFor(secret.getArn())) {
             throwIfManagedRelease(secret.getArn());
@@ -3082,8 +3083,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      *
      * <p>The AWS-managed {@code aws/secretsmanager} key is exempt: AWS creates it on demand, so
      * looking it up would fail on an emulator where nobody has created it.
+     *
+     * @param request whether the key is one a request to Secrets Manager names, which {@link #refusedKey} answers
      */
-    private void validateKmsKey(String kmsKeyId, String secretArn, String region) {
+    private void validateKmsKey(String kmsKeyId, String secretArn, String region, boolean request) {
         if (kmsService == null || namesAwsManagedKey(kmsKeyId)) {
             return;
         }
@@ -3098,9 +3101,25 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             throw new AwsException("InvalidParameterException",
                     "The operation failed because of an invalid KMS key: " + inSdkWords(e), 400);
         }
-        keyRefusal(key.getArn(), key.getArn()).ifPresent(refusal -> {
-            throw encryptionFailure(refusal);
+        if (!request) {
+            requireEncryptable(key.getArn(), key.getArn());
+            return;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(key.getArn());
+        kmsService.dataKeyRefusal(key.getArn(), arn.accountId(), arn.region()).ifPresent(refusal -> {
+            throw refusedKey(refusal.error());
         });
+    }
+
+    /** Secrets Manager's answer to a request whose KmsKeyId names a key KMS makes no data key with. */
+    private static AwsException refusedKey(AwsException refusal) {
+        return switch (refusal.getErrorCode()) {
+            case "DisabledException" -> new AwsException("InvalidParameterException",
+                    "The operation failed because the specified KMS key is disabled.", 400);
+            case "KMSInvalidStateException" ->
+                    new AwsException("PreconditionNotMetException", refusal.getMessage(), 400);
+            default -> new AwsException("InvalidRequestException", refusal.getMessage(), 400);
+        };
     }
 
     /** Whether {@code kmsKeyId}, a secret's, names the AWS managed key, as none does. */
@@ -3175,9 +3194,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /**
-     * Refuses storing a new value encrypted with {@code key} once KMS no longer encrypts with it, as
-     * {@link #validateKmsKey} refuses a request naming that key. Applied at the wire layer, as
-     * {@link #requireDecryptable} is.
+     * Refuses storing a new value encrypted with {@code key} once KMS no longer encrypts with it. A request naming that
+     * key gets other words ({@link #refusedKey}). Applied at the wire layer, as {@link #requireDecryptable} is.
      */
     void requireEncryptable(String key, String secretArn) {
         keyRefusal(key, secretArn).ifPresent(refusal -> {

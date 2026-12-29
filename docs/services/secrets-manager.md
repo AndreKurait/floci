@@ -160,15 +160,18 @@ and Redshift Serverless check who has them manage a password, through CloudForma
 of their key.
 
 A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.
-The message AWS gives was not measured; Floci gives KMS's, naming the action and the key. A replica the caller may not
-have encrypted is reported in its `ReplicationStatus` as `Failed`, "No permissions available on the KMS key to complete
+Its message is Secrets Manager's own, "Access to KMS is not allowed"; Floci's log names the action and the key. Another
+service that stores or reads a secret passes on KMS's message, which names both. A replica the caller may not have
+encrypted is reported in its `ReplicationStatus` as `Failed`, "No permissions available on the KMS key to complete
 the replication", the words of AWS's
 [troubleshooting page](https://docs.aws.amazon.com/secretsmanager/latest/userguide/replicate-secrets_troubleshoot.html).
 
 A key KMS no longer uses, disabled, pending deletion or deleted, is answered as Secrets Manager answers it with IAM
 enforcement on or off: reading a value encrypted with it fails with `DecryptionFailure`, storing one with
 `EncryptionFailure`, and replicating under one leaves the Region `Failed` with "Replication failed: " and KMS's reason.
-A `KmsKeyId` that KMS does not hold in the Region is an `InvalidParameterException`.
+A `KmsKeyId` in `CreateSecret` and `UpdateSecret` has refusals of its own, as on AWS: `PreconditionNotMetException` for a
+key pending deletion, `InvalidParameterException` for one that is disabled or that KMS does not hold in the Region, and
+`InvalidRequestException` for an asymmetric one.
 
 A replication refused for a Region that already holds a replica changes nothing there: the replica keeps its key and its
 `InSync` status, and new values keep reaching it. AWS's pages do not say what it answers then.
@@ -385,7 +388,7 @@ aws secretsmanager validate-resource-policy \
   `NoRestriction` does without. AWS documents neither the messages of these refusals but the one for `SameOrg`, nor
   the error for a second replica, which Floci answers with `LimitExceededException`.
 - **Secret values are stored in the clear.** `KmsKeyId` is validated — a missing key is rejected,
-  and a disabled or pending-deletion key raises `EncryptionFailure` — but values are not actually
+  and so is a disabled, pending-deletion or asymmetric one — but values are not actually
   encrypted, since encrypting with the emulator's own KMS would protect nothing. Reading a value stored under a key
   since disabled, scheduled for deletion or deleted raises `DecryptionFailure`. Both repeat KMS's own refusal in their
   message.

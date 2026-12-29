@@ -17,6 +17,11 @@ interface SecretKeyAccess {
     /** Another service's use of a secret, which that service has checked its own caller for or has none for. */
     SecretKeyAccess UNCHECKED = new SecretKeyAccess() {
         @Override
+        public boolean request() {
+            return false;
+        }
+
+        @Override
         public void establish(String key, String secretArn) {
         }
 
@@ -33,6 +38,12 @@ interface SecretKeyAccess {
             return true;
         }
     };
+
+    /**
+     * Whether it is for a request made to Secrets Manager itself, which has refusals of its own for a {@code KmsKeyId}
+     * KMS makes no data key with. The use another service makes of a secret has not.
+     */
+    boolean request();
 
     /**
      * {@code key}, which the request names for {@code secretArn}, whether or not it carries a value.

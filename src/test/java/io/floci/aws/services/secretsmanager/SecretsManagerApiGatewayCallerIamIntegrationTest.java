@@ -59,11 +59,10 @@ class SecretsManagerApiGatewayCallerIamIntegrationTest {
         String secret = secret(key);
         Map<String, Object> read = allow("secretsmanager:GetSecretValue", "*");
 
-        String refusing = role(read);
-        Response refused = call(restApi("GetSecretValue", refusing), Map.of("SecretId", secret));
+        Response refused = call(restApi("GetSecretValue", role(read)), Map.of("SecretId", secret));
         assertEquals(400, refused.statusCode(), refused.asString());
-        assertTrue(refused.asString().contains("assumed-role/" + refusing.substring(refusing.lastIndexOf('/') + 1)
-                + " is not authorized to perform: kms:Decrypt on resource: " + key), refused.asString());
+        assertTrue(refused.asString().contains("AccessDeniedException"), refused.asString());
+        assertTrue(refused.asString().contains("Access to KMS is not allowed"), refused.asString());
 
         Response answered = call(restApi("GetSecretValue", role(read, allow("kms:Decrypt", key))),
                 Map.of("SecretId", secret));
@@ -100,7 +99,7 @@ class SecretsManagerApiGatewayCallerIamIntegrationTest {
         Response refused = call(api, Map.of("SecretId", secret));
         assertEquals(400, refused.statusCode(), refused.asString());
         assertTrue(refused.asString().contains("AccessDeniedException"), refused.asString());
-        assertTrue(refused.asString().contains("kms:Decrypt"), refused.asString());
+        assertTrue(refused.asString().contains("Access to KMS is not allowed"), refused.asString());
 
         keyPolicy(key, allowApiGateway("kms:Decrypt", "arn:aws:execute-api:us-east-1:" + ACCOUNT + ":other/*"));
         assertEquals(400, call(api, Map.of("SecretId", secret)).statusCode());

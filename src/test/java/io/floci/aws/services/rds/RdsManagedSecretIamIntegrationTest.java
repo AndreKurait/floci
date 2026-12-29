@@ -120,6 +120,17 @@ class RdsManagedSecretIamIntegrationTest {
     }
 
     @Test
+    void aDisabledKeyIsRefusedAsRdsRefusesAKey() {
+        String key = key();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> kms.disableKey(key, REGION));
+        allowKey(key);
+
+        assertKeyRefused(key, () -> createCluster(caller, key));
+        assertKeyRefused(key, () -> createInstance(key));
+        assertNothingCreated();
+    }
+
+    @Test
     void aPolicyOnTheKeyOfTheSecretAppliesToTheKeyTheRequestNames() {
         String denied = key();
         String other = key();
