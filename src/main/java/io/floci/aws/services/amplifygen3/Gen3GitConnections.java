@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
@@ -45,7 +46,7 @@ import java.util.regex.Pattern;
  * Floci is no app at either provider, so the page an authorization leads to takes an access token.
  */
 @ApplicationScoped
-public class Gen3GitConnections {
+public class Gen3GitConnections implements AccountPurgeable {
 
     /** Where the page is. No S3 bucket can have the name of its first segment. */
     static final String PATH = "/_floci/amplifygen3/git-connections";
@@ -167,6 +168,12 @@ public class Gen3GitConnections {
     void clear() {
         connections.clear();
         begun.clear();
+    }
+
+    /** Ends the authorizations {@code accountId} began, so that none stores a token in an account that is gone. */
+    @Override
+    public void purgeAccount(String accountId) {
+        begun.values().removeIf(authorization -> authorization.accountId().equals(accountId));
     }
 
     // -------------------------------------------------------------- reading

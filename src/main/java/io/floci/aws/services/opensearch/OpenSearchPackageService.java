@@ -12,7 +12,6 @@ import io.floci.aws.services.opensearch.model.OpenSearchPackage.Encryption;
 import io.floci.aws.services.opensearch.model.OpenSearchPackage.KeyStoreAccess;
 import io.floci.aws.services.opensearch.model.OpenSearchPackage.Plugin;
 import io.floci.aws.services.opensearch.model.OpenSearchPackage.Version;
-import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -56,18 +55,18 @@ public class OpenSearchPackageService {
     private final OpenSearchPackageStore store;
     private final OpenSearchService domains;
     private final OpenSearchDomainManager domainManager;
-    private final S3Service s3;
+    private final OpenSearchPackageFiles files;
     private final RegionResolver regionResolver;
     private final Clock clock;
 
     @Inject
     public OpenSearchPackageService(OpenSearchPackageStore store, OpenSearchService domains,
-                                    OpenSearchDomainManager domainManager, S3Service s3,
+                                    OpenSearchDomainManager domainManager, OpenSearchPackageFiles files,
                                     RegionResolver regionResolver, Clock clock) {
         this.store = store;
         this.domains = domains;
         this.domainManager = domainManager;
-        this.s3 = s3;
+        this.files = files;
         this.regionResolver = regionResolver;
         this.clock = clock;
     }
@@ -108,7 +107,7 @@ public class OpenSearchPackageService {
         if (plugin && requested.engineVersion() == null) {
             throw invalid("EngineVersion is required for a package of type ZIP-PLUGIN.");
         }
-        byte[] content = read(requested.source(), region);
+        byte[] content = files.read(requested.source(), region);
         Optional<Plugin> read = plugin ? OpenSearchPluginArchive.read(content, requested.engineVersion())
                 : Optional.empty();
         String accountId = regionResolver.getAccountId();
@@ -142,7 +141,7 @@ public class OpenSearchPackageService {
     public OpenSearchPackage update(PackageUpdate update, String region) {
         String accountId = regionResolver.getAccountId();
         OpenSearchPackage before = require(accountId, region, update.id());
-        byte[] content = read(update.source(), region);
+        byte[] content = files.read(update.source(), region);
         boolean plugin = isPlugin(before);
         if (OpenSearchPackage.DICTIONARY.equals(before.type()) && update.encryption() != null) {
             throw unsupported("PackageEncryptionOptions");
@@ -396,20 +395,6 @@ public class OpenSearchPackageService {
         Association association = stored.associations().get(domainName);
         return new DomainPackage(stored, domainName, association,
                 association.failure() == null ? "ACTIVE" : "ASSOCIATION_FAILED");
-    }
-
-    private byte[] read(Source source, String region) {
-        if (source.bucket() != null && source.key() != null && s3.ownsBucket(source.bucket())
-                && s3.findBucketRegion(source.bucket()).filter(region::equals).isPresent()) {
-            try {
-                return s3.getObject(source.bucket(), source.key()).getData();
-            } catch (AwsException e) {
-                LOG.debugv("Package file s3://{0}/{1} is not accessible: {2}", source.bucket(), source.key(),
-                        e.getMessage());
-            }
-        }
-        throw invalid("Package file not accessible. Please validate that you have access to the S3 object and S3"
-                + " bucket is present in the same region.");
     }
 
     private <T> PaginatedResult<T> page(List<T> all, Function<T, String> cursorOf, Integer maxResults,

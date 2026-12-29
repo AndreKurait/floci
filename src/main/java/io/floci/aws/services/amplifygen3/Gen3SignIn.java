@@ -184,9 +184,14 @@ public class Gen3SignIn {
     }
 
     private boolean isIn(Team team, String userId) {
-        return identityStores.findUser(team.identityStoreId(), userId).isPresent()
+        return identityStores.findUser(team.identityStoreId(), userId).filter(Gen3SignIn::isEnabled).isPresent()
                 && (team.groupId() == null || identityStores.groupIdsForUser(team.identityStoreId(), userId)
                 .contains(team.groupId()));
+    }
+
+    /** IAM Identity Center User Guide, "Disable user access": one is kept from signing in and from applications. */
+    private static boolean isEnabled(User user) {
+        return "ENABLED".equals(user.status());
     }
 
     private boolean lasts(Session session, Gen3IdentityProvider provider) {
@@ -289,8 +294,8 @@ public class Gen3SignIn {
     }
 
     /**
-     * Signs a user of the identity store in by name, or asks for the name when it is null. The store has no passwords
-     * to check.
+     * Signs an enabled user of the identity store in by name, or asks for the name when it is null. The store has no
+     * passwords to check.
      */
     Response team(String state, String userName) {
         Optional<Pending> begun = Optional.ofNullable(pending.get(state)).filter(this::isInTime)
@@ -300,10 +305,10 @@ public class Gen3SignIn {
         }
         Team team = begun.get().provider().team();
         Optional<User> user = RequestScopes.callAs(begun.get().accountId(), begun.get().provider().region(),
-                () -> identityStores.findUserByName(team.identityStoreId(), userName));
+                () -> identityStores.findUserByName(team.identityStoreId(), userName)).filter(Gen3SignIn::isEnabled);
         if (user.isEmpty()) {
             return page(userName == null ? 200 : 403, "Sign in with IAM Identity Center",
-                    (userName == null ? "" : "<p>There is no user of this name.</p>\n")
+                    (userName == null ? "" : "<p>There is no enabled user of this name.</p>\n")
                             + "<form method=\"post\"><input type=\"hidden\" name=\"state\" value=\""
                             + Html.escape(state) + "\"><label>User name <input name=\"username\" autofocus></label> "
                             + "<button>Sign in</button></form>");

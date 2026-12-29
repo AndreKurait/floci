@@ -74,7 +74,8 @@ public class Gen3NetworkConnectors {
             }
             vpcOf(subnets, groups, region);
             Gen3NetworkConnector connector = new Gen3NetworkConnector(region, name,
-                    regionResolver.buildArn(AmplifyGen3Service.SERVICE, region, "network-connector/" + name), subnets,
+                    regionResolver.buildArn(AmplifyGen3Service.SERVICE, region,
+                            AmplifyGen3ResourceType.NETWORK_CONNECTOR.resource(name)), subnets,
                     groups, role, createInterfaces(name, subnets, groups, region), now(), null, tags);
             store.put(connector);
             return connector;
@@ -130,10 +131,14 @@ public class Gen3NetworkConnectors {
         }
     }
 
-    /** Puts a connector back as {@code before} has it, with new network interfaces if it changed those. */
+    /**
+     * Puts a connector back as {@code before} has it, with new network interfaces if it changed those, unless another
+     * was made under its name since.
+     */
     public void restore(Gen3NetworkConnector before) {
         synchronized (gen3.lock()) {
             Gen3NetworkConnector current = require(before.name(), before.region());
+            AmplifyGen3Service.requireSame(before.arn(), before.createdAt(), current.createdAt());
             if (current.interfaceIds().equals(before.interfaceIds())) {
                 store.put(before);
                 return;

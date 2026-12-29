@@ -17,13 +17,17 @@ import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -58,6 +62,10 @@ public class ContainerBuilder {
     private final ContainerEngineDetector containerEngineDetector;
     private final GelfLogListener gelfLogListener;
 
+    /** Finds the VPC of the subnets a container's request names; set by CDI. */
+    @Inject
+    Instance<SubnetVpcs> subnetVpcs;
+
     @Inject
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
                             EmbeddedDnsServer embeddedDnsServer,
@@ -83,7 +91,14 @@ public class ContainerBuilder {
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
                             EmbeddedDnsServer embeddedDnsServer,
                             CurrentContainerNetworkResolver currentContainerNetworkResolver) {
-        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null);
+        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null, GelfLogListener.disabled());
+    }
+
+    public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
+                            EmbeddedDnsServer embeddedDnsServer,
+                            CurrentContainerNetworkResolver currentContainerNetworkResolver,
+                            GelfLogListener gelfLogListener) {
+        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null, gelfLogListener);
     }
 
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
@@ -102,6 +117,9 @@ public class ContainerBuilder {
                 currentContainerNetworkResolver, containerEngineDetector);
         if (gelfLogListener.enabled()) {
             builder.logDriver = gelfLogListener;
+        }
+        if (subnetVpcs != null && subnetVpcs.isResolvable()) {
+            builder.subnetVpcs = subnetVpcs.get();
         }
         return builder;
     }
@@ -221,6 +239,9 @@ public class ContainerBuilder {
          * Docker's own NVIDIA path uses the count/id form instead.
          */
         private static final String CDI_DRIVER = "cdi";
+        /** Repeats an unanswered ARP request every 50 ms, for three seconds in all as Linux does with one a second. */
+        private static final Map<String, String> QUICK_ARP_RETRIES = Map.of(
+                "net.ipv4.neigh.eth0.retrans_time_ms", "50", "net.ipv4.neigh.eth0.mcast_solicit", "60");
         private static final String HOST_DOCKER_INTERNAL_GATEWAY = HOST_DOCKER_INTERNAL + ":host-gateway";
 
         private final String image;
@@ -238,6 +259,7 @@ public class ContainerBuilder {
         private Long memoryBytes;
         private Long nanoCpus;
         private Integer cpuShares;
+        private final Map<String, ContainerSpec.ResourceLimit> ulimits = new HashMap<>();
         private boolean readonlyRootfs;
         private boolean init;
         private final Map<Integer, Integer> portBindings = new HashMap<>();
@@ -251,15 +273,25 @@ public class ContainerBuilder {
         private final List<String> extraHosts = new ArrayList<>();
         private boolean automaticHostGatewayAdded;
         private final Map<String, String> labels = new HashMap<>();
+        /** The value of {@link WorkloadVpcLabel}; null while nothing tells. */
+        private String vpcLabel;
+        private SubnetVpcs subnetVpcs = (accountId, region, vpcId, subnetIds) -> VpcNetworkOwner.UNKNOWN;
         private LogConfig logConfig;
         private boolean privileged;
         private String cgroupnsMode;
+        private String pidMode;
+        private String apparmorProfile;
+        private String stopSignal;
         private String user;
         private final List<String> groupAdd = new ArrayList<>();
         private final List<String> dnsServers = new ArrayList<>();
         private final List<String> linkLocalIps = new ArrayList<>();
         private final List<DeviceRequest> deviceRequests = new ArrayList<>();
         private final List<String> capAdd = new ArrayList<>();
+        private final Map<String, String> networkSysctls = new LinkedHashMap<>();
+        private final Map<String, String> endpointSysctls = new LinkedHashMap<>();
+        private boolean quickArpRetries;
+        private String endpointIpv4Address;
         private final List<String> capDrop = new ArrayList<>();
         private final List<Device> devices = new ArrayList<>();
         private Long shmSizeBytes;
@@ -267,10 +299,13 @@ public class ContainerBuilder {
         private final Map<String, String> storageOpts = new HashMap<>();
         private Long memorySwapBytes;
         private Long memorySwappiness;
-        private final List<Ulimit> ulimits = new ArrayList<>();
+        private Integer oomScoreAdj;
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
+        private Long pidsLimit;
+        private String runtime;
+        private boolean noNewPrivileges;
         private HealthCheck healthCheck;
         private String httpsFlociEndpoint;
         private GelfLogListener logDriver;
@@ -369,6 +404,15 @@ public class ContainerBuilder {
             return this;
         }
 
+        /** Sets one process resource limit without changing the daemon's defaults for other limits. */
+        public Builder withUlimit(String name, long soft, long hard) {
+            if (name == null || !name.matches("[a-z][a-z0-9]*")) {
+                throw new IllegalArgumentException("Invalid container resource limit name: " + name);
+            }
+            ulimits.put(name, new ContainerSpec.ResourceLimit(soft, hard));
+            return this;
+        }
+
         /**
          * Caps the container at a fraction of the host's CPUs, expressed the way ECS expresses it:
          * 1024 CPU units is one vCPU.
@@ -406,6 +450,12 @@ public class ContainerBuilder {
          */
         public Builder withInit() {
             this.init = true;
+            return this;
+        }
+
+        /** Selects the signal Docker sends before enforcing its stop deadline. */
+        public Builder withStopSignal(String stopSignal) {
+            this.stopSignal = stopSignal;
             return this;
         }
 
@@ -635,6 +685,36 @@ public class ContainerBuilder {
         }
 
         /**
+         * Says that the container's workload is in {@code vpc}. Floci then lets it reach what is in that VPC, and in
+         * the VPCs routed to it, also from a network of no VPC ({@link WorkloadVpcs}). One whose VPC cannot be told
+         * ({@link VpcNetworkOwner#UNKNOWN}), or of which neither this nor {@link #inNoVpc} is said, reaches nothing in
+         * a VPC from there. Labels given to the container never change it.
+         */
+        public Builder inVpc(VpcNetworkOwner vpc) {
+            this.vpcLabel = WorkloadVpcLabel.of(config, Objects.requireNonNull(vpc));
+            return this;
+        }
+
+        /**
+         * Says that the container's workload is in the VPC {@code vpcId} of {@code region}, or without one in that of
+         * {@code subnetIds}, with the security groups {@code securityGroupIds}, as {@code accountId}'s request named
+         * them; with neither a VPC nor a subnet, in no VPC. See {@link #inVpc}. Without groups they are not known:
+         * where security groups decide, only a rule that names its address then lets the workload in.
+         */
+        public Builder inVpcOf(String accountId, String region, String vpcId, Collection<String> subnetIds,
+                               Collection<String> securityGroupIds) {
+            this.vpcLabel = WorkloadVpcLabel.ofTold(config, ContainerVpcSource.Told.of(subnetVpcs, accountId,
+                    region, vpcId, subnetIds, securityGroupIds));
+            return this;
+        }
+
+        /** Says that the container's workload is in no VPC: see {@link #inVpc}. */
+        public Builder inNoVpc() {
+            this.vpcLabel = WorkloadVpcLabel.of(config, null);
+            return this;
+        }
+
+        /**
          * Adds a single Docker label. Merged over the default floci-aws labels at
          * container creation; a per-spec label wins on key conflicts.
          */
@@ -704,6 +784,16 @@ public class ContainerBuilder {
 
         public Builder withCgroupnsMode(String cgroupnsMode) {
             this.cgroupnsMode = cgroupnsMode;
+            return this;
+        }
+
+        public Builder withPidMode(String pidMode) {
+            this.pidMode = pidMode;
+            return this;
+        }
+
+        public Builder withApparmorProfile(String profile) {
+            this.apparmorProfile = profile;
             return this;
         }
 
@@ -823,6 +913,42 @@ public class ContainerBuilder {
             return this;
         }
 
+        public Builder withNetworkSysctl(String name, String value) {
+            this.networkSysctls.put(name, value);
+            return this;
+        }
+
+        /**
+         * Has the container repeat an unanswered ARP request after 50 ms instead of after a second, where it can need
+         * that: Docker before version 28 starts a container before its port of the bridge forwards, which on a busy
+         * host takes up to some hundred milliseconds, and what the container sends until then is lost. A program that
+         * waits no longer than a second for a connection, as the client in AWS's Lambda runtimes, then never gets one.
+         */
+        public Builder withQuickArpRetries() {
+            this.quickArpRetries = true;
+            return this;
+        }
+
+        /**
+         * A setting for the interface Docker gives the container on its network, such as
+         * {@code net.ipv6.conf.IFNAME.disable_ipv6}. Docker applies it as it creates that interface, which a
+         * namespace-wide setting does not reach: Docker turns IPv6 off on an IPv4-only network's interface
+         * whatever {@code net.ipv6.conf.all} says.
+         */
+        public Builder withEndpointSysctl(String name, String value) {
+            this.endpointSysctls.put(name, value);
+            return this;
+        }
+
+        /**
+         * The address the container's endpoint on its user-defined network ({@link #withDockerNetwork}) holds, set
+         * before the container starts, so the container is never on that network at another address.
+         */
+        public Builder withEndpointIpv4Address(String address) {
+            this.endpointIpv4Address = address;
+            return this;
+        }
+
         /**
          * Adds a capability to the daemon's default set ({@code --cap-add}), named without the
          * {@code CAP_} prefix, or {@code ALL}.
@@ -831,6 +957,7 @@ public class ContainerBuilder {
             this.capAdd.add(capability);
             return this;
         }
+
 
         /**
          * Drops a capability from the daemon's default set ({@code --cap-drop}), named without the
@@ -893,11 +1020,30 @@ public class ContainerBuilder {
             return this;
         }
 
-        /**
-         * Sets a resource limit ({@code --ulimit name=soft:hard}), {@code -1} meaning unlimited.
-         */
-        public Builder withUlimit(String name, long softLimit, long hardLimit) {
-            this.ulimits.add(new Ulimit(name, softLimit, hardLimit));
+        /** How much sooner than others, up to 1000, the kernel ends its processes without memory ({@code --oom-score-adj}). */
+        public Builder withOomScoreAdj(int oomScoreAdj) {
+            this.oomScoreAdj = oomScoreAdj;
+            return this;
+        }
+
+        /** Caps the container's processes and threads. */
+        public Builder withPidsLimit(long limit) {
+            if (limit < 1) {
+                throw new IllegalArgumentException("The PID limit must be positive");
+            }
+            this.pidsLimit = limit;
+            return this;
+        }
+
+        /** Starts the container with the OCI runtime that the Docker daemon has under this name, not with its default. */
+        public Builder withRuntime(String name) {
+            this.runtime = name;
+            return this;
+        }
+
+        /** Prevents exec from granting privileges through setuid or file capabilities. */
+        public Builder withNoNewPrivileges() {
+            this.noNewPrivileges = true;
             return this;
         }
 
@@ -946,6 +1092,16 @@ public class ContainerBuilder {
             return this;
         }
 
+        /**
+         * Gives the container Floci's resolver at Floci's own address on a Docker network the container joins, which
+         * Floci serves DNS on ({@link EmbeddedDnsServer#resolverOnLocalAddress}), and no other resolver.
+         *
+         * @throws IllegalStateException when Floci cannot serve DNS at {@code address}
+         */
+        public Builder withResolverOnLocalAddress(String address) {
+            return withDnsServer(embeddedDnsServer.resolverOnLocalAddress(address));
+        }
+
         /** Adds a DNS server to the container configuration. */
         public Builder withDnsServer(String dnsServer) {
             if (dnsServer != null && !dnsServer.isBlank()) {
@@ -959,14 +1115,22 @@ public class ContainerBuilder {
          */
         public ContainerSpec build() {
             LogConfig effectiveLogConfig = logConfig;
-            Map<String, String> effectiveLabels = labels;
+            Map<String, String> effectiveLabels = new HashMap<>(labels);
+            effectiveLabels.remove(WorkloadVpcLabel.KEY);
+            if (vpcLabel != null) {
+                effectiveLabels.put(WorkloadVpcLabel.KEY, vpcLabel);
+            }
             if (pushedLogs && logDriver != null && logConfig != null
                     && logConfig.getType() == LogConfig.LoggingType.JSON_FILE) {
                 // The opt-in log-driver mode: the daemon pushes this container's log to Floci.
                 String token = GelfLogListener.newToken();
-                effectiveLabels = new HashMap<>(labels);
                 effectiveLabels.put(GelfLogListener.LOG_TOKEN_LABEL, token);
                 effectiveLogConfig = logDriver.logConfigFor(token, logConfig.getConfig());
+            }
+            Map<String, String> effectiveNetworkSysctls = new LinkedHashMap<>(networkSysctls);
+            if (quickArpRetries && !ContainerSpec.sharesNetworkNamespace(networkMode) && containerEngineDetector != null
+                    && containerEngineDetector.startsBeforePortForwards()) {
+                effectiveNetworkSysctls.putAll(QUICK_ARP_RETRIES);
             }
             return new ContainerSpec(
                     image,
@@ -1000,12 +1164,19 @@ public class ContainerBuilder {
                     init,
                     new LinuxOptions(List.copyOf(capAdd), List.copyOf(capDrop), List.copyOf(devices),
                             shmSizeBytes, Map.copyOf(tmpfs), Map.copyOf(storageOpts),
-                            memorySwapBytes, memorySwappiness, List.copyOf(ulimits)),
+                            memorySwapBytes, memorySwappiness, effectiveNetworkSysctls, pidMode, apparmorProfile,
+                            stopSignal, pidsLimit, noNewPrivileges, ulimits.entrySet().stream()
+                                    .sorted(Map.Entry.comparingByKey())
+                                    .map(entry -> new Ulimit(entry.getKey(), entry.getValue().soft(),
+                                            entry.getValue().hard()))
+                                    .toList(), endpointSysctls, oomScoreAdj, runtime),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),
+                    Map.copyOf(ulimits),
                     healthCheck,
-                    httpsFlociEndpoint
+                    httpsFlociEndpoint,
+                    endpointIpv4Address
             );
         }
     }

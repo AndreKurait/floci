@@ -24,6 +24,8 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestSigning;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RequestTagChecks;
+import io.floci.aws.core.common.RequestTransport;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StreamingResponses;
@@ -34,8 +36,8 @@ import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
-import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
+import io.floci.aws.services.floci.ui.UiPages;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
@@ -63,6 +65,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.sns.SnsQueryHandler;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
@@ -128,6 +131,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -203,8 +207,8 @@ public class S3Controller {
     private final S3SelectService s3SelectService;
     private final RegionResolver regionResolver;
     private final SnsQueryHandler snsQueryHandler;
-    private final io.quarkus.vertx.http.runtime.CurrentVertxRequest currentVertxRequest;
-    private final io.floci.aws.services.floci.ui.UiPages uiPages;
+    private final CurrentVertxRequest currentVertxRequest;
+    private final UiPages uiPages;
     private final CloudTrailService cloudTrailService;
     private final AccountResolver accountResolver;
     private final RequestContext requestContext;
@@ -215,13 +219,33 @@ public class S3Controller {
     private final EmulatorConfig config;
     private final S3VirtualHostFilter virtualHostFilter;
     private final Clock clock;
+    private final S3SelectReadGrants selectReadGrants;
 
-    @Inject
     public S3Controller(S3Service s3Service, S3SelectService s3SelectService,
                         RegionResolver regionResolver,
                         SnsQueryHandler snsQueryHandler,
-                        io.quarkus.vertx.http.runtime.CurrentVertxRequest currentVertxRequest,
-                        io.floci.aws.services.floci.ui.UiPages uiPages,
+                        CurrentVertxRequest currentVertxRequest,
+                        UiPages uiPages,
+                        CloudTrailService cloudTrailService,
+                        AccountResolver accountResolver,
+                        RequestContext requestContext,
+                        IamService iamService,
+                        IamEnforcementFilter iamEnforcementFilter,
+                        Instance<ClosedAccountLookup> closedAccountLookup,
+                        EmulatorConfig config,
+                        S3VirtualHostFilter virtualHostFilter,
+                        Clock clock) {
+        this(s3Service, s3SelectService, regionResolver, snsQueryHandler, currentVertxRequest, uiPages,
+                cloudTrailService, accountResolver, requestContext, iamService, iamEnforcementFilter,
+                iamEnforcementFilter.conditionContextResolver(),
+                closedAccountLookup, config, virtualHostFilter, clock);
+    }
+
+    public S3Controller(S3Service s3Service, S3SelectService s3SelectService,
+                        RegionResolver regionResolver,
+                        SnsQueryHandler snsQueryHandler,
+                        CurrentVertxRequest currentVertxRequest,
+                        UiPages uiPages,
                         CloudTrailService cloudTrailService,
                         AccountResolver accountResolver,
                         RequestContext requestContext,
@@ -232,8 +256,37 @@ public class S3Controller {
                         EmulatorConfig config,
                         S3VirtualHostFilter virtualHostFilter,
                         Clock clock) {
+        this(s3Service, s3SelectService, regionResolver, snsQueryHandler, currentVertxRequest, uiPages,
+                cloudTrailService, accountResolver, requestContext, iamService, iamEnforcementFilter,
+                conditionContextResolver, closedAccountLookup, config, virtualHostFilter, clock,
+                iamService == null ? null : new S3SelectReadGrants(iamService, clock));
+    }
+
+    /**
+     * As above, with the grants S3 Select reads objects with ({@code selectReadGrants}, null for none): the one
+     * bean {@link S3KmsEncryption} reads them from as well, so the version a grant was minted for is the one its
+     * read is judged against.
+     */
+    @Inject
+    public S3Controller(S3Service s3Service, S3SelectService s3SelectService,
+                        RegionResolver regionResolver,
+                        SnsQueryHandler snsQueryHandler,
+                        CurrentVertxRequest currentVertxRequest,
+                        UiPages uiPages,
+                        CloudTrailService cloudTrailService,
+                        AccountResolver accountResolver,
+                        RequestContext requestContext,
+                        IamService iamService,
+                        IamEnforcementFilter iamEnforcementFilter,
+                        IamConditionContextResolver conditionContextResolver,
+                        Instance<ClosedAccountLookup> closedAccountLookup,
+                        EmulatorConfig config,
+                        S3VirtualHostFilter virtualHostFilter,
+                        Clock clock,
+                        S3SelectReadGrants selectReadGrants) {
         this.s3Service = s3Service;
         this.s3SelectService = s3SelectService;
+        this.selectReadGrants = selectReadGrants;
         this.regionResolver = regionResolver;
         this.snsQueryHandler = snsQueryHandler;
         this.currentVertxRequest = currentVertxRequest;
@@ -242,7 +295,7 @@ public class S3Controller {
         this.accountResolver = accountResolver;
         this.requestContext = requestContext;
         this.iamService = iamService;
-        this.iamEnforcementFilter = iamEnforcementFilter;
+        this.iamEnforcementFilter = Objects.requireNonNull(iamEnforcementFilter);
         this.conditionContextResolver = conditionContextResolver;
         this.closedAccountLookup = closedAccountLookup;
         this.config = config;
@@ -302,7 +355,7 @@ public class S3Controller {
                     .bytesOut(bytesOut)
                     .errorCode(errorCode)
                     .errorMessage(errorMessage)
-                    .eventTimeMillis(System.currentTimeMillis())
+                    .eventTimeMillis(clock.millis())
                     .queryParameters(query)
                     .requestHeaders(requestHeaders)
                     .responseElements(response == null ? null
@@ -355,7 +408,7 @@ public class S3Controller {
                     ? queryParams.getFirst("SubscriptionArn")
                     : queryParams.getFirst("TopicArn");
             String region = AwsArnUtils.regionOrDefault(snsArn, regionResolver.resolveRegion(httpHeaders));
-            return snsQueryHandler.handle(action, queryParams, region);
+            return snsQueryHandler.handle(action, queryParams, region, iamCredential(httpHeaders, uriInfo));
         }
         // A browser hitting the root endpoint (Accept: text/html) gets the Floci
         // landing page; SDK/CLI callers (no Accept, */*, or an XML/JSON Accept) fall
@@ -478,6 +531,12 @@ public class S3Controller {
                         authorization);
                 return handlePutBucketAbac(bucket, body);
             }
+            if (hasQueryParam(uriInfo, "default-storage-class")) {
+                s3Service.authorizeBucketWrite(bucket,
+                        IamAuthorizedActions.actionFor("s3", "PutBucketDefaultStorageClass"), authorization);
+                s3Service.putBucketDefaultStorageClass(bucket, requiredDocument(body, null));
+                return Response.ok().build();
+            }
             if (hasQueryParam(uriInfo, "tagging")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketTagging"), authorization);
                 return handlePutBucketTagging(bucket, body);
@@ -493,7 +552,8 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "logging")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketLogging"), authorization);
-                s3Service.putBucketLogging(bucket, xmlBody(body));
+                s3Service.putBucketLogging(bucket,
+                        requiredDocument(body, "BucketLoggingStatus", "LoggingEnabled"));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "policy")) {
@@ -504,21 +564,22 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "cors")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketCors"), authorization);
-                s3Service.putBucketCors(bucket, xmlBody(body));
+                s3Service.putBucketCors(bucket, requiredDocument(body, "CORSConfiguration"));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "lifecycle")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketLifecycleConfiguration"),
                         authorization);
                 String requestedSize = httpHeaders.getHeaderString("x-amz-transition-default-minimum-object-size");
-                String storedSize = s3Service.putBucketLifecycle(bucket, xmlBody(body), requestedSize);
+                String storedSize = s3Service.putBucketLifecycle(bucket,
+                        wholeDocument(body, "LifecycleConfiguration"), requestedSize);
                 return Response.ok()
                         .header("x-amz-transition-default-minimum-object-size", storedSize)
                         .build();
             }
             if (hasQueryParam(uriInfo, "acl")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketAcl"), authorization);
-                s3Service.putBucketAcl(bucket, xmlBody(body),
+                s3Service.putBucketAcl(bucket, new String(body, StandardCharsets.UTF_8),
                         httpHeaders.getHeaderString("x-amz-acl"),
                         httpHeaders.getHeaderString("x-amz-grant-read"),
                         httpHeaders.getHeaderString("x-amz-grant-write"),
@@ -536,8 +597,9 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "publicAccessBlock")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutPublicAccessBlock"),
                         authorization);
-                String configuration = xmlBody(body);
-                if (!S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
+                String configuration = requiredDocument(body, "PublicAccessBlockConfiguration");
+                if (!S3BlockPublicAccessSettings.holdsOnlyFlags(configuration)
+                        || !S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
                     throw malformedXml();
                 }
                 s3Service.putPublicAccessBlock(bucket, configuration);
@@ -552,7 +614,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "requestPayment")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketRequestPayment"),
                         authorization);
-                s3Service.putBucketRequestPayment(bucket, xmlBody(body));
+                s3Service.putBucketRequestPayment(bucket, requiredDocument(body, "RequestPaymentConfiguration"));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "accelerate")) {
@@ -590,7 +652,7 @@ public class S3Controller {
             rejectUnservedSubresource("PUT", uriInfo);
 
             // Detect a PutObject request that reached this handler before virtual-host rewriting.
-            if (isMisplacedObjectPut(httpHeaders, body, bucket)) {
+            if (isMisplacedObjectPut(httpHeaders, uriInfo, body, bucket)) {
                 String actualBucket = resolveActualBucket(httpHeaders, uriInfo);
                 if (actualBucket != null && !actualBucket.equalsIgnoreCase(bucket)) {
                     LOG.infov("Rerouting misplaced virtual-hosted PutObject to bucket {0}, key {1}", actualBucket, bucket);
@@ -629,15 +691,15 @@ public class S3Controller {
                     locationConstraint = locationNode.text().trim();
                     if (locationConstraint.isEmpty()) {
                         locationConstraint = null;
-                    } else if (!isValidLocationConstraint(locationConstraint)) {
-                        throw new AwsException("InvalidLocationConstraint",
-                                "The specified location-constraint is not valid.", 400);
+                    } else {
+                        requireValidLocationConstraint(locationConstraint);
                     }
                 }
                 // Read as IAM reads them for the check (XmlTags#parse), so the tags applied are the tags checked.
                 creationTags = XmlTags.parse(new String(body, StandardCharsets.UTF_8), "Tag", "Key", "Value");
             }
             String region = bucketRegionForCreate(locationConstraint, regionResolver.resolveRegion(httpHeaders));
+            authorizeBucketCreationSettings(httpHeaders, uriInfo, bucket, region);
             s3Service.createBucket(bucket, region,
                     httpHeaders.getHeaderString("x-amz-object-ownership"),
                     httpHeaders.getHeaderString("x-amz-acl"),
@@ -803,6 +865,11 @@ public class S3Controller {
                 s3Service.authorizeBucketRead(bucket, IamAuthorizedActions.actionFor("s3", "GetBucketAbac"),
                         authorization);
                 return handleGetBucketAbac(bucket);
+            }
+            if (params.has("default-storage-class")) {
+                s3Service.authorizeBucketRead(bucket,
+                        IamAuthorizedActions.actionFor("s3", "GetBucketDefaultStorageClass"), authorization);
+                return handleGetBucketDefaultStorageClass(bucket);
             }
             if (params.has("versions")) {
                 s3Service.authorizeBucketRead(bucket, S3ObjectActions.forOperation("ListObjectVersions"),
@@ -1051,6 +1118,7 @@ public class S3Controller {
         try {
             S3QueryParams params = new S3QueryParams(uriInfo);
             key = extractObjectKey(uriInfo, bucket, key);
+            contentSha256 = declaredPayloadHash(contentSha256, params.decoded());
             S3Service.RequestAuthorization authorization = requestAuthorization(httpHeaders, uriInfo);
 
             // The sub-resource actions are checked as IAM checks them: as their version counterpart
@@ -1074,8 +1142,10 @@ public class S3Controller {
                 checkVersionId(bucket, versionId);
                 byte[] retentionBody = readWholeBody(body);
                 s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
-                        "PutObjectRetention"), authorization, null);
-                String retention = xmlBody(retentionBody);
+                        "PutObjectRetention"), authorization, S3ObjectActions.retentionBodyConditions(
+                                new String(retentionBody, StandardCharsets.UTF_8), clock.instant()));
+                String retention = wholeDocument(retentionBody, "Retention",
+                        "Mode", "RetainUntilDate", "EventHold", "EventHoldDuration");
                 // The bypass is needed only for a change that shortens or removes a governance lock.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
@@ -1094,14 +1164,18 @@ public class S3Controller {
                 checkVersionId(bucket, versionId);
                 byte[] legalHold = readWholeBody(body);
                 s3Service.authorizeObjectWrite(bucket, key, null,
-                        IamAuthorizedActions.actionFor("s3", "PutObjectLegalHold"), authorization, null);
+                        IamAuthorizedActions.actionFor("s3", "PutObjectLegalHold"), authorization,
+                        S3ObjectActions.legalHoldBodyConditions(
+                                new String(legalHold, StandardCharsets.UTF_8), clock.instant()));
                 return handlePutObjectLegalHold(bucket, key, versionId, legalHold);
             }
             if (params.has("acl")) {
                 checkVersionId(bucket, versionId);
                 s3Service.authorizeObjectWrite(bucket, key, versionId, IamAuthorizedActions.actionFor("s3",
-                        "PutObjectAcl"), authorization, null);
-                s3Service.putObjectAcl(bucket, key, versionId, xmlBody(readWholeBody(body)),
+                        "PutObjectAcl"), authorization,
+                        S3ObjectActions.cannedAclConditions(httpHeaders::getHeaderString));
+                s3Service.putObjectAcl(bucket, key, versionId,
+                        new String(readWholeBody(body), StandardCharsets.UTF_8),
                         httpHeaders.getHeaderString("x-amz-acl"),
                         httpHeaders.getHeaderString("x-amz-grant-read"),
                         httpHeaders.getHeaderString("x-amz-grant-write"),
@@ -1348,8 +1422,14 @@ public class S3Controller {
             S3Object obj = read.object();
             boolean bodyHandedOff = false;
             try {
-                // The key of the version served, which a concurrent overwrite cannot swap for another's.
-                authorizeKmsKeys(httpHeaders, uriInfo, "s3:GetObject", () -> s3Service.objectKmsKey(obj), null);
+                // The key of the version served, which a concurrent overwrite cannot swap for another's. floci-duck's
+                // read for S3 Select is of the version, under the key, the select was authorized for, and no other.
+                Optional<S3SelectReadGrants.Snapshot> granted = selectGrantSnapshot(authorization);
+                if (granted.isPresent()) {
+                    granted.get().require(obj, s3Service.objectKmsKey(obj));
+                } else {
+                    authorizeKmsKeys(httpHeaders, uriInfo, "s3:GetObject", () -> s3Service.objectKmsKey(obj), null);
+                }
                 s3Service.requireArchivedObjectReadable(obj);
                 if (hasPreconditions(ifMatch, ifNoneMatch, ifModifiedSince, ifUnmodifiedSince)) {
                     // Evaluate preconditions against the same snapshot that is served: a separate
@@ -1650,6 +1730,8 @@ public class S3Controller {
             authorizeObjectDataRead(httpHeaders, uriInfo, "HeadObject", bucket, key, versionId, authorization);
 
             S3Object obj = s3Service.headObject(bucket, key, versionId);
+            // floci-duck's read for S3 Select heads the version the select was authorized for, and no other.
+            selectGrantSnapshot(authorization).ifPresent(granted -> granted.require(obj, s3Service.objectKmsKey(obj)));
             S3Service.validateSseCustomerAccess(
                     obj,
                     httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"),
@@ -1986,7 +2068,6 @@ public class S3Controller {
                     && "2".equals(ResteasyRequests.queryParameters(uriInfo).getFirst("select-type"))) {
                 authorizeObjectDataRead(httpHeaders, uriInfo, "SelectObjectContent", bucket, key, null,
                         authorization);
-                S3SelectService.DuckCredential duckCredential = selectCredential(httpHeaders, uriInfo, bucket);
                 // The object and its metadata are opened as one snapshot, as for GetObject, and the
                 // query reads it as the response is written, so the object is never held in memory. The key
                 // checked is the snapshot's.
@@ -1998,8 +2079,13 @@ public class S3Controller {
                     closeQuietly(selected);
                     throw e;
                 }
-                S3SelectService.EventStream events = s3SelectService.select(selected, duckCredential,
-                        new String(body, StandardCharsets.UTF_8));
+                // A query floci-duck runs reads the object while select runs, so the read's credential lasts
+                // that long; the response is then written from what it read.
+                S3SelectService.EventStream events;
+                try (S3SelectReadGrants.Grant grant = selectGrant(bucket, key, selected.object())) {
+                    events = s3SelectService.select(selected, grant.credential(),
+                            new String(body, StandardCharsets.UTF_8));
+                }
                 StreamingOutput entity = events::writeTo;
                 return Response.ok(entity)
                         .type("application/octet-stream")
@@ -2079,6 +2165,8 @@ public class S3Controller {
         S3Service.RequestAuthorization authorization = requestAuthorization(httpHeaders, uriInfo);
         s3Service.authorizeSignedRequest(authorization);
         String iamCredential = iamCredential(httpHeaders, uriInfo);
+        Map<String, List<String>> signatureConditions = S3SignatureConditions.request(
+                httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters());
         List<XmlParser.KeyVersion> authorizedEntries = new ArrayList<>();
         List<S3Service.DeleteError> authorizationErrors = new ArrayList<>();
         // With an access check on, an entry may bypass a lock only when the bypass was checked for it,
@@ -2090,7 +2178,7 @@ public class S3Controller {
             try {
                 List<String> deletions = entryDeletions(entry);
                 List<String> reads = entryPreconditionReads(entry);
-                authorizeDeleteEntryIdentity(iamCredential, bucket, entry.key(), deletions, reads);
+                authorizeDeleteEntryIdentity(iamCredential, bucket, entry.key(), deletions, reads, signatureConditions);
                 for (String deletion : deletions) {
                     s3Service.authorizeObjectWrite(bucket, entry.key(), deletion, authorization);
                 }
@@ -2103,7 +2191,7 @@ public class S3Controller {
                     // The bypass is a permission of its own, so IAM evaluates it against the caller's
                     // policies as it does the delete, not only the bucket-policy check that follows.
                     String bypassAction = governanceBypassAction("DeleteObjects");
-                    authorizeEntryIdentity(iamCredential, bypassAction, bucket, entry.key());
+                    authorizeEntryIdentity(iamCredential, bypassAction, bucket, entry.key(), signatureConditions);
                     s3Service.authorizeObjectWrite(bucket, entry.key(), bypassAction, authorization);
                 }
                 if (checked ? overrides : bypass) {
@@ -2176,9 +2264,8 @@ public class S3Controller {
      * policy as the enforcement filter checks it against identity policies: s3:PutObject, and the action
      * each setting it applies to the new object needs besides it (see
      * {@link S3ObjectActions#settingActions}), offered the condition keys the request carries, as the request
-     * condition key table reads them for {@code operation} (no Object Lock key, see
-     * {@link S3ObjectActions#objectCreationConditions}), its tags, and the ARN of the KMS key its encryption header names
-     * by its ID or an alias, found in the bucket's Region, where S3 reads it
+     * condition key table reads them for {@code operation}, its Object Lock settings and tags, and the ARN of the KMS
+     * key its encryption header names ({@link S3ObjectActions#objectCreationConditions}) by its ID or an alias, found in the bucket's Region, where S3 reads it
      * ({@link IamConditionContextResolver#withFoundResourceArns}, {@link S3Service#creationKmsKey}); and the tagging
      * action its tags need, offered the keys
      * the tag-on-create table gives that action ({@link RequestTagChecks}). An anonymous creation that a
@@ -2193,7 +2280,7 @@ public class S3Controller {
                 ResteasyRequests.queryParameters(uriInfo), null);
         List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString);
         Map<String, List<String>> carried = conditionContextResolver.withFoundResourceArns(operation,
-                S3ObjectActions.objectCreationConditions(operation, httpHeaders::getHeaderString), null,
+                S3ObjectActions.objectCreationConditions(operation, httpHeaders::getHeaderString, clock.instant()), null,
                 s3Service.findBucketRegion(bucket).orElse(null));
         for (Map<String, List<String>> conditions : withRequestTags(carried,
                 tags.map(RequestTagChecks::own).orElse(List.of()))) {
@@ -2323,25 +2410,26 @@ public class S3Controller {
      * reads "Access Denied", not the filter's message for a whole-request denial.
      */
     private void authorizeDeleteEntryIdentity(String iamCredential, String bucket, String key, List<String> deletions,
-                                              List<String> reads) {
+                                              List<String> reads, Map<String, List<String>> signatureConditions) {
         for (String action : deletions) {
-            authorizeEntryIdentity(iamCredential, action, bucket, key);
+            authorizeEntryIdentity(iamCredential, action, bucket, key, signatureConditions);
         }
         for (String action : reads) {
-            authorizeEntryIdentity(iamCredential, action, bucket, key);
+            authorizeEntryIdentity(iamCredential, action, bucket, key, signatureConditions);
         }
     }
 
     /**
-     * Evaluates one action on one DeleteObjects entry's object, and first on the object through the access point the
+     * Evaluates one action on one DeleteObjects entry's object, and then on the object through the access point the
      * request is made through ({@link AccessPointRequests#through}), as a single key's delete is checked on both, each
      * with its own tags ({@link IamEnforcementFilter#authorizeEntryResource}); a denial is answered as S3 does per key.
      */
-    private void authorizeEntryIdentity(String iamCredential, String action, String bucket, String key) {
+    private void authorizeEntryIdentity(String iamCredential, String action, String bucket, String key,
+                                        Map<String, List<String>> signatureConditions) {
         String object = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
         try {
             for (String resource : throughRequestAccessPoint(object)) {
-                iamEnforcementFilter.authorizeEntryResource(iamCredential, action, resource);
+                iamEnforcementFilter.authorizeEntryResource(iamCredential, action, resource, signatureConditions);
             }
         } catch (AwsException e) {
             if ("AccessDenied".equals(e.getErrorCode())) {
@@ -2526,11 +2614,10 @@ public class S3Controller {
     // --- Versioning Operations ---
 
     private Response handlePutBucketVersioning(String bucket, byte[] body) {
-        String xml = xmlBody(body);
+        String xml = requiredDocument(body, "VersioningConfiguration");
         String status = XmlParser.extractFirst(xml, "Status", null);
         if (status == null) {
-            throw new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed.", 400);
+            throw malformedXml();
         }
         s3Service.putBucketVersioning(bucket, status);
         return Response.ok().build();
@@ -2578,6 +2665,16 @@ public class S3Controller {
                 .start("AbacStatus", AwsNamespaces.S3)
                 .elem("Status", s3Service.getBucketAbac(bucket))
                 .end("AbacStatus")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+    }
+
+    private Response handleGetBucketDefaultStorageClass(String bucket) {
+        String xml = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                .start("DefaultStorageClassConfiguration", AwsNamespaces.S3)
+                .elem("DefaultStorageClass", s3Service.getBucketDefaultStorageClass(bucket))
+                .end("DefaultStorageClassConfiguration")
                 .build();
         return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
     }
@@ -2909,7 +3006,8 @@ public class S3Controller {
         InputStream raw = body != null ? body : InputStream.nullInputStream();
         boolean awsChunked = namesAwsChunked(contentEncoding);
         if (declaresStreamingPayload(contentSha256) || (awsChunked && trailer != null && !trailer.isBlank())) {
-            return new AwsChunkedInputStream(raw, trailerChecksumAlgorithm(trailer));
+            return new AwsChunkedInputStream(raw, trailerChecksumAlgorithm(trailer),
+                    ChunkSignatures.ofCurrentRequest());
         }
         if (awsChunked) {
             byte[] whole = S3Service.readWithin(raw, S3Service.MAX_IN_MEMORY_OBJECT_SIZE, readSoFar -> LOG.warnv(
@@ -3010,7 +3108,8 @@ public class S3Controller {
         if (declaresStreamingPayload) {
             // A streaming payload is always framed, so a body that breaks the framing is rejected
             // rather than stored with its chunk headers as the object's content.
-            try (AwsChunkedInputStream decoded = new AwsChunkedInputStream(new ByteArrayInputStream(body))) {
+            try (AwsChunkedInputStream decoded = new AwsChunkedInputStream(new ByteArrayInputStream(body), null,
+                    ChunkSignatures.ofCurrentRequest())) {
                 return decoded.readAllBytes();
             } catch (AwsException e) {
                 LOG.debugv("Rejecting malformed aws-chunked body: {0}", e.getMessage());
@@ -3061,6 +3160,14 @@ public class S3Controller {
     /** Whether a Content-Encoding names aws-chunked, alone or with other codings. */
     private static boolean namesAwsChunked(String contentEncoding) {
         return contentEncoding != null && contentEncoding.toLowerCase(Locale.ROOT).contains("aws-chunked");
+    }
+
+    /**
+     * The payload hash a request declares, in its {@code x-amz-content-sha256} header or, where a presigned URL carries
+     * it there, in its query. The signature of a presigned URL is checked over the same one.
+     */
+    static String declaredPayloadHash(String header, MultivaluedMap<String, String> query) {
+        return resolveHeaderOrQueryParam(header, query, "x-amz-content-sha256");
     }
 
     /** Whether x-amz-content-sha256 declares a streaming payload, which is always aws-chunked. */
@@ -3131,9 +3238,17 @@ public class S3Controller {
     // --- Bucket Tagging ---
 
     private Response handlePutBucketTagging(String bucket, byte[] body) {
-        String xml = xmlBody(body);
+        String xml = requiredDocument(body, "Tagging", "TagSet");
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
+        Map<String, String> held = s3Service.getBucketTagging(bucket);
+        // A request replaces the whole tag set, so it hands back the system tags the bucket already has unchanged:
+        // only a key it adds or changes is one it asks for.
+        List<String> asked = tags.entrySet().stream()
+                .filter(tag -> !tag.getValue().equals(held.get(tag.getKey())))
+                .map(Map.Entry::getKey)
+                .toList();
+        ReservedTagKeys.requireNone("s3:PutBucketTagging", asked, List.of(), true);
         s3Service.putBucketTaggingOutsideAbac(bucket, tags);
         return Response.noContent().build();
     }
@@ -3353,10 +3468,10 @@ public class S3Controller {
             // Strip aws-chunked framing when present, like the PutObject path this handler
             // mirrors: a streaming-signed request otherwise persists its framing bytes as
             // the annotation payload.
+            MultivaluedMap<String, String> queryParams = ResteasyRequests.queryParameters(uriInfo);
             byte[] payload = decodeAwsChunked(body != null ? body : new byte[0],
                     httpHeaders.getHeaderString("Content-Encoding"),
-                    httpHeaders.getHeaderString("x-amz-content-sha256"));
-            MultivaluedMap<String, String> queryParams = ResteasyRequests.queryParameters(uriInfo);
+                    declaredPayloadHash(httpHeaders.getHeaderString("x-amz-content-sha256"), queryParams));
             String annotationName = queryParams.getFirst("annotationName");
             String versionId = queryParams.getFirst("versionId");
             String algorithmHeader = getChecksumAlgorithm(httpHeaders);
@@ -3518,20 +3633,13 @@ public class S3Controller {
     // --- Object Lock Configuration ---
 
     private Response handlePutObjectLockConfiguration(String bucket, byte[] body) {
-        String xml = xmlBody(body);
-        String mode = XmlParser.extractFirst(xml, "Mode", null);
-        String daysStr = XmlParser.extractFirst(xml, "Days", null);
-        String yearsStr = XmlParser.extractFirst(xml, "Years", null);
-        String unit = null;
-        int value = 0;
-        if (daysStr != null) {
-            unit = "Days";
-            value = Integer.parseInt(daysStr);
-        } else if (yearsStr != null) {
-            unit = "Years";
-            value = Integer.parseInt(yearsStr);
+        ObjectLockRetention retention =
+                S3ObjectLockSettings.defaultRetention(wholeDocument(body, "ObjectLockConfiguration"));
+        if (retention == null) {
+            s3Service.putObjectLockConfiguration(bucket, null, null, 0);
+        } else {
+            s3Service.putObjectLockConfiguration(bucket, retention.mode(), retention.unit(), retention.value());
         }
-        s3Service.putObjectLockConfiguration(bucket, mode, unit, value);
         return Response.ok().build();
     }
 
@@ -3573,6 +3681,9 @@ public class S3Controller {
                                                boolean bypass) {
         String mode = XmlParser.extractFirst(xml, "Mode", null);
         Instant retainUntil = retentionRetainUntil(xml);
+        // A bucket without Object Lock and a missing object are reported first.
+        s3Service.getObjectLockState(bucket, key, versionId);
+        S3ObjectLockSettings.requireRetentionThatHolds(xml, mode, retainUntil, clock.instant());
         s3Service.putObjectRetention(bucket, key, versionId, mode, retainUntil, bypass);
         return Response.ok().build();
     }
@@ -3593,13 +3704,8 @@ public class S3Controller {
     // --- Legal Hold ---
 
     private Response handlePutObjectLegalHold(String bucket, String key, String versionId, byte[] body) {
-        String xml = xmlBody(body);
-        String status = XmlParser.extractFirst(xml, "Status", null);
-        if (status == null) {
-            return xmlErrorResponse(new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed.", 400));
-        }
-        s3Service.putObjectLegalHold(bucket, key, versionId, status);
+        s3Service.putObjectLegalHold(bucket, key, versionId,
+                S3ObjectLockSettings.legalHold(wholeDocument(body, "LegalHold")));
         return Response.ok().build();
     }
 
@@ -3667,6 +3773,9 @@ public class S3Controller {
                                      boolean includeChecksum) {
         if (obj.getStorageClass() != null) {
             resp.header("x-amz-storage-class", obj.getStorageClass());
+        }
+        if (obj.getReplicationStatus() != null) {
+            resp.header("x-amz-replication-status", obj.getReplicationStatus());
         }
         S3Service.RestoreStatus restore = s3Service.restoreStatus(obj);
         if (restore != null) {
@@ -3918,7 +4027,7 @@ public class S3Controller {
         XmlBuilder xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("CopyPartResult", AwsNamespaces.S3)
-                .elem("LastModified", ISO_FORMAT.format(java.time.Instant.now()))
+                .elem("LastModified", ISO_FORMAT.format(clock.instant()))
                 .elem("ETag", part.getETag());
         ChecksumAlgorithm declared = destinationUpload.getChecksumAlgorithm();
         if (declared != null) {
@@ -4731,19 +4840,23 @@ public class S3Controller {
         String formAccount = credential == null || credential.isEmpty() ? requestContext.getAccountId()
                 : iamEnforcementFilter.credentialAccountId(formCredential);
         String bucketRegion = s3Service.findBucketRegion(bucket).orElse(null);
-        Map<String, List<String>> requestConditions = requestContext.asAccount(formAccount,
+        Map<String, List<String>> requestConditions = new HashMap<>(requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
                         IamConditionContextResolver.headerConditions(IamAuthorizedActions.postObjectFields(), false,
-                                headerField), null, bucketRegion));
+                                headerField), null, bucketRegion)));
         RequestSigning formSigning = null;
         if (credential != null && !credential.isEmpty()) {
-            // A form naming a credential is a presigned POST, signed in the form: "presigned POSTs use POST
-            // authentication", its date in its x-amz-date field.
-            formSigning = RequestSigning.postForm(lcFields.get("x-amz-algorithm"), lcFields.get("x-amz-date"),
+            // A form naming a credential is decided as its principal below, so it is a presigned POST to a policy,
+            // signed in the form: "presigned POSTs use POST authentication", its date in its x-amz-date field. That
+            // holds whatever else the form leaves out, or leaving a field out would pass a policy's Deny of POST.
+            formSigning = RequestSigning.postForm(AccountResolver.SIGV4_SCHEME, lcFields.get("x-amz-date"),
                     clock.instant());
             requestConditions = IamConditionContextResolver.withSigningKeys(requestConditions, formSigning,
                     IamAuthorizedActions.postObject());
+            // Only a form S3 reads as signed names its signature version.
+            requestConditions.remove(S3SignatureConditions.SIGNATURE_VERSION);
         }
+        requestConditions.putAll(S3SignatureConditions.post(lcFields));
         String taggingXml = lcFields.get(IamAuthorizedActions.postObjectTaggingField());
         Map<String, String> formTags = taggingXml == null || taggingXml.isBlank()
                 ? null : parseTaggingXml(taggingXml);
@@ -4841,21 +4954,37 @@ public class S3Controller {
                     lcFields.get("x-amz-security-token"), formSigning, requestConditions);
         }
 
-        // The object is written by the form's account, as a PutObject is by its caller's.
-        S3Object obj = s3Service.postObject(formAccount, bucket, key, fileData, objectContentType,
-            metadata.isEmpty() ? null : metadata, new PutObjectOptions()
-                .withServerSideEncryption(encryption)
-                .withSseKmsKeyId(kmsKeyId)
-                .withBucketKeyEnabled(bucketKeyChoice(lcFields.get(BUCKET_KEY_HEADER)))
-                .withSseKmsEncryptionContext(S3Service.providedEncryptionContext(
-                        lcFields.get(S3Service.ENCRYPTION_CONTEXT_HEADER)))
-                .withSseCustomerAlgorithm(headerField.apply("x-amz-server-side-encryption-customer-algorithm"))
-                .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
-                .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
-                .withTagging(formTags)
-                .withStorageClass(headerField.apply("x-amz-storage-class"))
-                .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
-                        headerField.apply("x-amz-website-redirect-location"))));
+        String previousAccessKey = requestContext.getAccessKeyId();
+        String previousSessionToken = requestContext.getSessionToken();
+        S3Object obj;
+        try {
+            if (credential != null && !credential.isEmpty()) {
+                String accessKey = accountResolver.extractAccessKeyId(
+                    AccountResolver.SIGV4_SCHEME + " Credential=" + credential);
+                if (accessKey != null) {
+                    requestContext.setAccessKeyId(accessKey);
+                    requestContext.setSessionToken(lcFields.get("x-amz-security-token"));
+                }
+            }
+            // The object is written by the form's account, as a PutObject is by its caller's.
+            obj = s3Service.postObject(formAccount, bucket, key, fileData, objectContentType,
+                metadata.isEmpty() ? null : metadata, new PutObjectOptions()
+                    .withServerSideEncryption(encryption)
+                    .withSseKmsKeyId(kmsKeyId)
+                    .withBucketKeyEnabled(bucketKeyChoice(lcFields.get(BUCKET_KEY_HEADER)))
+                    .withSseKmsEncryptionContext(S3Service.providedEncryptionContext(
+                            lcFields.get(S3Service.ENCRYPTION_CONTEXT_HEADER)))
+                    .withSseCustomerAlgorithm(headerField.apply("x-amz-server-side-encryption-customer-algorithm"))
+                    .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
+                    .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
+                    .withTagging(formTags)
+                    .withStorageClass(headerField.apply("x-amz-storage-class"))
+                    .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
+                            headerField.apply("x-amz-website-redirect-location"))));
+        } finally {
+            requestContext.setAccessKeyId(previousAccessKey);
+            requestContext.setSessionToken(previousSessionToken);
+        }
         LOG.infov("Presigned POST upload: {0}/{1} ({2} bytes)", bucket, key, fileData.length);
 
         String redirectLocation = successRedirectLocation(lcFields, bucket, key, obj.getETag());
@@ -5106,7 +5235,8 @@ public class S3Controller {
 
         // Route through the same bucket-policy/ACL check every other S3 write path uses, so this
         // path automatically inherits any future strengthening there too.
-        authorizePostObjectWrite(bucket, key, new S3Service.RequestAuthorization(true, accessKeyId, sessionToken),
+        authorizePostObjectWrite(bucket, key,
+                new S3Service.RequestAuthorization(true, accessKeyId, sessionToken, null, algorithm),
                 requestConditions);
 
         validatePolicyExpiration(policy);
@@ -5277,11 +5407,10 @@ public class S3Controller {
     /**
      * Reads the Object Lock headers of a PutObject, CopyObject or CreateMultipartUpload, refusing
      * them as S3 was recorded refusing them, with InvalidArgument naming the header: a mode and a
-     * retain-until date come together or not at all, checked first, and the mode is GOVERNANCE or
-     * COMPLIANCE. A date that is not an ISO 8601 timestamp is refused the same way; S3 was not
-     * recorded on that one, so its message is floci's.
+     * retain-until date come together or not at all, checked first, the mode is GOVERNANCE or
+     * COMPLIANCE, a legal hold is ON or OFF, and the date is an ISO 8601 timestamp in the future.
      */
-    private static ObjectLockHeaders objectLockHeaders(HttpHeaders httpHeaders) {
+    private ObjectLockHeaders objectLockHeaders(HttpHeaders httpHeaders) {
         String mode = httpHeaders.getHeaderString("x-amz-object-lock-mode");
         String retainUntil = httpHeaders.getHeaderString("x-amz-object-lock-retain-until-date");
         if ((mode == null) != (retainUntil == null)) {
@@ -5294,18 +5423,10 @@ public class S3Controller {
             throw new AwsException("InvalidArgument", "Unknown wormMode directive.", 400,
                     Map.of("ArgumentName", "x-amz-object-lock-mode", "ArgumentValue", mode));
         }
-        Instant retainUntilDate = null;
-        if (retainUntil != null) {
-            try {
-                retainUntilDate = Instant.parse(retainUntil);
-            } catch (DateTimeParseException e) {
-                throw new AwsException("InvalidArgument",
-                        "The x-amz-object-lock-retain-until-date header must be an ISO 8601 timestamp.", 400,
-                        Map.of("ArgumentName", "x-amz-object-lock-retain-until-date", "ArgumentValue", retainUntil));
-            }
-        }
-        return new ObjectLockHeaders(mode, retainUntilDate,
-                httpHeaders.getHeaderString("x-amz-object-lock-legal-hold"));
+        String legalHold = httpHeaders.getHeaderString("x-amz-object-lock-legal-hold");
+        S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
+        return new ObjectLockHeaders(mode, S3ObjectLockSettings.retainUntilHeader(retainUntil, clock.instant()),
+                legalHold);
     }
 
     /**
@@ -5452,6 +5573,9 @@ public class S3Controller {
                .elem("Key", config.getErrorDocument())
                .end("ErrorDocument");
         }
+        if (config.getRoutingRulesXml() != null) {
+            xml.raw(config.getRoutingRulesXml());
+        }
         xml.end("WebsiteConfiguration");
         return Response.ok(xml.build()).build();
     }
@@ -5480,10 +5604,10 @@ public class S3Controller {
     }
 
     private Response handlePutBucketWebsite(String bucket, byte[] body) {
-        String xml = xmlBody(body);
+        String xml = requiredDocument(body, "WebsiteConfiguration");
         List<String> children = XmlParser.childElementNames(xml, "WebsiteConfiguration");
         if (children.contains("RedirectAllRequestsTo")) {
-            s3Service.putBucketWebsite(bucket, redirectAllConfiguration(body, xml, children));
+            s3Service.putBucketWebsite(bucket, redirectAllConfiguration(xml, children));
             return Response.ok().build();
         }
         String indexDoc = XmlParser.extractFirst(xml, "Suffix", null);
@@ -5495,13 +5619,7 @@ public class S3Controller {
         return Response.ok().build();
     }
 
-    private static WebsiteConfiguration redirectAllConfiguration(byte[] body, String xml, List<String> children) {
-        try {
-            XmlParser.parseDocument(body);
-        } catch (Exception malformed) {
-            throw new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed or did not validate against our published schema.", 400);
-        }
+    private static WebsiteConfiguration redirectAllConfiguration(String xml, List<String> children) {
         if (children.size() != 1) {
             throw new AwsException("MalformedXML",
                     "RedirectAllRequestsTo cannot be combined with IndexDocument, ErrorDocument or RoutingRules.", 400);
@@ -5595,31 +5713,36 @@ public class S3Controller {
     }
 
     /**
-     * The credential a query floci-duck runs for SelectObjectContent reads the object with. Where S3 checks
-     * signatures it is the caller's own, which S3 verified on this request and checks the read against as it
-     * checked the request. An unsigned caller has none: the local {@code test} key, which S3 accepts and which
-     * reads the default account's buckets, reads the object when that account holds it. Elsewhere it is the id of
-     * the account whose bucket holds the object, which routes the read to that account's buckets, as Athena's
-     * reads are routed.
+     * The credential a query floci-duck runs for SelectObjectContent reads the object with, once S3 and IAM have
+     * authorized the request. Where S3 or IAM checks a request's signature or its access, it is a grant of that one
+     * read ({@link S3SelectReadGrants}): {@code s3:GetObject} on the object, in the bucket owner's account, of the
+     * version {@code selected} is, accepted for nothing else, for as long as the select runs. The caller's own key is
+     * never sent to floci-duck. Elsewhere, where nothing is checked, it is the id of the account whose bucket holds
+     * the object, which routes the read to that account's buckets, as Athena's reads are routed, and carries no
+     * secret.
      */
-    private S3SelectService.DuckCredential selectCredential(HttpHeaders httpHeaders, UriInfo uriInfo, String bucket) {
+    private S3SelectReadGrants.Grant selectGrant(String bucket, String key, S3Object selected) {
         String owner = s3Service.getBucketOwnerAccountId(bucket);
-        if (s3Service.isAuthEnforced() || config.auth().validateSignatures()) {
-            S3Service.RequestAuthorization caller = S3RequestAuthorizationParser.parse(httpHeaders, uriInfo);
-            if (caller.accessKeyId() == null && owner.equals(config.defaultAccountId())) {
-                return new S3SelectService.DuckCredential(SigV4RequestValidator.LEGACY_ACCESS_KEY_ID,
-                        SigV4RequestValidator.LEGACY_SECRET_KEY, null);
-            }
-            if (caller.accessKeyId() != null) {
-                Optional<String> secret = S3PostPolicySigner.resolveSecretKey(iamService, caller.accessKeyId(),
-                        caller.sessionToken());
-                if (secret.isPresent()) {
-                    return new S3SelectService.DuckCredential(caller.accessKeyId(), secret.get(),
-                            caller.sessionToken());
-                }
-            }
+        if (selectReadGrants != null && (s3Service.isAuthEnforced() || config.auth().validateSignatures()
+                || iamEnforcementFilter.enforces())) {
+            return selectReadGrants.grant(owner, S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
+                    S3SelectReadGrants.Snapshot.of(selected, s3Service.objectKmsKey(selected)));
         }
-        return S3SelectService.DuckCredential.account(owner);
+        return S3SelectReadGrants.ungranted(S3SelectService.DuckCredential.account(owner));
+    }
+
+    /**
+     * The version a request signed with a grant of S3 Select's read reads ({@link S3SelectReadGrants}), or empty for
+     * any other request. A pre-authorized session no grant here holds is refused: it reads nothing it was not
+     * granted.
+     */
+    private Optional<S3SelectReadGrants.Snapshot> selectGrantSnapshot(S3Service.RequestAuthorization authorization) {
+        String accessKeyId = authorization == null ? null : authorization.accessKeyId();
+        if (selectReadGrants == null || accessKeyId == null || !iamService.isPreAuthorizedSession(accessKeyId)) {
+            return Optional.empty();
+        }
+        return Optional.of(selectReadGrants.snapshot(accessKeyId)
+                .orElseThrow(() -> new AwsException("AccessDenied", "Access Denied", 403)));
     }
 
     /**
@@ -5642,12 +5765,15 @@ public class S3Controller {
             return;
         }
         // IAM resolves the bucket policy and its owner itself, with the request's global condition keys and the
-        // bucket's tags, as it does for an ordinary listing, first on the access point the read is made through, by
+        // bucket's tags, as it does for an ordinary listing, then on the access point the read is made through, by
         // its policy, as a listing through it is.
         String resource = S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket);
+        Map<String, List<String>> conditions = new HashMap<>(S3SignatureConditions.request(
+                httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters()));
+        conditions.putAll(S3ConditionKeys.listing(key));
         try {
-            for (String checked : throughRequestAccessPoint(resource, listing.get())) {
-                iamEnforcementFilter.authorizeEntryResource(credential, listing.get(), checked);
+            for (String checked : throughRequestAccessPoint(resource)) {
+                iamEnforcementFilter.authorizeEntryResource(credential, listing.get(), checked, conditions);
             }
         } catch (AwsException e) {
             if ("AccessDenied".equals(e.getErrorCode())) {
@@ -5683,7 +5809,7 @@ public class S3Controller {
 
     /**
      * Whether the caller is allowed {@code action} on the object, as {@link #withoutUnallowedHeaders} asks it, and
-     * first on the object through the access point the request is made through ({@link #throughRequestAccessPoint}),
+     * then on the object through the access point the request is made through ({@link #throughRequestAccessPoint}),
      * which the access point's policy decides.
      */
     private boolean allowsObjectRead(String action, String bucket, String key, String versionId,
@@ -5742,54 +5868,42 @@ public class S3Controller {
         // The tagging action a copy putting the object with tags needs, from the tag-on-create table.
         for (String action : IamConditionContextResolver.taggingActions(IamAuthorizedActions.actionFor("s3",
                 "CopyObject"))) {
-            authorizeCopiedTag(credential, checksIdentity, action, destBucket, destKey, authorization);
+            authorizeCopiedTag(httpHeaders, uriInfo, credential, checksIdentity, action, destBucket, destKey,
+                    authorization);
         }
     }
 
-    private void authorizeCopiedTag(String credential, boolean checksIdentity, String action, String destBucket,
-                                    String destKey, S3Service.RequestAuthorization authorization) {
+    private void authorizeCopiedTag(HttpHeaders httpHeaders, UriInfo uriInfo, String credential,
+                                    boolean checksIdentity, String action, String destBucket, String destKey,
+                                    S3Service.RequestAuthorization authorization) {
         if (checksIdentity) {
-            authorizeDestinationIdentity(credential, action, destBucket, destKey, authorization);
+            authorizeDestinationIdentity(credential, action, destBucket, destKey, S3SignatureConditions.request(
+                    httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters()));
         }
         s3Service.authorizeObjectCreationSetting(destBucket, destKey, action, authorization.withoutRequestKeys(), null);
     }
 
     /**
      * IAM's check of {@code action} on a copy's destination object for the caller {@code credential} names, against
-     * the caller's policies and the bucket's policy, and first on the object through the access point the copy writes
+     * the caller's policies and the bucket's policy, and then on the object through the access point the copy writes
      * through ({@link #throughRequestAccessPoint}), which the access point's policy decides with the access point's
      * tags ({@link IamEnforcementFilter#authorizeEntryResource}).
      */
     private void authorizeDestinationIdentity(String credential, String action, String destBucket, String destKey,
-                                              S3Service.RequestAuthorization authorization) {
+                                              Map<String, List<String>> signatureConditions) {
         String resource = S3ResourceArns.object(s3Service.bucketPartition(destBucket), destBucket, destKey);
         for (String checked : throughRequestAccessPoint(resource)) {
-            if (!checked.equals(resource)) {
-                iamEnforcementFilter.authorizeEntryResource(credential, action, checked);
-            }
+            iamEnforcementFilter.authorizeEntryResource(credential, action, checked, signatureConditions);
         }
-        S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
-                s3Service.signedPrincipalResourcePolicyDecision(destBucket, action, resource, authorization);
-        iamEnforcementFilter.authorizeAdditionalResource(credential, action, resource,
-                resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId());
     }
 
     /**
-     * {@code resource} and first the resource through the access point the request is made through that it pairs
-     * with for the request's operation ({@link AccessPointRequests#through}); {@code resource} alone for a request
-     * made through none.
+     * {@code resource} and then the resource through the access point the request is made through
+     * ({@link AccessPointRequests#through}); {@code resource} alone for a request made through none.
      */
     private List<String> throughRequestAccessPoint(String resource) {
-        return throughRequestAccessPoint(resource, null);
-    }
-
-    /**
-     * {@link #throughRequestAccessPoint(String)} for a check of {@code action} the request makes besides its own
-     * ({@link AccessPointRequests#through(String, String, List, String)}).
-     */
-    private List<String> throughRequestAccessPoint(String resource, String action) {
         return requestContext == null ? List.of(resource)
-                : AccessPointRequests.through(requestContext.getS3AccessPointOperation(), action, List.of(resource),
+                : AccessPointRequests.through(requestContext.getS3AccessPointOperation(), List.of(resource),
                         requestContext.getS3AccessPointArn());
     }
 
@@ -5810,13 +5924,16 @@ public class S3Controller {
             // The source's tags are its object's, read from the bucket, while it is checked through the access point.
             iamEnforcementFilter.authorizeObjectResource(credential, action, through.resourceArn(), resource,
                     source.versionId(), through.evaluation().decision(),
-                    through.evaluation().resourceOwnerAccountId());
+                    through.evaluation().resourceOwnerAccountId(), authorization.signatureConditions());
         }
         S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
                 s3Service.signedPrincipalResourcePolicyDecision(source.bucket(), source.objectKey(),
                         source.versionId(), action, resource, authorization);
+        ResourcePolicyDecision sourcePolicyDecision = authorization != null && authorization.signed()
+                ? resourcePolicyEvaluation.decision() : null;
         iamEnforcementFilter.authorizeObjectResource(credential, action, resource, source.versionId(),
-                resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId());
+                sourcePolicyDecision, resourcePolicyEvaluation.resourceOwnerAccountId(),
+                authorization == null ? Map.of() : authorization.signatureConditions());
     }
 
     /**
@@ -5864,7 +5981,8 @@ public class S3Controller {
                 withAccessPointRoute(sourceAp,
                         () -> authorizeSourceIdentity(credential, source, action, authorization));
             } else if (checksIdentity) {
-                authorizeDestinationIdentity(credential, action, destBucket, destKey, authorization);
+                authorizeDestinationIdentity(credential, action, destBucket, destKey, S3SignatureConditions.request(
+                        httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters()));
             }
             if (companion.source()) {
                 withAccessPointRoute(sourceAp,
@@ -5974,6 +6092,30 @@ public class S3Controller {
     }
 
     /** The caller S3's own checks see (see {@link S3RequestAuthorizationParser#parseIfRequired}). */
+    /**
+     * Authorizes the actions a CreateBucket needs besides {@code s3:CreateBucket}
+     * (see {@link S3ObjectActions#bucketCreationActions}) on the new bucket. It runs before the bucket
+     * is created, so a denied request creates nothing.
+     */
+    private void authorizeBucketCreationSettings(HttpHeaders httpHeaders, UriInfo uriInfo, String bucket,
+                                                 String region) {
+        List<String> actions = S3ObjectActions.bucketCreationActions(httpHeaders::getHeaderString);
+        if (actions.isEmpty()) {
+            return;
+        }
+        String credential = iamCredential(httpHeaders, uriInfo);
+        String resource = S3ResourceArns.bucket(AwsRegions.partitionFor(region), bucket);
+        ResourcePolicyDecision policyDecision = s3Service.ownsBucket(bucket) ? null : ResourcePolicyDecision.NEUTRAL;
+        String operationAction = S3ObjectActions.forOperation("CreateBucket");
+        for (String action : actions) {
+            iamEnforcementFilter.authorizeOperationAction(
+                    credential, action, operationAction, resource, policyDecision,
+                    S3SignatureConditions.request(httpHeaders.getHeaderString("Authorization"),
+                            uriInfo.getQueryParameters()),
+                    IamConditionContextResolver.requestConditionsOfHeaders(action, httpHeaders::getHeaderString));
+        }
+    }
+
     private S3Service.RequestAuthorization requestAuthorization(HttpHeaders httpHeaders, UriInfo uriInfo) {
         return fromHere(S3RequestAuthorizationParser.parseIfRequired(
                 s3Service.isAuthEnforced(), s3Service.checksAccess(), httpHeaders, uriInfo));
@@ -5984,6 +6126,13 @@ public class S3Controller {
      * carrying the condition keys {@link S3RequestKeysFilter} read from it.
      */
     private S3Service.RequestAuthorization fromHere(S3Service.RequestAuthorization authorization) {
+        RoutingContext routingContext = currentVertxRequest == null ? null : currentVertxRequest.getCurrent();
+        if (routingContext != null && routingContext.request() != null) {
+            authorization = new S3Service.RequestAuthorization(authorization.signed(), authorization.accessKeyId(),
+                    authorization.sessionToken(), authorization.internal(), authorization.connection(),
+                    authorization.requestKeys(), RequestTransport.isSecure(routingContext.request()),
+                    authorization.signatureVersion());
+        }
         return authorization.over(RequestConnection.ofCurrent(currentVertxRequest),
                 S3RequestKeysFilter.of(ResteasyRequests.current()));
     }
@@ -6308,11 +6457,13 @@ public class S3Controller {
         return S3VirtualHostFilter.extractBucket(host, "localhost", Set.of("localhost"));
     }
 
-    private static boolean isMisplacedObjectPut(HttpHeaders httpHeaders, byte[] body, String bucket) {
+    private static boolean isMisplacedObjectPut(HttpHeaders httpHeaders, UriInfo uriInfo, byte[] body,
+                                                String bucket) {
         if (bucket != null && bucket.length() > 63) {
             return true;
         }
-        String contentSha256 = httpHeaders.getHeaderString("x-amz-content-sha256");
+        String contentSha256 = declaredPayloadHash(httpHeaders.getHeaderString("x-amz-content-sha256"),
+                ResteasyRequests.queryParameters(uriInfo));
         if (contentSha256 != null && contentSha256.startsWith("STREAMING-")) {
             return true;
         }
@@ -6378,18 +6529,34 @@ public class S3Controller {
     }
 
     /**
-     * The text of a request's XML body, refused as {@code MalformedXML} when it is not well-formed as a whole: read
-     * element by element, a cut-off body gives the elements before the cut. An empty body is the caller's to judge.
+     * The body of a settings request whose document S3's model requires: a request without a body is
+     * {@code MissingRequestBodyError}, any other is read as {@link #wholeDocument} reads it.
      */
-    private static String xmlBody(byte[] body) {
+    private static String requiredDocument(byte[] body, String root, String... elements) {
+        if (body == null || body.length == 0) {
+            throw new AwsException("MissingRequestBodyError", "Request Body is empty", 400);
+        }
+        return wholeDocument(body, root, elements);
+    }
+
+    /**
+     * The body of a settings request, one whole XML document with the root element {@code root}, or any where that is
+     * null, as S3 was recorded taking another for a bucket's default storage class. A body that is cut off is
+     * {@code MalformedXML}, as the settings after the cut would otherwise be stored as not given; so is one whose root
+     * holds anything but {@code elements}, where they are given, as a misspelled one reads as a setting left out.
+     */
+    private static String wholeDocument(byte[] body, String root, String... elements) {
         String xml = new String(body, StandardCharsets.UTF_8);
-        if (XmlBodies.isMalformed(xml)) {
+        XmlParser.XmlElement document = XmlParser.parseDocumentElementTree(xml);
+        List<String> known = List.of(elements);
+        if (document == null || root != null && !root.equals(document.name())
+                || !known.isEmpty() && !document.children().stream().allMatch(child -> known.contains(child.name()))) {
             throw malformedXml();
         }
         return xml;
     }
 
-    private static AwsException malformedXml() {
+    static AwsException malformedXml() {
         return new AwsException("MalformedXML",
                 "The XML you provided was not well-formed or did not validate against our published schema", 400);
     }
@@ -6404,5 +6571,16 @@ public class S3Controller {
 
     private static boolean isValidLocationConstraint(String value) {
         return isLegacyEuLocationConstraint(value) || AwsRegions.isRegionId(value);
+    }
+
+    /**
+     * A LocationConstraint that is neither the legacy {@code EU} nor a Region a partition publishes is an
+     * {@code InvalidLocationConstraint}, in the words measured on AWS (us-east-1, 2026-12-17) for {@code local-1} and
+     * {@code foo}: the message has no closing period.
+     */
+    static void requireValidLocationConstraint(String locationConstraint) {
+        if (!isValidLocationConstraint(locationConstraint)) {
+            throw new AwsException("InvalidLocationConstraint", "The specified location-constraint is not valid", 400);
+        }
     }
 }

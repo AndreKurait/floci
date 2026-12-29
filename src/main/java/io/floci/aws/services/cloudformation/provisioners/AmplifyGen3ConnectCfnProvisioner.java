@@ -85,7 +85,7 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
         // A stack from before these types had a provisioner holds a stub here, which names nothing.
         if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())
                 && !ctx.changes(type, props).requiresReplacement()) {
-            updateInPlace(r, ctx, body, tags);
+            updateInPlace(r, ctx, props, body, tags);
             return;
         }
         if (CONNECTION.equals(type)) {
@@ -124,7 +124,9 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
         return request;
     }
 
-    private void updateInPlace(StackResource r, ProvisionContext ctx, ObjectNode body, Map<String, String> tags) {
+    /** An update of the tags alone asks for no right to change the rest. */
+    private void updateInPlace(StackResource r, ProvisionContext ctx, JsonNode props, ObjectNode body,
+                               Map<String, String> tags) {
         String type = r.getResourceType();
         String id = ctx.priorPhysicalId();
         r.setPhysicalId(id);
@@ -134,22 +136,37 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
             return;
         }
         AwsArnUtils.Arn named = AwsArnUtils.parse(id);
-        String name = named.resourceId();
-        Object before = AmplifyGen3CfnProvisioner.handled(type, id, () -> CONNECTOR.equals(type)
-                ? connectors.get(name, named.region()) : integrations.get(name, named.region()));
-        r.getAttributes().put(SNAPSHOT, MAPPER.valueToTree(before).toString());
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r),
-                () -> AmplifyGen3CfnProvisioner.handled(type, id, () -> {
-                    if (before instanceof Gen3Integration integration) {
-                        describe(r, integrations.update(name, withDropped(integration, body), named.region()));
-                    } else {
-                        describe(r, connectors.update(name, body, named.region()));
-                    }
-                    CfnRollback.reconcileTags(gen3.listTags(named.region(), id).keySet(), tags,
-                            dropped -> gen3.untagResource(named.region(), id, dropped),
-                            wanted -> gen3.tagResource(named.region(), id, wanted));
-                    return id;
-                }));
+        Object before = stored(type, id);
+        ObjectNode snapshot = MAPPER.valueToTree(before);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
+        // No update changes what the attributes say.
+        if (before instanceof Gen3Integration integration) {
+            describe(r, integration);
+        } else {
+            describe(r, (Gen3NetworkConnector) before);
+        }
+        r.getAttributes().put(SNAPSHOT, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
+            if (!ctx.changesTagsAlone(r)) {
+                AmplifyGen3CfnProvisioner.handled(type, id, () -> before instanceof Gen3Integration integration
+                        ? integrations.update(named.resourceId(), withDropped(integration, body), named.region())
+                        : connectors.update(named.resourceId(), ctx.written(type, props, body), named.region()));
+            }
+            MovedTags.move(r, tags, ctx, id, this::tagCalls);
+        });
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> gen3.listTags(region, arn), keys -> gen3.untagResource(region, arn, keys),
+                tags -> gen3.tagResource(region, arn, tags));
+    }
+
+    /** The connector or the integration that {@code arn} names. */
+    private Object stored(String type, String arn) {
+        AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
+        return AmplifyGen3CfnProvisioner.handled(type, arn, () -> CONNECTOR.equals(type)
+                ? connectors.get(named.resourceId(), named.region())
+                : integrations.get(named.resourceId(), named.region()));
     }
 
     /** {@code body} with an end to the variables and names the template no longer has, which would stay otherwise. */
@@ -229,6 +246,12 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT,
+                before -> MAPPER.valueToTree(stored(resource.getResourceType(), resource.getPhysicalId())));
+    }
+
     /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -244,6 +267,14 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
         if (snapshot == null) {
             return;
         }
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restoreSettings(resource, snapshot);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+        resource.getAttributes().remove(SNAPSHOT);
+    }
+
+    private void restoreSettings(StackResource resource, JsonNode snapshot) {
         try {
             if (CONNECTOR.equals(resource.getResourceType())) {
                 connectors.restore(MAPPER.treeToValue(snapshot, Gen3NetworkConnector.class));
@@ -254,7 +285,6 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
             throw new IllegalStateException("Could not read the Amplify Gen 3 update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        resource.getAttributes().remove(SNAPSHOT);
     }
 
     /** What {@code physicalId} names. Empty for one that is no ARN of the service, which names nothing. */

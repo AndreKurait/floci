@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -236,8 +237,9 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
     }
 
     public String arnOf(UiEntity entity) {
-        return regionResolver.buildArn(SERVICE, entity.region(), "app/" + entity.appId() + "/environment/"
-                + entity.environmentName() + "/" + entity.kind() + "/" + entity.id());
+        return regionResolver.buildArn(SERVICE, entity.region(), AmplifyUiBuilderResourceType.APP.prefix()
+                + entity.appId() + AmplifyUiBuilderResourceType.ENVIRONMENT.prefix() + entity.environmentName() + "/"
+                + entity.kind() + "/" + entity.id());
     }
 
     // -------------------------------------------------------------- metadata
@@ -284,7 +286,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     static void checkTagKeys(Collection<String> keys) {
         for (String key : keys) {
-            if (key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
+            if (key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key)) {
                 throw new AwsException(AmplifyUiBuilderRequestShapes.INVALID, "Invalid tag key. Customers cannot set"
                         + " tag keys starting with aws: (case insensitive)", 400);
             }
@@ -353,7 +355,12 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     /** The body of {@code operation}, its member {@code member}, checked and without what the model does not name. */
     static ObjectNode checked(String operation, String member, ObjectNode request, JsonNode body) {
-        request.set(member, JsonNodes.withoutNulls(body));
+        JsonNode given = JsonNodes.withoutNulls(body);
+        if (given instanceof ObjectNode content && body.hasNonNull("tags")) {
+            // A map: a null in it is a value, which the check refuses.
+            content.set("tags", body.path("tags"));
+        }
+        request.set(member, given);
         AmplifyUiBuilderRequestShapes.check(operation, request);
         return (ObjectNode) AmplifyUiBuilderRequestShapes.modeled(operation, request).path(member);
     }

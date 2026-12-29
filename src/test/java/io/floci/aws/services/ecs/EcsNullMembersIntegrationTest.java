@@ -76,6 +76,11 @@ class EcsNullMembersIntegrationTest {
     void aTaskHasNoTextForANullMember() {
         String cluster = EcsRequests.cluster(cleanup, AUTH);
         String taskDefinition = EcsRequests.taskDefinition(cleanup, AUTH, "nulls-run");
+        // without a launch type the task runs on EC2, which needs an instance
+        String instance = ecs(AUTH, "RegisterContainerInstance", Map.of("cluster", cluster)).statusCode(200)
+                .extract().path("containerInstance.containerInstanceArn");
+        cleanup.register(() -> ecs(AUTH, "DeregisterContainerInstance",
+                Map.of("cluster", cluster, "containerInstance", instance, "force", true)).statusCode(200));
 
         String task = ecs(AUTH, "RunTask", withNulls(Map.of("cluster", cluster, "taskDefinition", taskDefinition),
                 "group", "startedBy", "referenceId")).statusCode(200)

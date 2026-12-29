@@ -91,6 +91,24 @@ class AmplifyGen3ConnectCfnProvisionerTest {
     }
 
     @Test
+    void updateOfTheTagsAloneLeavesTheRestAndSoDoesItsRollback() {
+        String variables = "{\"Key\":\"A\",\"Value\":\"1\"}";
+        provision(CUSTOM.formatted(variables, "a"), null);
+        String arn = resource.getPhysicalId();
+        integrations.update("queue", MAPPER.readTree("""
+                {"EnvironmentVariables":[{"Key":"OUTSIDE","Value":"1"}]}"""), REGION);
+        services.gen3().tagResource(REGION, arn, Map.of("outside", "1"));
+        Gen3Integration before = integrations.get("queue", REGION);
+
+        provision(CUSTOM.formatted(variables, "b"), arn);
+        Gen3Integration after = integrations.get("queue", REGION);
+        assertEquals(before.withTags(Map.of("b", "1", "outside", "1")), after);
+
+        provisioner.rollbackUpdate(resource);
+        assertEquals(before, integrations.get("queue", REGION));
+    }
+
+    @Test
     void renamedVariableOfABucketGetsItsNameBackWhenTheTemplateDropsIt() {
         String bucket = """
                 {"IntegrationName":"files","IntegrationTypeId":"aws:s3:bucket",
@@ -116,7 +134,7 @@ class AmplifyGen3ConnectCfnProvisionerTest {
     private void provision(String properties, String priorPhysicalId) {
         JsonNode props = MAPPER.readTree(properties);
         provisioner.provision(resource, props, new ProvisionContext(engine, REGION, ACCOUNT, STACK, priorPhysicalId,
-                event -> { }, applied));
+                event -> { }, applied, PropertyChanges.between(INTEGRATION, priorPhysicalId != null, applied, props)));
         applied = props;
     }
 }

@@ -139,6 +139,19 @@ class Gen3GitConnectionsTest {
     }
 
     @Test
+    void anAccountsPurgeEndsTheAuthorizationsItBegan() {
+        String state = begin(GITHUB);
+
+        connections.purgeAccount("111111111111");
+        assertEquals(200, page.ask(state).getStatus());
+
+        connections.purgeAccount("000000000000");
+        assertEquals(400, page.ask(state).getStatus());
+        assertEquals(400, page.connect(state, "secret", "").getStatus());
+        assertTrue(stored.scanAllAccounts().isEmpty());
+    }
+
+    @Test
     void aTokenTheProviderRefusesCanBeEnteredAgain() {
         replies.put("/user", new Reply(401, "{}", Map.of()));
         String state = begin(GITHUB);

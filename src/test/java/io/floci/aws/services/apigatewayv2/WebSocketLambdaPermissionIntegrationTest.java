@@ -28,11 +28,11 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -454,7 +454,7 @@ class WebSocketLambdaPermissionIntegrationTest {
     private String createFunction(String account, String region, String name) {
         lambda(account, region).body("""
                 {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                 "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
+                 "Role":"%s"}""".formatted(name, EnforcementFixtures.createLambdaRole(cleanup, baseUri.getPort(), account)))
                 .when().post("/2015-03-31/functions")
                 .then().statusCode(201);
         deletions.push(() -> lambda(account, region)
@@ -495,10 +495,6 @@ class WebSocketLambdaPermissionIntegrationTest {
      */
     private static String authorizerSourceArn(String api, String authorizerId) {
         return sourceArn(api, "authorizers/" + authorizerId);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static String create(String path, Map<String, Object> body, String idMember) {

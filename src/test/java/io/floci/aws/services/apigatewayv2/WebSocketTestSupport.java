@@ -10,6 +10,7 @@ import io.restassured.specification.RequestSpecification;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -25,6 +26,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 
 /**
  * Shared test utilities for WebSocket integration tests.
@@ -132,6 +134,22 @@ public final class WebSocketTestSupport {
         return client.newWebSocketBuilder()
                 .buildAsync(URI.create(wsUrl), listener)
                 .get(60, TimeUnit.SECONDS);
+    }
+
+    // ──────────────────────────── WebSocket close ────────────────────────────
+
+    /**
+     * Closes the client side and waits for its input to close. Tests that depend on server-side
+     * unregistration or {@code $disconnect} completion must await that condition separately.
+     */
+    public static void closeAndAwait(WebSocket ws) {
+        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+        // The Close frame is delivered like any other message, so it needs demand.
+        ws.request(Long.MAX_VALUE);
+        await().atMost(Duration.ofSeconds(15))
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(5))
+                .until(ws::isInputClosed);
     }
 
     // ──────────────────────────── Signed management API calls ────────────────────────────

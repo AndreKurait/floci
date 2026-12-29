@@ -2,6 +2,7 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -13,7 +14,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -126,8 +126,7 @@ class EmrQueryEngineTest {
     // Java 17, reading site, unless that is null, in place of the node's ssl-server.xml.
     private static Path command(EmrQueryEngine engine, Path folder, Path site) throws IOException {
         Path java = folder.resolve("java");
-        Files.writeString(java, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
-        Files.setPosixFilePermissions(java, PosixFilePermissions.fromString("rwxr-xr-x"));
+        RunnableFile.write(java, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
         String sslServer = EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml";
         assertTrue(engine.command().contains("/usr/lib/jvm/jre-17/bin/java"));
         assertTrue(engine.command().contains(sslServer));
