@@ -132,6 +132,18 @@ class SsoOidcJwtBearerIntegrationTest {
         refused(exchange(issuer.sign(claims().toString())), "Resource not found");
     }
 
+    /** The claim "prevents tokens that have the same JTI from being reused for token exchanges", the guide says. */
+    @Test
+    void anAssertionWithAJtiIsExchangedOnce() throws Exception {
+        String once = issuer.sign(claims().put("jti", "first").toString());
+        exchange(once).statusCode(200);
+
+        refused(exchange(once), "assertion has already been exchanged");
+        refused(exchange(issuer.sign(claims().put("jti", "first").put("exp", Instant.now().getEpochSecond() + 900)
+                .toString())), "assertion has already been exchanged");
+        exchange(issuer.sign(claims().put("jti", "second").toString())).statusCode(200);
+    }
+
     @Test
     void anApplicationThatRequiresAssignmentsGivesTokensToAssignedUsersAlone() throws Exception {
         ssoAdminService.deleteApplicationAssignment(assignment(userId, "USER"));

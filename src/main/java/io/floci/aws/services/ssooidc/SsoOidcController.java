@@ -12,6 +12,7 @@ import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
 import io.floci.aws.services.ssoadmin.model.ApplicationGrant;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
+import io.floci.aws.services.ssooidc.model.Assertion;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -171,12 +172,12 @@ public class SsoOidcController {
         } else {
             scopes = resolveIamScopes(applicationArn, request);
         }
-        String assertedUserId = "urn:ietf:params:oauth:grant-type:jwt-bearer".equals(grantType)
-                ? userOfJwtBearerGrant(request, grant) : null;
+        Assertion assertion = "urn:ietf:params:oauth:grant-type:jwt-bearer".equals(grantType)
+                ? assertionOfJwtBearerGrant(request, grant) : null;
         if ("urn:ietf:params:oauth:grant-type:token-exchange".equals(grantType)) {
             validateTokenExchangeTarget(request, applicationArn);
         }
-        TokenSession session = service.createIamToken(request, applicationArn, scopes, assertedUserId);
+        TokenSession session = service.createIamToken(request, applicationArn, scopes, assertion);
         String issuedTokenType = "urn:ietf:params:oauth:token-type:access_token";
         if ("urn:ietf:params:oauth:grant-type:token-exchange".equals(grantType)) {
             String requested = SsoOidcService.optionalText(request, "requestedTokenType");
@@ -245,9 +246,10 @@ public class SsoOidcController {
      * (JWT) format using the RS256 algorithm", with the {@code iss}, {@code sub}, {@code aud} and {@code exp} claims,
      * and its signature verified with the public keys the issuer's OIDC discovery endpoint gives. The guide also
      * supports the optional claims of RFC 7523, whose {@code nbf} is a time before which a token is not accepted. "The
-     * token must have an attribute that can be mapped uniquely to one IAM Identity Center user", whose ID is returned.
+     * token must have an attribute that can be mapped uniquely to one IAM Identity Center user". Its {@code jti} is one
+     * of the issuer's, so the assertion's ID names both, and the IAM Identity Center instance that trusts the issuer.
      */
-    private String userOfJwtBearerGrant(JsonNode request, ApplicationGrant grant) {
+    private Assertion assertionOfJwtBearerGrant(JsonNode request, ApplicationGrant grant) {
         String assertion = requiredText(request, "assertion");
         String[] parts = assertion.split("\\.", -1);
         if (parts.length != 3) {
@@ -282,7 +284,10 @@ public class SsoOidcController {
                 authorized = true;
                 Optional<String> user = ssoAdminService.userOfToken(trusted.get(), claims);
                 if (user.isPresent()) {
-                    return user.get();
+                    String jti = JsonNodes.asText(claims.path("jti"), null);
+                    return new Assertion(user.get(),
+                            jti == null ? null : trusted.get().instanceArn() + " " + issuer + " " + jti,
+                            JsonNodes.asLong(claims.path("exp"), 0));
                 }
             }
         }

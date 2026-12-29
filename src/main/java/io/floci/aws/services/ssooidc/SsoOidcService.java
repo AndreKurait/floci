@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IdentityContexts;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.SsoResourceType;
+import io.floci.aws.services.ssooidc.model.Assertion;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -39,6 +40,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
     private static final int AUTHORIZATION_CODE_LIFETIME_SECONDS = 300;
     private static final int ACCESS_TOKEN_LIFETIME_SECONDS = 3600;
     private static final long REFRESH_TOKEN_LIFETIME_SECONDS = 30L * 24L * 60L * 60L;
+    private static final long EXPIRED_ASSERTION_RETENTION_SECONDS = 3600;
     private static final Set<String> SUPPORTED_GRANT_TYPES = Set.of(
             "authorization_code",
             "urn:ietf:params:oauth:grant-type:device_code",
@@ -53,6 +55,8 @@ public class SsoOidcService implements Resettable, IdentityContexts {
     private final StorageBackend<String, DeviceAuthorization> deviceAuthorizations;
     private final StorageBackend<String, AuthorizationCode> authorizationCodes;
     private final StorageBackend<String, TokenSession> tokenSessions;
+    /** When each assertion that was exchanged expires, by its ID. */
+    private final StorageBackend<String, Long> exchangedAssertions;
     private final IdentityStoreService identityStore;
     private final SsoAdminService ssoAdmin;
     private final String baseUrl;
@@ -68,6 +72,8 @@ public class SsoOidcService implements Resettable, IdentityContexts {
                         new TypeReference<Map<String, AuthorizationCode>>() {}),
                 storageFactory.create("ssooidc", "ssooidc-token-sessions.json",
                         new TypeReference<Map<String, TokenSession>>() {}),
+                storageFactory.create("ssooidc", "ssooidc-exchanged-assertions.json",
+                        new TypeReference<Map<String, Long>>() {}),
                 identityStore, ssoAdmin, trimTrailingSlash(config.effectiveBaseUrl()));
     }
 
@@ -75,6 +81,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
                    StorageBackend<String, DeviceAuthorization> deviceAuthorizations,
                    StorageBackend<String, AuthorizationCode> authorizationCodes,
                    StorageBackend<String, TokenSession> tokenSessions,
+                   StorageBackend<String, Long> exchangedAssertions,
                    IdentityStoreService identityStore,
                    SsoAdminService ssoAdmin,
                    String baseUrl) {
@@ -82,6 +89,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
         this.deviceAuthorizations = deviceAuthorizations;
         this.authorizationCodes = authorizationCodes;
         this.tokenSessions = tokenSessions;
+        this.exchangedAssertions = exchangedAssertions;
         this.identityStore = identityStore;
         this.ssoAdmin = ssoAdmin;
         this.baseUrl = trimTrailingSlash(baseUrl);
@@ -314,21 +322,50 @@ public class SsoOidcService implements Resettable, IdentityContexts {
         return issueToken(client.clientId(), client.scopes(), true, principalId);
     }
 
-    /** {@code assertedUserId} is the user a JWT Bearer grant's assertion is of, and null for every other grant. */
+    /** {@code assertion} is a JWT Bearer grant's, verified, and null for every other grant. */
     public synchronized TokenSession createIamToken(JsonNode request, String applicationArn, List<String> grantedScopes,
-                                                    String assertedUserId) {
+                                                    Assertion assertion) {
         String grantType = requiredText(request, "grantType");
         return switch (grantType) {
             case "authorization_code" -> createIamTokenFromAuthorizationCode(request, applicationArn, grantedScopes);
             case "refresh_token" -> createIamTokenFromRefreshToken(request, applicationArn, grantedScopes);
             case "urn:ietf:params:oauth:grant-type:jwt-bearer" -> {
                 requiredText(request, "assertion");
-                yield issueApplicationToken(applicationArn, grantedScopes, true, assertedUserId);
+                requireNotExchanged(assertion);
+                TokenSession session = issueApplicationToken(applicationArn, grantedScopes, true, assertion.userId());
+                rememberExchanged(assertion);
+                yield session;
             }
             case "urn:ietf:params:oauth:grant-type:token-exchange" ->
                     createIamTokenFromExchange(request, applicationArn, grantedScopes);
             default -> throw new SsoOidcException("unsupported_grant_type", "Unsupported grant type: " + grantType, 400);
         };
+    }
+
+    /**
+     * "If IAM Identity Center receives a request to exchange a token that IAM Identity Center has already exchanged,
+     * the request fails", which the {@code jti} claim tells (IAM Identity Center User Guide, "JTI claim details").
+     */
+    private void requireNotExchanged(Assertion assertion) {
+        if (assertion.id() == null) {
+            return;
+        }
+        Optional<Long> exchanged = exchangedAssertions instanceof AccountAwareStorageBackend<Long> aware
+                ? aware.findAnyAccount(assertion.id()) : exchangedAssertions.get(assertion.id());
+        if (exchanged.isPresent()) {
+            throw new SsoOidcException("invalid_grant", "assertion has already been exchanged", 400);
+        }
+    }
+
+    /** An ID is kept for a while after its assertion expired, which may be while the assertion is being verified. */
+    private void rememberExchanged(Assertion assertion) {
+        long forgotten = System.currentTimeMillis() / 1000L - EXPIRED_ASSERTION_RETENTION_SECONDS;
+        exchangedAssertions.keys().stream()
+                .filter(id -> exchangedAssertions.get(id).filter(expiry -> expiry < forgotten).isPresent())
+                .toList().forEach(exchangedAssertions::delete);
+        if (assertion.id() != null) {
+            exchangedAssertions.put(assertion.id(), assertion.expiresAtEpochSeconds());
+        }
     }
 
     private TokenSession createIamTokenFromAuthorizationCode(
@@ -529,6 +566,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
         deviceAuthorizations.clear();
         authorizationCodes.clear();
         tokenSessions.clear();
+        exchangedAssertions.clear();
     }
 
     private static String requiredText(JsonNode request, String field) {
