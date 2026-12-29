@@ -43,6 +43,11 @@ final class ApiGatewayErrors {
         return new AwsException("BadRequestException", INVALID_DOCUMENTATION_VERSION, 400);
     }
 
+    /** A tag whose value is no string: {@code tags} is a map of strings, in which a null is no value either. */
+    static AwsException tagValueNotString(String key) {
+        return new AwsException("BadRequestException", "The value of tag " + key + " must be a string.", 400);
+    }
+
     /** The refusal for a patch whose path the operation cannot set, listing the paths it can. */
     static AwsException invalidPatchPath(String path, String op, String allowed) {
         return new AwsException("BadRequestException",

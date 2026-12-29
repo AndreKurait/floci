@@ -45,6 +45,8 @@ List operations accept AWS-compatible `maxResults` and `nextToken` parameters wh
 
 Experiment execution is a safe local simulation. Starting or stopping an experiment creates and updates AWS-shaped FIS control-plane state, including action state, resolved targets, timestamps, target-account snapshots, and safety-lever effects. Floci does **not** inject latency, terminate resources, interrupt networking, or otherwise mutate resources in other emulated services. The `aws:fis:inject-api-*` actions and `aws:kinesis:stream-provisioned-throughput-exception` are the exceptions, described below.
 
+A template that gives a tag of `resourceTags`, a target, an action or a parameter as null is refused with `ValidationException`. A null anywhere else is read as a member left out.
+
 ### API error injection
 
 While an `aws:fis:inject-api-internal-error`, `aws:fis:inject-api-throttle-error` or `aws:fis:inject-api-unavailable-error` action runs, Floci fails the calls it impairs, as AWS does:

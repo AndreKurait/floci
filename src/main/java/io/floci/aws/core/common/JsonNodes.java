@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Jackson 2's lenient {@link JsonNode} accessors, for code that reads AWS input with them.
@@ -69,14 +70,25 @@ public final class JsonNodes {
 
     /**
      * {@code request} without the members that are null, its own and those of the structures in it, which is how a
-     * server reads them. A null in a list stays. Not for a request that holds a document, whose nulls are values.
+     * server reads them. A null in a list stays, and so does one in a map, whose members are values: {@code maps} names
+     * the members, at any depth, that are maps. Not for a request that holds a document, whose nulls are values too.
      */
-    public static JsonNode dropNulls(JsonNode request) {
-        if (request instanceof ObjectNode structure) {
-            structure.properties().removeIf(member -> member.getValue().isNull());
-        }
-        request.forEach(JsonNodes::dropNulls);
+    public static JsonNode dropNulls(JsonNode request, String... maps) {
+        dropNulls(request, Set.of(maps), false);
         return request;
+    }
+
+    private static void dropNulls(JsonNode node, Set<String> maps, boolean map) {
+        if (!(node instanceof ObjectNode object)) {
+            node.forEach(item -> dropNulls(item, maps, false));
+            return;
+        }
+        if (!map) {
+            object.properties().removeIf(member -> member.getValue().isNull());
+        }
+        // The keys of a map are the caller's own words, so one of them names no map.
+        object.properties().forEach(
+                member -> dropNulls(member.getValue(), maps, !map && maps.contains(member.getKey())));
     }
 
     /**

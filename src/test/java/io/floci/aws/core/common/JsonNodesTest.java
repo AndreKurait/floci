@@ -96,4 +96,16 @@ class JsonNodesTest {
         assertEquals(expected, JsonNodes.withoutNulls(node).toString());
         assertEquals(before, node.toString());
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{\"a\":null,\"b\":[null,{\"c\":null}]}             | {\"b\":[null,{}]}",
+        "{\"tags\":{\"k\":null},\"a\":{\"tags\":{\"k\":null}}} | {\"tags\":{\"k\":null},\"a\":{\"tags\":{\"k\":null}}}",
+        "{\"tags\":null,\"a\":[{\"tags\":{\"k\":null}}]}      | {\"a\":[{\"tags\":{\"k\":null}}]}",
+        "{\"tags\":{\"k\":{\"b\":null}}}                   | {\"tags\":{\"k\":{}}}",
+        "{\"tags\":{\"tags\":{\"b\":null}}}                | {\"tags\":{\"tags\":{}}}",
+    })
+    void aRequestWithoutNullsKeepsThoseOfAListAndOfTheMapsNamed(String json, String expected) {
+        assertEquals(expected, JsonNodes.dropNulls(JacksonConfig.jsonMapper().readTree(json), "tags").toString());
+    }
 }

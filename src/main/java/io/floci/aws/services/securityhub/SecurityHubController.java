@@ -265,8 +265,9 @@ public class SecurityHubController {
     @POST
     @Path("/findings/import")
     public Response batchImportFindings(@Context HttpHeaders headers, String body) {
+        // The Tags of a finding's resources are no tags of Security Hub's own: a null among them is left out.
         SecurityHubFindingsService.ImportResult imported = findingsService.batchImportFindings(
-                region(headers), readTree(body));
+                region(headers), JsonNodes.dropNulls(readTree(body)));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("SuccessCount", imported.successCount());
         response.put("FailedCount", imported.failedFindings().size());
@@ -667,7 +668,8 @@ public class SecurityHubController {
 
     private JsonNode readTree(String body) {
         try {
-            return JsonNodes.dropNulls(objectMapper.readTree(body == null || body.isBlank() ? "{}" : body));
+            return JsonNodes.dropNulls(
+                    objectMapper.readTree(body == null || body.isBlank() ? "{}" : body), "Tags");
         } catch (Exception e) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }

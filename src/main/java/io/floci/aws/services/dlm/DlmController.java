@@ -138,7 +138,8 @@ public class DlmController {
 
     private JsonNode readTree(String body) {
         try {
-            return JsonNodes.dropNulls(objectMapper.readTree(body == null || body.isBlank() ? "{}" : body));
+            return JsonNodes.dropNulls(
+                    objectMapper.readTree(body == null || body.isBlank() ? "{}" : body), "Tags");
         } catch (Exception e) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }
