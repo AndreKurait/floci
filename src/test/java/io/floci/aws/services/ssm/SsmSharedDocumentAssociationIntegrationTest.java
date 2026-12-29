@@ -63,6 +63,8 @@ class SsmSharedDocumentAssociationIntegrationTest {
                     assertEquals("InvalidDocument", missing.awsErrorDetails().errorCode());
                 }
             } finally {
+                owner.modifyDocumentPermission(
+                        r -> r.name(shared).permissionType("Share").accountIdsToRemove(ACCOUNT));
                 owner.deleteDocument(r -> r.name(shared).force(true));
                 owner.deleteDocument(r -> r.name(unshared).force(true));
             }
@@ -89,6 +91,8 @@ class SsmSharedDocumentAssociationIntegrationTest {
                     assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
                 }
             } finally {
+                owner.modifyDocumentPermission(
+                        r -> r.name(shared).permissionType("Share").accountIdsToRemove(ACCOUNT));
                 owner.deleteDocument(r -> r.name(shared).force(true));
             }
         }
