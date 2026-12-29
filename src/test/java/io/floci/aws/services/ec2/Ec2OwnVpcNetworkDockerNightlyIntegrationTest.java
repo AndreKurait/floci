@@ -79,6 +79,8 @@ class Ec2OwnVpcNetworkDockerNightlyIntegrationTest {
             print("dns " + socket.gethostbyname("probe.localhost.floci.io"))
             print("own names", *(sorted({found[4][0] for found in socket.getaddrinfo(name, 80, socket.AF_INET)})
                 for name in (socket.gethostname(), os.environ["PRIVATE_DNS_NAME"])))
+            print("host name " + socket.gethostname())
+            print("resolver " + open("/etc/resolv.conf").readline())
             """;
 
     @TestHTTPResource("/")
@@ -163,6 +165,10 @@ class Ec2OwnVpcNetworkDockerNightlyIntegrationTest {
             assertTrue(output.contains("dns "), guest.get().summary());
             assertTrue(output.contains("own names ['%1$s'] ['%1$s']".formatted(instance.getPrivateIpAddress())),
                     guest.get().summary());
+            assertTrue(output.contains("resolver search ec2.internal"), guest.get().summary());
+            if (alone) {
+                assertTrue(output.contains("host name " + instance.getPrivateDnsName()), guest.get().summary());
+            }
         } finally {
             ec2.terminateInstances(REGION, List.of(instance.getInstanceId()));
             await().atMost(Duration.ofSeconds(60)).until(() -> "terminated".equals(instance.getState().getName()));
