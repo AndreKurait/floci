@@ -140,6 +140,10 @@ That page gives every file of a table the ACL `bucket-owner-full-control`, which
 names it needs no other permission, and one that names another ACL or a grant is refused as `PutObjectAcl` is. Floci lets
 a write name `private` too, as for any object.
 
+An unsigned request on a warehouse is refused, whatever a policy or an ACL says: the S3 user guide says that
+[public access policies are not supported](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-restrictions.html)
+for S3 Tables. Floci still takes such a policy for a table or a table bucket.
+
 Requests on the warehouse bucket itself, `HeadBucket` among them, are still checked as S3's own actions on the bucket.
 So a read of an object that does not exist answers 404 to a caller with `s3:ListBucket` on the warehouse, and 403 to any
 other. With only S3's own access checks on (`FLOCI_SERVICES_S3_ENFORCE_AUTH`), the warehouse

@@ -12,11 +12,12 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
-import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,7 @@ import static io.floci.aws.testing.GatewayEndpointFixtures.routeThroughTheEndpoi
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,7 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * (https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-setting-up.html).
  */
 @QuarkusTest
-@TestProfile(IamEnforcementProfile.class)
+@TestProfile(IamEnforcedServiceSettingsProfile.class)
 class S3TablesDataIamIntegrationTest {
 
     private static final String FILE = "data/part-0.parquet";
@@ -106,6 +108,44 @@ class S3TablesDataIamIntegrationTest {
         root.putObject(put -> put.bucket(warehouse).key(FILE), RequestBody.fromString("rows"));
         credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user);
         caller = client(credentials);
+    }
+
+    // Catches: a table's files open to whoever signs nothing, by the policy or the ACL of the bucket that holds
+    // them or by the policy of the table, or a public bucket that no longer is.
+    @Test
+    void anUnsignedRequestGetsNoFileOfATable() {
+        String open = bucket();
+        root.putObject(put -> put.bucket(open).key(FILE), RequestBody.fromString("rows"));
+        for (String bucket : List.of(warehouse, open)) {
+            root.deletePublicAccessBlock(delete -> delete.bucket(bucket));
+            root.putBucketPolicy(put -> put.bucket(bucket).policy(policyOf(
+                    principal("Allow", "*", "s3:*", "arn:aws:s3:::" + bucket + "/*") + ","
+                            + principal("Allow", "*", "s3:ListBucket", "arn:aws:s3:::" + bucket))));
+        }
+        tables.putTablePolicy(put -> put.tableBucketARN(tableBucket).namespace("sales").name("orders")
+                .resourcePolicy(policyOf(principal("Allow", "*", "s3tables:*", table))));
+        unsigned(open, FILE).get().then().statusCode(200).body(equalTo("rows"));
+        unsigned(open, "missing").get().then().statusCode(404);
+        unsigned(open, "new").body("mine").put().then().statusCode(200);
+        for (String file : List.of(FILE, "missing")) {
+            unsigned(warehouse, file).get().then().statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
+            unsigned(warehouse, file).head().then().statusCode(403);
+        }
+        unsigned(warehouse, "new").body("mine").put().then().statusCode(403)
+                .body(containsString("<Code>AccessDenied</Code>"));
+
+        root.deleteBucketPolicy(delete -> delete.bucket(warehouse));
+        root.putBucketOwnershipControls(put -> put.bucket(warehouse).ownershipControls(with -> with
+                .rules(rule -> rule.objectOwnership("BucketOwnerPreferred"))));
+        root.putBucketAcl(put -> put.bucket(warehouse).acl("public-read-write"));
+        unsigned(warehouse, "new").body("mine").put().then().statusCode(403)
+                .body(containsString("<Code>AccessDenied</Code>"));
+        assertEquals("rows", read(root));
+    }
+
+    /** A request on {@code file} of {@code bucket} that nobody signs. */
+    private static RequestSpecification unsigned(String bucket, String file) {
+        return given().basePath("/" + bucket + "/" + file);
     }
 
     // Catches: a table's files open to whoever may read or write the objects of any bucket.
@@ -222,8 +262,7 @@ class S3TablesDataIamIntegrationTest {
         assertEquals("AccessDenied", errorCode(() -> read(outside)));
         tables.putTableBucketPolicy(put -> put.tableBucketARN(tableBucket)
                 .resourcePolicy(policyOf(principal("Allow", outsider, READ, tableBucket + "/table/*"))));
-        // Permitted, and a bucket is found from its own account alone unless the namespace of buckets is global.
-        assertEquals("NoSuchBucket", errorCode(() -> read(outside)));
+        assertEquals("rows", read(outside));
         assertEquals("AccessDenied", errorCode(() -> write(outside)));
     }
 

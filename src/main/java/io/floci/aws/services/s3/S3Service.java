@@ -3407,13 +3407,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * {@link S3PublicAccessEvaluator#publicPolicyDecision} with the keys S3 offers an anonymous request on this
      * bucket: those of {@link #requestContext} and an anonymous caller's principal keys
      * ({@link IamConditionContextResolver#putAnonymousPrincipalKeys}), with the keys the request carries
-     * ({@link #withRequestKeys}).
+     * ({@link #withRequestKeys}). With IAM enforced none permits a request on the warehouse of an S3 Tables table, nor
+     * does an ACL: "Public access policies are not supported."
+     * (https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-restrictions.html).
      */
     private S3PublicAccessEvaluator.PublicAccessDecision anonymousPolicyDecision(
             AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket, String action, String resourceArn,
             Map<String, List<String>> requestConditions, RequestAuthorization authorization) {
         if (accessPointMadeThrough() != null) {
             // "Access points don't support anonymous access."
+            return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
+        }
+        if (enforceIam && holdsAnotherServicesData(ownedBucket.value().getName())) {
             return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
         }
         Bucket bucket = ownedBucket.value();
