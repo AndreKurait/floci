@@ -46,6 +46,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -733,8 +734,18 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                                List<String> organizationalUnits,
                                                                String requestedOperationId,
                                                                StackSetOperationPreferences preferences) {
+        return createStackInstances(name, accounts, regions, organizationalUnits, requestedOperationId, preferences,
+                ParameterOverrides.UNCHANGED);
+    }
+
+    /** As above, giving the instances it creates {@code overrides}. */
+    public synchronized StackSetOperation createStackInstances(String name, List<String> accounts, List<String> regions,
+                                                               List<String> organizationalUnits,
+                                                               String requestedOperationId,
+                                                               StackSetOperationPreferences preferences,
+                                                               InstanceOverrides overrides) {
         return createStackInstances(name, new InstanceTargets(accounts, organizationalUnits, regions),
-                new IdentifiedRequest(requestedOperationId, null), preferences, ParameterOverrides.UNCHANGED, false);
+                new IdentifiedRequest(requestedOperationId, null), preferences, overrides, false);
     }
 
     /**
@@ -745,7 +756,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     public synchronized StackSetOperation createStackInstances(String name, InstanceTargets requested,
                                                                IdentifiedRequest request,
                                                                StackSetOperationPreferences preferences,
-                                                               ParameterOverrides overrides, boolean updatesHeld) {
+                                                               InstanceOverrides overrides, boolean updatesHeld) {
         StackSet ss = getStackSetOrThrow(name);
         Optional<StackSetOperation> started = startedBy(name, request);
         if (started.isPresent()) {
@@ -781,7 +792,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                     String instanceKey = instanceKey(name, target.accountId(), region);
                     StackInstance existing = instances.get(instanceKey).orElse(null);
                     Map<String, String> present = existing == null ? Map.of() : existing.getParameterOverrides();
-                    Map<String, String> overridden = overrides.after(present);
+                    Map<String, String> overridden = overrides.of(target.accountId(), region, present);
                     if (existing != null && !(updatesHeld && ("OUTDATED".equals(existing.getStatus())
                             || "CURRENT".equals(existing.getStatus()) && !overridden.equals(present)))) {
                         if (!target.organizationalUnitIds().isEmpty()) {
@@ -819,32 +830,107 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     public synchronized StackSetOperation updateStackInstances(String name, InstanceTargets requested,
                                                                IdentifiedRequest request,
                                                                StackSetOperationPreferences preferences,
-                                                               ParameterOverrides overrides) {
+                                                               InstanceOverrides overrides) {
         StackSet ss = getStackSetOrThrow(name);
         Optional<StackSetOperation> started = startedBy(name, request);
         if (started.isPresent()) {
             return started.get();
         }
         requireValidPreferences(preferences);
-        requireTargets(ss, requested);
-        Set<String> accountsOfUnits = accountsOfUnits(requested, name);
-        List<StackInstance> named = listStackInstances(name, null, null).stream()
-                .filter(instance -> requested.names(instance, accountsOfUnits.contains(instance.getAccount())))
-                .sorted(Comparator.comparingInt(instance -> requested.regions().indexOf(instance.getRegion())))
-                .toList();
+        List<StackInstance> named = instancesNow(ss, requested);
         requested.regions().stream()
                 .filter(region -> named.stream().noneMatch(instance -> region.equals(instance.getRegion()))).findFirst()
                 .ifPresent(region -> {
                     throw new AwsException("StackInstanceNotFoundException",
                             "No Stack Instance found in region " + region, 404);
                 });
-        String operationId = reserveOperation(ss, "UPDATE", request, preferences, null).getOperationId();
+        return updateInstances(ss, named, request, preferences, overrides);
+    }
+
+    /**
+     * As {@link #updateStackInstances(String, InstanceTargets, IdentifiedRequest, StackSetOperationPreferences,
+     * InstanceOverrides)}, for a stack's resource, whose units can have no account.
+     */
+    public synchronized StackSetOperation updateStackInstances(String name, List<String> accounts, List<String> regions,
+                                                               List<String> organizationalUnits,
+                                                               StackSetOperationPreferences preferences,
+                                                               InstanceOverrides overrides) {
+        StackSet ss = getStackSetOrThrow(name);
+        return updateInstances(ss, instancesNow(ss, new InstanceTargets(accounts, organizationalUnits, regions)),
+                IdentifiedRequest.NONE, preferences, overrides);
+    }
+
+    /** What the instances of the stack set override, for each that overrides something, by its account and Region. */
+    public Map<String, Map<String, String>> parameterOverrides(String name) {
+        return listStackInstances(name, null, null).stream()
+                .filter(instance -> !instance.getParameterOverrides().isEmpty())
+                .collect(Collectors.toMap(StackSetService::instanceCursor, StackInstance::getParameterOverrides,
+                        (first, second) -> first, LinkedHashMap::new));
+    }
+
+    /** The instances of the stack set that have what it describes, by their accounts and Regions. */
+    public Set<String> currentInstances(String name) {
+        return listStackInstances(name, null, null).stream()
+                .filter(instance -> "CURRENT".equals(instance.getStatus())).map(StackSetService::instanceCursor)
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    /**
+     * Has the instances override again what they did when {@code before} was read. An instance's record says what it is
+     * to override also where its stack didn't take it, so one that was {@code current} then and isn't any more is
+     * among those to update, whatever its record says.
+     *
+     * @param current the answer of {@link #currentInstances} from then
+     * @param deploys whether to update the instances concerned, or leave that to an update of the stack set
+     */
+    public synchronized Optional<StackSetOperation> restoreParameterOverrides(
+            String name, Map<String, Map<String, String>> before, Set<String> current, boolean deploys) {
+        List<StackInstance> changed = listStackInstances(name, null, null).stream()
+                .filter(instance -> !overridesIn(before, instance).equals(instance.getParameterOverrides())
+                        || current.contains(instanceCursor(instance)) && !"CURRENT".equals(instance.getStatus()))
+                .toList();
+        if (deploys && !changed.isEmpty()) {
+            return Optional.of(updateInstances(getStackSetOrThrow(name), changed, IdentifiedRequest.NONE, null,
+                    overridesIn(before)));
+        }
+        for (StackInstance instance : changed) {
+            instance.setParameterOverrides(overridesIn(before, instance));
+            instances.put(instanceKey(name, instance.getAccount(), instance.getRegion()), instance);
+        }
+        return Optional.empty();
+    }
+
+    /** What {@code read}, an answer of {@link #parameterOverrides}, has each instance override. */
+    public static InstanceOverrides overridesIn(Map<String, Map<String, String>> read) {
+        return (account, region, present) -> read.getOrDefault(instanceCursor(account, region), Map.of());
+    }
+
+    private static Map<String, String> overridesIn(Map<String, Map<String, String>> read, StackInstance instance) {
+        return overridesIn(read).of(instance.getAccount(), instance.getRegion(), instance.getParameterOverrides());
+    }
+
+    /** The instances there are of {@code requested}, in the order of its Regions. */
+    private List<StackInstance> instancesNow(StackSet stackSet, InstanceTargets requested) {
+        requireTargets(stackSet, requested);
+        Set<String> accountsOfUnits = accountsOfUnits(requested, stackSet.getStackSetName());
+        return listStackInstances(stackSet.getStackSetName(), null, null).stream()
+                .filter(instance -> requested.names(instance, accountsOfUnits.contains(instance.getAccount())))
+                .sorted(Comparator.comparingInt(instance -> requested.regions().indexOf(instance.getRegion())))
+                .toList();
+    }
+
+    private StackSetOperation updateInstances(StackSet stackSet, List<StackInstance> updated, IdentifiedRequest request,
+                                              StackSetOperationPreferences preferences, InstanceOverrides overrides) {
+        String name = stackSet.getStackSetName();
+        String operationId = reserveOperation(stackSet, "UPDATE", request, preferences, null).getOperationId();
         try {
-            List<StackSetRollout.Task> tasks = named.stream()
-                    .map(instance -> deployment(ss, instance.getAccount(), instance.getRegion(), instance, Set.of(),
-                            overrides.after(instance.getParameterOverrides()), operationId))
+            List<StackSetRollout.Task> tasks = updated.stream()
+                    .map(instance -> deployment(stackSet, instance.getAccount(), instance.getRegion(), instance,
+                            Set.of(), overrides.of(instance.getAccount(), instance.getRegion(),
+                                    instance.getParameterOverrides()), operationId))
                     .toList();
-            completeOperation(name, operationId, rollOut(ss, operationId, StackSetRollout.as(preferences), tasks));
+            completeOperation(name, operationId,
+                    rollOut(stackSet, operationId, StackSetRollout.as(preferences), tasks));
             return describeStackSetOperation(name, operationId);
         } catch (RuntimeException e) {
             completeOperation(name, operationId, "FAILED");
@@ -1146,7 +1232,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
 
     /** An instance's place among those of its stack set. */
     static String instanceCursor(StackInstance instance) {
-        return instance.getAccount() + ":" + instance.getRegion();
+        return instanceCursor(instance.getAccount(), instance.getRegion());
+    }
+
+    private static String instanceCursor(String account, String region) {
+        return account + ":" + region;
     }
 
     public StackInstance describeStackInstance(String name, String account, String region) {

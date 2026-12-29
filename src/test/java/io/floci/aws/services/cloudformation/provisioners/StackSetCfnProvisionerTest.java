@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.InstanceOverrides;
 import io.floci.aws.services.cloudformation.StackSetService;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -23,6 +24,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -135,6 +137,9 @@ class StackSetCfnProvisionerTest {
                 .thenReturn(new StackSetOperation("op", "set", "CREATE"));
         when(stackSets.deleteStackInstances(anyString(), any(), any(), any(), anyBoolean(), any()))
                 .thenReturn(new StackSetOperation("op", "set", "DELETE"));
+        StackSetOperation done = new StackSetOperation("op", "set", "UPDATE");
+        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any(), any())).thenReturn(done);
+        when(stackSets.updateStackInstances(anyString(), any(), any(), any(), any(), any())).thenReturn(done);
 
         assertEquals(List.of(), asked(resource(), properties(), null));
         assertEquals(List.of("cloudformation:CreateStackInstances"), asked(resource(), inRegions("us-east-1"), null));
@@ -144,6 +149,39 @@ class StackSetCfnProvisionerTest {
         assertEquals(List.of("cloudformation:CreateStackInstances", "cloudformation:DeleteStackInstances"),
                 asked(provisioned(), inRegions("eu-west-1"), SET_ID));
         assertEquals(List.of("cloudformation:DeleteStackInstances"), asked(provisioned(), properties(), SET_ID));
+        assertEquals(List.of("cloudformation:UpdateStackInstances"),
+                asked(provisioned(), overriding("teal", "us-east-1"), SET_ID));
+        assertEquals(List.of("cloudformation:CreateStackInstances", "cloudformation:UpdateStackInstances"),
+                asked(provisioned(), overriding("teal", "us-east-1", "eu-west-1"), SET_ID));
+    }
+
+    @Test
+    void theInstancesInPlaceAreUpdatedWhereTheTemplateChangesTheirOverrides() {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        StackInstance instance = new StackInstance();
+        instance.setAccount("111111111111");
+        instance.setRegion("us-east-1");
+        when(stackSets.listStackInstances("set", null, null)).thenReturn(List.of(instance));
+        StackSetOperation done = new StackSetOperation("op", "set", "UPDATE");
+        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any())).thenReturn(done);
+        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any(), any())).thenReturn(done);
+        when(stackSets.updateStackInstances(anyString(), any(), any(), any(), any(), any())).thenReturn(done);
+        ObjectNode teal = overriding("teal", "us-east-1");
+
+        provisioner.provision(provisioned(), teal, changing(teal, teal));
+        verify(stackSets, never()).updateStackInstances(anyString(), any(), any(), any(), any(), any());
+
+        for (String shade : List.of("coral", "")) {
+            ObjectNode after = shade.isEmpty() ? inRegions("us-east-1", "eu-west-1")
+                    : overriding(shade, "us-east-1", "eu-west-1");
+            provisioner.provision(provisioned(), after, changing(teal, after));
+            ArgumentCaptor<InstanceOverrides> overrides = ArgumentCaptor.forClass(InstanceOverrides.class);
+            verify(stackSets).updateStackInstances(eq("set"), eq(List.of("111111111111")), eq(List.of("us-east-1")),
+                    eq(List.of()), isNull(), overrides.capture());
+            assertEquals(shade.isEmpty() ? Map.of() : Map.of("Shade", shade), overrides.getValue().of("111111111111",
+                    "us-east-1", Map.of("Shade", "teal")));
+            clearInvocations(stackSets);
+        }
     }
 
     @Test
@@ -151,6 +189,7 @@ class StackSetCfnProvisionerTest {
         when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
                 .thenReturn(new StackSetOperation("op", "set", "CREATE"));
+        when(stackSets.currentInstances("set")).thenReturn(Set.of("111111111111:us-east-1"));
         StackResource resource = provisioned();
 
         provisioner.provision(resource, inRegions("us-east-1", "eu-west-1"), changing(inRegions("us-east-1"),
@@ -159,6 +198,7 @@ class StackSetCfnProvisionerTest {
                 List.of(), null, null);
         assertTrue(provisioner.rollbackUpdate(resource));
 
+        verify(stackSets).restoreParameterOverrides("set", Map.of(), Set.of("111111111111:us-east-1"), true);
         verify(stackSets, never()).updateStackSetResource(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any());
         verify(stackSets, never()).updateStackSetResource(any(), any(), any(), any(), any(), any(), any(), any(),
@@ -243,6 +283,13 @@ class StackSetCfnProvisionerTest {
         ObjectNode group = properties.putArray("StackInstancesGroup").addObject();
         group.putObject("DeploymentTargets").putArray("Accounts").add("111111111111");
         Arrays.stream(regions).forEach(group.putArray("Regions")::add);
+        return properties;
+    }
+
+    private static ObjectNode overriding(String shade, String... regions) {
+        ObjectNode properties = inRegions(regions);
+        properties.withArray("StackInstancesGroup").get(0).asObject().putArray("ParameterOverrides").addObject()
+                .put("ParameterKey", "Shade").put("ParameterValue", shade);
         return properties;
     }
 

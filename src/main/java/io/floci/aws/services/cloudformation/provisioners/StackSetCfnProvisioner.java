@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationService;
+import io.floci.aws.services.cloudformation.InstanceOverrides;
 import io.floci.aws.services.cloudformation.StackSetService;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -17,9 +18,11 @@ import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -36,10 +39,11 @@ import java.util.Set;
  * Provisions {@code AWS::CloudFormation::StackSet}: the stack set, then a stack instance in every account and
  * Region its {@code StackInstancesGroup} names, through {@link StackSetService} as the StackSets API does.
  * {@code Ref} and {@code Fn::GetAtt StackSetId} return the stack set's id. An update applies the template,
- * parameters and settings to every instance, deploys to targets the template adds and removes the instances
- * of the targets and Regions it drops; deleting the resource deletes every instance and then the stack set.
- * An update of the instances alone leaves the stack set as it is, unless its template is given by a URL, which
- * may have another one by then: the type's published handler sends no {@code UpdateStackSet} for it either.
+ * parameters and settings to every instance, deploys to targets the template adds, updates the instances whose
+ * {@code ParameterOverrides} it changes and removes those of the targets and Regions it drops; deleting the resource
+ * deletes every instance and then the stack set. An update of the instances alone leaves the stack set as it is,
+ * unless its template is given by a URL, which may have another one by then: the type's published handler sends no
+ * {@code UpdateStackSet} for it either.
  *
  * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudformation-stackset.html">AWS::CloudFormation::StackSet</a>
  * @see <a href="https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-cloudformation/blob/7245f76daea80cbd14a8ebdb9abaa4a3751c0245/aws-cloudformation-stackset/src/main/java/software/amazon/cloudformation/stackset/util/Comparator.java">Comparator.isStackSetConfigEquals</a>
@@ -54,8 +58,13 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     private static final String[] NOT_OF_THE_SET = {"StackInstancesGroup", "OperationPreferences", "CallAs"};
     private static final String CREATE_INSTANCES = "cloudformation:CreateStackInstances";
     private static final String DELETE_INSTANCES = "cloudformation:DeleteStackInstances";
+    private static final String UPDATE_INSTANCES = "cloudformation:UpdateStackInstances";
     /** Marks the snapshot of an update that changed the instances and not the stack set. */
     private static final String INSTANCES_ALONE = "instancesAlone";
+    private static final String OVERRIDES = "overrides";
+    private static final TypeReference<Map<String, Map<String, String>>> OVERRIDES_TYPE = new TypeReference<>() { };
+    private static final String CURRENT_INSTANCES = "currentInstances";
+    private static final TypeReference<Set<String>> INSTANCES_TYPE = new TypeReference<>() { };
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final CreateOnlyInputs CREATE_ONLY_INPUTS =
             new CreateOnlyInputs("__FlociStackSetInputs", "__FlociStackSetPriorInputs");
@@ -91,7 +100,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         String templateUrl = ctx.resolveOptional(props, "TemplateURL");
         String templateBody = cfnService.get().resolveTemplateBody(
                 ctx.resolveOptional(props, "TemplateBody"), templateUrl, ctx.region());
-        Map<String, String> parameters = resolveParameters(props, ctx);
+        Map<String, String> parameters = resolveParameters(props, "Parameters", ctx);
         List<String> capabilities = ctx.resolveStringList(props, "Capabilities");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String description = ctx.resolveOptional(props, "Description");
@@ -166,11 +175,19 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 Map<String, Set<String>> dropped = without(deployed, wanted);
                 requireInstances(r, CREATE_INSTANCES, DELETE_INSTANCES, stackSet, without(wanted, deployed), ctx);
                 requireInstances(r, DELETE_INSTANCES, CREATE_INSTANCES, stackSet, dropped, ctx);
+                List<InstanceGroup> overridden = overriddenAnew(groups, resolveGroups(ctx.priorValues(), ctx), deployed,
+                        serviceManaged);
+                for (InstanceGroup group : overridden) {
+                    ctx.requireUpdateCall(r, UPDATE_INSTANCES, instancesIn(stackSet, group.regions()));
+                    ctx.undoneBy(r, UPDATE_INSTANCES, instancesIn(stackSet, group.regions()));
+                }
                 Map<String, String> given = ctx.leavesTags(r) ? stackSet.getTags()
                         : MovedTags.whole(r, stackSet.getTags(), tags, ctx);
                 ObjectNode snapshot = MAPPER.createObjectNode().put("account", ctx.accountId()).put("region", ctx.region());
                 snapshot.set("stackSet", MAPPER.valueToTree(stackSet));
                 snapshot.set("targets", MAPPER.valueToTree(deployed));
+                snapshot.set(OVERRIDES, MAPPER.valueToTree(stackSets.parameterOverrides(name)));
+                snapshot.set(CURRENT_INSTANCES, MAPPER.valueToTree(stackSets.currentInstances(name)));
                 if (updatesSet) {
                     ObjectNode former = ctx.priorValues();
                     ctx.undoneBy(r, CfnHandlerAccess.request(UPDATE, UPDATE), updateOf(stackSet,
@@ -189,6 +206,10 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                             administrationRoleArn, executionRoleName, preferences));
                 }
                 createInstances(stackSets, name, groups, preferences);
+                for (InstanceGroup group : overridden) {
+                    requireSuccess(stackSets.updateStackInstances(name, group.accounts(), group.regions(),
+                            group.organizationalUnits(), preferences, group.toOverrides()));
+                }
                 removeTargets(stackSets, name, serviceManaged, dropped, preferences);
                 setIdentity(r, stackSet);
                 CREATE_ONLY_INPUTS.record(r, ctx, attributesBefore, inputs);
@@ -260,6 +281,9 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                             CfnRollback.snapshotText(before.path("stackSet"), "stackSetName"));
                     before.set("targets", MAPPER.valueToTree(deployedTargets(stackSets, held.getStackSetName(),
                             SERVICE_MANAGED.equals(held.getPermissionModel()))));
+                    if (before.has(OVERRIDES)) {
+                        before.set(OVERRIDES, MAPPER.valueToTree(stackSets.parameterOverrides(held.getStackSetName())));
+                    }
                     return before.set("stackSet", MAPPER.valueToTree(held));
                 }));
     }
@@ -297,8 +321,12 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
             target.getValue().forEach(region -> regions.add(JsonNodes.asText(region)));
             List<String> accounts = serviceManaged ? List.of() : List.of(target.getKey());
             List<String> organizationalUnits = serviceManaged ? List.of(target.getKey()) : List.of();
-            groups.add(new InstanceGroup(accounts, organizationalUnits, regions));
+            groups.add(new InstanceGroup(accounts, organizationalUnits, regions, Map.of()));
         });
+        Map<String, Map<String, String>> overrides = snapshot.has(OVERRIDES)
+                ? MAPPER.convertValue(snapshot.path(OVERRIDES), OVERRIDES_TYPE) : Map.of();
+        Set<String> currentBefore = snapshot.has(CURRENT_INSTANCES)
+                ? MAPPER.convertValue(snapshot.path(CURRENT_INSTANCES), INSTANCES_TYPE) : Set.of();
         boolean restored = RequestScopes.callAs(JsonNodes.asText(snapshot.path("account")), JsonNodes.asText(snapshot.path("region")),
                 () -> {
                     StackSetService stackSets = stackSetService.get();
@@ -307,6 +335,11 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                         removeTargets(stackSets, name, serviceManaged,
                                 without(deployedTargets(stackSets, name, serviceManaged),
                                         wantedTargets(groups, serviceManaged)), null);
+                        if (snapshot.has(OVERRIDES)) {
+                            stackSets.restoreParameterOverrides(name, overrides, currentBefore,
+                                            snapshot.has(INSTANCES_ALONE))
+                                    .ifPresent(StackSetCfnProvisioner::requireSuccess);
+                        }
                         if (!snapshot.has(INSTANCES_ALONE)) {
                             requireSuccess(stackSets.updateStackSetResource(name, prior.getTemplateBody(),
                                     prior.getParameters(), prior.getCapabilities(), prior.getTags(),
@@ -315,7 +348,10 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                             stackSets.restoreRoles(name, prior.getAdministrationRoleArn(),
                                     prior.getExecutionRoleName());
                         }
-                        createInstances(stackSets, name, groups, null);
+                        for (InstanceGroup group : groups) {
+                            createInstances(stackSets, name, group, null,
+                                    overrides.isEmpty() ? null : StackSetService.overridesIn(overrides));
+                        }
                     });
                 });
         if (!restored) {
@@ -335,8 +371,20 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
-    /** One {@code StackInstancesGroup} entry: the accounts or the root and OUs it targets, and its Regions. */
-    private record InstanceGroup(List<String> accounts, List<String> organizationalUnits, List<String> regions) {
+    /**
+     * One {@code StackInstancesGroup} entry: the accounts or the root and OUs it targets, its Regions, and the
+     * parameters that have a value of their own in its instances.
+     */
+    private record InstanceGroup(List<String> accounts, List<String> organizationalUnits, List<String> regions,
+                                 Map<String, String> overrides) {
+
+        List<String> targets(boolean serviceManaged) {
+            return serviceManaged ? organizationalUnits : accounts;
+        }
+
+        InstanceOverrides toOverrides() {
+            return (account, region, present) -> overrides;
+        }
     }
 
     private static void setIdentity(StackResource r, StackSet stackSet) {
@@ -347,9 +395,49 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     private static void createInstances(StackSetService stackSets, String name, List<InstanceGroup> groups,
                                         StackSetOperationPreferences preferences) {
         for (InstanceGroup group : groups) {
-            requireSuccess(stackSets.createStackInstances(name, group.accounts(), group.regions(),
-                    group.organizationalUnits(), null, preferences));
+            createInstances(stackSets, name, group, preferences,
+                    group.overrides().isEmpty() ? null : group.toOverrides());
         }
+    }
+
+    /** @param overrides what the instances override, or null for nothing */
+    private static void createInstances(StackSetService stackSets, String name, InstanceGroup group,
+                                        StackSetOperationPreferences preferences, InstanceOverrides overrides) {
+        requireSuccess(overrides == null
+                ? stackSets.createStackInstances(name, group.accounts(), group.regions(), group.organizationalUnits(),
+                        null, preferences)
+                : stackSets.createStackInstances(name, group.accounts(), group.regions(), group.organizationalUnits(),
+                        null, preferences, overrides));
+    }
+
+    /**
+     * The instances in {@code deployed}, one group for each target, whose overrides {@code groups} gives otherwise than
+     * {@code former}, the previous template's groups. An override changed outside the stack stays until the template
+     * changes it: the type's published handler compares the two templates as well, in the InstancesAnalyzer beside the
+     * Comparator linked above.
+     */
+    private static List<InstanceGroup> overriddenAnew(List<InstanceGroup> groups, List<InstanceGroup> former,
+                                                      Map<String, Set<String>> deployed, boolean serviceManaged) {
+        Map<List<String>, Map<String, String>> before = new HashMap<>();
+        for (InstanceGroup group : former) {
+            for (String target : group.targets(serviceManaged)) {
+                group.regions().forEach(region -> before.putIfAbsent(List.of(target, region), group.overrides()));
+            }
+        }
+        List<InstanceGroup> changed = new ArrayList<>();
+        for (InstanceGroup group : groups) {
+            for (String target : group.targets(serviceManaged)) {
+                List<String> regions = group.regions().stream()
+                        .filter(region -> deployed.getOrDefault(target, Set.of()).contains(region)
+                                && !group.overrides().equals(before.getOrDefault(List.of(target, region), Map.of())))
+                        .toList();
+                if (!regions.isEmpty()) {
+                    changed.add(new InstanceGroup(serviceManaged ? List.of() : List.of(target),
+                            serviceManaged ? List.of(target) : List.of(), regions, group.overrides()));
+                }
+            }
+        }
+        return changed;
     }
 
     /**
@@ -377,7 +465,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     private static Map<String, Set<String>> wantedTargets(List<InstanceGroup> groups, boolean serviceManaged) {
         Map<String, Set<String>> wanted = new LinkedHashMap<>();
         for (InstanceGroup group : groups) {
-            for (String target : serviceManaged ? group.organizationalUnits() : group.accounts()) {
+            for (String target : group.targets(serviceManaged)) {
                 wanted.computeIfAbsent(target, ignored -> new LinkedHashSet<>()).addAll(group.regions());
             }
         }
@@ -450,7 +538,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     private static List<InstanceGroup> resolveGroups(JsonNode props, ProvisionContext ctx) {
         List<InstanceGroup> groups = new ArrayList<>();
-        JsonNode group = props.path("StackInstancesGroup");
+        JsonNode group = props == null ? MissingNode.getInstance() : props.path("StackInstancesGroup");
         JsonNode entries = group.isMissingNode() || group.isNull() ? null : ctx.engine().resolveNode(group);
         if (entries == null || !entries.isArray()) {
             return groups;
@@ -459,7 +547,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
             JsonNode targets = entry.path("DeploymentTargets");
             groups.add(new InstanceGroup(ctx.resolveStringList(targets, "Accounts"),
                     ctx.resolveStringList(targets, "OrganizationalUnitIds"),
-                    ctx.resolveStringList(entry, "Regions")));
+                    ctx.resolveStringList(entry, "Regions"), resolveParameters(entry, "ParameterOverrides", ctx)));
         }
         return groups;
     }
@@ -486,9 +574,9 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         return preferences;
     }
 
-    private static Map<String, String> resolveParameters(JsonNode props, ProvisionContext ctx) {
+    private static Map<String, String> resolveParameters(JsonNode props, String property, ProvisionContext ctx) {
         Map<String, String> parameters = new LinkedHashMap<>();
-        JsonNode declared = props.path("Parameters");
+        JsonNode declared = props.path(property);
         JsonNode entries = declared.isMissingNode() || declared.isNull() ? null : ctx.engine().resolveNode(declared);
         if (entries == null || !entries.isArray()) {
             return parameters;

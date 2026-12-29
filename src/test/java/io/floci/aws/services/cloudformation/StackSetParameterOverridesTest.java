@@ -1,5 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.BeforeEach;
@@ -9,9 +11,12 @@ import org.mockito.ArgumentCaptor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import static io.floci.aws.services.cloudformation.StackSetRequests.ACCOUNT;
 import static io.floci.aws.services.cloudformation.StackSetRequests.REGION;
+import static io.floci.aws.services.cloudformation.StackSetRequests.SET;
 import static io.floci.aws.services.cloudformation.StackSetRequests.instances;
 import static io.floci.aws.services.cloudformation.StackSetRequests.params;
 import static io.floci.aws.services.cloudformation.StackSetRequests.value;
@@ -161,6 +166,63 @@ class StackSetParameterOverridesTest {
         stackSets.assertRefused("UpdateStackInstances", teal, "OperationIdAlreadyExistsException",
                 "Operation with Id repaint already exists");
         assertEquals("{Shade=teal}", overrides(REGION));
+    }
+
+    @Test
+    void theOverridesAStackGivesBackAreDeployedByOneOperationOrLeftToTheUpdateOfTheStackSet() {
+        succeeds("UpdateStackInstances", override("Shade", "teal"));
+        Map<String, Map<String, String>> before = stackSets.service.parameterOverrides(SET);
+        assertEquals(Map.of(ACCOUNT + ":" + REGION, Map.of("Shade", "teal")), before);
+        succeeds("UpdateStackInstances", override("Shade", "coral"));
+        MultivaluedMap<String, String> large = override("Size", "large");
+        large.put("Regions.member.1", List.of(OTHER));
+        succeeds("UpdateStackInstances", large);
+
+        assertEquals("SUCCEEDED", stackSets.service.restoreParameterOverrides(SET, before, Set.of(), true).orElseThrow()
+                .getStatus());
+
+        assertEquals(before, stackSets.service.parameterOverrides(SET));
+        assertEquals("teal small", deployed(REGION).getLast());
+        assertEquals("amber small", deployed(OTHER).getLast());
+        assertEquals(Optional.empty(), stackSets.service.restoreParameterOverrides(SET, before, Set.of(), true));
+
+        int deployments = deployed(REGION).size();
+        assertEquals(Optional.empty(), stackSets.service.restoreParameterOverrides(SET, Map.of(), Set.of(), false));
+        assertEquals(deployments, deployed(REGION).size());
+        succeeds("UpdateStackSet", params("TemplateBody", TEMPLATE));
+        assertEquals("amber small", deployed(REGION).getLast());
+    }
+
+    @Test
+    void anInstanceTheRestoreFailedOnIsDeployedByTheNextOne() {
+        succeeds("UpdateStackInstances", override("Shade", "teal"));
+        Map<String, Map<String, String>> before = stackSets.service.parameterOverrides(SET);
+        Set<String> current = stackSets.service.currentInstances(SET);
+        assertEquals(Set.of(ACCOUNT + ":" + REGION, ACCOUNT + ":" + OTHER), current);
+        succeeds("UpdateStackInstances", override("Shade", "coral"));
+        Stack rolledBack = new Stack();
+        rolledBack.setStatus("UPDATE_ROLLBACK_COMPLETE");
+        List<Stack> deployedOne = stackSets.stacks.describeStacks("any", REGION, ACCOUNT);
+        when(stackSets.stacks.describeStacks(anyString(), anyString(), anyString())).thenReturn(List.of(rolledBack),
+                deployedOne);
+
+        assertEquals("FAILED", restored(before, current));
+        assertEquals("OUTDATED", value(instance(REGION), "Status"));
+        assertEquals(before, stackSets.service.parameterOverrides(SET));
+        int deployments = deployed(REGION).size();
+
+        assertEquals("SUCCEEDED", restored(before, current));
+
+        assertEquals(deployments + 1, deployed(REGION).size());
+        assertEquals("teal small", deployed(REGION).getLast());
+        assertEquals("CURRENT", value(instance(REGION), "Status"));
+        assertEquals("nothing", restored(before, current));
+        assertEquals(List.of("amber small"), deployed(OTHER));
+    }
+
+    private String restored(Map<String, Map<String, String>> before, Set<String> current) {
+        return stackSets.service.restoreParameterOverrides(SET, before, current, true)
+                .map(StackSetOperation::getStatus).orElse("nothing");
     }
 
     private static MultivaluedMap<String, String> override(String... parameters) {

@@ -23,7 +23,8 @@ import java.util.Set;
  * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackInstances.html">
  *      UpdateStackInstances</a>
  */
-public record ParameterOverrides(boolean given, Map<String, String> values, Set<String> kept) {
+public record ParameterOverrides(boolean given, Map<String, String> values, Set<String> kept)
+        implements InstanceOverrides {
 
     static final ParameterOverrides UNCHANGED = new ParameterOverrides(false, Map.of(), Set.of());
 
@@ -50,8 +51,8 @@ public record ParameterOverrides(boolean given, Map<String, String> values, Set<
         return new ParameterOverrides(given, values, kept);
     }
 
-    /** What an instance overrides after the request, of which it overrides {@code present} before. */
-    Map<String, String> after(Map<String, String> present) {
+    @Override
+    public Map<String, String> of(String account, String region, Map<String, String> present) {
         if (!given) {
             return present;
         }

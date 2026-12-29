@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +39,10 @@ class CloudFormationStackInstanceParameterOverridesIntegrationTest {
                            "Word":{"Type":"String","Default":"unsaid","NoEcho":true}},
              "Resources":{"Param":{"Type":"AWS::SSM::Parameter","Properties":{"Name":"%s","Type":"String",
               "Value":{"Fn::Sub":"${Note} ${Word}"}}}}}""";
+
+    /** Closes a template after a nested stack without a template, which waits for the stack set. */
+    private static final String FAILS_AFTER_THE_SET = """
+            ,"Broken":{"Type":"AWS::CloudFormation::Stack","DependsOn":"Set","Properties":{}}}}""";
 
     private final String name = "overrides-" + UUID.randomUUID().toString().substring(0, 8);
     private CloudFormationClient cloudFormation;
@@ -102,6 +108,48 @@ class CloudFormationStackInstanceParameterOverridesIntegrationTest {
                         .regions(SECOND).parameterOverrides(List.of()))).awsErrorDetails().errorMessage());
     }
 
+    @Test
+    void aStackGivesItsInstancesOverridesAndItsRollbackGivesThemBack() {
+        String stack = name + "-stack";
+        CfnStackWaits.createStack(cloudFormation, stack, stackSet(stack, "own", "", "made"), "CREATE_COMPLETE");
+        assertEquals("own unsaid", value(FIRST, stack));
+        assertEquals("by-default unsaid", value(SECOND, stack));
+
+        CfnStackWaits.updateStack(cloudFormation, stack, stackSet(stack, "other", "second", "made"), "UPDATE_COMPLETE");
+        assertEquals("other unsaid", value(FIRST, stack));
+        assertEquals("second unsaid", value(SECOND, stack));
+
+        for (String description : List.of("made", "changed too")) {
+            String template = stackSet(stack, "", "third", description);
+            CfnStackWaits.updateStack(cloudFormation, stack, template.substring(0, template.length() - 2)
+                    + FAILS_AFTER_THE_SET, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals("other unsaid", value(FIRST, stack));
+            assertEquals("second unsaid", value(SECOND, stack));
+        }
+
+        CfnStackWaits.updateStack(cloudFormation, stack, stackSet(stack, "", "second", "made"), "UPDATE_COMPLETE");
+        assertEquals("by-default unsaid", value(FIRST, stack));
+        assertEquals("second unsaid", value(SECOND, stack));
+        CfnStackWaits.deleteStack(cloudFormation, stack);
+    }
+
+    /** A stack set of {@code set} with an instance in each Region, whose notes are its own where they are given. */
+    private static String stackSet(String set, String first, String second, String description) {
+        return """
+                {"Resources":{"Set":{"Type":"AWS::CloudFormation::StackSet","Properties":{"StackSetName":"%s",
+                 "PermissionModel":"SELF_MANAGED","Description":"%s","TemplateBody":%s,
+                 "StackInstancesGroup":[%s,%s]}}}}""".formatted(set, description,
+                JacksonConfig.jsonMapper().writeValueAsString(TEMPLATE.formatted(set)), group(FIRST, first),
+                group(SECOND, second));
+    }
+
+    private static String group(String region, String note) {
+        return """
+                {"DeploymentTargets":{"Accounts":["%s"]},"Regions":["%s"]%s}""".formatted(ACCOUNT, region,
+                note.isEmpty() ? "" : ",\"ParameterOverrides\":[{\"ParameterKey\":\"Note\",\"ParameterValue\":\""
+                        + note + "\"}]");
+    }
+
     private void update(Parameter... overrides) {
         String id = cloudFormation.updateStackInstances(request -> request.stackSetName(name).accounts(ACCOUNT)
                 .regions(FIRST).parameterOverrides(List.of(overrides))).operationId();
@@ -121,8 +169,12 @@ class CloudFormationStackInstanceParameterOverridesIntegrationTest {
     }
 
     private String value(String region) {
+        return value(region, name);
+    }
+
+    private static String value(String region, String parameter) {
         try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.of(region))) {
-            return ssm.getParameter(request -> request.name(name)).parameter().value();
+            return ssm.getParameter(request -> request.name(parameter)).parameter().value();
         }
     }
 }

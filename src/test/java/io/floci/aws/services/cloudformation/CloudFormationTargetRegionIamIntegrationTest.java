@@ -102,6 +102,19 @@ class CloudFormationTargetRegionIamIntegrationTest extends CloudFormationEnforce
     }
 
     @Test
+    void aStackOverridesParametersOnlyInTheRegionsThePolicyNames() {
+        Map<String, String> caller = caller(ALL, inRegion("Deny", "ForAnyValue:StringEquals", OVERRIDE, WEST));
+        deploy("CreateStack", root, delaying(1, 1), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller, delaying(2, 2), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + OVERRIDE));
+        deploy("UpdateStack", caller, delaying(2, 1), "UPDATE_COMPLETE");
+
+        deleteStack(root);
+    }
+
+    @Test
     void aStackDropsInstancesOnlyInTheRegionsThePolicyNames() {
         Map<String, String> caller = caller(ALL, inRegion("Deny", "ForAnyValue:StringEquals", DELETE, WEST));
         deploy("CreateStack", root, stackSet(EAST, WEST), "CREATE_COMPLETE");
@@ -153,6 +166,25 @@ class CloudFormationTargetRegionIamIntegrationTest extends CloudFormationEnforce
                 "StackSetName": "%s", "PermissionModel": "SELF_MANAGED", "TemplateBody": "%s",
                 "StackInstancesGroup": [{"DeploymentTargets": {"Accounts": ["%s"]}, "Regions": ["%s"]}]"""
                 .formatted(set, TEMPLATE.replace("\"", "\\\""), account, String.join("\", \"", regions)));
+    }
+
+    /** A stack set whose instances' queues have delays of their own. */
+    private String delaying(int east, int west) {
+        String template = """
+                {"Parameters":{"Delay":{"Type":"Number"}},"Resources":{"Made":{"Type":"AWS::SQS::Queue",
+                 "Properties":{"DelaySeconds":{"Ref":"Delay"}}}}}""";
+        return resource("AWS::CloudFormation::StackSet", """
+                "StackSetName": "%s", "PermissionModel": "SELF_MANAGED", "TemplateBody": "%s",
+                "Parameters": [{"ParameterKey": "Delay", "ParameterValue": "0"}],
+                "StackInstancesGroup": [%s, %s]""".formatted(set, template.replace("\"", "\\\"").replace("\n", " "),
+                delayed(EAST, east), delayed(WEST, west)));
+    }
+
+    private String delayed(String region, int seconds) {
+        return """
+                {"DeploymentTargets": {"Accounts": ["%s"]}, "Regions": ["%s"],
+                 "ParameterOverrides": [{"ParameterKey": "Delay", "ParameterValue": "%d"}]}"""
+                .formatted(account, region, seconds);
     }
 
     private static void assertDenied(ValidatableResponse response, String action) {
