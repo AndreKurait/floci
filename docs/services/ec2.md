@@ -4352,8 +4352,9 @@ image show the same file system. The guest has its device at `/dev/nvme1n1`. The
 written, and that of an empty file system, 36 MiB for an `i3.large`. Its speed is the Docker host's.
 
 As the [EC2 User Guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-store-lifetime.html) has it, the
-data outlives a reboot, but not a stop or a termination: the next start finds an empty file system. An instance whose
-type is changed while it is stopped keeps a disk of the old type's size. A replacement of the
+data outlives a reboot, but not a stop or a termination: the next start finds an empty file system. That includes an
+instance that is `stopped` because Floci shut down with persistent storage, or because its container ended by itself.
+An instance whose type is changed while it is stopped keeps a disk of the old type's size. A replacement of the
 root volume keeps the data. The disk is no EBS volume, so `DescribeVolumes` does not show it.
 
 Without that word in the image, or for a type whose instance store volumes are not NVMe (they need a mapping with a
