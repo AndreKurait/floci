@@ -44,6 +44,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -89,6 +90,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
@@ -365,6 +367,24 @@ class CognitoServiceTest {
         service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), "TempPass1!");
         service.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
         return pool;
+    }
+
+    /** A template may give the setting as a text. An administrator still creates users. */
+    @ParameterizedTest
+    @MethodSource("onlyAdministratorsCreateUsers")
+    void aPoolThatLeavesUsersToAdministratorsRefusesSignUp(Object setting) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "AdminOnly",
+                "AdminCreateUserConfig", Map.of("AllowAdminCreateUserOnly", setting)), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+
+        AwsRefusals.assertRefused("NotAuthorizedException", 400, "SignUp is not permitted for this user pool",
+                () -> service.signUp(client.getClientId(), "alice", "Perm1234!", Map.of(), Map.of(), Map.of()));
+        assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "alice"));
+        assertEquals("alice", service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!").getUsername());
+    }
+
+    static Stream<Object> onlyAdministratorsCreateUsers() {
+        return Stream.of(true, "true");
     }
 
     @ParameterizedTest

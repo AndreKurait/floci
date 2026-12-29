@@ -1121,9 +1121,8 @@ public class CognitoOAuthController {
     /** Only offer a form when it can collect every required attribute and confirm by email code. */
     private record Registration(boolean nameRequired) {
         static Registration forPool(UserPool pool) {
-            Map<String, Object> config = pool.getAdminCreateUserConfig();
             Map<String, Object> template = pool.getVerificationMessageTemplate();
-            if ((config != null && Boolean.TRUE.equals(config.get("AllowAdminCreateUserOnly")))
+            if (CognitoService.onlyAdministratorsCreateUsers(pool)
                     || !List.of("email").equals(pool.getUsernameAttributes())
                     || pool.getAutoVerifiedAttributes() == null || !pool.getAutoVerifiedAttributes().contains("email")
                     || (template != null && "CONFIRM_WITH_LINK".equals(template.get("DefaultEmailOption")))) {

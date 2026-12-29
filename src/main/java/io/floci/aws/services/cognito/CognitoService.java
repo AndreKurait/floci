@@ -4715,6 +4715,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         UserPoolClient client = describeUserPoolClient(clientId);
         String userPoolId = client.getUserPoolId();
         UserPool pool = describeUserPool(userPoolId);
+        if (onlyAdministratorsCreateUsers(pool)) {
+            throw new AwsException("NotAuthorizedException", "SignUp is not permitted for this user pool", 400);
+        }
         String inFlightKey = regionResolver.getAccountId() + "::" + userKey(userPoolId, signInKey(pool, username));
         if (!userCreatesInFlight.add(inFlightKey)) {
             throw new AwsException("UsernameExistsException", "User already exists", 400);
@@ -4725,6 +4728,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         } finally {
             userCreatesInFlight.remove(inFlightKey);
         }
+    }
+
+    /** {@code AllowAdminCreateUserOnly}, which a request or a template may have given as a text. */
+    static boolean onlyAdministratorsCreateUsers(UserPool pool) {
+        Map<String, Object> config = pool.getAdminCreateUserConfig();
+        return config != null && Boolean.parseBoolean(String.valueOf(config.get("AllowAdminCreateUserOnly")));
     }
 
     private CognitoUser signUpWithReservedUsername(UserPoolClient client, String userPoolId,
