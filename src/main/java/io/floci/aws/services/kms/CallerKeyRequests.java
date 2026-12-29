@@ -69,7 +69,11 @@ public class CallerKeyRequests {
      */
     public void authorize(List<Forwarded> uses, Caller caller, String key, String holderArn,
                           Map<String, String> values, UnaryOperator<AwsException> unusable) {
-        switch (forwarded.decide(caller, uses, key, holderArn, values)) {
+        require(forwarded.decide(caller, uses, key, holderArn, values), unusable);
+    }
+
+    private static void require(Decision decision, UnaryOperator<AwsException> unusable) {
+        switch (decision) {
             case Decision.Allowed allowed -> { }
             case Decision.Refused refused -> throw new AwsException("AccessDeniedException", refused.message(), 403);
             case Decision.NoSuchKey missing -> throw unusable.apply(new AwsException("NotFoundException",
@@ -87,7 +91,18 @@ public class CallerKeyRequests {
      * @throws AwsException what AWS KMS answers the service with
      */
     public String requireDataKey(List<Forwarded> uses, Caller caller, String key, String holderArn) {
-        return requireDataKey(uses, caller, key, holderArn, refusal -> true);
+        return requireDataKey(uses, caller, key, holderArn, AwsArnUtils.parse(holderArn).region(), Map.of());
+    }
+
+    /**
+     * As {@link #requireDataKey(List, Caller, String, String)}, for a holder in {@code region} whose ARN names no
+     * Region, as a policy store's doesn't.
+     *
+     * @param values what the table leaves to the service, by the name it gives it ({@link Forwarded#given})
+     */
+    public String requireDataKey(List<Forwarded> uses, Caller caller, String key, String holderArn, String region,
+                                 Map<String, String> values) {
+        return requireDataKey(uses, caller, key, holderArn, region, values, refusal -> true);
     }
 
     /**
@@ -96,7 +111,8 @@ public class CallerKeyRequests {
      * make them. With it off no request is made, and the key is taken.
      */
     public String requireKey(List<Forwarded> uses, Caller caller, String key, String holderArn) {
-        return requireDataKey(uses, caller, key, holderArn, refusal -> forwarded.enforces() || !isOfItsState(refusal));
+        return requireDataKey(uses, caller, key, holderArn, AwsArnUtils.parse(holderArn).region(), Map.of(),
+                refusal -> forwarded.enforces() || !isOfItsState(refusal));
     }
 
     /**
@@ -108,20 +124,20 @@ public class CallerKeyRequests {
         return requireKey(uses(operation), caller, key, holderArn);
     }
 
-    private String requireDataKey(List<Forwarded> uses, Caller caller, String key, String holderArn,
-                                  Predicate<KeyRefusal> counts) {
-        AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
-        String keyRegion = AwsArnUtils.isArnFor(key, "kms") ? AwsArnUtils.parse(key).region() : holder.region();
-        if (!holder.region().equals(keyRegion)) {
+    private String requireDataKey(List<Forwarded> uses, Caller caller, String key, String holderArn, String region,
+                                  Map<String, String> values, Predicate<KeyRefusal> counts) {
+        String account = AwsArnUtils.parse(holderArn).accountId();
+        String keyRegion = AwsArnUtils.isArnFor(key, "kms") ? AwsArnUtils.parse(key).region() : region;
+        if (!region.equals(keyRegion)) {
             throw new AwsException("NotFoundException", "Invalid arn " + keyRegion, 400);
         }
-        Optional<AwsException> refused = kms.dataKeyRefusal(key, holder.accountId(), holder.region())
+        Optional<AwsException> refused = kms.dataKeyRefusal(key, account, region)
                 .filter(counts).map(KeyRefusal::error);
-        authorize(uses, caller, key, holderArn, Map.of(), refused::orElse);
+        require(forwarded.decide(caller, uses, key, holderArn, region, values), refused::orElse);
         if (refused.isPresent()) {
             throw refused.get();
         }
-        return kms.findKeyArnOfAccount(key, holder.accountId(), holder.region()).orElseThrow(() ->
+        return kms.findKeyArnOfAccount(key, account, region).orElseThrow(() ->
                 new IllegalStateException("AWS KMS accepts the key " + key + " and holds none under it"));
     }
 

@@ -866,10 +866,11 @@ final class CfnProvisionerFixture {
                 discovered.add(new KmsReplicaKeyCfnProvisioner(kmsService, CfnResourceAccesses.unchecked()));
             }
             if (verifiedPermissionsService != null) {
-                discovered.add(new VerifiedPermissionsCfnProvisioner(verifiedPermissionsService));
+                discovered.add(new VerifiedPermissionsCfnProvisioner(verifiedPermissionsService,
+                        mock(CfnOperationCaller.class)));
                 discovered.add(new VerifiedPermissionsAliasCfnProvisioner(verifiedPermissionsService));
                 discovered.add(new VerifiedPermissionsIdentitySourceCfnProvisioner(verifiedPermissionsService,
-                        CfnResourceAccesses.unchecked()));
+                        CfnResourceAccesses.unchecked(), mock(CfnOperationCaller.class)));
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService, mock(CfnOperationCaller.class)));

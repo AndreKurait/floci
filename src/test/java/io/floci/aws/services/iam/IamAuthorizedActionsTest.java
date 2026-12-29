@@ -346,6 +346,40 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("dms:ModifyReplicationInstance"));
     }
 
+    // Catches: an operation on what a policy store holds that takes no access to its key, or a request whose encryption
+    // context leaves out the pairs the store was created with, or gives the store's ARN away to one of them.
+    @Test
+    void whoeverUsesWhatIsInAPolicyStoreIsAskedForItsKey() {
+        Set<String> owner = Set.of("policy_owner");
+        assertEquals(List.of("kms:Decrypt", "kms:Encrypt", "kms:ReEncryptTo", "kms:ReEncryptFrom", "kms:DescribeKey",
+                "kms:GenerateDataKeyWithoutPlaintext"), keyActions("verifiedpermissions:CreatePolicyStore"));
+        for (String operation : List.of("UpdatePolicyStore", "PutSchema", "GetSchema", "CreatePolicy", "GetPolicy",
+                "ListPolicies", "UpdatePolicy", "DeletePolicy", "CreatePolicyTemplate", "GetPolicyTemplate",
+                "ListPolicyTemplates", "UpdatePolicyTemplate", "DeletePolicyTemplate", "CreateIdentitySource",
+                "GetIdentitySource", "ListIdentitySources", "UpdateIdentitySource", "DeleteIdentitySource")) {
+            assertEquals(List.of("kms:Decrypt"), keyActions("verifiedpermissions:" + operation), operation);
+        }
+        for (String operation : List.of("GetPolicyStore", "ListPolicyStores", "DeletePolicyStore",
+                "CreatePolicyStoreAlias", "ListPolicyStoreAliases", "IsAuthorized")) {
+            assertEquals(List.of(), keyActions("verifiedpermissions:" + operation), operation);
+        }
+
+        String store = "arn:aws:verifiedpermissions::111122223333:policy-store/PSt123456789012";
+        IamAuthorizedActions.Forwarded read =
+                IamAuthorizedActions.forwarded("verifiedpermissions:GetPolicy", owner).getFirst();
+        assertEquals(owner, read.given());
+        ObjectNode request = JsonNodeFactory.instance.objectNode();
+        request.putObject("EncryptionContext").put("aws:verifiedpermissions:policy-store-arn", store)
+                .put("policy_owner", "Tim");
+        assertEquals(request, read.request(store, Map.of("policy_owner", "Tim")));
+        IamAuthorizedActions.Forwarded taken = IamAuthorizedActions.forwarded("verifiedpermissions:GetPolicy",
+                Set.of("aws:verifiedpermissions:policy-store-arn")).getFirst();
+        assertEquals(Set.of(), taken.given());
+        IamAuthorizedActions.Forwarded unsaid =
+                IamAuthorizedActions.forwarded("verifiedpermissions:GetPolicy").getFirst();
+        assertThrows(IllegalStateException.class, () -> unsaid.request(store, Map.of()));
+    }
+
     /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
     @Test
     void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {

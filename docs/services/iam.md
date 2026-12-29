@@ -3959,6 +3959,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Bedrock AgentCore's for a memory come from its developer guide's policy for whoever sets one up, which names the
   actions AWS's create handler of `AWS::BedrockAgentCore::Memory` needs too. It says nothing of the grant or the
   encryption context, so the condition keys on them are undecided: see [KMS keys](bedrock-agentcore.md#kms-keys).
+  Verified Permissions' come from its user guide, for the operation that makes a policy store with a key and for those on
+  what is in it, with the encryption context the guide gives: see
+  [Customer managed keys](verifiedpermissions.md#kms-keys).
   Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
   `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
   [KMS keys](dsql.md#kms-keys).

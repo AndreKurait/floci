@@ -13001,6 +13001,486 @@
         }
       ]
     },
+    "verifiedpermissions": {
+      "CreateIdentitySource": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreatePolicy": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreatePolicyStore": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreatePolicyTemplate": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "DeleteIdentitySource": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "DeletePolicy": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "DeletePolicyTemplate": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "GetIdentitySource": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "GetPolicy": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "GetPolicyTemplate": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "GetSchema": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "ListIdentitySources": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "ListPolicies": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "ListPolicyTemplates": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "PutSchema": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateIdentitySource": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdatePolicy": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdatePolicyStore": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdatePolicyTemplate": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "verifiedpermissions",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:verifiedpermissions:policy-store-arn": "arn"
+            },
+            "provided": true
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {

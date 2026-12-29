@@ -567,6 +567,10 @@ LAMBDA_WEB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-web-kms-permi
 # The AWS KMS permissions whoever makes a resource of Amazon Bedrock AgentCore with a customer managed key needs: the
 # developer guide's pages on a memory and a gateway, as tools/aws/fetch_agentcore_kms_permissions.py copies them.
 AGENTCORE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/agentcore-kms-permissions.json"
+# What whoever creates an Amazon Verified Permissions policy store with a customer managed key, and whoever uses the
+# resources inside one, needs of AWS KMS, and the encryption context of the requests: the user guide's page, as
+# tools/aws/fetch_verifiedpermissions_kms_permissions.py copies it.
+VERIFIEDPERMISSIONS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/verifiedpermissions-kms-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
@@ -2464,6 +2468,15 @@ def load_agentcore_kms_permissions(source: Path = AGENTCORE_KMS_PERMISSIONS) -> 
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_verifiedpermissions_kms_permissions(source: Path = VERIFIEDPERMISSIONS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Verified Permissions user guide's sentences on the AWS KMS permissions a policy store with a
+    customer managed key needs, for Verified Permissions, for whoever creates it and for whoever uses the resources
+    inside it, and on the encryption context of the requests. The file is required: without it a caller could encrypt a
+    policy store with a key that caller may not use, and read what is in one, with nothing beside the operation's own
+    action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_kinesis_stream_key_permissions(source: Path = KINESIS_STREAM_KEY_PERMISSIONS) -> dict:
     """The vendored Amazon Kinesis Data Streams pages' sentences on the AWS KMS permissions a producer and a
     consumer of a stream encrypted with a customer managed key need (`fetch_kinesis_stream_key_permissions`).
@@ -3260,6 +3273,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **dms_forwarded(documents, load_dms_kms_permissions(), via_services),
             **handler_keys_forwarded(documents, via_services, load_managed_policy_documents(),
                                      {"elasticache": load_elasticache_kms_permissions()}),
+            **verifiedpermissions_forwarded(documents, load_verifiedpermissions_kms_permissions()),
             **route53_forwarded(documents)}
 
 
@@ -9588,6 +9602,105 @@ def _via_endpoints(value: str) -> list[str]:
     return [match.group("endpoint") for match in found] if all(found) else []
 
 
+# The IAM namespace, and the CloudFormation type whose handlers make and change a policy store.
+VERIFIEDPERMISSIONS = "verifiedpermissions"
+VERIFIEDPERMISSIONS_STORE = "AWS::VerifiedPermissions::PolicyStore"
+# The member of a request that has a policy store encrypted with a customer managed key, and the one naming the store
+# another request is on.
+VERIFIEDPERMISSIONS_KEY_MEMBER = "kmsEncryptionSettings"
+VERIFIEDPERMISSIONS_STORE_MEMBER = "policyStoreId"
+# The operations on the resources inside a policy store, by their verbs: the ones the guide's sentence on their
+# permissions names, "retrieving (Get* and List* operations), updating, and deleting child resources", and the ones it
+# says fail for a caller without access to the key, "any create calls". A policy store's own operations and its aliases'
+# are none of them.
+VERIFIEDPERMISSIONS_INSIDE_RE = re.compile(r"(?:Get|List|Update|Delete|Create|Put)(?!PolicyStore)\w+")
+VERIFIEDPERMISSIONS_UPDATE = "UpdatePolicyStore"
+
+
+def verifiedpermissions_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                                  kms_model: dict | None = None, handlers: dict | None = None
+                                  ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Verified Permissions operation has Verified Permissions make as the caller, on the
+    customer managed key of the policy store, from the user guide (`source`,
+    `load_verifiedpermissions_kms_permissions`).
+
+    "For creating policy stores that are encrypted by a customer managed key" its IAM policy gives the actions, which
+    are those it says Verified Permissions requires of the key itself. The operations are the ones whose request holds
+    `kmsEncryptionSettings` in botocore's `model`: CreatePolicyStore. "For updating a policy store ..., retrieving ...,
+    updating, and deleting child resources" another policy gives kms:Decrypt alone. Those are UpdatePolicyStore and the
+    operations of these verbs whose request has to name the policy store. Of one that creates a resource inside it the
+    guide says that it fails for a caller without access to the key, and not which permission that is: it takes the
+    others' as well. AWS's handlers of AWS::VerifiedPermissions::PolicyStore (`handlers`, the vendored CloudFormation
+    handler permissions) need the same ones, for the create of a store and for its update, which puts its schema too.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the guide's endpoint, botocore's. Where botocore's model of AWS KMS (`kms_model`) has the request take an
+    encryption context, it sends the guide's pair, the ARN of the policy store under its key, and beside it the pairs
+    the store was created with (`provided`): "Amazon Verified Permissions also allows for you to append custom
+    encryption context". `undocumented` names the other condition keys the reference gives an action. None carries
+    `calledVia`.
+
+    Another endpoint, a context of anything but a policy store's ARN, other permissions of Verified Permissions than of
+    whoever creates a store, or of the handlers, no such operation, or an action the reference doesn't give a key alone,
+    fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(VERIFIEDPERMISSIONS)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(VERIFIEDPERMISSIONS)
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint, context = model["metadata"]["endpointPrefix"], source["context"]
+    via = REGION_VIA_RE.fullmatch(source["viaService"])
+    if via is None or via.group("endpoint") != endpoint:
+        raise ValueError(f"the Verified Permissions guide allows a policy store's key through {source['viaService']}, "
+                         f"not through {endpoint}")
+    if not any(_fits(context["holds"], arn) for resource in reference.get("Resources") or []
+               if resource.get("Name") == "policy-store" for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the encryption context of a policy store holds {context['holds']}, which is no ARN the "
+                         f"Service Reference gives one")
+    creator, inside = source["creator"]["actions"], source["resources"]["actions"]
+    created, updated = ([action for action in handlers[VERIFIEDPERMISSIONS_STORE]["handlers"][handler]
+                         if action.startswith("kms:")] for handler in ("create", "update"))
+    if sorted(creator) != sorted(source["service"]["actions"]) or sorted(creator) != sorted(created) \
+            or sorted(inside) != sorted(updated) or not set(inside) <= set(creator):
+        raise ValueError(f"the Verified Permissions guide has whoever creates a policy store need {creator}, Verified "
+                         f"Permissions {source['service']['actions']} and whoever uses what is inside {inside}, and "
+                         f"the handlers of {VERIFIEDPERMISSIONS_STORE} need {created} and {updated}")
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"Verified Permissions makes {action} for a policy store, an action the Service Reference "
+                             f"does not give a key alone")
+        made, short = _forwarded_use(action, listed, kinds[0], endpoint), action.split(":", 1)[1]
+        operation, member = KMS_CONTEXT_MEMBERS.get(short, (short, "EncryptionContext"))
+        if operation not in _operations_taking(kms_model, member):
+            return {**made, **_undocumented(made, listed)}
+        return {**made, "context": {"member": member, "pairs": {context["key"]: "arn"}, "provided": True},
+                **_undocumented(made, listed, KMS_CONTEXT_KEYS)}
+
+    listed_operations = {operation.get("Name") for operation in reference.get("Operations") or []}
+    creating = [name for name in model["operations"]
+                if VERIFIEDPERMISSIONS_KEY_MEMBER in _members_at_any_depth(model, name)]
+    using = [name for name in model["operations"]
+             if (name == VERIFIEDPERMISSIONS_UPDATE or VERIFIEDPERMISSIONS_INSIDE_RE.fullmatch(name))
+             and VERIFIEDPERMISSIONS_STORE_MEMBER in _required_members(model, name)]
+    unlisted = sorted(set(creating + using) - listed_operations)
+    if unlisted or not creating or VERIFIEDPERMISSIONS_UPDATE not in using or len(using) < 2:
+        raise ValueError(f"the operations of Verified Permissions that encrypt a policy store are {creating} and those "
+                         f"on one or what is inside {using}, of which the Service Reference does not list {unlisted}")
+    return {VERIFIEDPERMISSIONS: dict(sorted({**{name: [use(action) for action in creator] for name in creating},
+                                              **{name: [use(action) for action in inside] for name in using}}.items()))}
+
+
+def _required_members(model: dict, operation: str) -> list[str]:
+    """The members botocore's `model` has a request of `operation` hold."""
+    shape = (model["operations"][operation].get("input") or {}).get("shape")
+    return (model["shapes"].get(shape) or {}).get("required") or []
+
+
 # The CloudFormation type whose handlers make and change a cluster, botocore's name of the key a request names, and the
 # managed policy with the permissions of someone who selects one.
 DSQL_CLUSTER = "AWS::DSQL::Cluster"
@@ -12577,14 +12690,15 @@ def _forwarded_context_holds(context) -> bool:
     instead, each key with what it holds (`CONTEXT_PAIR_VALUES`): the resource's whole ARN, its name or its account
     (DynamoDB's `aws:dynamodb:tableName` and `aws:dynamodb:subscriberId`), or a value the service gives with each
     request, as no table can (Secrets Manager's `SecretVersionId`), which `givenOrNone` lets it say there is none of
-    (Lambda's `aws:lambda:EventSourceArn`), or one no page gives (`undocumented`, `_forwarded_undocumented_holds`). The
-    member is a path where the request holds the context in another
-    (CreateGrant's `Constraints.EncryptionContextSubset`)."""
+    (Lambda's `aws:lambda:EventSourceArn`), or one no page gives (`undocumented`, `_forwarded_undocumented_holds`),
+    and whether those the resource was created with go beside them (Verified Permissions'). The member is a path where
+    the request holds the context in another (CreateGrant's `Constraints.EncryptionContextSubset`)."""
     if not isinstance(context, dict) or not isinstance(context.get("member"), str) \
             or re.fullmatch(r"[A-Z][A-Za-z]+(?:\.[A-Z][A-Za-z]+)*", context["member"]) is None:
         return False
     if "pairs" in context:
-        return set(context) == {"member", "pairs"} and isinstance(context["pairs"], dict) and bool(context["pairs"]) \
+        return set(context) - {"provided"} == {"member", "pairs"} and context.get("provided", True) is True \
+            and isinstance(context["pairs"], dict) and bool(context["pairs"]) \
             and all(CONTEXT_KEY_RE.fullmatch(key) and held in CONTEXT_PAIR_VALUES
                     for key, held in context["pairs"].items())
     if not {"key", "arn"} <= set(context) or CONTEXT_KEY_RE.fullmatch(str(context["key"])) is None:
@@ -14231,6 +14345,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_firehose_kms_permissions
                 import fetch_lambda_web_kms_permissions
                 import fetch_agentcore_kms_permissions
+                import fetch_verifiedpermissions_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
@@ -14297,6 +14412,9 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_lambda_web_kms_permissions.fetch_all, "Lambda developer guide"),
                     (AGENTCORE_KMS_PERMISSIONS, load_agentcore_kms_permissions(), fetch_agentcore_kms_permissions,
                      fetch_agentcore_kms_permissions.fetch_all, "Bedrock AgentCore developer guide"),
+                    (VERIFIEDPERMISSIONS_KMS_PERMISSIONS, load_verifiedpermissions_kms_permissions(),
+                     fetch_verifiedpermissions_kms_permissions, fetch_verifiedpermissions_kms_permissions.fetch_all,
+                     "Amazon Verified Permissions user guide"),
                     (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
                     (DMS_KMS_PERMISSIONS, load_dms_kms_permissions(), fetch_dms_kms_permissions,
