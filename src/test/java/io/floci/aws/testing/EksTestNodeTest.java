@@ -2,11 +2,14 @@ package io.floci.aws.testing;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.LogContainerCmd;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
+import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.services.eks.EksClusterManager;
 import io.floci.aws.services.eks.EksNodeLogTail;
 import io.floci.aws.services.eks.model.Cluster;
@@ -145,21 +148,62 @@ class EksTestNodeTest {
                 && failure.getMessage().contains("fatal: apiserver exited"), failure.getMessage());
     }
 
-    /** An exit after the API server answered is a failure of the test's cluster, not a start to be tried again. */
+    /**
+     * k3s quits by itself once its API server has answered, before the default service account is there: kubectl finds
+     * no running container, the node is started again, and its cluster is finalized again.
+     */
     @Test
-    void aNodeThatExitsAfterItsApiServerWasReadyIsNotStartedAgainAndFailsTheWait() {
-        cluster.setContainerId("cid-1");
-        AtomicBoolean exited = new AtomicBoolean();
-        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
-        when(docker.inspectContainerCmd("cid-1")).thenReturn(inspect);
-        when(inspect.exec()).thenAnswer(ignored -> state(!exited.get(), 137L));
-        logsOf("cid-1", "Starting k3s\nfatal: killed");
-        AtomicBoolean answers = new AtomicBoolean(true);
-        when(manager.isReady(cluster)).thenAnswer(ignored -> answers.get());
+    void aNodeThatExitsAfterItsApiServerAnsweredIsStartedAgainUntilItsStartIsThrough() {
+        AtomicBoolean exited = exitingNode(0L);
+        when(manager.isReady(cluster)).thenAnswer(ignored -> !exited.get());
+        ContainerExecStubs.completeEveryExec(docker, "cid-1", 0, "", "");
+        ExecCreateCmd kubectl = docker.execCreateCmd("cid-1");
+        when(docker.execCreateCmd("cid-1")).thenAnswer(ignored -> {
+            exited.set(true);
+            throw new ConflictException("container cid-1 is not running");
+        }).thenReturn(kubectl);
+        when(manager.restartExitedNode(any(), any())).thenAnswer(ignored -> {
+            exited.set(false);
+            return EksClusterManager.NodeExitOutcome.RESTARTED;
+        });
+
+        EksTestNode.started(docker, manager, cluster).awaitStarted(TIMEOUT, Duration.ZERO, POLL);
+
+        verify(manager, times(1)).restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 0), cluster);
+        verify(manager, times(2)).finalizeCluster(cluster);
+    }
+
+    /** One that exits each time its API server has answered is started again twice at most as well. */
+    @Test
+    void aNodeThatKeepsExitingAfterItsApiServerAnsweredFailsItsStartWithItsLastLines() {
+        AtomicBoolean exited = exitingNode(1L);
+        when(manager.isReady(cluster)).thenAnswer(ignored -> !exited.get());
+        doAnswer(ignored -> {
+            exited.set(true);
+            return null;
+        }).when(manager).finalizeCluster(cluster);
+        when(manager.restartExitedNode(any(), any())).thenAnswer(ignored -> {
+            exited.set(false);
+            return EksClusterManager.NodeExitOutcome.RESTARTED;
+        });
+
+        AssertionFailedError failure = assertThrows(AssertionFailedError.class,
+                () -> EksTestNode.started(docker, manager, cluster).awaitStarted(TIMEOUT, Duration.ZERO, POLL));
+
+        verify(manager, times(2)).restartExitedNode(any(), any());
+        assertTrue(failure.getMessage().contains("exit code 1")
+                && failure.getMessage().contains("fatal: k3s exited"), failure.getMessage());
+    }
+
+    /** An exit after the start was through is a failure of the test's cluster, not a start to be tried again. */
+    @Test
+    void aNodeThatExitsAfterItsStartIsNotStartedAgainAndFailsTheWait() {
+        AtomicBoolean exited = exitingNode(137L);
+        when(manager.isReady(cluster)).thenAnswer(ignored -> !exited.get());
+        ContainerExecStubs.completeEveryExec(docker, "cid-1", 0, "", "");
         EksTestNode node = EksTestNode.started(docker, manager, cluster);
-        node.awaitApiServer(TIMEOUT, Duration.ZERO, POLL);
+        node.awaitStarted(TIMEOUT, Duration.ZERO, POLL);
         exited.set(true);
-        answers.set(false);
         long started = System.nanoTime();
 
         AssertionFailedError failure = assertThrows(AssertionFailedError.class,
@@ -208,6 +252,17 @@ class EksTestNodeTest {
         assertThrows(IllegalStateException.class, () -> EksTestNode.start(docker, manager, cluster, TIMEOUT));
 
         assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
+    }
+
+    /** The cluster's node cid-1, which runs until the returned flag is set, and then has exited with exitCode. */
+    private AtomicBoolean exitingNode(long exitCode) {
+        cluster.setContainerId("cid-1");
+        AtomicBoolean exited = new AtomicBoolean();
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(docker.inspectContainerCmd("cid-1")).thenReturn(inspect);
+        when(inspect.exec()).thenAnswer(ignored -> state(!exited.get(), exitCode));
+        logsOf("cid-1", "Starting k3s\nfatal: k3s exited");
+        return exited;
     }
 
     private void stateOf(String containerId, boolean running, long exitCode) {
