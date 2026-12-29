@@ -2,6 +2,7 @@ package io.floci.aws.services.docdb;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheQueryHandler;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessQueryHandler;
@@ -36,7 +37,7 @@ class RdsFamilyListMarkerTest {
         NeptuneQueryHandler neptune = new NeptuneQueryHandler(mock(NeptuneService.class), config);
         ElastiCacheQueryHandler elastiCache = new ElastiCacheQueryHandler(mock(SigV4Validator.class),
                 mock(ElastiCacheService.class), mock(ElastiCacheMemcachedService.class), mock(RegionResolver.class),
-                mock(ElastiCacheServerlessQueryHandler.class));
+                mock(ElastiCacheServerlessQueryHandler.class), mock(ElastiCacheKeyAccess.class));
         Function<String, Response> docDbCall = action -> docDb.handle(action, new MultivaluedHashMap<>(), null);
         Function<String, Response> neptuneCall = action -> neptune.handle(action, new MultivaluedHashMap<>(), null);
         Function<String, Response> elastiCacheCall =

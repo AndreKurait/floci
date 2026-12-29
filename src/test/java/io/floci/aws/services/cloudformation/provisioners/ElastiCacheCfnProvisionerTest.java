@@ -3,11 +3,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
+import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
@@ -22,6 +25,7 @@ import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -65,7 +69,10 @@ class ElastiCacheCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ElastiCacheService cache = mock(ElastiCacheService.class);
     private final ElastiCacheMemcachedService memcached = mock(ElastiCacheMemcachedService.class);
-    private final ElastiCacheCfnProvisioner provisioner = new ElastiCacheCfnProvisioner(cache, memcached);
+    private final ElastiCacheKeyAccess keyAccess = mock(ElastiCacheKeyAccess.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final ElastiCacheCfnProvisioner provisioner = new ElastiCacheCfnProvisioner(cache, memcached, keyAccess,
+            operationCaller);
 
     private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -426,6 +433,25 @@ class ElastiCacheCfnProvisionerTest {
 
         assertEquals("6420", r.getAttributes().get("ConfigurationEndPoint.Port"));
         assertNull(r.getAttributes().get("PrimaryEndPoint.Address"));
+    }
+
+    // Catches: a group made before its key is asked for, or for another caller than the stack's.
+    @Test
+    void aReplicationGroupUnderAKeyItsCallerMayNotUseIsNotMade() throws Exception {
+        Caller caller = Caller.signer("the stack's caller");
+        when(operationCaller.caller("us-east-1")).thenReturn(caller);
+        doThrow(new AwsException("AccessDenied", "not authorized", 403)).when(keyAccess).require(
+                "CreateReplicationGroup", caller, "a-key", ElastiCacheResourceType.REPLICATION_GROUP, "g",
+                "us-east-1");
+        ObjectNode underAKey = props("""
+                {"ReplicationGroupId":"g","ReplicationGroupDescription":"d","KmsKeyId":"a-key"}
+                """);
+
+        AwsException refusal = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElastiCache::ReplicationGroup", "Redis"), underAKey, ctx(null)));
+
+        assertEquals("AccessDenied", refusal.getErrorCode());
+        verify(cache, never()).createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class));
     }
 
     @Test

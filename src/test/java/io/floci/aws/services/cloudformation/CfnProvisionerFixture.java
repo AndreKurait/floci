@@ -439,6 +439,7 @@ import io.floci.aws.services.eks.EksAddonInstaller;
 import io.floci.aws.services.eks.EksAddonService;
 import io.floci.aws.services.eks.EksPodIdentityAssociationService;
 import io.floci.aws.services.eks.EksService;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
@@ -1333,12 +1334,15 @@ final class CfnProvisionerFixture {
                 discovered.add(new TransferCfnProvisioner(transferService));
             }
             if (elastiCacheService != null && elastiCacheMemcachedService != null) {
-                discovered.add(new ElastiCacheCfnProvisioner(elastiCacheService, elastiCacheMemcachedService));
+                discovered.add(new ElastiCacheCfnProvisioner(elastiCacheService, elastiCacheMemcachedService,
+                        mock(ElastiCacheKeyAccess.class), mock(CfnOperationCaller.class)));
                 discovered.add(new ElastiCacheParameterGroupCfnProvisioner(elastiCacheService));
-                discovered.add(new ElastiCacheSnapshotCfnProvisioner(elastiCacheService));
+                discovered.add(new ElastiCacheSnapshotCfnProvisioner(elastiCacheService,
+                        mock(ElastiCacheKeyAccess.class), mock(CfnOperationCaller.class)));
             }
             if (elastiCacheServerlessService != null) {
-                discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
+                discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService,
+                        mock(ElastiCacheKeyAccess.class), mock(CfnOperationCaller.class)));
             }
             if (amplifyGen3Service != null && config != null) {
                 discovered.add(new AmplifyGen3CfnProvisioner(amplifyGen3Service, config));

@@ -7,8 +7,10 @@ import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheService;
@@ -99,12 +101,17 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     private final ElastiCacheService elastiCacheService;
     private final ElastiCacheMemcachedService memcachedService;
+    private final ElastiCacheKeyAccess keyAccess;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
     public ElastiCacheCfnProvisioner(ElastiCacheService elastiCacheService,
-                                     ElastiCacheMemcachedService memcachedService) {
+                                     ElastiCacheMemcachedService memcachedService,
+                                     ElastiCacheKeyAccess keyAccess, CfnOperationCaller operationCaller) {
         this.elastiCacheService = elastiCacheService;
         this.memcachedService = memcachedService;
+        this.keyAccess = keyAccess;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -818,12 +825,15 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private ReplicationGroup createReplicationGroup(String id, String description, JsonNode props,
                                                     ProvisionContext ctx) {
         warnUnsupportedProperties("replication group", id, props, UNSUPPORTED_REPLICATION_GROUP_PROPERTIES);
+        String key = ctx.resolveOptional(props, "KmsKeyId");
+        keyAccess.require("CreateReplicationGroup", operationCaller.caller(ctx.region()), key,
+                ElastiCacheResourceType.REPLICATION_GROUP, id, ctx.region());
         String authToken = authToken(props, ctx);
         List<String> userGroupIds = ctx.resolveStringList(props, "UserGroupIds");
         List<String> securityGroupIds = ctx.resolveStringList(props, "SecurityGroupIds");
         ReplicationGroupSettings settings = new ReplicationGroupSettings(
                 ctx.resolveOptionalBoolean(props, "AtRestEncryptionEnabled"),
-                ctx.resolveOptional(props, "KmsKeyId"),
+                key,
                 ctx.resolveOptionalInt(props, "SnapshotRetentionLimit"),
                 ctx.resolveOptional(props, "SnapshotWindow"),
                 ctx.resolveOptional(props, "TransitEncryptionMode"),

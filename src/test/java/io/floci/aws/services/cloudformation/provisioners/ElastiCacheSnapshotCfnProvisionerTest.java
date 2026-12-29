@@ -1,8 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
+import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -10,8 +15,10 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -24,7 +31,10 @@ class ElastiCacheSnapshotCfnProvisionerTest {
     private static final String ARN = "arn:aws:elasticache:us-east-1:000000000000:snapshot:nightly";
 
     private final ElastiCacheService elastiCache = mock(ElastiCacheService.class);
-    private final ElastiCacheSnapshotCfnProvisioner provisioner = new ElastiCacheSnapshotCfnProvisioner(elastiCache);
+    private final ElastiCacheKeyAccess keyAccess = mock(ElastiCacheKeyAccess.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final ElastiCacheSnapshotCfnProvisioner provisioner =
+            new ElastiCacheSnapshotCfnProvisioner(elastiCache, keyAccess, operationCaller);
 
     @BeforeEach
     void aSnapshot() {
@@ -50,6 +60,21 @@ class ElastiCacheSnapshotCfnProvisionerTest {
         provisioner.delete(created.getResourceType(), ARN, REGION);
 
         verify(elastiCache).deleteSnapshot("nightly");
+    }
+
+    // Catches: a snapshot taken before its key is asked for, or for another caller than the stack's.
+    @Test
+    void aSnapshotUnderAKeyItsCallerMayNotUseIsNotTaken() {
+        Caller caller = Caller.signer("the stack's caller");
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        doThrow(new AwsException("AccessDenied", "not authorized", 403)).when(keyAccess).require("CreateSnapshot",
+                caller, "a-key", ElastiCacheResourceType.SNAPSHOT, "nightly", REGION);
+        String underAKey = properties("red").replace("{\"SnapshotName\"", "{\"KmsKeyId\": \"a-key\", \"SnapshotName\"");
+
+        AwsException refusal = assertThrows(AwsException.class, () -> provision(underAKey, null));
+
+        assertEquals("AccessDenied", refusal.getErrorCode());
+        verify(elastiCache, never()).createSnapshot(any(), any(), any(), any());
     }
 
     @Test

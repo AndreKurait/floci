@@ -3490,7 +3490,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         return key.getArn();
     }
 
-    private static AwsException kmsKeyNotAccessible(String kmsKeyId) {
+    static AwsException kmsKeyNotAccessible(String kmsKeyId) {
         return new AwsException("InvalidParameterValue",
                 "KMS key does not exist with key id: " + kmsKeyId, 400);
     }

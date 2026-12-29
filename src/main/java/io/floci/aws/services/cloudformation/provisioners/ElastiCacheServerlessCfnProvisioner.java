@@ -4,7 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
+import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.ServerlessCache;
@@ -39,10 +42,15 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
     private static final int SNAPSHOT_NAME_MAX_LENGTH = 255;
 
     private final ElastiCacheServerlessService serverlessService;
+    private final ElastiCacheKeyAccess keyAccess;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public ElastiCacheServerlessCfnProvisioner(ElastiCacheServerlessService serverlessService) {
+    public ElastiCacheServerlessCfnProvisioner(ElastiCacheServerlessService serverlessService,
+                                               ElastiCacheKeyAccess keyAccess, CfnOperationCaller operationCaller) {
         this.serverlessService = serverlessService;
+        this.keyAccess = keyAccess;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -84,6 +92,9 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
     }
 
     private ServerlessCache create(String name, String engine, JsonNode props, ProvisionContext ctx) {
+        String key = ctx.resolveOptional(props, "KmsKeyId");
+        keyAccess.require("CreateServerlessCache", operationCaller.caller(ctx.region()), key,
+                ElastiCacheResourceType.SERVERLESS_CACHE, name, ctx.region());
         List<String> subnetIds = ctx.resolveStringList(props, "SubnetIds");
         List<String> securityGroupIds = ctx.resolveStringList(props, "SecurityGroupIds");
         List<String> snapshotArns = ctx.resolveStringList(props, "SnapshotArnsToRestore");
@@ -95,7 +106,7 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
                 subnetIds.isEmpty() ? null : subnetIds,
                 securityGroupIds.isEmpty() ? null : securityGroupIds,
                 ctx.resolveOptional(props, "UserGroupId"),
-                ctx.resolveOptional(props, "KmsKeyId"),
+                key,
                 usageLimits(props, ctx),
                 optionalInt(ctx.resolveOptional(props, "SnapshotRetentionLimit")),
                 ctx.resolveOptional(props, "DailySnapshotTime"),

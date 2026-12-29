@@ -2,10 +2,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.model.AuthMode;
@@ -58,7 +60,8 @@ class ElastiCacheReplicationGroupUpdateTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ElastiCacheService cache = mock(ElastiCacheService.class);
     private final ElastiCacheMemcachedService memcached = mock(ElastiCacheMemcachedService.class);
-    private final ElastiCacheCfnProvisioner provisioner = new ElastiCacheCfnProvisioner(cache, memcached);
+    private final ElastiCacheCfnProvisioner provisioner = new ElastiCacheCfnProvisioner(cache, memcached,
+            mock(ElastiCacheKeyAccess.class), mock(CfnOperationCaller.class));
     private final ReplicationGroup group = new ReplicationGroup("app-redis", "d", ReplicationGroupStatus.AVAILABLE,
             AuthMode.NO_AUTH, new Endpoint("localhost", 6420), Instant.now(), 6420);
 
