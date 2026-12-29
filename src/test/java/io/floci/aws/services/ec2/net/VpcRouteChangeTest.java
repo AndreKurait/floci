@@ -32,6 +32,8 @@ class VpcRouteChangeTest {
 
     @TempDir
     Path directory;
+    /** Whether the namespace has no rule when the script starts. */
+    private boolean closed;
 
     @Test
     void onlyTheDestinationsWhoseRouteChangesAreClosedMeanwhile() throws Exception {
@@ -79,11 +81,44 @@ class VpcRouteChangeTest {
 
     @Test
     void aNewNamespaceIsOpenedOnlyWithItsRoutes() throws Exception {
+        closed = true;
         Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()), "", null);
 
         assertEquals(0, result.exit());
         assertEquals(List.of(SHOW, RULES, NEIGHBORS, BATCH, RULES), result.commands());
-        assertTrue(result.calls().get(1).input().getLast().contains("{ 192.0.2.1 } counter drop"));
+        assertCloses(result.calls().get(1).input());
+        assertTrue(result.rulesInForce().contains(
+                "add rule inet floci_vpc_routes egress ip daddr 192.0.2.1 oifname \"eth1\" counter accept"));
+    }
+
+    /** Catches: a namespace that its guard had closed was open from the first command until the one that failed. */
+    @Test
+    void aClosedNamespaceStaysClosedWhenACommandIsRefused() throws Exception {
+        closed = true;
+        for (String refused : List.of("neigh flush", "route del", "route replace")) {
+            Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()),
+                    "192.0.2.3 via 10.0.1.10 dev eth1 src 10.0.2.10 \n", refused);
+
+            assertEquals(42, result.exit(), refused);
+            assertCloses(result.rulesInForce());
+        }
+    }
+
+    @Test
+    void aClosedNamespaceIsOpenedAlsoWhenNoRouteChanges() throws Exception {
+        closed = true;
+        Run result = run(endpoint(List.of(), List.of("192.0.2.4")), "192.0.2.4 dev eth1 scope link src 10.0.2.10 \n", null);
+
+        assertEquals(0, result.exit());
+        assertEquals(List.of(SHOW, RULES, RULES), result.commands());
+        assertTrue(result.rulesInForce().contains("add rule inet floci_vpc_routes egress counter drop"));
+    }
+
+    private static void assertCloses(List<String> given) {
+        assertEquals(4, given.size(), given.toString());
+        assertEquals("flush table inet floci_vpc_routes", given.getLast());
+        assertTrue(given.subList(0, 3).stream().allMatch(line -> line.startsWith("add table ") || line.startsWith("add chain ")
+                && line.endsWith("policy drop; }")), given.toString());
     }
 
     @Test
@@ -285,8 +320,8 @@ class VpcRouteChangeTest {
 
     /**
      * Runs {@code script} in a namespace that has {@code routes}, where {@code ip} refuses lines that begin with
-     * {@code refused}, or {@code nft} everything. No program but these two starts: one that fails in front of a pipe
-     * would go unseen. Nor does the script {@code read} a list: BusyBox's shell forgets the part of a line that it has
+     * {@code refused}, or {@code nft} everything. The question whether it has rules is not among the calls. No program
+     * but these two starts: one that fails in front of a pipe would go unseen. Nor does the script {@code read} a list: BusyBox's shell forgets the part of a line that it has
      * when a child ends while it waits for the rest, and goes on as if the line began there.
      */
     private Run run(String script, String routes, String refused) throws Exception {
@@ -327,6 +362,7 @@ class VpcRouteChangeTest {
                     esac
                 }
                 nft() {
+                    case "$*" in "list chain "*) echo "$FLOCI_TEST_RULES"; return ;; esac
                     printf '> nft %s\\n' "$*" >> "$FLOCI_TEST_CALLS"
                     command cat >> "$FLOCI_TEST_CALLS"
                     [ "$FLOCI_TEST_REFUSED" != nft ] || return 43
@@ -344,6 +380,7 @@ class VpcRouteChangeTest {
                 .redirectErrorStream(true).redirectOutput(directory.resolve("output").toFile());
         builder.environment().put("FLOCI_TEST_CALLS", calls.toString());
         builder.environment().put("FLOCI_TEST_ROUTES", routes);
+        builder.environment().put("FLOCI_TEST_RULES", closed ? "policy drop;" : "counter packets 0 bytes 0 drop");
         builder.environment().put("FLOCI_TEST_REFUSED", refused == null ? "nothing" : refused);
         Process process = builder.start();
         try {
