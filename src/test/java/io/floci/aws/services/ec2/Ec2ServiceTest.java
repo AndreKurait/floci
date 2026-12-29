@@ -213,6 +213,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
@@ -5367,6 +5368,134 @@ class Ec2ServiceTest {
         assertEquals(instance.getInstanceId(), holder.getValue().getInstanceId());
         assertEquals(extra.getNetworkInterfaceId(), device.getValue().getNetworkInterfaceId());
         assertEquals(extra.getMacAddress(), device.getValue().getMacAddress());
+    }
+
+    /** Catches: a caller with a timeout that finds the interface in use when it asks again for a slow device. */
+    @Test
+    void anAttachmentIsAnsweredBeforeItsDeviceIsThere() throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        String otherSubnet = publicSubnet(service, region, "10.247.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        String extra = service.createNetworkInterface(region, otherSubnet, null, null, List.of(), List.of(),
+                List.of()).getNetworkInterfaceId();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        try {
+            NetworkInterfaceAttachment made = assertTimeoutPreemptively(Duration.ofSeconds(10), () ->
+                    service.beginNetworkInterfaceAttachment(region, extra, instance.getInstanceId(), 1, 0));
+
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertEquals("attaching", service.attachmentStatus(made.getAttachmentId()));
+            assertEquals(List.of(extra), interfacesWithAttachmentStatus(service, region, "attaching"));
+            assertEquals(List.of(instance.getInstanceId()), instancesWithAttachmentStatus(service, region, "attaching"));
+            AwsException again = assertThrows(AwsException.class, () -> service.beginNetworkInterfaceAttachment(
+                    region, extra, instance.getInstanceId(), 1, 0));
+            assertEquals("InvalidParameterValue", again.getErrorCode());
+            assertEquals("Instance '" + instance.getInstanceId()
+                    + "' already has an interface attached at device index '1'.", again.getMessage());
+
+            release.countDown();
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("attached", service.attachmentStatus(made.getAttachmentId())));
+            assertEquals(List.of(), interfacesWithAttachmentStatus(service, region, "attaching"));
+            assertTrue(interfacesWithAttachmentStatus(service, region, "attached").contains(extra));
+            assertEquals(List.of(), instancesWithAttachmentStatus(service, region, "attaching"));
+            verify(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static List<String> interfacesWithAttachmentStatus(Ec2Service service, String region, String status) {
+        return service.describeNetworkInterfaces(region, List.of(), Map.of("attachment.status", List.of(status)))
+                .networkInterfaces().stream().map(NetworkInterface::getNetworkInterfaceId).toList();
+    }
+
+    private static List<String> instancesWithAttachmentStatus(Ec2Service service, String region, String status) {
+        return service.describeInstances(region, List.of(),
+                        Map.of("network-interface.attachment.status", List.of(status)))
+                .stream().flatMap(reservation -> reservation.getInstances().stream())
+                .map(Instance::getInstanceId).toList();
+    }
+
+    /** Catches: a device that is added after its attachment is gone, which nothing removes again. */
+    @Test
+    void aDetachThatOvertakesTheDeviceLeavesNone() throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        instance.setInstanceType("m5.large"); // a t3.micro has room for two interfaces only
+        List<String> extras = new ArrayList<>();
+        for (String cidr : List.of("10.247.0.0/24", "10.248.0.0/24")) {
+            extras.add(service.createNetworkInterface(region, publicSubnet(service, region, cidr), null, null,
+                    List.of(), List.of(), List.of()).getNetworkInterfaceId());
+        }
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        try {
+            // The first device holds the instance's turn, so the second attachment is still without its own.
+            service.beginNetworkInterfaceAttachment(region, extras.get(0), instance.getInstanceId(), 1, 0);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            NetworkInterfaceAttachment second = service.beginNetworkInterfaceAttachment(region, extras.get(1),
+                    instance.getInstanceId(), 2, 0);
+            instance.getNetworkInterfaces().removeIf(eni -> extras.get(1).equals(eni.getNetworkInterfaceId()));
+
+            release.countDown();
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("attached", service.attachmentStatus(second.getAttachmentId())));
+
+            ArgumentCaptor<InstanceNetworkInterface> device = ArgumentCaptor.forClass(InstanceNetworkInterface.class);
+            verify(manager).plugNetworkInterfaceOrFail(any(), device.capture(), any(), any());
+            assertEquals(extras.get(0), device.getValue().getNetworkInterfaceId());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /** Catches: an attachment that stays without a device, so that every further try finds the interface in use. */
+    @Test
+    void aDeviceThatCannotBeAddedLeavesTheInterfaceAvailable() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.246.0.0/24"),
+                null);
+        String extra = service.createNetworkInterface(region, publicSubnet(service, region, "10.247.0.0/24"), null,
+                null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+        when(manager.plugNetworkInterfaceOrFail(any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("no device")).thenReturn(Optional.empty());
+
+        NetworkInterfaceAttachment failed = service.beginNetworkInterfaceAttachment(region, extra,
+                instance.getInstanceId(), 1, 0);
+
+        Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertEquals("attached", service.attachmentStatus(failed.getAttachmentId())));
+        NetworkInterface left = service.describeNetworkInterfaces(region, List.of(extra), Map.of())
+                .networkInterfaces().getFirst();
+        assertEquals("available", left.getStatus());
+        assertNull(left.getAttachment());
+        assertEquals(1, instance.getNetworkInterfaces().size());
+        verify(manager).unplugNetworkInterface(eq(instance), any());
+
+        service.beginNetworkInterfaceAttachment(region, extra, instance.getInstanceId(), 1, 0);
+
+        verify(manager, timeout(10_000).times(2)).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        assertEquals(2, instance.getNetworkInterfaces().size());
     }
 
     @ParameterizedTest

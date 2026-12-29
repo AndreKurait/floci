@@ -675,6 +675,7 @@ public class Ec2QueryHandler {
                 case "AttachNetworkInterface" -> handleAttachNetworkInterface(params, region);
                 case "DetachNetworkInterface" -> handleDetachNetworkInterface(params, region);
                 case "ModifyNetworkInterfaceAttribute" -> handleModifyNetworkInterfaceAttribute(params, region);
+                case "DescribeNetworkInterfaceAttribute" -> handleDescribeNetworkInterfaceAttribute(params, region);
                 case "AssignPrivateIpAddresses" -> handleAssignPrivateIpAddresses(params, region);
                 case "UnassignPrivateIpAddresses" -> handleUnassignPrivateIpAddresses(params, region);
                 case "AssignIpv6Addresses" -> handleAssignIpv6Addresses(params, region);
@@ -6885,18 +6886,7 @@ public class Ec2QueryHandler {
                 .filter(ip -> ip.isPrimary() && ip.getAssociation() != null)
                 .findFirst()
                 .ifPresent(ip -> xml.raw(networkInterfaceAssociationXml(ip.getAssociation())));
-        if (ni.getAttachment() != null) {
-            xml.start("attachment")
-                    .elem("attachmentId", ni.getAttachment().getAttachmentId())
-                    .elem("deviceIndex", String.valueOf(ni.getAttachment().getDeviceIndex()))
-                    .elem("networkCardIndex", String.valueOf(ni.getAttachment().getNetworkCardIndex()))
-                    .elem("status", ni.getAttachment().getStatus())
-                    .elem("attachTime", ni.getAttachment().getAttachTime())
-                    .elem("deleteOnTermination", String.valueOf(ni.getAttachment().isDeleteOnTermination()))
-                    .elem("instanceId", ni.getAttachment().getInstanceId())
-                    .elem("instanceOwnerId", ni.getAttachment().getInstanceOwnerId())
-                    .end("attachment");
-        }
+        appendAttachment(xml, ni.getAttachment());
         if (!ni.getPrivateIpAddresses().isEmpty()) {
             xml.start("privateIpAddressesSet");
             for (NetworkInterfacePrivateIpAddress ip : ni.getPrivateIpAddresses()) {
@@ -7055,7 +7045,7 @@ public class Ec2QueryHandler {
         int deviceIndex = parseIntParam(p, "DeviceIndex", 0);
         checkDryRun(p, "NetworkInterfaceId", "InstanceId", "DeviceIndex");
         NetworkInterfaceAttachment attachment =
-                service.attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex,
+                service.beginNetworkInterfaceAttachment(region, networkInterfaceId, instanceId, deviceIndex,
                         parseIntParam(p, "NetworkCardIndex", 0));
         XmlBuilder xml = new XmlBuilder()
                 .start("AttachNetworkInterfaceResponse", AwsNamespaces.EC2)
@@ -7172,6 +7162,55 @@ public class Ec2QueryHandler {
                 parseOptionalBoolean(p.getFirst("EnablePrimaryIpv6"), "EnablePrimaryIpv6"));
         service.modifyNetworkInterfaceAttribute(region, networkInterfaceId, change, dryRun(p));
         return booleanResponse("ModifyNetworkInterfaceAttribute");
+    }
+
+    private void appendAttachment(XmlBuilder xml, NetworkInterfaceAttachment attachment) {
+        if (attachment == null) {
+            return;
+        }
+        xml.start("attachment")
+                .elem("attachmentId", attachment.getAttachmentId())
+                .elem("deviceIndex", String.valueOf(attachment.getDeviceIndex()))
+                .elem("networkCardIndex", String.valueOf(attachment.getNetworkCardIndex()))
+                .elem("status", service.attachmentStatus(attachment.getAttachmentId()))
+                .elem("attachTime", attachment.getAttachTime())
+                .elem("deleteOnTermination", String.valueOf(attachment.isDeleteOnTermination()))
+                .elem("instanceId", attachment.getInstanceId())
+                .elem("instanceOwnerId", attachment.getInstanceOwnerId())
+                .end("attachment");
+    }
+
+    private Response handleDescribeNetworkInterfaceAttribute(MultivaluedMap<String, String> p, String region) {
+        String networkInterfaceId = requireNetworkInterfaceId(p);
+        String attribute = p.getFirst("Attribute");
+        if (attribute == null || attribute.isBlank()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter Attribute", 400);
+        }
+        checkDryRun(p);
+        NetworkInterface ni = service.describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of())
+                .networkInterfaces().getFirst();
+        XmlBuilder xml = startResponse("DescribeNetworkInterfaceAttribute")
+                .elem("networkInterfaceId", ni.getNetworkInterfaceId());
+        switch (attribute) {
+            case "attachment" -> appendAttachment(xml, ni.getAttachment());
+            case "description" -> xml.start("description").elem("value", ni.getDescription()).end("description");
+            case "sourceDestCheck" -> xml.start("sourceDestCheck")
+                    .elem("value", String.valueOf(ni.isSourceDestCheck())).end("sourceDestCheck");
+            case "groupSet" -> {
+                xml.start("groupSet");
+                for (GroupIdentifier group : ni.getGroups()) {
+                    xml.start("item").elem("groupId", group.getGroupId()).elem("groupName", group.getGroupName())
+                            .end("item");
+                }
+                xml.end("groupSet");
+            }
+            case "associatePublicIpAddress" -> throw new AwsException("UnsupportedOperation",
+                    "The attribute associatePublicIpAddress is not supported.", 400);
+            default -> throw new AwsException("InvalidParameterValue",
+                    "Value (" + attribute + ") for parameter attribute is invalid. Unknown network interface attribute.",
+                    400);
+        }
+        return endResponse(xml, "DescribeNetworkInterfaceAttribute");
     }
 
     private Response handleCreateNetworkInterfacePermission(MultivaluedMap<String, String> p, String region) {
@@ -7335,7 +7374,7 @@ public class Ec2QueryHandler {
                     .elem("attachmentId", eni.getAttachmentId())
                     .elem("deviceIndex", String.valueOf(eni.getDeviceIndex()))
                     .elem("networkCardIndex", String.valueOf(eni.getNetworkCardIndex()))
-                    .elem("status", "attached");
+                    .elem("status", service.attachmentStatus(eni.getAttachmentId()));
             if (eni.getAttachTime() != null) {
                 xml.elem("attachTime", eni.getAttachTime());
             }
