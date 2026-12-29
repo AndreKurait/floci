@@ -595,10 +595,11 @@ rather than a measurement. `UntagPolicy` and `ListPolicyTags` read with `TagPoli
 `DeletePolicy` reads with `GetPolicy`. A recording for any of those moves that operation alone,
 the sentences being sited per operation in `IamService.PolicyNotFound`.
 
-### Three rules a policy document is held to
+### Rules a policy document is held to
 
-Three rules AWS applies before it stores a document, all 400 `MalformedPolicyDocument`, all
-recorded against a real account on 2026-10-29, and none of them read here until now.
+AWS applies these rules before it stores a document, all 400 `MalformedPolicyDocument`, and all recorded against a
+real account: the first three on 2026-10-29, the others in AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/iam).
 
 An identity policy may not name a principal: `Policy document should not specify a principal.`, on
 `CreatePolicy` and on the three inline writes. An identity policy says who it is for by being
@@ -613,11 +614,27 @@ actions.`, on the same two operations.
 
 Neither rule about principals reads `NotPrincipal` as one. The IAM reference puts both policies in
 one sentence: "You cannot use the `NotPrincipal` element in an IAM identity-based policy nor in an
-IAM role trust policy." So a trust statement carrying it and no `Principal` names no principal and
-is answered by the sentence recorded for a missing one, and an identity statement carrying it is
-answered by the sentence recorded for a principal. Which sentence AWS gives for the exclusion
-itself is not recorded, and these are the sentences AWS gives for the element each rule was
-recorded on; nothing here invents a third.
+IAM role trust policy." A trust statement carrying it is refused with `Allow with NotPrincipal is not
+allowed.`, or with `AssumeRole policy must not contain NotPrincipal field.` where its effect is `Deny`,
+and an identity statement carrying it is answered by the sentence recorded for a principal.
+
+A trust policy has no `Resource` (`Has prohibited field Resource`), the role being what it is about, and
+its principals have to be some. An `AWS` principal that is neither `*`, a 12-digit account ID, an ARN nor
+the unique ID of a role or user, and a `Service` principal that is no host name, as `lambda` is none, are
+refused with `Invalid principal in policy: "AWS":"<value>"` and `Invalid principal in policy:
+"SERVICE":"<value>"`, and a type other than `AWS`, `Service`, `Federated` and `CanonicalUser` with `Syntax
+error at position (<line>,<column>)`, which is where its value begins. A type in other letters, as
+`service`, is stored as before: no recording tells what AWS answers one.
+
+A managed policy, on `CreatePolicy` and `CreatePolicyVersion`, has the elements of the
+[policy grammar](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html) and no others. An
+element of another name, `Action` beside `NotAction` or `Resource` beside `NotResource` in one statement, and a
+`Condition` that is not a map of operators to condition keys and their values are refused with `Syntax errors in
+policy.`, a `Sid` of other characters than letters and digits with `Statement IDs (SID) must be alpha-numeric. Check
+that your input satisfies the regular expression [0-9A-Za-z]*`, one that two statements carry with `Statement IDs (SID)
+in a single policy must be unique.`, and version `2008-10-17` with `Policy document must be version 2012-10-17 or
+greater.` An inline policy may declare that version, which is recorded too, and is not held to the others, of which
+nothing is recorded there. A policy that declares no version is taken by both.
 
 The trust rule asks that a principal is named, not that the element is present. A `Principal` that
 is null or an empty list names nobody, which is what the evaluator makes of such a value as well,
@@ -694,9 +711,9 @@ policy was the sharpest case: the evaluator reads a document it cannot parse as 
 a role written that way could no longer be assumed.
 
 Which reading an operation applies follows what the document is. A trust policy, on `CreateRole` and
-`UpdateAssumeRolePolicy`, is held to the grammar alone and under the wording IAM's trust-policy
-validator uses: `This policy contains invalid Json` for a text that is not, in its entirety, a JSON object,
-and `Policy has no statements` for an object carrying no `Statement`, "the main element for a policy.
+`UpdateAssumeRolePolicy`, is held to the grammar and to its
+[own rules](#rules-a-policy-document-is-held-to), under the wording IAM's trust-policy validator uses: `This
+policy contains invalid Json` for a text that is not, in its entirety, a JSON object, and `Policy has no statements` for an object carrying no `Statement`, "the main element for a policy.
 This element is required." Its statements name a principal and the actions it may take rather than
 resources, so the elements an identity statement must carry are not asked of one. An inline policy,
 on `PutUserPolicy`, `PutGroupPolicy` and `PutRolePolicy`, is held to that grammar under the identity

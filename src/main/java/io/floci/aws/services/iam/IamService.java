@@ -1765,8 +1765,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     private static AwsException invalidTrustPrincipal(String principal) {
-        return new AwsException("MalformedPolicyDocument", "Invalid principal in policy: \"AWS\":\""
-                + principal + "\"", 400);
+        return IamPolicyDocuments.invalidPrincipal("AWS", principal);
     }
 
     /** One identity view per document; account/root policies do not need a storage scan. */

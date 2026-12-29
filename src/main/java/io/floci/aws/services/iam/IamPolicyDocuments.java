@@ -1,16 +1,24 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.TokenStreamContext;
+import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Whether a policy document a write was handed is a policy document, and the sentence IAM refuses
@@ -37,8 +45,9 @@ import java.util.List;
  * </ul>
  *
  * <p>A managed policy's document is held to its statements' own elements as well, each statement
- * naming the actions it is about and the resources those apply to. A trust policy is held to the
- * grammar alone, and to its own wording of it: IAM validates a role's trust policy with a validator
+ * naming the actions it is about and the resources those apply to, to the elements the language has
+ * and to the statement IDs and the version AWS records for one. A trust policy is held to the
+ * grammar, in its own wording of it, and to naming principals: IAM validates a role's trust policy with a validator
  * that tells a document which does not parse from one that parses and describes no statement, where
  * the identity validator answers one sentence for both.
  *
@@ -100,12 +109,34 @@ final class IamPolicyDocuments {
     private static final String TRUST_WITH_FOREIGN_ACTION =
             "AssumeRole policy may only specify STS AssumeRole actions.";
 
+    /** Recorded for a trust policy naming resources, which are the role itself. AWS writes it without a full stop. */
+    private static final String TRUST_WITH_RESOURCE = "Has prohibited field Resource";
+
+    /** Recorded for a trust policy that allows everybody but those it names, and the next for one that denies them. */
+    private static final String TRUST_ALLOWING_NOT_PRINCIPAL = "Allow with NotPrincipal is not allowed.";
+
+    private static final String TRUST_WITH_NOT_PRINCIPAL = "AssumeRole policy must not contain NotPrincipal field.";
+
+    private static final String VERSION_BEFORE_2012 = "Policy document must be version 2012-10-17 or greater.";
+
+    private static final String SAME_SID_TWICE = "Statement IDs (SID) in a single policy must be unique.";
+
+    private static final Pattern SID = Pattern.compile("[0-9A-Za-z]*");
+
+    private static final String SID_OF_OTHER_CHARACTERS = "Statement IDs (SID) must be alpha-numeric. Check that your "
+            + "input satisfies the regular expression " + SID.pattern();
+
+    /** The version a managed policy has to declare, where it declares one. */
+    private static final String CURRENT_VERSION = "2012-10-17";
+
     /** The namespace a trust policy's actions belong to. */
     private static final String STS_NAMESPACE = "sts:";
 
     private static final String ANY_ACTION = "*";
 
     private static final String ANY_RESOURCE = "*";
+
+    private static final String ANYBODY = "*";
 
     /** Parsing is a pure function of the text, and this reader holds no state of its own. */
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
@@ -123,7 +154,7 @@ final class IamPolicyDocuments {
     }
 
     /**
-     * Holds {@code document} to what a role's trust policy must be. The grammar alone: a trust
+     * Holds {@code document} to what a role's trust policy must be. A trust
      * policy names a principal and the actions it may take rather than resources, so the elements
      * an identity-based statement must carry are not asked of it, and neither are the values an
      * identity-based document declares.
@@ -139,22 +170,26 @@ final class IamPolicyDocuments {
         if (defect == Grammar.NO_STATEMENTS) {
             throw malformed(TRUST_POLICY_NO_STATEMENTS);
         }
+        checkPrincipalTypes(document);
         checkTrustValues(document);
     }
 
     /**
-     * The two rules a trust policy's statements are held to beyond the grammar, both recorded
-     * against a real account on 2026-10-29 as 400 {@code MalformedPolicyDocument} and both applied
+     * The rules a trust policy's statements are held to beyond the grammar, each recorded
+     * against a real account as 400 {@code MalformedPolicyDocument} and applied
      * on {@code CreateRole} and {@code UpdateAssumeRolePolicy}, which AWS validates alike.
      *
      * <p>A statement has to name a principal, since a trust policy that names none can be assumed
      * by nobody and AWS refuses to store it. It has to name one rather than merely carry the
      * element, so a {@code Principal} that is null or an empty list is the element absent as far
      * as this rule reads it, which is how {@link #namesSomething} reads every element and what the
-     * evaluator makes of such a value anyway. {@code NotPrincipal} names none either: the IAM
+     * evaluator makes of such a value anyway. {@code NotPrincipal} is refused before that: the IAM
      * reference says "You cannot use the {@code NotPrincipal} element in an IAM identity-based
-     * policy nor in an IAM role trust policy", so a statement carrying it and no {@code Principal}
-     * is answered by the sentence recorded for a missing one.
+     * policy nor in an IAM role trust policy", and AWS records one sentence for a statement that
+     * allows with it and another for one that denies. {@code Resource} is refused as well, the role
+     * being what a trust policy is about.
+     *
+     * <p>A principal it names has to be one, read by {@link #checkPrincipals}.
      *
      * <p>And the actions it grants have to be STS's. The rule is read on the namespace, which is
      * what the recording tested, a document granting an action of another service: an
@@ -173,15 +208,80 @@ final class IamPolicyDocuments {
             return;
         }
         for (JsonNode statement : statements(root)) {
+            if (statement.has("NotPrincipal")) {
+                throw malformed("Deny".equals(JsonNodes.asText(statement.path("Effect")))
+                        ? TRUST_WITH_NOT_PRINCIPAL : TRUST_ALLOWING_NOT_PRINCIPAL);
+            }
             if (!namesSomething(statement, "Principal")) {
                 throw malformed(TRUST_WITHOUT_PRINCIPAL);
             }
+            if (statement.has("Resource")) {
+                throw malformed(TRUST_WITH_RESOURCE);
+            }
+            checkPrincipals(statement.path("Principal"));
             for (String action : elementValues(statement, "Action")) {
                 if (!ANY_ACTION.equals(action) && !namesStsNamespace(action)) {
                     throw malformed(TRUST_WITH_FOREIGN_ACTION);
                 }
             }
         }
+    }
+
+    /**
+     * Refuses a principal that is none of its type's forms, as AWS records it on CreateRole: an AWS principal that is
+     * "not a 12-digit account id or an ARN", in the words of the case, nor everybody nor the unique ID of a role or
+     * user, and a service principal that is not the host name a service has. Whether the role or user an ARN names
+     * exists is asked when the document is stored.
+     */
+    private static void checkPrincipals(JsonNode principals) {
+        for (String principal : elementValues(principals, "AWS")) {
+            if (!ANYBODY.equals(principal) && !AccountResolver.isAccountId(principal)
+                    && !AwsArnUtils.looksLikeArn(principal) && !TrustPolicyPrincipalIds.isIdentityId(principal)) {
+                throw invalidPrincipal("AWS", principal);
+            }
+        }
+        for (String principal : elementValues(principals, "Service")) {
+            if (!ANYBODY.equals(principal) && principal.indexOf('.') < 0) {
+                throw invalidPrincipal("SERVICE", principal);
+            }
+        }
+    }
+
+    /** AWS's refusal of a principal, naming its type as AWS writes it there. */
+    static AwsException invalidPrincipal(String type, String principal) {
+        return malformed("Invalid principal in policy: \"" + type + "\":\"" + principal + "\"");
+    }
+
+    /**
+     * Refuses a trust policy with a principal of a type the language has none of, such as {@code {"Lambda": ...}}, with
+     * the line and the column its value begins at, as AWS records it. A type in other letters is not refused, as no
+     * recording tells what AWS answers one.
+     */
+    private static void checkPrincipalTypes(String document) {
+        try (JsonParser parser = MAPPER.createParser(document)) {
+            for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
+                if (token == JsonToken.PROPERTY_NAME && inPrincipal(parser.streamReadContext()) && StoredPolicyForm
+                        .principalTypes().stream().noneMatch(parser.currentName()::equalsIgnoreCase)) {
+                    parser.nextToken();
+                    TokenStreamLocation value = parser.currentLocation();
+                    throw malformed("Syntax error at position (" + value.getLineNr() + "," + value.getColumnNr() + ")");
+                }
+            }
+        }
+    }
+
+    /** Whether {@code context} is the object a statement of the document has under {@code Principal}. */
+    private static boolean inPrincipal(TokenStreamContext context) {
+        TokenStreamContext statement = context.getParent();
+        if (statement == null || !"Principal".equals(statement.currentName())) {
+            return false;
+        }
+        TokenStreamContext holder = statement.getParent();
+        if (holder != null && holder.inArray()) {
+            holder = holder.getParent();
+        }
+        return holder != null && "Statement".equals(holder.currentName())
+                && holder.getParent() != null && holder.getParent().inRoot();
     }
 
     /**
@@ -208,7 +308,10 @@ final class IamPolicyDocuments {
     /**
      * Holds {@code document} to what a managed policy must be, which is an inline policy's reading
      * and its statements' own elements besides: every statement of an identity-based policy names
-     * the actions it is about and the resources they apply to.
+     * the actions it is about and the resources they apply to. AWS's recordings of CreatePolicy add
+     * the elements it has and no others, its statement IDs and the version it declares, which are not
+     * asked of an inline policy: AWS records one of version 2008-10-17 taken there, and nothing on the
+     * rest.
      */
     static void checkManagedPolicy(String document) {
         if (document == null) {
@@ -216,6 +319,26 @@ final class IamPolicyDocuments {
         }
         checkIdentityGrammar(document, true);
         checkIdentityValues(document, SYNTAX_ERRORS_IN_POLICY);
+        checkManagedValues(parse(document));
+    }
+
+    /** A document that declares no version is taken, as no recording tells what AWS answers one. */
+    private static void checkManagedValues(JsonNode root) {
+        JsonNode version = root.path("Version");
+        if (version.isValueNode() && !version.isNull() && !CURRENT_VERSION.equals(JsonNodes.asText(version))) {
+            throw malformed(VERSION_BEFORE_2012);
+        }
+        Set<String> sids = new HashSet<>();
+        for (JsonNode statement : statements(root)) {
+            for (String sid : elementValues(statement, "Sid")) {
+                if (!SID.matcher(sid).matches()) {
+                    throw malformed(SID_OF_OTHER_CHARACTERS);
+                }
+                if (!sid.isEmpty() && !sids.add(sid)) {
+                    throw malformed(SAME_SID_TWICE);
+                }
+            }
+        }
     }
 
     /**
@@ -320,7 +443,8 @@ final class IamPolicyDocuments {
             return Grammar.SYNTAX;
         }
         // A managed policy with no statement at all is refused; an inline one pinned as accepted.
-        if (managed && declared.isArray() && declared.isEmpty()) {
+        if (managed && (declared.isArray() && declared.isEmpty()
+                || !StoredPolicyForm.DOCUMENT_ELEMENTS.containsAll(root.propertyNames()))) {
             return Grammar.SYNTAX;
         }
         for (JsonNode statement : declared.isArray() ? declared : List.of(declared)) {
@@ -330,6 +454,12 @@ final class IamPolicyDocuments {
             if (!managed) {
                 continue;
             }
+            if (!StoredPolicyForm.STATEMENT_ELEMENTS.containsAll(statement.propertyNames())
+                    || statement.has("Action") && statement.has("NotAction")
+                    || statement.has("Resource") && statement.has("NotResource")
+                    || !readsAsCondition(statement.path("Condition"))) {
+                return Grammar.SYNTAX;
+            }
             if (!namesSomething(statement, "Action", "NotAction")) {
                 return Grammar.NO_ACTIONS;
             }
@@ -338,6 +468,19 @@ final class IamPolicyDocuments {
             }
         }
         return null;
+    }
+
+    /**
+     * Whether a statement's Condition is the map from an operator to the condition keys it compares that the
+     * language has there, each key with a value or a list of them. AWS records the refusal of a text for the map and
+     * of an object for a key's value. A statement without one passes, and so does a null.
+     */
+    private static boolean readsAsCondition(JsonNode condition) {
+        if (condition.isMissingNode() || condition.isNull()) {
+            return true;
+        }
+        return condition.isObject() && condition.valueStream().allMatch(keys ->
+                keys.isObject() && keys.valueStream().noneMatch(JsonNode::isObject));
     }
 
     /** The statements of a document the grammar accepted, a lone statement object included. */

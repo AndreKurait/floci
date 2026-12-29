@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -66,6 +67,7 @@ class IamDocumentRuleIntegrationTest {
     private static final String NO_PRINCIPAL = "Missing required field Principal";
     private static final String FOREIGN_ACTION =
             "AssumeRole policy may only specify STS AssumeRole actions.";
+    private static final String DENY_WITH_NOT_PRINCIPAL = "AssumeRole policy must not contain NotPrincipal field.";
     private static final String IDENTITY_PRINCIPAL = "Policy document should not specify a principal.";
 
     @RegisterExtension
@@ -184,15 +186,17 @@ class IamDocumentRuleIntegrationTest {
     }
 
     /**
-     * Neither element naming a principal may stand in for {@code Principal}, since the IAM
-     * reference says neither policy may carry {@code NotPrincipal} at all, and an element that
-     * names nothing is the element absent: both are the recorded refusal of a trust policy with no
-     * principal, and in an identity policy the exclusion is the recorded refusal of a principal.
+     * Nothing stands in for {@code Principal}: the IAM reference says neither policy may carry
+     * {@code NotPrincipal} at all, which a trust policy is refused for in the sentence recorded for
+     * the element, and an element that names nothing is the element absent. In an identity policy
+     * the exclusion is the recorded refusal of a principal.
      */
     @Test
     void neitherExclusionNorAnEmptyPrincipalNamesOne() {
         expectMalformed(iam("CreateRole").formParam("RoleName", unique("document-rule-excluding"))
-                .formParam("AssumeRolePolicyDocument", TRUST_EXCLUDING_PRINCIPALS), NO_PRINCIPAL);
+                .formParam("AssumeRolePolicyDocument", TRUST_EXCLUDING_PRINCIPALS), DENY_WITH_NOT_PRINCIPAL);
+        expectMalformed(iam("UpdateAssumeRolePolicy").formParam("RoleName", createRole())
+                .formParam("PolicyDocument", TRUST_EXCLUDING_PRINCIPALS), DENY_WITH_NOT_PRINCIPAL);
         expectMalformed(iam("CreateRole").formParam("RoleName", unique("document-rule-null"))
                 .formParam("AssumeRolePolicyDocument", TRUST_WITH_NULL_PRINCIPAL), NO_PRINCIPAL);
         expectMalformed(iam("UpdateAssumeRolePolicy").formParam("RoleName", createRole())
@@ -223,6 +227,45 @@ class IamDocumentRuleIntegrationTest {
                 + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},"
                 + "\"Action\":[\"STS:AssumeRole\",\"Sts:TagSession\"]}]}";
         createRoleWith(unique("document-rule-case"), otherCase);
+    }
+
+    /** A new version of a managed policy is held to what the policy was, and the one it has stays its default. */
+    @Test
+    void aVersionOfAManagedPolicyIsHeldToWhatThePolicyIs() {
+        String repeated = IDENTITY.replace("\"Statement\":[", "\"Statement\":[{\"Sid\":\"Read\",\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:ListBucket\",\"Resource\":\"*\"},{\"Sid\":\"Read\",\"Effect\":\"Deny\","
+                + "\"Action\":\"s3:ListBucket\",\"Resource\":\"*\"},");
+        String message = "Statement IDs (SID) in a single policy must be unique.";
+        expectMalformed(iam("CreatePolicy").formParam("PolicyName", unique("document-rule-sid"))
+                .formParam("PolicyDocument", repeated), message);
+
+        String arn = iam("CreatePolicy").formParam("PolicyName", unique("document-rule-version"))
+                .formParam("PolicyDocument", IDENTITY).when().post("/").then().statusCode(200)
+                .extract().path("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
+        cleanup.register(() -> iam("DeletePolicy").formParam("PolicyArn", arn)
+                .when().post("/").then().statusCode(200));
+        expectMalformed(iam("CreatePolicyVersion").formParam("PolicyArn", arn).formParam("SetAsDefault", "true")
+                .formParam("PolicyDocument", repeated), message);
+        iam("GetPolicy").formParam("PolicyArn", arn).when().post("/").then().statusCode(200)
+                .body("GetPolicyResponse.GetPolicyResult.Policy.DefaultVersionId", equalTo("v1"));
+    }
+
+    /** A trust policy with a value AWS records as refused leaves the role the policy it had. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "{\"AWS\":\"123\"} | Invalid principal in policy: \"AWS\":\"123\"",
+            "{\"Service\":\"lambda\"} | Invalid principal in policy: \"SERVICE\":\"lambda\"",
+            "{\"Lambda\":\"lambda.amazonaws.com\"} | Syntax error at position (1,79)"})
+    void aTrustPolicyNamesPrincipalsOfTheLanguage(String principal, String message) {
+        String document = TRUST.replace("{\"Service\":\"ec2.amazonaws.com\"}", principal);
+        expectMalformed(iam("CreateRole").formParam("RoleName", unique("document-rule-principal"))
+                .formParam("AssumeRolePolicyDocument", document), message);
+        String roleName = createRole();
+        expectMalformed(iam("UpdateAssumeRolePolicy").formParam("RoleName", roleName)
+                .formParam("PolicyDocument", document), message);
+        iam("GetRole").formParam("RoleName", roleName).when().post("/").then().statusCode(200)
+                .body("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument",
+                        containsString("ec2.amazonaws.com"));
     }
 
     /** The control: the documents every other test here uses are still stored. */
