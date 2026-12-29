@@ -174,6 +174,7 @@ public class CloudFormationQueryHandler {
             case "DeleteStackInstances" -> deleteStackInstances(params);
             case "ListStackSetOperations" -> listStackSetOperations(params);
             case "DescribeStackSetOperation" -> describeStackSetOperation(params);
+            case "StopStackSetOperation" -> stopStackSetOperation(params);
             case "ListStackSetOperationResults" -> listStackSetOperationResults(params);
             case "ListStackSetAutoDeploymentTargets" -> listStackSetAutoDeploymentTargets(params);
             case "ListTypes" -> listTypes(params, region);
@@ -1679,7 +1680,7 @@ public class CloudFormationQueryHandler {
                 xml.start("member")
                    .elem("OperationId", op.getOperationId())
                    .elem("Action", op.getAction())
-                   .elem("Status", op.getStatus())
+                   .elem("Status", stackSetService.statusOf(op))
                    .elem("CreationTimestamp", ISO.format(op.getCreationTimestamp()));
                 if (op.getEndTimestamp() != null) {
                     xml.elem("EndTimestamp", ISO.format(op.getEndTimestamp()));
@@ -1697,6 +1698,18 @@ public class CloudFormationQueryHandler {
         }
     }
 
+    private Response stopStackSetOperation(MultivaluedMap<String, String> params) {
+        try {
+            stackSetService.stopStackSetOperation(params.getFirst("StackSetName"), params.getFirst("OperationId"));
+            return Response.ok(new XmlBuilder().start("StopStackSetOperationResponse", CF_NS)
+                    .start("StopStackSetOperationResult").end("StopStackSetOperationResult")
+                    .raw(AwsQueryResponse.responseMetadata())
+                    .end("StopStackSetOperationResponse").build()).type("text/xml").build();
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
     private Response describeStackSetOperation(MultivaluedMap<String, String> params) {
         try {
             StackSetOperation op = stackSetService.describeStackSetOperation(
@@ -1708,7 +1721,7 @@ public class CloudFormationQueryHandler {
                       .elem("OperationId", op.getOperationId())
                       .elem("StackSetId", op.getStackSetId())
                       .elem("Action", op.getAction())
-                      .elem("Status", op.getStatus())
+                      .elem("Status", stackSetService.statusOf(op))
                       .elem("CreationTimestamp", ISO.format(op.getCreationTimestamp()));
             if (op.getEndTimestamp() != null) {
                 xml.elem("EndTimestamp", ISO.format(op.getEndTimestamp()));

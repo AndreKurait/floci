@@ -108,6 +108,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private final StorageBackend<String, String> organizationsAccess;
     /** The deleted stack sets that ListStackSets still tells of, by ID. */
     private final Map<String, DeletedStackSet> deletedStackSets = new ConcurrentHashMap<>();
+    /** The operations that run, by {@link #underWayKey}, and whether each was asked to stop. */
+    private final Map<String, Boolean> underWay = new ConcurrentHashMap<>();
     private final StorageBackend<String, StackSetAutoDeploymentTarget> autoDeploymentTargets;
     private final OrganizationsService organizationsService;
     private final RegionResolver regionResolver;
@@ -1106,7 +1108,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     /** Runs an operation's tasks, whose results it stores as they come. */
     private String rollOut(StackSet stackSet, String operationId, StackSetRollout rollout,
                            List<StackSetRollout.Task> tasks) {
-        return rollout.run(tasks, results -> recordResults(stackSet, operationId, results));
+        return rollout.run(tasks, () -> stopping(underWayKey(stackSet.getStackSetId(), operationId)),
+                results -> recordResults(stackSet, operationId, results));
     }
 
     /** Not where the stack set was deleted meanwhile, which an operation can be running on without the lock. */
@@ -1143,12 +1146,12 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                     deployed.setParameterOverrides(overrides);
                     applyDeploymentTargets(deployed, covering);
                     return store(deployed, operationId);
-                }, () -> {
+                }, reason -> {
                     StackInstance cancelled = held == null ? newInstance(stackSet, account, region) : held;
                     markOutdated(cancelled);
                     cancelled.setParameterOverrides(overrides);
                     applyDeploymentTargets(cancelled, covering);
-                    return cancel(cancelled, operationId);
+                    return cancel(cancelled, reason, operationId);
                 });
     }
 
@@ -1160,7 +1163,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             return store(instance, operationId);
         };
         return new StackSetRollout.Task(instance.getAccount(), instance.getRegion(),
-                instance.getOrganizationalUnitId(), false, kept, kept);
+                instance.getOrganizationalUnitId(), false, kept, reason -> kept.get());
     }
 
     private StackSetRollout.Task removal(StackSet stackSet, StackInstance instance, boolean retainStacks,
@@ -1169,12 +1172,12 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 instance.getOrganizationalUnitId(), false, () -> {
                     removeInstance(stackSet, instance, retainStacks, operationId);
                     return instance;
-                }, () -> cancel(instance, operationId));
+                }, reason -> cancel(instance, reason, operationId));
     }
 
-    private StackInstance cancel(StackInstance instance, String operationId) {
+    private StackInstance cancel(StackInstance instance, String reason, String operationId) {
         instance.setDetailedStatus("CANCELLED");
-        instance.setStatusReason(StackSetRollout.TOLERANCE_EXCEEDED);
+        instance.setStatusReason(reason);
         return store(instance, operationId);
     }
 
@@ -1345,8 +1348,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         notifyAll();
         if (!stackSetRemains) {
             StackSetOperation operation = newOperation(stackSet, "DELETE", operationId, preferences);
-            operation.setStatus(status);
-            operation.setEndTimestamp(clock.instant());
+            end(operation, status, ended -> { });
             return operation;
         }
         if ("SUCCEEDED".equals(status) && !deploymentTargets.isEmpty()) {
@@ -1376,6 +1378,38 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             throw new AwsException("ValidationError", "OperationId is required", 400);
         }
         return operations.get(name + ":" + operationId).orElseThrow(StackSetService::operationNotFound);
+    }
+
+    /**
+     * Has a running operation begin with no further instance. It is {@code STOPPING} until those in progress are done
+     * and {@code STOPPED} then, whatever became of them; one that is stopped already is left so. This takes no lock:
+     * the operation's own thread can hold it to the end.
+     */
+    public void stopStackSetOperation(String name, String operationId) {
+        StackSetOperation operation = describeStackSetOperation(name, operationId);
+        if (underWay.computeIfPresent(underWayKey(operation.getStackSetId(), operationId), (key, asked) -> true)
+                != null) {
+            return;
+        }
+        String status = describeStackSetOperation(name, operationId).getStatus();
+        if (!"STOPPED".equals(status)) {
+            throw new AwsException("InvalidOperationException", "Cannot Stop since Operation is in " + status, 400);
+        }
+    }
+
+    /** The status a request is told of the operation. */
+    public String statusOf(StackSetOperation operation) {
+        return "RUNNING".equals(operation.getStatus())
+                && stopping(underWayKey(operation.getStackSetId(), operation.getOperationId()))
+                ? "STOPPING" : operation.getStatus();
+    }
+
+    private boolean stopping(String underWayKey) {
+        return underWay.getOrDefault(underWayKey, false);
+    }
+
+    private static String underWayKey(String stackSetId, String operationId) {
+        return stackSetId + ":" + operationId;
     }
 
     // ── Internal helpers ────────────────────────────────────────────────────────
@@ -1491,6 +1525,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         StackSetOperation operation = newOperation(stackSet, action, operationId, preferences);
         operation.setRequestDigest(request.digest());
         operation.setRetainStacks(retainStacks);
+        underWay.put(underWayKey(stackSet.getStackSetId(), operationId), false);
         operations.put(stackSetName + ":" + operationId, operation);
         return operation;
     }
@@ -1502,9 +1537,17 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private void completeOperation(String stackSetName, String operationId, String status) {
         StackSetOperation operation = operations.get(stackSetName + ":" + operationId)
                 .orElseThrow(StackSetService::operationNotFound);
-        operation.setStatus(status);
-        operation.setEndTimestamp(clock.instant());
-        operations.put(stackSetName + ":" + operationId, operation);
+        end(operation, status, ended -> operations.put(stackSetName + ":" + operationId, ended));
+    }
+
+    /** Ends the operation in {@code status}, or {@code STOPPED} where a stop was accepted, and none is after this. */
+    private void end(StackSetOperation operation, String status, Consumer<StackSetOperation> stored) {
+        underWay.compute(underWayKey(operation.getStackSetId(), operation.getOperationId()), (key, asked) -> {
+            operation.setStatus(Boolean.TRUE.equals(asked) ? "STOPPED" : status);
+            operation.setEndTimestamp(clock.instant());
+            stored.accept(operation);
+            return null;
+        });
     }
 
     private static void validateStackSetName(String name) {

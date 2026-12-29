@@ -8,16 +8,20 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
  * Takes a stack set operation through its accounts and Regions, one Region after the other, and ends it where more
  * accounts of a Region failed than its {@code OperationPreferences} tolerate, none by default: "If the operation is
  * stopped in a Region, CloudFormation doesn't attempt the operation in any subsequent Regions." Regions deployed to in
- * {@code PARALLEL} do not end each other.
+ * {@code PARALLEL} do not end each other. A stop ends it in every Region: "StackSets will cancel all the unstarted
+ * stack instance deployments and wait for those are in-progress to complete."
  *
  * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_StackSetOperationPreferences.html">StackSetOperationPreferences</a>
+ * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_StopStackSetOperation.html">StopStackSetOperation</a>
  */
 final class StackSetRollout {
 
@@ -28,10 +32,10 @@ final class StackSetRollout {
      *
      * @param mayFail whether its failure ends nothing, as the operation knows before that it can't be done there
      * @param deploy  does it, and answers with the instance and the {@code DetailedStatus} it has then
-     * @param cancel  leaves it undone, and answers with the instance
+     * @param cancel  leaves it undone for the reason it is given, or null, and answers with the instance
      */
     record Task(String account, String region, String organizationalUnitId, boolean mayFail,
-                Supplier<StackInstance> deploy, Supplier<StackInstance> cancel) {
+                Supplier<StackInstance> deploy, Function<String, StackInstance> cancel) {
     }
 
     private final StackSetOperationPreferences preferences;
@@ -53,11 +57,13 @@ final class StackSetRollout {
     }
 
     /**
-     * Does the {@code tasks}, telling {@code progress} their results whenever one has changed.
+     * Does the {@code tasks}, telling {@code progress} their results whenever one has changed. Those that aren't begun
+     * with when {@code stopped} first says so are cancelled, without a reason, as AWS documents none.
      *
-     * @return SUCCEEDED, or FAILED where more failed in a Region than is tolerated
+     * @return STOPPED where a stop left anything undone, FAILED where more failed in a Region than is tolerated, or
+     *         SUCCEEDED
      */
-    String run(List<Task> tasks, Consumer<List<StackSetOperationResult>> progress) {
+    String run(List<Task> tasks, BooleanSupplier stopped, Consumer<List<StackSetOperationResult>> progress) {
         List<List<Task>> regions = inOrder(tasks);
         List<StackSetOperationResult> results = new ArrayList<>();
         regions.forEach(region -> region.forEach(task -> results.add(new StackSetOperationResult(task.account(),
@@ -65,6 +71,7 @@ final class StackSetRollout {
         progress.accept(List.copyOf(results));
         boolean ended = false;
         boolean failed = false;
+        boolean stopping = false;
         int next = 0;
         for (List<Task> region : regions) {
             boolean cancelled = ends && ended && !"PARALLEL".equals(preferences.getRegionConcurrencyType());
@@ -77,11 +84,13 @@ final class StackSetRollout {
                 if (i % atOnce == 0) {
                     cancelled |= ends && ending > tolerated;
                 }
-                results.set(next, results.get(next).with(cancelled ? "CANCELLED" : "RUNNING", null));
+                stopping |= !cancelled && stopped.getAsBoolean();
+                String reason = cancelled ? TOLERANCE_EXCEEDED : null;
+                results.set(next, results.get(next).with(cancelled || stopping ? "CANCELLED" : "RUNNING", reason));
                 progress.accept(List.copyOf(results));
                 StackInstance instance;
                 try {
-                    instance = (cancelled ? task.cancel() : task.deploy()).get();
+                    instance = cancelled || stopping ? task.cancel().apply(reason) : task.deploy().get();
                 } catch (RuntimeException e) {
                     results.set(next, results.get(next).with("FAILED", e.getMessage()));
                     results.replaceAll(result -> "PENDING".equals(result.status())
@@ -99,7 +108,7 @@ final class StackSetRollout {
             failed |= failures > tolerated;
         }
         progress.accept(List.copyOf(results));
-        return failed ? "FAILED" : "SUCCEEDED";
+        return stopping ? "STOPPED" : failed ? "FAILED" : "SUCCEEDED";
     }
 
     /** The tasks of each Region: those of the {@code RegionOrder} first, then the others as they are given. */

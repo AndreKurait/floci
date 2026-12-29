@@ -15,6 +15,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Where a stack set operation ends, by the failures its {@code OperationPreferences} tolerate. */
@@ -22,6 +23,8 @@ class StackSetRolloutTest {
 
     private final StackSetOperationPreferences preferences = new StackSetOperationPreferences();
     private final List<List<StackSetOperationResult>> told = new ArrayList<>();
+    /** How the results begin that were told when the stop comes. */
+    private String stopsAt = "never";
 
     /**
      * @param failing  the accounts that fail, each with its Region's letter
@@ -89,7 +92,7 @@ class StackSetRolloutTest {
     void anInstanceKnownToBeInoperableFailsWithoutEndingTheOthers() {
         String status = StackSetRollout.as(preferences).run(List.of(task("a1", true, () -> instance("FAILED")),
                 task("a2", false, () -> instance("SUCCEEDED")), task("b1", false, () -> instance("SUCCEEDED"))),
-                told::add);
+                () -> false, told::add);
 
         assertEquals("FAILED a1:F a2:S b1:S", status + " " + letters(told.getLast()));
     }
@@ -104,6 +107,29 @@ class StackSetRolloutTest {
         assertEquals("a1:S a2:F a3:C b1:C b2:C b3:C", letters(told.getLast()));
     }
 
+    /** What is in progress as the stop comes is finished, and nothing after it is begun with, in no Region. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "SEQUENTIAL | a1:P       |    | STOPPED a1:C a2:C a3:C b1:C b2:C b3:C",
+            "SEQUENTIAL | a1:S a2:R  |    | STOPPED a1:S a2:S a3:C b1:C b2:C b3:C",
+            "PARALLEL   | a1:S a2:R  |    | STOPPED a1:S a2:S a3:C b1:C b2:C b3:C",
+            "SEQUENTIAL | a1:S a2:R  | a2 | FAILED a1:S a2:F a3:C b1:C b2:C b3:C",
+            "PARALLEL   | a1:S a2:F  | a2 | STOPPED a1:S a2:F a3:C b1:C b2:C b3:C"})
+    void aStopCancelsWhatIsNotBegunWith(String regionConcurrency, String at, String failing, String expected) {
+        preferences.setRegionConcurrencyType(regionConcurrency);
+        stopsAt = at;
+
+        assertEquals(expected, run(StackSetRollout.as(preferences), failing == null ? Set.of() : Set.of(failing)));
+    }
+
+    @Test
+    void aStopEndsAnOperationNobodyAskedForAndGivesNoReason() {
+        stopsAt = "a1:F";
+
+        assertEquals("STOPPED a1:F a2:S a3:C b1:C b2:C b3:C", run(StackSetRollout.everywhere(), Set.of("a1")));
+        assertNull(told.getLast().getLast().statusReason());
+    }
+
     @Test
     void anErrorEndsTheOperationThereAndGoesOn() {
         IllegalStateException error = new IllegalStateException("no such parameter");
@@ -111,7 +137,7 @@ class StackSetRolloutTest {
                 task("a2", false, () -> { throw error; }), task("b1", false, () -> instance("SUCCEEDED")));
 
         assertEquals(error, assertThrows(IllegalStateException.class,
-                () -> StackSetRollout.as(preferences).run(tasks, told::add)));
+                () -> StackSetRollout.as(preferences).run(tasks, () -> false, told::add)));
         assertEquals("a1:S a2:F b1:C", letters(told.getLast()));
         assertEquals("no such parameter", told.getLast().get(1).statusReason());
     }
@@ -120,12 +146,19 @@ class StackSetRolloutTest {
         List<StackSetRollout.Task> tasks = Arrays.stream("a1 a2 a3 b1 b2 b3".split(" "))
                 .map(name -> task(name, false, () -> instance(failing.contains(name) ? "FAILED" : "SUCCEEDED")))
                 .toList();
-        return rollout.run(tasks, told::add) + " " + letters(told.getLast());
+        return rollout.run(tasks, () -> !told.isEmpty() && letters(told.getLast()).startsWith(stopsAt),
+                told::add) + " " + letters(told.getLast());
     }
 
     private static StackSetRollout.Task task(String name, boolean mayFail, Supplier<StackInstance> deploy) {
         return new StackSetRollout.Task(name.substring(1), name.substring(0, 1), null, mayFail, deploy,
-                () -> instance("CANCELLED"));
+                StackSetRolloutTest::cancelled);
+    }
+
+    private static StackInstance cancelled(String reason) {
+        StackInstance instance = instance("CANCELLED");
+        instance.setStatusReason(reason);
+        return instance;
     }
 
     private static StackInstance instance(String detailedStatus) {

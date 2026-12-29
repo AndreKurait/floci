@@ -530,7 +530,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static void requireSuccess(StackSetOperation operation) {
-        if ("FAILED".equals(operation.getStatus())) {
+        if ("FAILED".equals(operation.getStatus()) || "STOPPED".equals(operation.getStatus())) {
             throw new AwsException("ValidationError", "Stack set operation " + operation.getOperationId()
                     + " was unexpectedly stopped or failed", 400);
         }

@@ -544,6 +544,7 @@ only the failed update declared is deleted.
 | `DeleteStackInstances` | Remove instances and their resources |
 | `ListStackSetOperations` | List operations performed on a stack set |
 | `DescribeStackSetOperation` | - |
+| `StopStackSetOperation` | End a running operation before its next instance |
 | `ListStackSetOperationResults` | - |
 | `ListStackSetAutoDeploymentTargets` | - |
 | `ListTypes` | The public resource types this deployment provisions (every type a provisioner serves whose service is enabled, plus the SAM `AWS::Serverless::` types), in name order and paginated. A private, module, hook or deprecated listing is empty |
@@ -4524,6 +4525,12 @@ left are `CANCELLED`; with `RegionConcurrencyType` `PARALLEL` the other Regions 
 failures count. An operation whose failures are tolerated is `SUCCEEDED`, with their number in
 `StatusDetails.FailedStackInstancesCount`, and `ListStackSetOperationResults` tells how it went in each account
 and Region. An automatic deployment goes everywhere, and is `FAILED` where one instance fails.
+
+[`StopStackSetOperation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_StopStackSetOperation.html)
+stops an operation from a second request while the one that started it waits for its instances. It is `STOPPING` until
+the instance in progress is done and `STOPPED` then, and every instance not begun with is `CANCELLED`. Stopping a
+`STOPPED` operation again changes nothing, and one that ended otherwise is refused with `InvalidOperationException`. A
+stack whose stack set operation is stopped fails and rolls back.
 
 An instance that failed to deploy or was cancelled is `OUTDATED`, and one that was never begun with has no
 `StackId`. The next `CreateStackInstances` or `UpdateStackInstances` for it, or `UpdateStackSet`, deploys it. One

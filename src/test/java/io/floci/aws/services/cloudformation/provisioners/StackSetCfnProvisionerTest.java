@@ -16,6 +16,8 @@ import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -204,6 +206,21 @@ class StackSetCfnProvisionerTest {
         verify(stackSets, never()).updateStackSetResource(any(), any(), any(), any(), any(), any(), any(), any(),
                 any());
         verify(stackSets, never()).restoreRoles(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FAILED", "STOPPED"})
+    void anOperationThatDidNotSucceedFailsTheUpdate(String status) {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        StackSetOperation ended = new StackSetOperation("op", "set", "CREATE");
+        ended.setStatus(status);
+        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any())).thenReturn(ended);
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(provisioned(),
+                inRegions("us-east-1", "eu-west-1"), changing(inRegions("us-east-1"),
+                        inRegions("us-east-1", "eu-west-1"))));
+
+        assertEquals("Stack set operation op was unexpectedly stopped or failed", failure.getMessage());
     }
 
     /** Where the rollback may not undo it and is skipped, the next update does. */
