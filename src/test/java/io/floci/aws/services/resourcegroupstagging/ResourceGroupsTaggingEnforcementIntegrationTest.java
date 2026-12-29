@@ -20,6 +20,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ecs.EcsClient;
+import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import tools.jackson.databind.JsonNode;
@@ -138,6 +139,28 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertEquals(Map.of(), queueTags(ACCOUNT, queue));
         assertTrue(tag(caller, List.of(queue), Map.of("team", "a")).isEmpty());
         assertEquals(Map.of("team", "a"), queueTags(ACCOUNT, queue));
+    }
+
+    /** As the Service Reference lists the keys of Kinesis' tagging actions, in the row of each for the stream. */
+    @Test
+    void aConditionOnTheTagsHoldsForAStreamToo() {
+        String stream = stream();
+        String all = statement("kinesis:*", "*");
+        String denied = user(ACCOUNT, all, """
+                {"Effect":"Deny","Action":"kinesis:*","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"b"}}}""", """
+                {"Effect":"Deny","Action":"kinesis:*","Resource":"*",
+                 "Condition":{"ForAnyValue:StringEquals":{"aws:TagKeys":["owner"]}}}""");
+        String allowed = user(ACCOUNT, """
+                {"Effect":"Allow","Action":"kinesis:*","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""");
+
+        assertAccessDenied(tag(denied, List.of(stream), Map.of("team", "b")), stream, "kinesis:");
+        assertAccessDenied(untag(denied, List.of(stream), List.of("owner")), stream, "kinesis:");
+        assertAccessDenied(tag(allowed, List.of(stream), Map.of("team", "b")), stream, "kinesis:");
+        assertTrue(tag(allowed, List.of(stream), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(stream));
+        assertTrue(untag(denied, List.of(stream), List.of("team")).isEmpty());
     }
 
     /** The owning action is checked with the resource's own tags as {@code aws:ResourceTag/<key>}. */
@@ -686,6 +709,19 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
     private SqsClient sqs(String account) {
         return AwsTestClients.create(SqsClient.builder(), account, Region.US_EAST_1, baseUri);
+    }
+
+    private String stream() {
+        String name = uniqueName();
+        try (KinesisClient kinesis = kinesis()) {
+            kinesis.createStream(r -> r.streamName(name).shardCount(1));
+        }
+        registerDelete(this::kinesis, owner -> owner.deleteStream(r -> r.streamName(name)));
+        return "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/" + name;
+    }
+
+    private KinesisClient kinesis() {
+        return AwsTestClients.create(KinesisClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri);
     }
 
     private String bucket() {

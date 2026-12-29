@@ -2302,6 +2302,7 @@ class CfnHandlerAccessTest {
     @ParameterizedTest
     @CsvSource({"AWS::SQS::Queue, sqs:TagQueue, aws:RequestTag/team, true",
             "AWS::Glue::Job, glue:TagResource, aws:RequestTag/team, true",
+            "AWS::Kinesis::StreamConsumer, kinesis:TagResource, aws:RequestTag/team, true",
             "AWS::EC2::VPC, ec2:CreateTags, aws:RequestTag/team, true",
             "AWS::ApiGateway::RestApi, apigateway:PUT, aws:RequestTag/team, true",
             "AWS::RDS::DBParameterGroup, rds:AddTagsToResource, aws:RequestTag/team, true",

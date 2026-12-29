@@ -99,9 +99,10 @@ a resource, the user must have PATCH permissions for that resource."
 
 Each check carries the condition keys a direct request to the owning service
 would: the resource's own tags as `aws:ResourceTag/<key>`, and, where the
-Service Authorization Reference lists them for the action or the resource
-type, the tags being written as `aws:RequestTag/<key>` and their keys, or the
-keys being removed, as `aws:TagKeys`. Tagging through this API creates
+Service Authorization Reference lists them for the action, for the resource
+type or, as for Kinesis, for the action on that type, the tags being written as
+`aws:RequestTag/<key>` and their keys, or the keys being removed, as
+`aws:TagKeys`. Tagging through this API creates
 nothing, so `ec2:CreateAction` is not set, and a grant of `ec2:CreateTags`
 conditioned on it does not apply. Identity policies, resource policies,
 permissions boundaries, session policies and service control policies all

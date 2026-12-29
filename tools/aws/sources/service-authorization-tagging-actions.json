@@ -5,8 +5,8 @@
       "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
     ],
     "fetcher": "tools/aws/fetch_service_authorization_tagging.py",
-    "retrieved": "2026-12-28",
-    "note": "Each page of the Service Authorization Reference of a namespace with tagging-only actions, with how its actions table is laid out, and each tagging-only action's description on each page that lists it, copied as it stands; and the request-tag keys the Service Reference lists for each action the tagging API action table may name and for each resource type listing any."
+    "retrieved": "2026-12-29",
+    "note": "Each page of the Service Authorization Reference of a namespace with tagging-only actions, with how its actions table is laid out, and each tagging-only action's description on each page that lists it, copied as it stands; and the request-tag keys the Service Reference lists for each action the tagging API action table may name, for each resource type listing any and for each row of an action that alone lists some."
   },
   "pages": [
     {
@@ -3923,6 +3923,62 @@
       },
       "secretsmanager": {
         "Secret": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      }
+    },
+    "rows": {
+      "acm-pca:UntagCertificateAuthority": {
+        "certificate-authority": [
+          "aws:RequestTag/${TagKey}"
+        ]
+      },
+      "kinesis:AddTagsToStream": {
+        "stream": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      },
+      "kinesis:RemoveTagsFromStream": {
+        "stream": [
+          "aws:TagKeys"
+        ]
+      },
+      "kinesis:TagResource": {
+        "channel": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "consumer": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "queue": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "stream": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      },
+      "kinesis:UntagResource": {
+        "channel": [
+          "aws:TagKeys"
+        ],
+        "consumer": [
+          "aws:TagKeys"
+        ],
+        "queue": [
+          "aws:TagKeys"
+        ],
+        "stream": [
+          "aws:TagKeys"
+        ]
+      },
+      "route53:ChangeTagsForResource": {
+        "healthchecksource": [
           "aws:RequestTag/${TagKey}",
           "aws:TagKeys"
         ]

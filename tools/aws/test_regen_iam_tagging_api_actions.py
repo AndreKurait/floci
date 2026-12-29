@@ -26,6 +26,11 @@ def action(name: str, *resources: str, keys: tuple[str, ...] = (), tagging: bool
     return found
 
 
+def rowed(listed: dict, **keys: tuple[str, ...]) -> dict:
+    """The action with a row for each resource type, that lists condition keys of its own."""
+    return {**listed, "Resources": [{"Name": kind, "ConditionKeys": list(own)} for kind, own in keys.items()]}
+
+
 def operation(name: str, *actions: str, clients: tuple[str, ...] = ()) -> dict:
     return {"Name": name, "AuthorizedActions": [dict(zip(("Service", "Name"), a.split(":", 1))) for a in actions],
             "SDK": [{"Name": client} for client in clients]}
@@ -77,6 +82,8 @@ DOCUMENTS = [
     document("cloudwatch", [action("TagResource", "alarm"), action("UntagResource", "alarm")]),
     document("rds", [action("AddTagsToResource", "db"), action("RemoveTagsFromResource", "db"),
                      action("AddTagsToDataGroup")]),
+    document("kinesis", [rowed(action("TagResource"), stream=(REQUEST_TAG, TAG_KEYS), queue=()),
+                         rowed(action("UntagResource"), stream=(TAG_KEYS,), queue=())]),
 ]
 
 ARN_FORMATS = {
@@ -96,6 +103,8 @@ ARN_FORMATS = {
              "job": "arn:${Partition}:glue:${Region}:${Account}:job/${JobName}"},
     "scheduler": {"schedule": "arn:${Partition}:scheduler:${Region}:${Account}:schedule/${GroupName}/${ScheduleName}",
                   "schedule-group": "arn:${Partition}:scheduler:${Region}:${Account}:schedule-group/${GroupName}"},
+    "kinesis": {"stream": "arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}",
+                "queue": "arn:${Partition}:kinesis:${Region}:${Account}:queue/${QueueId}"},
     "route53": {"hostedzone": "arn:${Partition}:route53:::hostedzone/${Id}"},
     "sts": {"role": "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"},
     "elasticloadbalancing": {
@@ -305,6 +314,18 @@ def test_request_keys_come_from_the_action_or_its_type(built):
     assert built["namespaces"]["ec2"]["instance"]["requestKeys"] == {"ec2:CreateTags": [REQUEST_TAG, TAG_KEYS],
                                                                      "ec2:DeleteTags": [REQUEST_TAG, TAG_KEYS]}
     assert "s3:PutBucketTagging" not in built["namespaces"]["s3"]["bucket"]["requestKeys"]
+
+
+def test_request_keys_come_from_the_action_s_row_of_the_type(built):
+    assert built["namespaces"]["kinesis"]["stream"]["requestKeys"] == {"kinesis:TagResource": [REQUEST_TAG, TAG_KEYS],
+                                                                       "kinesis:UntagResource": [TAG_KEYS]}
+    assert "requestKeys" not in built["namespaces"]["kinesis"]["queue"]
+    edited = copy.deepcopy(built)
+    del edited["namespaces"]["kinesis"]["stream"]["requestKeys"]
+    edited["namespaces"]["kinesis"]["queue"]["requestKeys"] = {"kinesis:UntagResource": [TAG_KEYS]}
+    problems = g.derive(edited, inputs())
+    assert any(problem.startswith("kinesis stream gives the request keys") for problem in problems)
+    assert any(problem.startswith("kinesis queue gives the request keys") for problem in problems)
 
 
 def test_an_action_api_gateway_also_needs_takes_its_own_request_keys_alone(built):
