@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.IamDocuments;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
@@ -529,7 +530,7 @@ class IamRequestConstraintsIntegrationTest {
                 .formParam("RoleName", roleName)
             .when().post("/").then().statusCode(200)
                 .body("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument",
-                        containsString("sts:AssumeRole"));
+                        IamDocuments.decoded(containsString("sts:AssumeRole")));
 
             // A document the member's shape admits and this operation writes is still written.
             iam("UpdateAssumeRolePolicy")

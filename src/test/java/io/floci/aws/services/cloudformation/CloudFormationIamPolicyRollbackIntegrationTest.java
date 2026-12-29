@@ -218,19 +218,19 @@ class CloudFormationIamPolicyRollbackIntegrationTest {
             String role = CfnStackWaits.output(current, output);
             iam.listRolePolicies(r -> r.roleName(role)).policyNames().forEach(name -> policies.put(
                     output + "/" + name,
-                    iam.getRolePolicy(r -> r.roleName(role).policyName(name)).policyDocument()));
+                    decoded(iam.getRolePolicy(r -> r.roleName(role).policyName(name)).policyDocument())));
         }
         for (String output : List.of("UserA", "UserB")) {
             String user = CfnStackWaits.output(current, output);
             iam.listUserPolicies(r -> r.userName(user)).policyNames().forEach(name -> policies.put(
                     output + "/" + name,
-                    iam.getUserPolicy(r -> r.userName(user).policyName(name)).policyDocument()));
+                    decoded(iam.getUserPolicy(r -> r.userName(user).policyName(name)).policyDocument())));
         }
         for (String output : List.of("GroupA", "GroupB")) {
             String group = groupName(output);
             iam.listGroupPolicies(r -> r.groupName(group)).policyNames().forEach(name -> policies.put(
                     output + "/" + name,
-                    iam.getGroupPolicy(r -> r.groupName(group).policyName(name)).policyDocument()));
+                    decoded(iam.getGroupPolicy(r -> r.groupName(group).policyName(name)).policyDocument())));
         }
         return policies;
     }

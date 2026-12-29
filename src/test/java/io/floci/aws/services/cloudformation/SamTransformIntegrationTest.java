@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamDocuments;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,8 +14,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -113,8 +112,10 @@ class SamTransformIntegrationTest {
         .then()
             .statusCode(200)
             .extract().xmlPath().getString("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument");
-        assertEquals(SamPolicies.functionTrustPolicy(),
-                JacksonConfig.jsonMapper().readTree(URLDecoder.decode(trustPolicy, StandardCharsets.UTF_8)));
+        assertEquals("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
+                "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                IamDocuments.decoded(trustPolicy));
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")

@@ -4,7 +4,9 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.IamDocuments.decoded;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -164,9 +166,10 @@ class CloudFormationIamRoleInlinePoliciesIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("s3:GetObject"))
-            .body(containsString("arn:aws:s3:::" + bucketName))
-            .body(not(containsString("Fn::GetAtt")));
+            .body("GetRolePolicyResponse.GetRolePolicyResult.PolicyDocument", decoded(allOf(
+                    containsString("s3:GetObject"),
+                    containsString("arn:aws:s3:::" + bucketName),
+                    not(containsString("Fn::GetAtt")))));
 
         // DeleteStack must remove the role despite its inline policies.
         given()

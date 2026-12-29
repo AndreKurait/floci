@@ -4,7 +4,9 @@ import io.floci.aws.testing.PartitionMatrix;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.IamDocuments.decoded;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 
@@ -33,8 +35,8 @@ class IamManagedPolicyPartitionIntegrationTest {
             .formParam("PolicyArn", "arn:aws-cn:iam::aws:policy/AWSLambdaExecute")
             .formParam("VersionId", "v1")
         .when().post("/").then().statusCode(200)
-            .body(containsString("arn:aws-cn:logs:"))
-            .body(not(containsString("arn:aws:")));
+            .body("GetPolicyVersionResponse.GetPolicyVersionResult.PolicyVersion.Document",
+                    decoded(allOf(containsString("arn:aws-cn:logs:"), not(containsString("arn:aws:")))));
     }
 
     @Test

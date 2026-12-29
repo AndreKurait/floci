@@ -295,11 +295,24 @@ stands.
 | CreatePolicyVersion | Creates a new version of a managed policy. |
 | GetPolicyVersion | Returns a managed policy version document. |
 | DeletePolicyVersion | Deletes a non-default managed policy version. |
-| ListPolicyVersions | Lists versions for a managed policy. |
+| ListPolicyVersions | Lists versions for a managed policy, the newest first, without their documents. |
 | SetDefaultPolicyVersion | Sets the default version for a managed policy. |
 | TagPolicy | Adds tags to a managed policy. |
 | UntagPolicy | Removes tags from a managed policy. |
 | ListPolicyTags | Lists tags stored for a managed policy. |
+
+Every policy document in an answer is "URL-encoded compliant with
+[RFC 3986](https://tools.ietf.org/html/rfc3986)", as AWS documents it: `{"Version":"2012-10-17"` arrives as
+`%7B%22Version%22%3A%222012-10-17%22`. The AWS CLI, boto3 and Terraform decode it themselves. With the AWS SDK for
+Java the caller does, for example with `java.net.URLDecoder`. The document of a managed policy's version is in the
+answers of `GetPolicyVersion` and `GetAccountAuthorizationDetails` alone, not in those of `CreatePolicyVersion` and
+`ListPolicyVersions`.
+
+An embedded policy and a managed policy's version read back as they were sent. A role's trust policy does so in the
+answer of `CreateRole` alone. `GetRole`, `ListRoles`, `UpdateRoleDescription`, `GetAccountAuthorizationDetails` and
+the instance profile operations give it without blanks, with `Version` before `Statement`, each statement in the order
+`Sid`, `Effect`, `Principal`, `Action`, `Condition`, and a list of one principal or one action as that value, which is
+the form AWS answers with. So compare trust policies as JSON, not as text.
 
 `ListEntitiesForPolicy` returns the entities the policy is attached to and the users and roles
 that use it as their permissions boundary. A `PolicyUsageFilter` of `PermissionsPolicy` or
@@ -2157,9 +2170,7 @@ filter leaves in as one sequence, so a filtered call pages what it asked for. `A
 rather than read off a stored counter, so they
 are correctly scoped to the calling account even for an AWS-managed policy (see the note on
 `IamService.getAccountAuthorizationDetails` for why that distinction matters). Policy documents are
-returned as plain JSON, not URL-encoded as AWS documents them; this matches every other IAM action
-that returns a policy document (`GetPolicyVersion`, `GetRolePolicy`, and so on), none of which
-URL-encode either.
+percent-encoded, as in every other answer of IAM (see [Policies](#policies)).
 
 The credential report holds the 23 columns AWS documents, always led by a `<root_account>` row.
 A user's access keys fill the `access_key_1_*` and `access_key_2_*` columns in the order they were

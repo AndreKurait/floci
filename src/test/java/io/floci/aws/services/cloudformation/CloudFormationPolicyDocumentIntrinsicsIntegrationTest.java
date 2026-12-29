@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.IamDocuments;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
@@ -168,7 +169,7 @@ class CloudFormationPolicyDocumentIntrinsicsIntegrationTest {
         cfnQuery("DescribeStacks", stackName).then().statusCode(200)
                 .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"));
 
-        String storedPolicy = given()
+        String storedPolicy = IamDocuments.decoded(given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
             .formParam("Action", "GetRolePolicy")
@@ -178,7 +179,7 @@ class CloudFormationPolicyDocumentIntrinsicsIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .extract().asString();
+            .extract().xmlPath().getString("GetRolePolicyResponse.GetRolePolicyResult.PolicyDocument"));
 
         // The stored document names the real bucket, both bucket-level and object-level.
         assertTrue(storedPolicy.contains("arn:aws:s3:::" + bucketName),

@@ -17,6 +17,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulatedResourcePolicy;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccessKeyLastUsed;
@@ -1557,7 +1558,7 @@ public class IamQueryHandler {
         Integer maxSigninSession = getOptionalIntParam(params, "MaxSigninSessionDuration");
         IamRole role = iamService.createRole(roleName, path, trustPolicy, description, maxSession,
                 maxSigninSession, tags, boundary);
-        String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
+        String result = new XmlBuilder().start("Role").raw(roleXml(role, true, trustPolicy)).end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("CreateRole", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1577,7 +1578,8 @@ public class IamQueryHandler {
                 getParam(params, "AWSServiceName"),
                 getParam(params, "CustomSuffix"),
                 getParam(params, "Description"));
-        String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
+        String result = new XmlBuilder().start("Role")
+                .raw(roleXml(role, true, role.getAssumeRolePolicyDocument())).end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("CreateServiceLinkedRole", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1957,7 +1959,7 @@ public class IamQueryHandler {
                 .elem("RoleId", r.getRoleId())
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
-                .elem("AssumeRolePolicyDocument", iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()))
+                .elem("AssumeRolePolicyDocument", encoded(trustPolicy(r)))
                 .raw(tagsElement(r.getTags()))
                 .start("InstanceProfileList");
         for (InstanceProfile profile : iamService.listInstanceProfilesForRole(r.getRoleName())) {
@@ -1990,7 +1992,7 @@ public class IamQueryHandler {
                 .elem("UpdateDate", isoDate(p.getUpdateDate()))
                 .start("PolicyVersionList");
         for (PolicyVersion version : p.getVersions().values()) {
-            xml.start("member").raw(policyVersionXml(version)).end("member");
+            xml.start("member").raw(policyVersionXml(version, true)).end("member");
         }
         return xml.end("PolicyVersionList").build();
     }
@@ -2000,7 +2002,7 @@ public class IamQueryHandler {
         for (Map.Entry<String, String> entry : inlinePolicies.entrySet()) {
             xml.start("member")
                .elem("PolicyName", entry.getKey())
-               .elem("PolicyDocument", entry.getValue())
+               .elem("PolicyDocument", encoded(entry.getValue()))
                .end("member");
         }
         return xml.end(wrapperName).build();
@@ -2033,14 +2035,16 @@ public class IamQueryHandler {
         String document = getParam(params, "PolicyDocument");
         boolean setAsDefault = "true".equalsIgnoreCase(getParam(params, "SetAsDefault"));
         PolicyVersion version = iamService.createPolicyVersion(policyArn, document, setAsDefault);
-        String result = new XmlBuilder().start("PolicyVersion").raw(policyVersionXml(version)).end("PolicyVersion").build();
+        String result = new XmlBuilder().start("PolicyVersion").raw(policyVersionXml(version, false))
+                .end("PolicyVersion").build();
         return Response.ok(AwsQueryResponse.envelope("CreatePolicyVersion", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetPolicyVersion(MultivaluedMap<String, String> params) {
         PolicyVersion version = iamService.getPolicyVersion(
                 getParam(params, "PolicyArn"), getParam(params, "VersionId"));
-        String result = new XmlBuilder().start("PolicyVersion").raw(policyVersionXml(version)).end("PolicyVersion").build();
+        String result = new XmlBuilder().start("PolicyVersion").raw(policyVersionXml(version, true))
+                .end("PolicyVersion").build();
         return Response.ok(AwsQueryResponse.envelope("GetPolicyVersion", AwsNamespaces.IAM, result)).build();
     }
 
@@ -2050,11 +2054,12 @@ public class IamQueryHandler {
     }
 
     private Response handleListPolicyVersions(MultivaluedMap<String, String> params) {
-        // Keyed by version number, so v10 sorts after v9 and a deleted version resumes in place.
-        Function<PolicyVersion, String> byNumber = v -> positionKey(Integer.parseInt(v.getVersionId().substring(1)));
+        // The newest first, keyed by version number, so v10 comes before v9 and a deleted version resumes in place.
+        Function<PolicyVersion, String> newestFirst =
+                v -> positionKey(Integer.MAX_VALUE - Integer.parseInt(v.getVersionId().substring(1)));
         return pagedList("ListPolicyVersions", iamService.listPolicyVersions(getParam(params, "PolicyArn")).stream()
-                        .sorted(Comparator.comparing(byNumber)).toList(),
-                byNumber, params, (xml, v) -> xml.start("member").raw(policyVersionXml(v)).end("member"));
+                        .sorted(Comparator.comparing(newestFirst)).toList(),
+                newestFirst, params, (xml, v) -> xml.start("member").raw(policyVersionXml(v, false)).end("member"));
     }
 
     private Response handleSetDefaultPolicyVersion(MultivaluedMap<String, String> params) {
@@ -2151,7 +2156,7 @@ public class IamQueryHandler {
         String result = new XmlBuilder()
                 .elem("UserName", getParam(params, "UserName"))
                 .elem("PolicyName", getParam(params, "PolicyName"))
-                .elem("PolicyDocument", document)
+                .elem("PolicyDocument", encoded(document))
                 .build();
         return Response.ok(AwsQueryResponse.envelope("GetUserPolicy", AwsNamespaces.IAM, result)).build();
     }
@@ -2181,7 +2186,7 @@ public class IamQueryHandler {
         String result = new XmlBuilder()
                 .elem("GroupName", getParam(params, "GroupName"))
                 .elem("PolicyName", getParam(params, "PolicyName"))
-                .elem("PolicyDocument", document)
+                .elem("PolicyDocument", encoded(document))
                 .build();
         return Response.ok(AwsQueryResponse.envelope("GetGroupPolicy", AwsNamespaces.IAM, result)).build();
     }
@@ -2211,7 +2216,7 @@ public class IamQueryHandler {
         String result = new XmlBuilder()
                 .elem("RoleName", getParam(params, "RoleName"))
                 .elem("PolicyName", getParam(params, "PolicyName"))
-                .elem("PolicyDocument", document)
+                .elem("PolicyDocument", encoded(document))
                 .build();
         return Response.ok(AwsQueryResponse.envelope("GetRolePolicy", AwsNamespaces.IAM, result)).build();
     }
@@ -4040,6 +4045,11 @@ public class IamQueryHandler {
      * instance profile are a subset too, as GetInstanceProfile's own example response shows.
      */
     private String roleXml(IamRole r, boolean detailed) {
+        return roleXml(r, detailed, trustPolicy(r));
+    }
+
+    /** As {@link #roleXml(IamRole, boolean)}, with the trust policy a create answers with: the one it was given. */
+    private String roleXml(IamRole r, boolean detailed, String trustPolicy) {
         return new XmlBuilder()
                 .elem("Path", r.getPath())
                 .elem("RoleName", r.getRoleName())
@@ -4050,7 +4060,7 @@ public class IamQueryHandler {
                 .raw(r.getMaxSigninSessionDuration() == null ? ""
                         : new XmlBuilder().elem("MaxSigninSessionDuration",
                                 (long) r.getMaxSigninSessionDuration()).build())
-                .elem("AssumeRolePolicyDocument", iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()))
+                .elem("AssumeRolePolicyDocument", encoded(trustPolicy))
                 .elem("Description", r.getDescription())
                 .raw(detailed ? permissionsBoundaryXml(r.getPermissionsBoundaryArn()) : "")
                 .raw(detailed ? tagsElement(r.getTags()) : "")
@@ -4082,9 +4092,24 @@ public class IamQueryHandler {
                 .build();
     }
 
-    private String policyVersionXml(PolicyVersion v) {
+    /** The trust policy of {@code r} as every read of the role gives it. */
+    private String trustPolicy(IamRole r) {
+        return TrustPolicyDocument.readBack(iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()));
+    }
+
+    /** A policy document as IAM answers with one: "URL-encoded compliant with RFC 3986". */
+    private static String encoded(String document) {
+        return document == null ? null : SigV4Canonicalization.uriEncode(document);
+    }
+
+    /**
+     * {@code withDocument} is per-operation: AWS's {@code PolicyVersion} model documents that the document "is
+     * returned in the response to the GetPolicyVersion and GetAccountAuthorizationDetails operations. It is not
+     * returned in the response to the CreatePolicyVersion or ListPolicyVersions operations."
+     */
+    private String policyVersionXml(PolicyVersion v, boolean withDocument) {
         return new XmlBuilder()
-                .elem("Document", v.getDocument())
+                .elem("Document", withDocument ? encoded(v.getDocument()) : null)
                 .elem("VersionId", v.getVersionId())
                 .elem("IsDefaultVersion", v.isDefaultVersion())
                 .elem("CreateDate", isoDate(v.getCreateDate()))
