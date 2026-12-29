@@ -105,7 +105,7 @@ class CloudFormationRdsGroupRenameIntegrationTest {
                     "Properties": {"DBParameterGroupName": "%2$s", "Description": "g", "Family": "postgres16"}},
                   "ClusterGroup": {"Type": "AWS::RDS::DBClusterParameterGroup"%1$s, "DependsOn": "InstanceGroup",
                     "Properties": {"DBClusterParameterGroupName": "%2$s", "Description": "g",
-                      "Family": "aurora-postgresql16"}}%3$s
+                      "Family": "aurora-postgresql16", "Parameters": {}}}%3$s
                 }}
                 """.formatted(replacePolicy, name, laterFails ? CfnStackWaits.failingResourceAfter("ClusterGroup") : "");
     }
