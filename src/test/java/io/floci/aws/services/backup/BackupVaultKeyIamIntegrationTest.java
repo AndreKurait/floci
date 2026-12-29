@@ -30,6 +30,7 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,7 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * Who creates a backup vault needs the AWS KMS permissions the developer guide lists on the key the vault is encrypted
  * with (https://docs.aws.amazon.com/aws-backup/latest/devguide/access-control.html#backup-api-permissions-ref and
- * logicallyairgappedvault.html#key-policy-lag-vault-creation). A request refused for them makes no vault.
+ * logicallyairgappedvault.html#key-policy-lag-vault-creation), and the action of AWS Backup's storage the first lists.
+ * A request refused for them makes no vault.
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
@@ -150,6 +152,27 @@ class BackupVaultKeyIamIntegrationTest {
         assertEquals(List.of(key, key), keys());
     }
 
+    // Catches: a vault made by who may not use AWS Backup's storage, or that asked for a logically air-gapped one, of
+    // which the guide doesn't say it.
+    @Test
+    void aVaultNeedsTheActionOfItsStorageWhateverItsKey() {
+        String key = key();
+        policy(statement("Allow", List.of("backup:*", "kms:*"), "*"));
+        for (String named : new String[]{null, key}) {
+            BackupException refused = assertThrows(BackupException.class,
+                    () -> Request.VAULT.send(caller, "vault", named));
+            assertEquals(List.of("AccessDeniedException", 403),
+                    List.of(refused.awsErrorDetails().errorCode(), refused.statusCode()));
+            assertThat(refused.awsErrorDetails().errorMessage(), containsString("backup-storage:MountCapsule"));
+        }
+        assertEquals(List.of(), root.listBackupVaults().backupVaultList());
+        Request.AIR_GAPPED_VAULT.send(caller, "air-gapped", key);
+
+        policy(statement("Allow", List.of("backup:CreateBackupVault", "backup-storage:MountCapsule"), "*"));
+        Request.VAULT.send(caller, "vault", null);
+        assertEquals(2, keys().size());
+    }
+
     // Catches: a condition on what the guide doesn't say of the requests taken as met.
     @ParameterizedTest
     @EnumSource
@@ -237,7 +260,11 @@ class BackupVaultKeyIamIntegrationTest {
     /** Gives the calling user AWS Backup's own permissions and {@code statements}, replacing what it had. */
     private void allow(String... statements) {
         String own = statement("Allow", List.of("backup:*", "backup-storage:*"), "*");
+        policy(statements.length == 0 ? own : own + "," + String.join(",", statements));
+    }
+
+    private void policy(String statements) {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "backup",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
+                policyOf(statements));
     }
 }

@@ -230,6 +230,17 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The AWS Backup developer guide's permissions table gives CreateBackupVault backup-storage:MountCapsule beside its
+     * own action, and nothing of the kind for a logically air-gapped vault.
+     */
+    @Test
+    void aBackupVaultNeedsTheActionOfItsStorageOnAnyResource() {
+        assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequestAnywhere("backup-storage:MountCapsule",
+                Map.of())), IamAuthorizedActions.companions("backup:CreateBackupVault"));
+        assertEquals(List.of(), IamAuthorizedActions.companions("backup:CreateLogicallyAirGappedBackupVault"));
+    }
+
+    /**
      * The Data Exports user guide says "To create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD
      * table resources in Data Exports, IAM users must also have permissions for the respective cur action in IAM", and
      * its table gives CreateExport alone cur:PutReportDefinition. An UpdateExport needs it by the sentence after that

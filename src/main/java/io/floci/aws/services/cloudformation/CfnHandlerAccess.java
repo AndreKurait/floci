@@ -130,6 +130,7 @@ public final class CfnHandlerAccess {
                 mayHave(need, open, given)), bodiesOfNew(need, given, region), region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
+        refuse(besideRefusal(call, bodies(create, given), region));
         for (String property : CfnHandlerRequests.granting(resourceType)) {
             JsonNode value = given.apply(CfnPropertyValues.property(property));
             JsonNode whole = value == null ? CfnHandlerRequests.missing(resourceType, property) : value;
@@ -154,6 +155,19 @@ public final class CfnHandlerAccess {
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
                 new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(), known,
                         open), bodies(create, given), region)));
+    }
+
+    /**
+     * Why an action that every request for {@code call} needs on any resource beside its own is not allowed
+     * ({@link IamAuthorizedActions.Companion#always}), as it is of the request made directly: making a backup vault
+     * needs {@code backup-storage:MountCapsule}.
+     */
+    private Optional<String> besideRefusal(String call, List<ObjectNode> bodies, String region) {
+        return call == null ? Optional.empty() : IamAuthorizedActions.companions(call).stream()
+                .filter(companion -> companion.always() && companion.anyResource() && companion.actingOn().isEmpty())
+                .flatMap(companion -> bodies.stream().flatMap(body ->
+                        access.actionRefusal(companion.action(), call, body, region).stream()))
+                .findFirst();
     }
 
     /**

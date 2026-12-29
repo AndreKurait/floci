@@ -10291,6 +10291,55 @@ def test_a_request_making_a_backup_vault_needs_what_the_guide_lists_on_its_key()
     assert backup_forwarded(BACKUP_KEY_REFERENCE[1:]) == {}
 
 
+BACKUP_VAULT_SOURCE = {"_source": {"pages": ["the guide's page"]}, **BACKUP_KEY_SOURCE}
+BACKUP_STORAGE = service("backup-storage", {}, ["MountCapsule", "Mount"])
+
+
+def test_a_backup_vault_needs_the_other_action_the_guide_lists_for_it():
+    documents = [*BACKUP_KEY_REFERENCE, BACKUP_STORAGE]
+    needed = {"always": True, "anyResource": True, "keys": {}, "callerPolicyWhenChained": False}
+    found = r.backup_vault_companions(documents, BACKUP_VAULT_SOURCE)
+    # Not the row's own action, nor those on the key, which are asked as the caller's requests to AWS KMS.
+    assert found == {"backup": {"CreateBackupVault": [{"action": "backup-storage:MountCapsule", **needed}]}}
+    document = anchored()
+    document["companions"] = found
+    assert r.validate(document, []) == []
+    assert r.companions(documents, None, None, vaults=BACKUP_VAULT_SOURCE)["backup"] == found["backup"]
+    assert r.backup_vault_companions(documents, None) == r.backup_vault_companions([BACKUP_STORAGE],
+                                                                                   BACKUP_VAULT_SOURCE) == {}
+
+    both = {"operation": "CreateBackupVault",
+            "actions": [*BACKUP_KEY_SOURCE["vault"]["actions"], "backup-storage:Mount"]}
+    assert [each["action"] for each in r.backup_vault_companions(
+        documents, {**BACKUP_VAULT_SOURCE, "vault": both})["backup"]["CreateBackupVault"]] == [
+        "backup-storage:Mount", "backup-storage:MountCapsule"]
+
+
+def test_the_vendored_guide_gives_a_backup_vaults_vendored_companions():
+    assert r.backup_vault_companions([BACKUP_KEY_REFERENCE[0], BACKUP_STORAGE], r.load_backup_kms_permissions()) == {
+        "backup": json.loads(r.OUTPUT.read_text())["companions"]["backup"]}
+
+
+@pytest.mark.parametrize("actions, storage, message", [
+    (["backup:CreateBackupVault", "kms:Decrypt"], BACKUP_STORAGE, "not its own action and one of what"),
+    (["backup-storage:MountCapsule"], BACKUP_STORAGE, "not its own action and one of what"),
+    (["backup:CreateBackupVault", "backup:TagResource", "backup-storage:MountCapsule"], BACKUP_STORAGE,
+     "not its own action and one of what"),
+    (["backup:CreateBackupVault", "backup-storage:Other"], BACKUP_STORAGE, "does not list"),
+    (["backup:CreateBackupVault", "backup-storage:MountCapsule"], service("backup-gateway", {}), "does not list"),
+    (["backup:CreateBackupVault", "backup-storage:MountCapsule"],
+     {"Name": "backup-storage", "Actions": [{"Name": "MountCapsule", "Resources": [{"Name": "capsule"}]}]},
+     "a resource type or a condition key"),
+    (["backup:CreateBackupVault", "backup-storage:MountCapsule"],
+     {"Name": "backup-storage", "Actions": [{"Name": "MountCapsule", "ActionConditionKeys": ["backup-storage:Kind"]}]},
+     "a resource type or a condition key"),
+])
+def test_a_backup_vault_whose_other_action_cannot_be_read_fails_the_generation(actions, storage, message):
+    source = {**BACKUP_VAULT_SOURCE, "vault": {"operation": "CreateBackupVault", "actions": actions}}
+    with pytest.raises(ValueError, match=message):
+        r.backup_vault_companions([BACKUP_KEY_REFERENCE[0], storage], source)
+
+
 def test_the_vendored_source_of_backup_gives_the_vendored_requests():
     vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["backup"]
     keys = {use["action"]: use.get("undocumented", []) for uses in vendored.values() for use in uses}
