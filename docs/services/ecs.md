@@ -902,10 +902,11 @@ Known differences from AWS:
   stale tasks first when their fixed published ports conflict with the replacement's ports.
   See [stable-port replacement](#stable-port-replacement) below.
 - `deployments` is reported for every service. AWS omits it for services that use the
-  `CODE_DEPLOY` or `EXTERNAL` deployment controller; Floci records and echoes
-  `deploymentController` (along with `schedulingStrategy` and
-  `availabilityZoneRebalancing`; AWS defaults `ECS` / `REPLICA` / `ENABLED` on create) but
-  still synthesises the `deployments` list regardless of the controller type.
+  `CODE_DEPLOY` or `EXTERNAL` deployment controller; Floci answers an empty list for a `CODE_DEPLOY`
+  service and for an `EXTERNAL` one without a task definition, and one deployment for an `EXTERNAL`
+  service with one.
+  `deploymentController`, `schedulingStrategy` and `availabilityZoneRebalancing` are kept and
+  reported; `CreateService` without them stores `ECS`, `REPLICA` and `ENABLED`, as AWS does.
 - `DAEMON` scheduling runs exactly one task per `ACTIVE` container instance and derives
   `desiredCount` from that count, so a `desiredCount` in the request has no effect; it is rejected
   for the Fargate launch type and for the `CODE_DEPLOY` / `EXTERNAL` controllers, as on AWS.
@@ -1153,6 +1154,13 @@ creating a task set nothing will place. A deleted service refuses one with
 `ServiceNotActiveException`. `launchType` and `capacityProviderStrategy` are mutually
 exclusive, and a request naming neither takes the cluster's `defaultCapacityProviderStrategy`,
 falling back to `EC2`. `scale` accepts only the `PERCENT` unit.
+
+A service with the `EXTERNAL` controller needs no `taskDefinition`, as each of its task sets names one. Such a service
+reports none, has no deployments and no service revisions, starts no tasks of its own, and a stack doesn't wait for its
+`DesiredCount`. `UpdateService` with a `taskDefinition` answers `InvalidParameterException` for it: a changed definition
+[takes a new task set](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html). Floci still
+takes an `EXTERNAL` service with a `taskDefinition`, which Amazon ECS refuses, and runs its tasks like those of a
+rolling service.
 
 The task set round-trips `networkConfiguration` (defaulting to the service's), `loadBalancers`,
 `serviceRegistries`, `platformVersion` and `tags`, and reports `platformFamily`, `startedBy`

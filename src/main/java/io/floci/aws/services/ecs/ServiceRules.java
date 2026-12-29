@@ -79,6 +79,10 @@ final class ServiceRules {
         if (CODE_DEPLOY.equals(service.getDeploymentController())) {
             checkCodeDeploy(request, service, definition);
         }
+        if (service.getTaskDefinition() == null && request.getTaskDefinition() != null) {
+            throw invalid("Unable to update task definition on services with an EXTERNAL deployment controller. Create"
+                    + " a new task set.");
+        }
         // A service placed by a capacity provider strategy has no launch type of its own.
         LaunchType heldType = orEmpty(service.getCapacityProviderStrategy()).isEmpty() ? service.getLaunchType() : null;
         LaunchType launchType = orEmpty(request.getCapacityProviderStrategy()).isEmpty() ? heldType : null;
@@ -232,6 +236,9 @@ final class ServiceRules {
             if (vpc != null) {
                 throw invalid("Network Configuration is not valid for the given networkMode of this task definition.");
             }
+            return;
+        }
+        if (vpc == null && definition == null) {
             return;
         }
         if (vpc == null) {

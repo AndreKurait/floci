@@ -933,6 +933,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private boolean isSteady(EcsServiceModel svc) {
+        // It has no deployment of its own to wait for.
+        if (svc.getTaskDefinition() == null) {
+            return true;
+        }
         if (svc.getRunningCount() != svc.getDesiredCount()) {
             return false;
         }
@@ -3976,9 +3980,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         // AWS resolves family / family:revision at create time and stores the ARN; the
         // reconciler compares it with each task's taskDefinitionArn, so pin it here.
-        TaskDefinition taskDef = requireActive(resolveLaunchableTaskDefinition(request.getTaskDefinition(), region));
+        // A service whose tasks an external controller deploys has none: each of its task sets names one.
+        boolean external = DEPLOYMENT_CONTROLLER_EXTERNAL.equals(request.getDeploymentControllerType())
+                && (request.getTaskDefinition() == null || request.getTaskDefinition().isBlank());
+        TaskDefinition taskDef = external ? null
+                : requireActive(resolveLaunchableTaskDefinition(request.getTaskDefinition(), region));
         ServiceRules.checkCreate(request, taskDef);
-        String taskDefinition = taskDef.getTaskDefinitionArn();
+        String taskDefinition = taskDef == null ? null : taskDef.getTaskDefinitionArn();
         String serviceName = request.getServiceName();
 
         String key = serviceKey(region, cluster.getClusterName(), serviceName);
@@ -4070,10 +4078,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
             cluster.setActiveServicesCount(cluster.getActiveServicesCount() + 1);
             persistCluster(region, cluster);
-            recordServiceDeployment(svc, taskDefinition, region);
-            if (eventPublisher != null) {
-                eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_STARTED",
-                        "ECS deployment " + svc.getDeploymentId() + " started.", region);
+            if (taskDefinition != null) {
+                recordServiceDeployment(svc, taskDefinition, region);
+                if (eventPublisher != null) {
+                    eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_STARTED",
+                            "ECS deployment " + svc.getDeploymentId() + " started.", region);
+                }
             }
             LOG.infov("Created ECS service: {0} in cluster {1}", serviceName, cluster.getClusterName());
             return svc;
@@ -4294,7 +4304,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     // service already running the version LATEST resolves to is not a change.
                     rollingChange |= !Objects.equals(platformVersionBefore,
                             resolvePlatformVersion(svc.getPlatformVersion()));
-                    if (taskDefChanged || forceNewDeployment || serviceConnectChanged || rollingChange) {
+                    if (svc.getTaskDefinition() != null
+                            && (taskDefChanged || forceNewDeployment || serviceConnectChanged || rollingChange)) {
                         svc.setDeploymentId(newDeploymentId());
                         svc.setLastDeploymentAt(clock.instant());
                         recordServiceDeployment(svc, svc.getTaskDefinition(), region);
@@ -4407,7 +4418,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException",
                     "The role parameter is only permitted when the service uses a load balancer.", 400);
         }
-        if (taskDef.getNetworkMode() == NetworkMode.awsvpc) {
+        if (taskDef != null && taskDef.getNetworkMode() == NetworkMode.awsvpc) {
             throw new AwsException("InvalidParameterException",
                     "The role parameter is not permitted for a task definition that uses the "
                             + "awsvpc network mode.", 400);
@@ -6024,7 +6035,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // ── Task Sets ─────────────────────────────────────────────────────────────
 
     /** The deployment controllers a task set can live under; a ROLLING service manages its own. */
-    private static final Set<String> TASK_SET_CONTROLLERS = Set.of("EXTERNAL", "CODE_DEPLOY");
+    private static final String DEPLOYMENT_CONTROLLER_EXTERNAL = "EXTERNAL";
+    private static final Set<String> TASK_SET_CONTROLLERS = Set.of(DEPLOYMENT_CONTROLLER_EXTERNAL, "CODE_DEPLOY");
     /** The only unit {@code Scale} accepts, so the computed count is always a percentage. */
     private static final String SCALE_UNIT_PERCENT = "PERCENT";
     /** The stability a task set reports while Floci places no tasks of its own for one. */
@@ -6520,7 +6532,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     public List<Deployment> deploymentsFor(EcsServiceModel svc) {
         if (svc == null || !"ACTIVE".equals(svc.getStatus())
-                || "CODE_DEPLOY".equals(svc.getDeploymentController())) {
+                || "CODE_DEPLOY".equals(svc.getDeploymentController()) || svc.getTaskDefinition() == null) {
             return List.of();
         }
 
@@ -6656,7 +6668,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * so a client that persists it does not see a new event on every describe.
      */
     public List<ServiceEvent> eventsFor(EcsServiceModel svc) {
-        if (svc == null || !"ACTIVE".equals(svc.getStatus())) {
+        if (svc == null || !"ACTIVE".equals(svc.getStatus()) || svc.getTaskDefinition() == null) {
             return List.of();
         }
         String deploymentId = deploymentId(svc);
@@ -8087,7 +8099,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void reconcileService(String key, EcsServiceModel svc) {
-        if (!"ACTIVE".equals(svc.getStatus())) {
+        if (!"ACTIVE".equals(svc.getStatus()) || svc.getTaskDefinition() == null) {
             return;
         }
 

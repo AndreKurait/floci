@@ -26,6 +26,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -305,6 +306,52 @@ class ServiceRulesTest {
         assertEquals("TaskDefinition is inactive",
                 refusal("UpdateService", "'service':'" + other + "','taskDefinition':'bridge:1'").getMessage());
         send("UpdateService", "'service':'" + name + "','taskDefinition':'bridge:1','desiredCount':0");
+    }
+
+    /** Its task sets name what they run, so the service has no definition, no deployment and no tasks of its own. */
+    @Test
+    void anExternalServiceNeedsNoTaskDefinition() {
+        String name = "external";
+        JsonNode created = send("CreateService", "'serviceName':'" + name + "','desiredCount':2,"
+                + "'deploymentController':{'type':'EXTERNAL'}").path("service");
+        assertEquals("EC2", created.path("launchType").asString());
+        assertFalse(created.has("taskDefinition"));
+        assertEquals(0, created.path("deployments").size());
+
+        String set = "'cluster':'default','service':'" + name + "',";
+        String first = send("CreateTaskSet", set + "'taskDefinition':'bridge'").at("/taskSet/id").asString();
+        JsonNode second = send("CreateTaskSet", set + "'taskDefinition':'awsvpc'," + NETWORK
+                + ",'scale':{'value':50,'unit':'PERCENT'}").path("taskSet");
+        assertEquals(1, second.path("computedDesiredCount").asInt());
+        send("UpdateServicePrimaryTaskSet", set + "'primaryTaskSet':'" + second.path("id").asString() + "'");
+        service.reconcileServices();
+        service.awaitServiceStable(service.describeServices(null, List.of(name), REGION).getFirst());
+
+        JsonNode described = described(name);
+        assertEquals(0, described.path("runningCount").asInt());
+        assertEquals(0, described.path("deployments").size());
+        assertEquals(List.of("ACTIVE", "PRIMARY"), described.path("taskSets").valueStream()
+                .map(taskSet -> taskSet.path("status").asString()).sorted().toList());
+        assertEquals(0, send("ListTasks", "").path("taskArns").size());
+        assertEquals(0, send("ListServiceDeployments", "'service':'" + name + "'").path("serviceDeployments").size());
+
+        send("UpdateService", "'service':'" + name + "','desiredCount':4,'forceNewDeployment':true");
+        assertEquals(0, send("ListServiceDeployments", "'service':'" + name + "'").path("serviceDeployments").size());
+        assertEquals(4, described(name).path("desiredCount").asInt());
+        updateRefused("Unable to update task definition on services with an EXTERNAL deployment controller. Create a"
+                + " new task set.", name, "'taskDefinition':'bridge'");
+        send("DeleteTaskSet", set + "'taskSet':'" + first + "','force':true");
+        assertEquals("INACTIVE", send("DeleteService", "'service':'" + name + "','force':true")
+                .at("/service/status").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "'deploymentController':{'type':'ECS'},",
+            "'deploymentController':{'type':'CODE_DEPLOY'},"})
+    void anyOtherServiceNamesATaskDefinition(String controller) {
+        assertThrows(AwsException.class, () -> send("CreateService", controller
+                + "'serviceName':'nothing','desiredCount':0"));
+        assertEquals("MISSING", send("DescribeServices", "'services':['nothing']").at("/failures/0/reason").asString());
     }
 
     /** A service an earlier version took: an update of another member and the way back are not held to the rules. */
