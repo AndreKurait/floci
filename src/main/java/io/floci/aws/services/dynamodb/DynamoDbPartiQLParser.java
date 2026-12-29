@@ -987,24 +987,14 @@ public class DynamoDbPartiQLParser {
         }
         for (int i = 1; i < cols.size(); i++) {
             for (int j = 0; j < i; j++) {
-                String clash = clash(cols.get(i).segments(), cols.get(j).segments());
+                String clash = ProjectionEvaluator.clash(cols.get(i).segments(), cols.get(j).segments(),
+                        segment -> !(segment instanceof Seg.Name));
                 if (clash != null) {
                     defer(ProjectionEvaluator.twoPathsMessage(clash, cols.get(i).display(), cols.get(j).display()));
                     return;
                 }
             }
         }
-    }
-
-    private static String clash(List<Seg> a, List<Seg> b) {
-        if (ProjectionEvaluator.overlap(a, b)) {
-            return "overlap";
-        }
-        int k = 0;
-        while (a.get(k).equals(b.get(k))) {
-            k++;
-        }
-        return a.get(k) instanceof Seg.Name != b.get(k) instanceof Seg.Name ? "conflict" : null;
     }
 
     private static final String STAR_WITH_OTHER_ITEMS =

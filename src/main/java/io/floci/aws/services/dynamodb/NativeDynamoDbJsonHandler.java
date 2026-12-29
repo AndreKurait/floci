@@ -1190,7 +1190,15 @@ public class NativeDynamoDbJsonHandler {
         }
 
         DynamoDbTableNames.requireItemCallName(tableName);
+        if (attributesToGet != null) {
+            attributesToGet.forEach(name -> DynamoDbAttributeValueValidator.requireName(JsonNodes.asText(name)));
+        }
         JsonNode item = dynamoDbService.getItem(tableName, key, region);
+        if (projectionExpression != null) {
+            TableDefinition itemTable = dynamoDbService.requireTableForItemCall(tableName, region);
+            DynamoDbAccessPathValidator.requireNoProjectionInsideKey(itemTable,
+                    DynamoDbAccessPath.resolve(itemTable, null), projectionExpression, exprAttrNames);
+        }
         int itemBytes = item != null
                 ? DynamoDbItemSize.billedItemSize(dynamoDbService.requireTableForItemCall(tableName, region), item)
                 : 0;
@@ -1739,6 +1747,8 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbAccessPathValidator.validateSelection(select, indexName, projectionExpression, attributesToGet);
         DynamoDbAccessPathValidator.validateGsiProjection(queryTable, queryAccessPath, select,
                 projectionExpression, attributesToGet, exprAttrNames);
+        DynamoDbAccessPathValidator.requireNoProjectionInsideKey(queryTable, queryAccessPath,
+                projectionExpression, exprAttrNames);
         rejectConsistentReadOnGsi(request, queryAccessPath);
 
         if (exclusiveStartKey != null) {
@@ -1916,6 +1926,9 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbAccessPath scanAccessPath = DynamoDbAccessPath.resolve(scanTable, indexNameScan);
         DynamoDbAccessPathValidator.validateGsiProjection(scanTable, scanAccessPath, select,
                 projectionExpressionScan, attributesToGetScan, exprAttrNames);
+        if (!scanAccessPath.isIndex()) {
+            DynamoDbAccessPathValidator.requireNoFilterInsideKey(scanTable, filterExpr, exprAttrNames);
+        }
         rejectConsistentReadOnGsi(request, scanAccessPath);
 
         if (exclusiveStartKey != null) {
@@ -2221,6 +2234,8 @@ public class NativeDynamoDbJsonHandler {
                 checkUnusedEan(tableRequest.get("ExpressionAttributeNames"),
                         extractHashTokens(JsonNodes.asText(projection)));
             }
+
+            DynamoDbAccessPathValidator.requireEachAttributeOnce(tableRequest.get("AttributesToGet"));
 
             // DynamoDB looks at each key as sent before it reads the values in the keys.
             Set<JsonNode> sent = new HashSet<>();

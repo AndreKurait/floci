@@ -5015,6 +5015,82 @@ class NativeDynamoDbJsonHandlerTest {
         }
     }
 
+    /** Requests of wire/dynamodb in AWS's evaluation suite; a null message is an answer of 200 there. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GetItem    | "Key":KEY,"ProjectionExpression":"pk.foo" | pk
+            GetItem    | "Key":KEY,"ProjectionExpression":"#k[0]","ExpressionAttributeNames":{"#k":"sk"} | sk
+            GetItem    | "Key":KEY,"ProjectionExpression":"gh.x" |
+            GetItem    | "Key":KEY,"ProjectionExpression":"pk" |
+            Query      | "KeyConditionExpression":"pk = :v","ExpressionAttributeValues":V,"ProjectionExpression":"sk.foo" | sk
+            Query      | "KeyConditionExpression":"pk = :v","ExpressionAttributeValues":V,"ProjectionExpression":"gh.x" |
+            Query      | "IndexName":"gsi","KeyConditionExpression":"gh = :v","ExpressionAttributeValues":V,"ProjectionExpression":"gh.x" | gh
+            Scan       | "FilterExpression":"pk.x = :v","ExpressionAttributeValues":V | pk
+            Scan       | "FilterExpression":"gh = :v AND NOT attribute_exists(sk[0])","ExpressionAttributeValues":V | sk
+            Scan       | "FilterExpression":"gh.x = :v OR pk = :v","ExpressionAttributeValues":V |
+            UpdateItem | "Key":KEY,"UpdateExpression":"SET gh.x = :v","ExpressionAttributeValues":V | gh
+            UpdateItem | "Key":KEY,"UpdateExpression":"SET a = :v, #l[0] = :v","ExpressionAttributeNames":{"#l":"ls"},"ExpressionAttributeValues":V | ls
+            """)
+    void aPathDoesNotGoIntoAKeyAttribute(String operation, String members, String key) throws Exception {
+        handler.handle("CreateTable", mapper.readTree("""
+                {"TableName":"Keys","BillingMode":"PAY_PER_REQUEST",
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
+                   {"AttributeName":"sk","AttributeType":"S"},{"AttributeName":"gh","AttributeType":"S"},
+                   {"AttributeName":"ls","AttributeType":"S"}],
+                 "GlobalSecondaryIndexes":[{"IndexName":"gsi","KeySchema":[{"AttributeName":"gh","KeyType":"HASH"}],
+                   "Projection":{"ProjectionType":"ALL"}}],
+                 "LocalSecondaryIndexes":[{"IndexName":"lsi","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},
+                   {"AttributeName":"ls","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}]}
+                """), "eu-west-1");
+        JsonNode request = mapper.readTree(("{\"TableName\":\"Keys\"," + members + "}")
+                .replace("KEY", "{\"pk\":{\"S\":\"p\"},\"sk\":{\"S\":\"s\"}}")
+                .replace(":V", ":{\":v\":{\"S\":\"v\"}}"));
+
+        if (key == null) {
+            assertEquals(200, handler.handle(operation, request, "eu-west-1").getStatus());
+            return;
+        }
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle(operation, request, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Key attributes must be scalars; list random access '[]' and map lookup '.' are not allowed: Key: "
+                + key, ex.getMessage());
+    }
+
+    @Test
+    void anUpdateDoesNotTakeOneAttributeForAMapAndAList() throws Exception {
+        createUsersTable("eu-west-1");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("UpdateItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET a[0] = :v REMOVE a.b",
+                 "ExpressionAttributeValues":{":v":{"S":"x"}}}
+                """), "eu-west-1"));
+        assertEquals("1 validation error detected: Invalid UpdateExpression: Two document paths conflict with each "
+                + "other; must remove or rewrite one of these paths; path one: [a, [0]], path two: [a, b]",
+                ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GetItem      | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"AttributesToGet":["x","y","x"]}
+            Scan         | {"TableName":"Users","AttributesToGet":["x","y","x"]}
+            BatchGetItem | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"u1"}},{"userId":{"S":"u1"}}],"AttributesToGet":["x","y","x"]}}}
+            """)
+    void attributesToGetNamesEachAttributeOnce(String operation, String request) throws Exception {
+        createUsersTable("eu-west-1");
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("One or more parameter values were invalid: Duplicate value in attribute name: x", ex.getMessage());
+    }
+
+    @Test
+    void getItemsAttributesToGetHasNoEmptyName() throws Exception {
+        createUsersTable("eu-west-1");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("GetItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}},"AttributesToGet":[""]}
+                """), "eu-west-1"));
+        assertEquals("Empty attribute name", ex.getMessage());
+    }
+
     @Test
     void aBooleanWrittenAsAStringIsStoredAsABoolean() throws Exception {
         createUsersTable("eu-west-1");

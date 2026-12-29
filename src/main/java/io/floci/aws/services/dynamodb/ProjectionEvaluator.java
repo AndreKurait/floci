@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Applies a DynamoDB ProjectionExpression to a result item, returning a new
@@ -27,6 +28,7 @@ import java.util.function.Function;
 final class ProjectionEvaluator {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final int MAX_PATH_LEVELS = 32;
 
     private ProjectionEvaluator() {}
 
@@ -94,12 +96,24 @@ final class ProjectionEvaluator {
         return Collections.unmodifiableSet(attributes);
     }
 
+    /** The first attribute of each path that goes on into a map or a list. */
+    static Set<String> attributesReadInside(String projectionExpression, JsonNode exprAttrNames) {
+        Set<String> attributes = new LinkedHashSet<>();
+        for (List<Token> path : readPaths(projectionExpression)) {
+            if (path.size() > 1) {
+                attributes.add(resolvePath(path, exprAttrNames).getFirst().name());
+            }
+        }
+        return attributes;
+    }
+
     static void validateExpression(String expression, JsonNode exprAttrNames) {
         validatePaths(expression, exprAttrNames);
     }
 
     /**
-     * Rejects an undefined #alias, a reserved word, and a path that overlaps an earlier one.
+     * Rejects an undefined #alias, a reserved word, a path of too many steps, and one that overlaps
+     * or conflicts with an earlier one.
      * DynamoDB checks each path in written order before the read, so a request that matches
      * nothing still fails.
      */
@@ -110,15 +124,20 @@ final class ProjectionEvaluator {
         List<List<PathSegment>> paths = new ArrayList<>();
         for (List<Token> path : readPaths(expression)) {
             List<PathSegment> segments = resolvePath(path, exprAttrNames, true);
-            requireNoOverlap("ProjectionExpression", paths, segments);
+            if (segments.size() > MAX_PATH_LEVELS) {
+                throw new AwsException("ValidationException", "Invalid ProjectionExpression: The document path "
+                        + "has too many nesting levels; nesting levels: " + segments.size(), 400);
+            }
+            requireNoClash("ProjectionExpression", paths, segments);
             paths.add(segments);
         }
     }
 
     /**
-     * Rejects a path that equals, contains or sits inside an earlier one, for the target paths of
-     * an UpdateExpression in written order. Names are resolved per segment and never split. A path
-     * with an out-of-range list index is skipped, so the update reports the range error instead.
+     * Rejects a path that equals, contains or sits inside an earlier one, or that reads as a list what
+     * an earlier one reads as a map, for the target paths of an UpdateExpression in written order. Names
+     * are resolved per segment and never split. A path with an out-of-range list index is skipped, so
+     * the update reports the range error instead.
      */
     static void requireDisjointPaths(String expressionType, List<List<Token>> paths, JsonNode exprAttrNames) {
         List<List<PathSegment>> resolved = new ArrayList<>();
@@ -127,7 +146,7 @@ final class ProjectionEvaluator {
             if (segments == null) {
                 continue;
             }
-            requireNoOverlap(expressionType, resolved, segments);
+            requireNoClash(expressionType, resolved, segments);
             resolved.add(segments);
         }
     }
@@ -148,13 +167,14 @@ final class ProjectionEvaluator {
         return segments;
     }
 
-    private static void requireNoOverlap(String expressionType, List<List<PathSegment>> earlierPaths,
-                                         List<PathSegment> segments) {
+    private static void requireNoClash(String expressionType, List<List<PathSegment>> earlierPaths,
+                                       List<PathSegment> segments) {
         for (List<PathSegment> earlier : earlierPaths) {
-            if (overlap(earlier, segments)) {
+            String clash = clash(earlier, segments, PathSegment::isIndex);
+            if (clash != null) {
                 throw new AwsException("ValidationException",
                         "Invalid " + expressionType + ": "
-                        + twoPathsMessage("overlap", render(earlier), render(segments)), 400);
+                        + twoPathsMessage(clash, render(earlier), render(segments)), 400);
             }
         }
     }
@@ -164,9 +184,18 @@ final class ProjectionEvaluator {
                 + "path one: " + pathOne + ", path two: " + pathTwo;
     }
 
-    static boolean overlap(List<?> one, List<?> two) {
+    /**
+     * How two paths clash: they "overlap" when one is the start of the other, and "conflict" when they
+     * part at a step that is a name in one and a list index in the other. Null when they don't.
+     */
+    static <T> String clash(List<T> one, List<T> two, Predicate<T> isIndex) {
         int shared = Math.min(one.size(), two.size());
-        return one.subList(0, shared).equals(two.subList(0, shared));
+        for (int i = 0; i < shared; i++) {
+            if (!one.get(i).equals(two.get(i))) {
+                return isIndex.test(one.get(i)) != isIndex.test(two.get(i)) ? "conflict" : null;
+            }
+        }
+        return "overlap";
     }
 
     // DynamoDB prints a document path as its elements inside brackets, with a list
@@ -354,18 +383,14 @@ final class ProjectionEvaluator {
             wrapper.set("L", projectedList);
             return wrapper;
         }
-        if (!node.names.isEmpty()) {
-            if (src.has("M")) {
-                JsonNode projectedMap = projectMapEntries(src.get("M"), node);
-                if (projectedMap == null) {
-                    return null;
-                }
-                ObjectNode wrapper = MAPPER.createObjectNode();
-                wrapper.set("M", projectedMap);
-                return wrapper;
+        if (!node.names.isEmpty() && src.has("M")) {
+            JsonNode projectedMap = projectMapEntries(src.get("M"), node);
+            if (projectedMap == null) {
+                return null;
             }
-            // Defensive fallback for plain (non-DynamoDB-typed) nested objects.
-            return projectMapEntries(src, node);
+            ObjectNode wrapper = MAPPER.createObjectNode();
+            wrapper.set("M", projectedMap);
+            return wrapper;
         }
         return null;
     }
