@@ -344,7 +344,7 @@ the first one) and of the account's as `inheritedProperties`.
 The document is the one AWS describes: two statements with the same `DataIdentifier` list, one with an `Audit`
 operation and one with `Deidentify` and an empty `MaskConfig`, of at most 30,720 characters. Any other is refused with
 `InvalidParameterException`. Up to 10 custom identifiers (`Configuration.CustomDataIdentifier`) take a `Name` and a
-`Regex`.
+`Regex`, which may have a colon, too: AWS's list of its characters leaves that out, but CloudWatch Logs takes it.
 
 As on AWS, data is detected when an event is ingested: events from before the policy aren't masked, and
 in Floci those masked while there was one stay so after it is deleted. `GetLogEvents`, `FilterLogEvents`, Logs
