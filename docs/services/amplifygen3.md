@@ -411,10 +411,12 @@ curl "$API/rest/products?select=id,name" -H "apikey: $KEY"
 ```
 
 - A request with the publishable key runs as `anon`. One signed with AWS credentials for `amplifygen3` needs no key and
-  runs as `service_role`, for credentials of the account of the backend. Floci verifies the signature only with
-  [`FLOCI_AUTH_VALIDATE_SIGNATURES`](../configuration/multi-account.md), so without it anyone who reaches Floci can read
-  and change every row. The permission `amplifygen3:Connect` is not checked, even with IAM enforcement. A bearer token
-  is refused until sign-in runs, so nothing runs as `authenticated`.
+  runs as `service_role`, for credentials of the account of the backend. With [IAM enforcement](iam.md) the identity
+  that signs needs `amplifygen3:Connect` on the ARN of the branch, and gets `403` `FORBIDDEN` without it. Floci verifies
+  the signature only with [`FLOCI_AUTH_VALIDATE_SIGNATURES`](../configuration/multi-account.md), so without it anyone
+  who reaches Floci with the access key ID of such an identity, or with any if IAM is not enforced, can read and change
+  every row.
+- A bearer token is refused until sign-in runs, so nothing runs as `authenticated`.
 - Row-level security is on for every new table in `public`, and `anon` and `authenticated` cannot call a new function,
   until a migration grants access.
 - The errors, limits and statement timeouts are those of the Amplify User Guide. AWS documents the codes but few of the

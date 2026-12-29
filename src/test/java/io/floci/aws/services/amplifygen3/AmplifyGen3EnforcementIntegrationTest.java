@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PresignedUploads;
@@ -19,6 +20,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -31,6 +33,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,6 +57,9 @@ class AmplifyGen3EnforcementIntegrationTest {
 
     @Inject
     Gen3AccessLogs accessLogs;
+
+    @Inject
+    Gen3BranchStore branches;
 
     private String iam;
     private String user;
@@ -342,6 +348,62 @@ class AmplifyGen3EnforcementIntegrationTest {
         policy(statement("Allow", action, ARNS + app + "/environment/preview"));
         gen3(key).body(commit).when().post(path).then().statusCode(404)
                 .header("x-amzn-errortype", startsWith("ResourceNotFoundException"));
+    }
+
+    /** "A signed service_role request from an identity that has no amplifygen3:Connect permission on the branch". */
+    @Test
+    void aSignedRequestToABackendNeedsThePermissionToConnectToItsBranch() {
+        Gen3Branch branch = branch(ACCOUNT);
+        String key = user();
+
+        policy(statement("Allow", "amplifygen3:GetBranch", "*") + ","
+                + statement("Allow", "amplifygen3:Connect", branch.arn() + "-2"));
+        forbidden(signed(branch, key), "is not authorized to perform: amplifygen3:Connect on resource: \""
+                + branch.arn() + "\" because no identity-based policy allows");
+        policy(statement("Allow", "amplifygen3:Connect", branch.arn()));
+        connected(signed(branch, key));
+        policy(statement("Allow", "*", "*") + "," + statement("Deny", "amplifygen3:Connect", branch.arn()));
+        forbidden(signed(branch, key), "with an explicit deny");
+
+        connected(signed(branch, ACCOUNT));
+        connected(backend(branch).header("apikey", "publishable"));
+        backend(branch).when().get("/nothing").then().statusCode(401).body("code", equalTo("invalid_credential"));
+    }
+
+    @Test
+    void aSignedRequestToABackendNeedsAKeyThatIamKnows() {
+        Gen3Branch branch = branch("000000000000");
+
+        forbidden(signed(branch, uniqueName("nobody")), "The security token included in the request is invalid");
+        connected(signed(branch, "test"));
+    }
+
+    private Gen3Branch branch(String account) {
+        String id = uniqueName("gen3-");
+        Gen3Branch branch = new Gen3Branch(account, "us-east-1", "shop", "preview", id,
+                "arn:aws:amplifygen3:us-east-1:" + account + ":app/shop/environment/preview/branch/" + id, id, id, 0,
+                Gen3Branch.READY, null, List.of(new Gen3Branch.Key("1", "publishable", Gen3Branch.Key.ACTIVE, 0, 0)));
+        RequestScopes.runAs(account, "us-east-1", () -> branches.put(branch));
+        cleanup.register(() -> RequestScopes.runAs(account, "us-east-1", () -> branches.delete(branch)));
+        return branch;
+    }
+
+    private RequestSpecification backend(Gen3Branch branch) {
+        return given().port(endpoint.getPort()).header("Host", branch.id() + ".amplify-backend.localhost.floci.io");
+    }
+
+    private RequestSpecification signed(Gen3Branch branch, String accessKeyId) {
+        return backend(branch).header("Authorization", auth(accessKeyId, "amplifygen3"));
+    }
+
+    /** The backend has nothing at the path, which it says only to who may ask. */
+    private static void connected(RequestSpecification request) {
+        request.when().get("/nothing").then().statusCode(404).body("code", equalTo("NOT_FOUND"));
+    }
+
+    private static void forbidden(RequestSpecification request, String message) {
+        request.when().get("/nothing").then().statusCode(403).body("code", equalTo("FORBIDDEN"))
+                .body("message", containsString(message));
     }
 
     private String user() {

@@ -1,11 +1,14 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.services.amplify.SiteServerProxy.Call;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import io.vertx.core.http.HttpServerRequest;
@@ -30,6 +33,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -43,6 +47,8 @@ import java.util.UUID;
 public class Gen3BackendController {
 
     private static final String REST = "/rest";
+    /** What the identity that signs needs on the branch (Amplify User Guide, "Data API errors"). */
+    private static final String CONNECT = IamAuthorizedActions.clientAction(AmplifyGen3Service.SERVICE, "Branch");
     // Amplify User Guide, "Limits and errors" and "Data API errors".
     private static final int MAX_BODY = 10 * 1024 * 1024;
     private static final int MAX_SIGNED_BODY = 1024 * 1024;
@@ -53,14 +59,16 @@ public class Gen3BackendController {
 
     private final Gen3DataApi dataApi;
     private final Gen3Site site;
+    private final IamEnforcementFilter iamEnforcement;
     private final RequestContext requestContext;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
-    public Gen3BackendController(Gen3DataApi dataApi, Gen3Site site, RequestContext requestContext,
-                                 CurrentVertxRequest currentVertxRequest) {
+    public Gen3BackendController(Gen3DataApi dataApi, Gen3Site site, IamEnforcementFilter iamEnforcement,
+                                 RequestContext requestContext, CurrentVertxRequest currentVertxRequest) {
         this.dataApi = dataApi;
         this.site = site;
+        this.iamEnforcement = iamEnforcement;
         this.requestContext = requestContext;
         this.currentVertxRequest = currentVertxRequest;
     }
@@ -138,8 +146,10 @@ public class Gen3BackendController {
         if (path.equals("/health")) {
             return Response.ok("ok", MediaType.TEXT_PLAIN_TYPE);
         }
-        boolean signed = isSigned(request.getHeader(HttpHeaders.AUTHORIZATION));
-        Response.ResponseBuilder refusal = signed ? refusalOfSigner(branch, caller) : refusal(branch, request);
+        String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
+        boolean signed = isSigned(authorization);
+        Response.ResponseBuilder refusal = signed ? refusalOfSigner(branch, authorization, caller)
+                : refusal(branch, request);
         if (refusal != null) {
             return refusal;
         }
@@ -170,9 +180,28 @@ public class Gen3BackendController {
                 && signature.credential().endsWith("/" + AmplifyGen3Service.SERVICE + "/aws4_request");
     }
 
-    private static Response.ResponseBuilder refusalOfSigner(Gen3Branch branch, String caller) {
-        return branch.accountId().equals(caller) ? null : Gen3DataApi.error(403, "FORBIDDEN",
-                "The identity that signed the request is not of the account of the backend.");
+    /**
+     * Why the identity that signed may not run a request as {@code service_role}, or null. It is of the account of the
+     * backend and, with IAM enforcement on, has {@link #CONNECT} on the branch. No operation of the service has this
+     * route, so the filter leaves both, and whether the access key is one IAM knows, to be asked here.
+     */
+    private Response.ResponseBuilder refusalOfSigner(Gen3Branch branch, String authorization, String caller) {
+        if (!branch.accountId().equals(caller)) {
+            return forbidden("The identity that signed the request is not of the account of the backend.");
+        }
+        try {
+            return iamEnforcement.signedCallerRefusal(authorization, CONNECT, branch.arn(), Map.of())
+                    .map(refused -> forbidden(refused.message())).orElse(null);
+        } catch (AwsException e) {
+            if (e.getHttpStatus() >= 500) {
+                throw e;
+            }
+            return forbidden(e.getMessage());
+        }
+    }
+
+    private static Response.ResponseBuilder forbidden(String message) {
+        return Gen3DataApi.error(403, "FORBIDDEN", message);
     }
 
     private static Response.ResponseBuilder refusal(Gen3Branch branch, HttpServerRequest request) {
