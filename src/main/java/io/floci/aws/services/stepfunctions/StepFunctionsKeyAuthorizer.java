@@ -36,18 +36,24 @@ public class StepFunctionsKeyAuthorizer {
     private static final int KMS_REFUSAL_STATUS = 400;
     /** The operations that set a key, whose model gives them {@code InvalidEncryptionConfiguration} for a bad one. */
     private static final Set<String> CONFIGURING = Set.of("CreateStateMachine", "UpdateStateMachine", "CreateActivity");
+    /** What AWS puts before the reason a role cannot be assumed, as its evaluation suite records it. */
+    private static final String ASSUME_ROLE_FAILED =
+            "com.amazonaws.sfn.invoker.sts.AssumeRoleFailedCacheableException: ";
     private static final Pattern WORD_START = Pattern.compile("(?<=[a-z])(?=[A-Z])");
 
     private final IamEnforcementFilter iamEnforcementFilter;
     private final RoleResourceAccessAuthorizer roleAccess;
     private final KmsService kms;
+    private final LambdaTaskAuthorizer executionRoles;
 
     @Inject
     public StepFunctionsKeyAuthorizer(IamEnforcementFilter iamEnforcementFilter,
-                                      RoleResourceAccessAuthorizer roleAccess, KmsService kms) {
+                                      RoleResourceAccessAuthorizer roleAccess, KmsService kms,
+                                      LambdaTaskAuthorizer executionRoles) {
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.roleAccess = roleAccess;
         this.kms = kms;
+        this.executionRoles = executionRoles;
     }
 
     /** What an execution's role uses a key for, named as the guide names the kind of workflow or task. */
@@ -156,15 +162,19 @@ public class StepFunctionsKeyAuthorizer {
 
     /**
      * Checks the execution role {@code roleArn} for what {@code use} needs on {@code key}, in the order the table gives
-     * it. The role is the one making the requests, whoever started the execution.
+     * it. The role is the one making the requests, whoever started the execution, so Step Functions has to be able to
+     * assume it for the state machine first.
      *
-     * @throws AwsException {@code KmsAccessDeniedException} with KMS's message when the role's policies or the key's
-     *         refuse one of the actions, or the role does not exist
+     * @throws AwsException {@code KmsAccessDeniedException}, with KMS's message when the role's policies or the key's
+     *         refuse one of the actions, or with the reason Step Functions cannot assume the role
      */
-    void authorizeRole(String roleArn, RoleUse use, EncryptionKey key) {
+    void authorizeRole(String roleArn, String stateMachineArn, RoleUse use, EncryptionKey key) {
         if (!iamEnforcementFilter.enforces()) {
             return;
         }
+        executionRoles.assumptionRefusal(roleArn, stateMachineArn).ifPresent(refusal -> {
+            throw new AwsException("KmsAccessDeniedException", ASSUME_ROLE_FAILED + refusal, KMS_REFUSAL_STATUS);
+        });
         AwsArnUtils.Arn resource = AwsArnUtils.parse(key.resourceArn());
         List<IamAuthorizedActions.RoleAction> actions = IamAuthorizedActions.executionRole("states", use.kind());
         if (actions.isEmpty()) {

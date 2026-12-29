@@ -871,7 +871,8 @@ for this: Floci fails the execution with `States.Runtime`, "An execution failed 
 process", which no `Retry`, `Catch` or Map failure tolerance takes, with the refusal's message as the cause.
 An activity's task under a key KMS refuses is not scheduled, and its `ActivityScheduleFailed` event fails the execution
 with `States.Runtime` too. When the parent of a `.sync` task ends first, Step Functions stops the child whatever state
-the child's key is in: no caller asks for that stop.
+the child's key is in: no caller asks for that stop. A `.sync` task that waits for its child reads what it ended
+with, so it fails with `States.TaskFailed` and KMS's message when KMS doesn't use the child's key by then.
 
 ## Customer managed keys under IAM enforcement
 
@@ -911,6 +912,10 @@ it names:
 - A task of another state machine: `arn:aws:states:::aws-sdk:sfn:startSyncExecution` needs `kms:Decrypt` on the child's
   key for the role the task runs as, its `Credentials` role or else the execution's. A refused task fails with
   `Sfn.KmsAccessDeniedException`.
+- A task that waits for another state machine's execution (`arn:aws:states:::states:startExecution.sync` and `.sync:2`)
+  reads what it ended with through `DescribeExecution`, so the task's role needs `kms:Decrypt` on the child's key. A
+  refused task fails with `States.TaskFailed` and KMS's message once the child has ended, as
+  [AWS's evaluation suite records it](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/kms__stepfunctions/check_nested_sync_parent_role_without_child_key_decrypt_denied.py).
 - An API Gateway REST or WebSocket `AWS` integration with Step Functions: the role its credentials name or, where a REST
   API's credentials pass the caller through (`arn:aws:iam::*:user/*`), the signer of the `AWS_IAM` method's request. A
   REST integration that names no credentials, or passes through a caller nobody signed for, has no caller to check.
@@ -927,9 +932,12 @@ KMS directly, you must grant AWS KMS permissions on the execution role."
 These are the `executionRole` section of the same file, generated from the page's sentences on the role. They are checked
 against the role's policies and the key's with the same encryption context, and without `kms:ViaService`, which applies
 only "when AWS KMS permissions are required by the API caller". A refused start records no execution, whether a request,
-a nested execution, EventBridge, EventBridge Scheduler or EventBridge Pipes makes it, and a role that does not exist is
-refused. A repeated `StartExecution` that returns the running execution starts nothing, so it needs no permission. The guide names no error for a refused activity task: Floci fails it with `States.Permissions`, "A Task state
-failed because it had insufficient privileges to run the specified code."
+a nested execution, EventBridge, EventBridge Scheduler or EventBridge Pipes makes it. A start is refused too when the
+role does not exist or its trust policy does not let Step Functions assume it for the state machine, with the message
+[AWS's evaluation suite records](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/kms__stepfunctions/check_sfn_execution_role_trust_source_account_mismatch_blocks_cmk_execution.py).
+A repeated `StartExecution` that returns the running execution starts nothing, so it needs no permission. The guide
+names no error for a refused activity task: Floci fails it with `States.Permissions`, "A Task state failed because it
+had insufficient privileges to run the specified code."
 
 The role is checked when an execution starts, each time it asks for a data key again ([above](#keys-kms-does-not-use)),
 and when it schedules an activity's task. `SendTaskSuccess`, and `SendTaskFailure` and `StopExecution` with an `error`
@@ -937,9 +945,7 @@ or a `cause`, write data into the running execution, so they ask for its data ke
 with `KmsAccessDeniedException` when the execution's role may no longer use the key, and the task keeps waiting. The
 guide: "Adding kms:ViaService condition to an execution role can prevent
 a new execution from starting or cause a running execution to fail." A permission taken away from a running
-execution's role fails it with `States.Runtime` at that next request. A nested `.sync` execution's output is
-not checked against the calling role. AWS reads it by polling `DescribeExecution` or from an event, and its guide says
-such a task "may complete properly using events, even when the role lacks the required permissions for polling".
+execution's role, or its trust policy, fails it with `States.Runtime` at that next request.
 
 ## Lambda tasks under IAM enforcement
 

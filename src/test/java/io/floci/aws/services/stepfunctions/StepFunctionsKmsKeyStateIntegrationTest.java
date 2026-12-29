@@ -29,6 +29,7 @@ import software.amazon.awssdk.services.sfn.model.KmsKeyState;
 import software.amazon.awssdk.services.sfn.model.StateMachineType;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
@@ -215,6 +216,27 @@ class StepFunctionsKmsKeyStateIntegrationTest {
 
         await().until(() -> sfn.describeExecution(request -> request.executionArn(childExecution)
                 .includedData(IncludedData.METADATA_ONLY)).status(), ExecutionStatus.ABORTED::equals);
+    }
+
+    /** A {@code .sync} task reads what its child ended with as any caller of DescribeExecution does. */
+    @Test
+    void aTaskDoesNotReadWhatItsChildEndedWithUnderADisabledKey() {
+        String child = createMachine(key, StateMachineType.STANDARD, """
+                {"StartAt":"Hold","States":{"Hold":{"Type":"Wait","Seconds":4,"End":true}}}""");
+        String parent = createMachine(null, StateMachineType.STANDARD, """
+                {"StartAt":"Run","States":{"Run":{"Type":"Task",
+                "Resource":"arn:aws:states:::states:startExecution.sync:2",
+                "Parameters":{"StateMachineArn":"%s"},"End":true}}}""".formatted(child));
+        String parentExecution = sfn.startExecution(request -> request.stateMachineArn(parent)).executionArn();
+        await().until(() -> !sfn.listExecutions(request -> request.stateMachineArn(child)).executions().isEmpty());
+
+        kms.disableKey(request -> request.keyId(key));
+
+        DescribeExecutionResponse ended = await().atMost(Duration.ofSeconds(30)).until(
+                () -> sfn.describeExecution(request -> request.executionArn(parentExecution)),
+                answer -> answer.status() != ExecutionStatus.RUNNING);
+        assertEquals("States.TaskFailed", ended.error(), ended.toString());
+        assertTrue(ended.cause().startsWith(key + " is disabled. (Service: Kms, Status Code: 400"), ended.cause());
     }
 
     @Test
