@@ -109,6 +109,36 @@ final class VpcRoutingCommands {
         }
     }
 
+    /**
+     * Forgets the hardware addresses of next hops. {@code ip} removes an entry again as long as it finds one, at most ten
+     * times, and then fails. A namespace that sends meanwhile makes its entry anew each time, from an answer that is as
+     * new as this command wants it, so that failure is none. {@code -force} goes on to the next hop after it. Every other end of
+     * {@code ip}, one without a message or by a signal too, ends the script.
+     */
+    private static String forgetNeighbors(List<String> neighbors) {
+        if (neighbors.isEmpty()) {
+            return "";
+        }
+        StringBuilder script = new StringBuilder("said=$(ip -4 -force -batch - 2>&1 <<FLOCI_NEIGHBORS\n");
+        neighbors.forEach(neighbor -> script.append("neigh flush to ").append(neighbor).append('\n'));
+        return script.append("""
+                FLOCI_NEIGHBORS
+                ) || {
+                  failed=$? again=
+                  while read -r message; do
+                    case "$message" in
+                      *'Flush not complete'*) again=1 ;;
+                      ''|'Command failed -:'*) ;;
+                      *) again=; break ;;
+                    esac
+                  done <<EOF
+                $said
+                EOF
+                  [ -n "$again" ] && [ "$failed" -lt 128 ] || { printf '%s\\n' "$said" >&2; exit "$failed"; }
+                }
+                """).toString();
+    }
+
     /** Closes a namespace that is registered, in one exec with {@code command}, which runs only if that succeeds. */
     static String guardedEndpoint(String command) {
         return endpointGuard() + command;
@@ -134,10 +164,11 @@ final class VpcRoutingCommands {
      * @param chains makes the table and its chains where they are missing, each dropping what no rule accepts
      * @param exit the chain that everything leaving the namespace passes
      * @param routes for each destination, the rest of its route as {@code ip route} takes and prints it
+     * @param neighbors the next hops whose hardware address may have changed, each with its device
      * @param commands what else {@code ip} has to do, before the routes
      */
-    private static String change(String chains, String exit, Map<String, String> routes, List<String> commands,
-                                 String rules) {
+    private static String change(String chains, String exit, Map<String, String> routes, List<String> neighbors,
+                                 List<String> commands, String rules) {
         StringBuilder script = new StringBuilder("set -eu\nwanted='\n");
         routes.forEach((destination, way) -> script.append(destination).append(' ').append(way).append('\n'));
         script.append("'\n").append(ROUTE_CHANGES)
@@ -146,7 +177,8 @@ final class VpcRoutingCommands {
                 // Inserted last, so ahead of every rule that accepts.
                 .append("drop=\n[ -z \"$closed\" ] || drop=\"insert rule ").append(exit)
                 .append(" ip daddr { ${closed%, } } counter drop\"\n")
-                .append("nft -f - <<FLOCI_RULES\n$rules$drop\nFLOCI_RULES\n");
+                .append("nft -f - <<FLOCI_RULES\n$rules$drop\nFLOCI_RULES\n")
+                .append(forgetNeighbors(neighbors));
         if (commands.isEmpty()) {
             script.append("[ -z \"$changes\" ] || ");
         }
@@ -269,7 +301,7 @@ final class VpcRoutingCommands {
         String source = VpcRouteSelection.ipv4(privateAddress);
         // A retained namespace can cache the retired MAC of a recreated next hop.
         List<String> refresh = hops.stream()
-                .map(hop -> "neigh flush to " + hop.gateway() + "/32 dev " + hop.device()).distinct().toList();
+                .map(hop -> hop.gateway() + "/32 dev " + hop.device()).distinct().toList();
         Map<String, String> routes = new LinkedHashMap<>();
         for (Hop hop : hops) {
             routes.put(hop.destination(), "via " + hop.gateway() + " dev " + hop.device() + " src " + source);
@@ -374,7 +406,7 @@ final class VpcRoutingCommands {
             }
         }
         rules.append("add rule inet floci_vpc_routes egress counter drop\n");
-        return change(ENDPOINT_CHAINS, "inet floci_vpc_routes egress", routes, refresh, rules + translations);
+        return change(ENDPOINT_CHAINS, "inet floci_vpc_routes egress", routes, refresh, List.of(), rules + translations);
     }
 
     /** The rest of a route that leaves by {@code device} without a gateway. */
@@ -675,7 +707,7 @@ final class VpcRoutingCommands {
                     .append("\" ip saddr ").append(vpc).append(" ip daddr ").append(address)
                     .append(" snat ip to ").append(external).append('\n');
         }
-        return change(NAT_CHAINS, "inet floci_public_nat forwarding", routes,
+        return change(NAT_CHAINS, "inet floci_public_nat forwarding", routes, List.of(),
                 List.of("route flush default", "address replace " + external + "/32 dev lo"), rules.toString());
     }
 
@@ -749,7 +781,7 @@ final class VpcRoutingCommands {
         }
         publicCallerRules(rules, callers, external, "{ 80, 443 }");
         publicCallerRules(rules, albCallers, albPublic, "{ 80, 443 }");
-        return change(API_CHAINS, "inet floci_public_api egress", routes, commands, rules.toString());
+        return change(API_CHAINS, "inet floci_public_api egress", routes, List.of(), commands, rules.toString());
     }
 
     private static void publicCallerRules(StringBuilder rules, List<Hop> callers, String address, String ports) {
