@@ -579,37 +579,27 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
     }
 
     /**
-     * The volume a CreateVolume makes, as EC2 will hold it ({@link Ec2Service#plannedVolume}), from its parameters as
-     * its handler reads them, and as IAM reads it ({@link Ec2Service#iamReadVolume}); none where the handler or the
-     * create refuses them, which then make nothing.
+     * The volume a CreateVolume request makes, as EC2 will hold it once made ({@link Ec2Service#createdVolume}) and as
+     * IAM reads it ({@link Ec2Service#iamReadVolume}), of the parameters its handler reads
+     * ({@link Ec2CreateVolumeInputs}); none where the handler or the create refuses them, making none.
      */
     private List<Object> createdVolume(Map<String, String> request, String region) {
-        Integer size;
-        Integer iops;
-        Integer throughput;
+        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
+        request.forEach(sent::putSingle);
+        Ec2CreateVolumeInputs inputs;
         try {
-            size = handlerInt(request.get("Size"));
-            iops = handlerInt(request.get("Iops"));
-            throughput = handlerInt(request.get("Throughput"));
-        } catch (NumberFormatException refused) {
+            inputs = Ec2CreateVolumeInputs.from(sent);
+        } catch (AwsException refused) {
             return List.of();
         }
-        if (size != null && size < 0 || iops != null && iops <= 0
-                || (size == null || size == 0) && !isSet(request.get("SnapshotId"))) {
-            // As the handler refuses them (requireVolumeSize, and its Iops check): such a create makes nothing. A size
-            // of 0 with a snapshot is unset, so the volume takes the snapshot's size. The volume's type and its size's
+        if (inputs.size() < 0 || inputs.iops() != null && inputs.iops() <= 0
+                || inputs.size() == 0 && !isSet(inputs.snapshotId())) {
+            // As the handler refuses them (requireVolumeSize, and its Iops check). The volume's type and its size's
             // range are checked by the plan itself, as the create checks them.
             return List.of();
         }
-        return ec2.plannedVolume(region, request.get("AvailabilityZone"), request.get("VolumeType"),
-                        size == null ? 0 : size, "true".equalsIgnoreCase(request.get("Encrypted")),
-                        request.get("KmsKeyId"), iops == null ? 0 : iops, throughput, request.get("SnapshotId"))
+        return ec2.createdVolume(region, inputs)
                 .<List<Object>>map(volume -> List.of(Ec2Service.iamReadVolume(volume))).orElse(List.of());
-    }
-
-    /** A Query integer as the handler reads it: null for none, refused when it is not one. */
-    private static Integer handlerInt(String value) {
-        return value == null || value.isBlank() ? null : Integer.valueOf(Integer.parseInt(value));
     }
 
     /**

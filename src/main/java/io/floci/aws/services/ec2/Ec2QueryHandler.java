@@ -844,7 +844,7 @@ public class Ec2QueryHandler {
         return mappings;
     }
 
-    private Integer parseOptionalInt(String value) {
+    static Integer parseOptionalInt(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
@@ -8841,23 +8841,15 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
-        String availabilityZone = p.getFirst("AvailabilityZone");
-        String volumeType = p.getFirst("VolumeType");
-        String sizeStr = p.getFirst("Size");
-        Integer suppliedSize = parseOptionalInt(sizeStr);
-        // Unset is 0: a volume from a snapshot then takes the snapshot's size, as it does for an explicit 0.
-        int size = suppliedSize != null ? suppliedSize : 0;
-        String encryptedStr = p.getFirst("Encrypted");
-        // Unset is null: only an explicit false is refused for an encrypted snapshot.
-        Boolean encrypted = encryptedStr == null || encryptedStr.isBlank() ? null : "true".equalsIgnoreCase(encryptedStr);
-        // Unset is null: an explicit 0 is refused, as AWS refuses it.
-        Integer iops = parseOptionalInt(p.getFirst("Iops"));
-        Integer throughput = parseOptionalInt(p.getFirst("Throughput"));
+        // Read as its authorization reads them (Ec2StoredResourceArns#made), so IAM checks the volume made here.
+        Ec2CreateVolumeInputs inputs = Ec2CreateVolumeInputs.from(p);
+        String volumeType = inputs.volumeType();
+        int size = inputs.size();
+        Integer iops = inputs.iops();
+        Integer throughput = inputs.throughput();
+        String snapshotId = inputs.snapshotId();
 
-        String snapshotId = p.getFirst("SnapshotId");
-        String kmsKeyId = p.getFirst("KmsKeyId");
-
-        requireVolumeSize(suppliedSize != null ? sizeStr : null, size, snapshotId, volumeType, iops, throughput);
+        requireVolumeSize(inputs.sizeParameter(), size, snapshotId, volumeType, iops, throughput);
         List<Tag> volumeTags = parseTagsForResource(p, Ec2ResourceType.VOLUME.typeName());
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,
@@ -8871,8 +8863,9 @@ public class Ec2QueryHandler {
         // dry run stores no volume and creates no backing file.
         checkDryRun(p);
 
-        Volume vol = service.createVolume(region, availabilityZone, volumeType, size,
-                encrypted, kmsKeyId, iops, throughput, snapshotId, volumeTags, p.getFirst("ClientToken"));
+        Volume vol = service.createVolume(region, inputs.availabilityZone(), volumeType, size,
+                inputs.encrypted(), inputs.kmsKeyId(), iops, throughput, snapshotId, volumeTags,
+                p.getFirst("ClientToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVolumeResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
