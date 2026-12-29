@@ -92,6 +92,24 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         assertEquals("true", attributes.get("RawMessageDelivery"));
     }
 
+    // Catches: a subscription update that SNS refuses halfway, at a dead-letter queue of another account, keeps the
+    // filter and the delivery setting it had already written, as the failed resource finished no change.
+    @Test
+    void anUpdateRefusedHalfwayGivesTheSubscriptionItsPreviousSettings() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        String subscription = output(stack.create(subscriptionTemplate(
+                "\"FilterPolicy\": {\"color\": [\"blue\"]}, \"RawMessageDelivery\": true", false)), "SubscriptionArn");
+
+        stack.update(subscriptionTemplate("\"FilterPolicy\": {\"color\": [\"red\"]}, \"RedrivePolicy\": "
+                + "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:999988887777:dlq\"}", false),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        Map<String, String> attributes = subscriptionAttributes(sns, subscription);
+        assertTrue(attributes.get("FilterPolicy").contains("blue"), attributes.get("FilterPolicy"));
+        assertEquals("true", attributes.get("RawMessageDelivery"));
+        assertEquals("", attributes.getOrDefault("RedrivePolicy", ""));
+    }
+
     // Catches: an update that only changed the display name ended in UPDATE_ROLLBACK_FAILED when a later
     // resource failed, as nothing recorded the name before it.
     @Test
