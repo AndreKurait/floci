@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -68,8 +69,8 @@ class LambdaUrlAuthorizerTest {
 
     private static LambdaUrlAuthorizer.Decision decide(IamEnforcementFilter enforcement, LambdaUrlConfig url) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        return new LambdaUrlAuthorizer(enforcement, JacksonConfig.jsonMapper(), config,
+        return new LambdaUrlAuthorizer(enforcement, JacksonConfig.jsonMapper(), config, mock(RegionResolver.class),
                 new ResolvedServiceCatalog(config))
-                .decide(url, mock(HttpHeaders.class), mock(UriInfo.class));
+                .decide(url, "us-east-1", mock(HttpHeaders.class), mock(UriInfo.class));
     }
 }

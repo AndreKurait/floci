@@ -60,7 +60,7 @@ class LambdaUrlInvocationControllerTest {
     /** Lets every invocation through, as with IAM enforcement off. */
     private static LambdaUrlAuthorizer allowingAuthorizer() {
         LambdaUrlAuthorizer authorizer = mock(LambdaUrlAuthorizer.class);
-        when(authorizer.decide(any(), any(), any())).thenReturn(LambdaUrlAuthorizer.Decision.INVOKE);
+        when(authorizer.decide(any(), any(), any(), any())).thenReturn(LambdaUrlAuthorizer.Decision.INVOKE);
         return authorizer;
     }
 

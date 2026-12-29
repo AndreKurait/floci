@@ -20,8 +20,8 @@ selection, with its reason on stderr:
   One that is wired without being named (CDI events, producers, reflection), that nothing names or that other shared
   code names reaches every container.
 - A change to the group patterns and timeouts of select-nightly-checks.sh reaches the groups whose timeout it changes
-  or that gain or lose a check that exists at both commits. Any other change to that script, this one or
-  nightly-checks.yml that is more than comments reaches everything.
+  or that gain or lose a check that exists at both commits. Any other change to that script, this one,
+  nightly-checks.yml or run-nightly-checks.sh that is more than comments reaches everything.
 Whatever this cannot place reaches every container.
 """
 import json
@@ -40,6 +40,7 @@ YAML = ('src/main/resources/application.yml', 'src/test/resources/application.ym
 WORKFLOW = '.github/workflows/nightly-checks.yml'
 SELECTOR = '.github/ci/select-nightly-checks.sh'
 ANALYZER = '.github/ci/nightly_change_scope.py'
+RUN_SCRIPT = '.github/ci/run-nightly-checks.sh'
 TESTS = 'src/test/java/'
 
 # The interfaces of EmulatorConfig with one accessor per service.
@@ -267,6 +268,10 @@ class Scope:
         if old != new:
             self.add('everything', f'{WORKFLOW} changed')
 
+    def run_script(self):
+        if code(at_base(self.base, RUN_SCRIPT)) != code(checked_out(RUN_SCRIPT)):
+            self.add('everything', f'{RUN_SCRIPT} changed')
+
     def selector(self):
         old_script = at_base(self.base, SELECTOR)
         if old_script is None:
@@ -319,6 +324,8 @@ def main():
             scope.docker(path)
         elif path == WORKFLOW:
             scope.workflow()
+        elif path == RUN_SCRIPT:
+            scope.run_script()
         elif path == SELECTOR:
             scope.selector()
         elif path == ANALYZER:

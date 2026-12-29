@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -42,19 +43,21 @@ public class LambdaUrlAuthorizer {
     private static final String NONE = "NONE";
 
     /** What a function URL does with a request before its function runs. */
-    enum Decision { INVOKE, SIGNED_FOR_ANOTHER_SERVICE, FORBIDDEN }
+    enum Decision { INVOKE, SIGNED_FOR_ANOTHER_SERVICE, SIGNED_FOR_ANOTHER_REGION, FORBIDDEN }
 
     private final IamEnforcementFilter iamEnforcement;
     private final ObjectMapper objectMapper;
     private final EmulatorConfig config;
+    private final RegionResolver regionResolver;
     private final Set<String> signingNames;
 
     @Inject
     public LambdaUrlAuthorizer(IamEnforcementFilter iamEnforcement, ObjectMapper objectMapper, EmulatorConfig config,
-                               ResolvedServiceCatalog catalog) {
+                               RegionResolver regionResolver, ResolvedServiceCatalog catalog) {
         this.iamEnforcement = iamEnforcement;
         this.objectMapper = objectMapper;
         this.config = config;
+        this.regionResolver = regionResolver;
         this.signingNames = catalog.signingNames(catalog.byResourceClass(LambdaController.class).orElseThrow());
     }
 
@@ -64,12 +67,12 @@ public class LambdaUrlAuthorizer {
     }
 
     /**
-     * What {@code urlConfig}, the stored function URL the request was sent to, does with it. Under {@code AWS_IAM} the
-     * service it is signed for is checked wherever its signature or its caller is, of the credential both checks read;
-     * under {@code NONE} a signature is the function's to read, whatever service it names. A failure inside Floci is
-     * thrown rather than taken for a refusal.
+     * What {@code urlConfig}, the stored function URL of {@code region} the request was sent to, does with it. Under
+     * {@code AWS_IAM} the service and the Region it is signed for are checked wherever its signature or its caller is,
+     * of the credential both checks read; under {@code NONE} a signature is the function's to read, whatever it names.
+     * A failure inside Floci is thrown rather than taken for a refusal.
      */
-    Decision decide(LambdaUrlConfig urlConfig, HttpHeaders headers, UriInfo uriInfo) {
+    Decision decide(LambdaUrlConfig urlConfig, String region, HttpHeaders headers, UriInfo uriInfo) {
         boolean enforced = iamEnforcement.enforces();
         if (!enforced && !config.auth().validateSignatures()) {
             return Decision.INVOKE;
@@ -81,15 +84,17 @@ public class LambdaUrlAuthorizer {
         boolean signed = AWS_IAM.equals(JsonNodes.asText(stored.path("AuthType"), null));
         String authorization = signed ? IamEnforcementFilter.requestAuthorization(
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()) : null;
-        if (signed && isSignedForAnotherService(authorization)) {
-            return Decision.SIGNED_FOR_ANOTHER_SERVICE;
+        if (signed) {
+            String credential = IamEnforcementFilter.signedCredential(authorization);
+            if (SigV4CredentialScope.serviceName(credential).filter(name -> !signingNames.contains(name)).isPresent()) {
+                return Decision.SIGNED_FOR_ANOTHER_SERVICE;
+            }
+            String signedRegion = regionResolver.resolveRegionFromAuthOrNull(credential);
+            if (signedRegion != null && !signedRegion.equals(region)) {
+                return Decision.SIGNED_FOR_ANOTHER_REGION;
+            }
         }
         return !enforced || allows(stored, signed, authorization) ? Decision.INVOKE : Decision.FORBIDDEN;
-    }
-
-    private boolean isSignedForAnotherService(String authorization) {
-        return SigV4CredentialScope.serviceName(IamEnforcementFilter.signedCredential(authorization))
-                .filter(name -> !signingNames.contains(name)).isPresent();
     }
 
     /** Whether IAM lets the request invoke the function behind {@code stored}, the copy of its URL. */

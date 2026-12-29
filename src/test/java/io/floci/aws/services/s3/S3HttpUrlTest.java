@@ -225,4 +225,12 @@ class S3HttpUrlTest {
         assertThat(S3HttpUrl.parse("http://my.bucket.s3.localhost.floci.io:4566/b.txt", SUFFIX),
                 equalTo(new S3Uri("my.bucket", "b.txt")));
     }
+
+    @Test
+    void aBucketInFrontOfS3OnAnotherDomain_isTheBucket() {
+        assertThat(S3HttpUrl.parse("http://templates.s3.example.internal:4566/a/b.json", SUFFIX),
+                equalTo(new S3Uri("templates", "a/b.json")));
+        assertThat(S3HttpUrl.parse("http://s3.example.internal:4566/templates/a/b.json", SUFFIX),
+                equalTo(new S3Uri("templates", "a/b.json")));
+    }
 }
