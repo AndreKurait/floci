@@ -13481,6 +13481,58 @@
         }
       ]
     },
+    "cognito-idp": {
+      "CreateUserPool": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "cognito-idp",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "userpool-id": "name"
+            }
+          },
+          "undocumented": [
+            "kms:GrantConstraintSourceArn",
+            "kms:GrantConstraintType"
+          ],
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Operations": null
+          }
+        }
+      ],
+      "UpdateUserPool": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "cognito-idp",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "userpool-id": "name"
+            }
+          },
+          "undocumented": [
+            "kms:GrantConstraintSourceArn",
+            "kms:GrantConstraintType"
+          ],
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Operations": null
+          }
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.UserPool;
@@ -83,9 +84,11 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     private static final Object DETERMINISTIC_CLIENT_ID_LOCK = new Object();
 
     private final CognitoService cognitoService;
+    private final CfnOperationCaller operationCaller;
 
-    public CognitoCfnProvisioner(CognitoService cognitoService) {
+    public CognitoCfnProvisioner(CognitoService cognitoService, CfnOperationCaller operationCaller) {
         this.cognitoService = cognitoService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -298,9 +301,9 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     req.put(MFA_MODE, mode == null ? "OFF" : mode);
                 }
             }
-            pool = cognitoService.updateUserPool(req, ctx.region());
+            pool = cognitoService.updateUserPool(req, ctx.region(), operationCaller.caller(ctx.region()));
         } else {
-            pool = cognitoService.createUserPool(req, ctx.region());
+            pool = cognitoService.createUserPool(req, ctx.region(), operationCaller.caller(ctx.region()));
         }
 
         r.setPhysicalId(pool.getId());

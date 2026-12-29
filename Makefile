@@ -1641,6 +1641,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_lambda_web_kms_permissions.py \
 	tools/aws/sources/agentcore-kms-permissions.json tools/aws/fetch_agentcore_kms_permissions.py \
 	tools/aws/test_fetch_agentcore_kms_permissions.py \
+	tools/aws/sources/cognito-kms-permissions.json \
+	tools/aws/fetch_cognito_kms_permissions.py \
+	tools/aws/test_fetch_cognito_kms_permissions.py \
 	tools/aws/sources/verifiedpermissions-kms-permissions.json \
 	tools/aws/fetch_verifiedpermissions_kms_permissions.py \
 	tools/aws/test_fetch_verifiedpermissions_kms_permissions.py \

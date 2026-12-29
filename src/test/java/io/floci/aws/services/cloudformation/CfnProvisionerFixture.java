@@ -881,7 +881,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new PipesCfnProvisioner(pipesService, objectMapper));
             }
             if (cognitoService != null) {
-                discovered.add(new CognitoCfnProvisioner(cognitoService));
+                discovered.add(new CognitoCfnProvisioner(cognitoService, mock(CfnOperationCaller.class)));
                 discovered.add(new CognitoLogDeliveryCfnProvisioner(cognitoService));
                 discovered.add(new CognitoIdentityPoolCfnProvisioner(mock(CognitoIdentityService.class),
                         CfnResourceAccesses.unchecked()));

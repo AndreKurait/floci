@@ -10412,6 +10412,87 @@ def test_an_opensearch_guide_the_generator_cannot_read_fails_rather_than_droppin
         opensearch_forwarded(**changed)
 
 
+# The Amazon Cognito developer guide on the key of a user pool's custom sender triggers, as
+# tools/aws/fetch_cognito_kms_permissions.py copies it.
+SENDER_KEY_SOURCE = {"grant": {"action": "kms:CreateGrant",
+                               "context": {"key": "userpool-id", "holds": "us-west-2_EXAMPLE"}},
+                     "viaService": "cognito-idp.us-east-1.amazonaws.com"}
+SENDER_KEY_REFERENCE = [
+    {**service("cognito-idp", {name: [f"cognito-idp:{name}"] for name in (
+        "CreateUserPool", "UpdateUserPool", "DeleteUserPool")}),
+     "Resources": [{"Name": "userpool", "ARNFormats": [
+         "arn:${Partition}:cognito-idp:${Region}:${Account}:userpool/${UserPoolId}"]}]},
+    {"Name": "kms", "Actions": [{"Name": "CreateGrant", "Resources": [{"Name": "key"}], "ActionConditionKeys": [
+        "kms:GrantOperations", "kms:ViaService"]}]}]
+SENDER_HANDLERS = {"AWS::Cognito::UserPool": {"handlers": {
+    "create": ["cognito-idp:CreateUserPool", "kms:CreateGrant"],
+    "update": ["cognito-idp:UpdateUserPool", "kms:CreateGrant"]}}}
+
+
+def sender_model(endpoint="cognito-idp", key="KMSKeyID", pattern=r"[\w-]+_[0-9a-zA-Z]+"):
+    pool = {"UserPoolId": {"shape": "UserPoolIdType"}}
+    config = {"LambdaConfig": {"shape": "LambdaConfigType"}}
+    return {"metadata": {"endpointPrefix": endpoint},
+            "operations": {name: {"input": {"shape": name}} for name in (
+                "CreateUserPool", "UpdateUserPool", "DeleteUserPool")},
+            "shapes": {"CreateUserPool": {"type": "structure", "members": config},
+                       "UpdateUserPool": {"type": "structure", "members": {**pool, **config}},
+                       "DeleteUserPool": {"type": "structure", "members": pool},
+                       "LambdaConfigType": {"type": "structure", "members": {key: {"shape": "ArnType"}}},
+                       "ArnType": {"type": "string"}, "UserPoolIdType": {"type": "string", "pattern": pattern}}}
+
+
+def cognito_forwarded(documents=SENDER_KEY_REFERENCE, source=SENDER_KEY_SOURCE, model=None, handlers=SENDER_HANDLERS):
+    return r.cognito_forwarded(documents, source, model or sender_model(), handlers)
+
+
+def test_whoever_creates_or_updates_a_user_pool_creates_the_grant_on_its_custom_senders_key():
+    use = {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "cognito-idp",
+           "context": {"member": "Constraints.EncryptionContextSubset", "pairs": {"userpool-id": "name"}},
+           "undocumented": ["kms:GrantConstraintSourceArn", "kms:GrantConstraintType"],
+           "request": dict.fromkeys(("GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal",
+                                     "RetiringServicePrincipal", "Operations"))}
+    # Not an operation that names no key.
+    assert cognito_forwarded() == {"cognito-idp": {"CreateUserPool": [use], "UpdateUserPool": [use]}}
+    assert r._forwarded_context_holds(use["context"])
+    assert cognito_forwarded(SENDER_KEY_REFERENCE[1:]) == {}
+    assert cognito_forwarded(SENDER_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_cognito_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["cognito-idp"]
+    assert r.cognito_forwarded(SENDER_KEY_REFERENCE, r.load_cognito_kms_permissions())["cognito-idp"] == vendored
+
+
+def test_the_vendored_custom_sender_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_cognito_kms_permissions(tmp_path / "cognito-kms-permissions.json")
+
+
+def sender_source(action="kms:CreateGrant", key="userpool-id", holds="us-west-2_EXAMPLE",
+                  via="cognito-idp.us-east-1.amazonaws.com"):
+    return {"grant": {"action": action, "context": {"key": key, "holds": holds}}, "viaService": via}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": sender_source(via="cognito-sync.us-east-1.amazonaws.com")}, "not through cognito-idp"),
+    ({"model": sender_model(endpoint="cognito-sync")}, "not through cognito-sync"),
+    ({"source": sender_source(key="pool-id")}, "not a user pool's ID"),
+    ({"source": sender_source(holds="arn:aws:cognito-idp:us-west-2:111122223333:userpool/us-west-2_EXAMPLE")},
+     "not a user pool's ID"),
+    ({"source": sender_source(action="kms:Encrypt")}, "not a grant's creation"),
+    ({"handlers": {"AWS::Cognito::UserPool": {"handlers": {"create": ["kms:CreateGrant"], "update": []}}}},
+     r"the handlers \['update'\]"),
+    ({"model": sender_model(key="KeyId")}, "name a KMSKeyID are \\[\\]"),
+    ({"documents": [{**SENDER_KEY_REFERENCE[0], "Operations": []}, SENDER_KEY_REFERENCE[1]]},
+     "not some the Service Reference lists"),
+    ({"documents": [SENDER_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_a_cognito_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        cognito_forwarded(**changed)
+
+
 # The Verified Permissions user guide on the key of a policy store, as
 # tools/aws/fetch_verifiedpermissions_kms_permissions.py copies it.
 STORE_PAIR = "aws:verifiedpermissions:policy-store-arn"

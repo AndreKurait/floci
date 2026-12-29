@@ -3962,6 +3962,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Verified Permissions' come from its user guide, for the operation that makes a policy store with a key and for those on
   what is in it, with the encryption context the guide gives: see
   [Customer managed keys](verifiedpermissions.md#kms-keys).
+  Cognito's comes from its developer guide, for creating or updating a user pool with a custom sender trigger: see
+  [Access to the key](cognito.md#custom-sender-key).
   Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
   `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
   [KMS keys](dsql.md#kms-keys).

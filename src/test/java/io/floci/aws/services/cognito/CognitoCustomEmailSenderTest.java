@@ -2,6 +2,7 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -15,6 +16,8 @@ import io.floci.aws.services.cognito.verification.CognitoMessageDispatcher;
 import io.floci.aws.services.cognito.verification.CustomSenderCodeEncryptor;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
+import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -108,17 +111,22 @@ class CognitoCustomEmailSenderTest {
         ses = mock(SesService.class);
         sns = mock(SnsService.class);
         codes = new VerificationCodeService(storageFactory, Clock.systemUTC());
+        ForwardedRequestAuthorizer unenforced = new ForwardedRequestAuthorizer(mock(IamEnforcementFilter.class),
+                null, null, null, null);
         service = new CognitoService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(),
                 "http://localhost:4566", "cloudfront.net", regionResolver,
                 new CognitoTriggerInvoker(lambda, allowServiceCalls()),
                 mock(AcmService.class),
                 codes,
                 new CognitoMessageDispatcher(ses, sns, regionResolver, anySmsRole()),
                 mock(TlsCertificateManager.class),
-                Clock.systemUTC(), true, new CustomSenderCodeEncryptor(kms));
+                Clock.systemUTC(), true, new CustomSenderCodeEncryptor(kms),
+                new CognitoCustomSenderKeys(new CallerKeyRequests(unenforced, kms, null), unenforced),
+                new CognitoSesIdentityAccess(null), () -> null);
     }
 
     @ParameterizedTest
@@ -366,6 +374,27 @@ class CognitoCustomEmailSenderTest {
         verify(lambda, never()).invoke(anyString(), anyString(), any(byte[].class), any());
     }
 
+    // Catches: a key AWS KMS makes no grant on taken for a new user pool, or refused by an update, for which no AWS
+    // source gives the answer.
+    @Test
+    void aNewUserPoolNeedsAKeyThatTakesAGrant() {
+        UserPool pool = pool(Map.of(), List.of("email"));
+        String disabled = kms.createKey("disabled", REGION).getArn();
+        kms.disableKey(disabled, REGION);
+        String pending = kms.createKey("pending deletion", REGION).getArn();
+        kms.scheduleKeyDeletion(pending, 7, REGION);
+        String asymmetric = kms.createKey("asymmetric", "SIGN_VERIFY", "RSA_2048", null, Map.of(), REGION).getArn();
+        for (String unusable : List.of(disabled, pending, asymmetric)) {
+            Map<String, Object> config = Map.of("KMSKeyID", unusable, "CustomSMSSender", sender());
+            AwsException refused = assertThrows(AwsException.class, () -> pool(config, List.of("email")));
+            assertEquals("InvalidParameterException", refused.getErrorCode());
+            String message = "Encountered error when CreateGrant was attempted on the input KMS key - " + unusable;
+            assertTrue(refused.getMessage().startsWith(message), refused.getMessage());
+            service.updateUserPool(Map.of("UserPoolId", pool.getId(), "LambdaConfig", config), REGION);
+        }
+        assertEquals(1, service.listUserPools(null, null).items().size());
+    }
+
     /**
      * Measured: a disabled key fails the delivery, the sign-up kept and the sign-in code refused with
      * the same CodeDeliveryFailureException; a key pending deletion with another message.
@@ -374,6 +403,11 @@ class CognitoCustomEmailSenderTest {
     void aKeyThatCannotEncryptFailsTheDeliveryAndKeepsTheSignUp() {
         UserPool pool = pool(Map.of("KMSKeyID", keyArn, "CustomEmailSender", sender()), List.of("email"));
         UserPoolClient client = client(pool);
+        Map<String, Object> request = new HashMap<>();
+        request.put("PoolName", "sign-in-pool");
+        request.put("Policies", Map.of("SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of("PASSWORD", "EMAIL_OTP"))));
+        request.put("LambdaConfig", Map.of("KMSKeyID", keyArn, "CustomEmailSender", sender()));
+        UserPool signInPool = service.createUserPool(request, REGION);
         kms.disableKey(keyArn, REGION);
 
         AwsException signUp = assertThrows(AwsException.class, () -> service.signUp(client.getClientId(), "alice",
@@ -382,11 +416,6 @@ class CognitoCustomEmailSenderTest {
         assertEquals("Caller needs to enable the configured KMS Key", signUp.getMessage());
         assertNotNull(service.adminGetUser(pool.getId(), "alice"));
 
-        Map<String, Object> request = new HashMap<>();
-        request.put("PoolName", "sign-in-pool");
-        request.put("Policies", Map.of("SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of("PASSWORD", "EMAIL_OTP"))));
-        request.put("LambdaConfig", Map.of("KMSKeyID", keyArn, "CustomEmailSender", sender()));
-        UserPool signInPool = service.createUserPool(request, REGION);
         UserPoolClient signInClient = client(signInPool);
         service.adminCreateUser(signInPool.getId(), "bob", Map.of("email", "bob@example.com", "email_verified", "true"), null);
         service.adminSetUserPassword(signInPool.getId(), "bob", "Passw0rd!", true);

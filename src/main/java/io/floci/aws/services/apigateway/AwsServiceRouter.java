@@ -155,8 +155,8 @@ public class AwsServiceRouter {
      *                    it decrypts is encrypted under and the secret a reference names, Secrets Manager on the
      *                    key a secret's value is encrypted with and each secret of a batch, CloudWatch Logs on the
      *                    key of a log group, DynamoDB on the key of a table and on what an import or export reads and
-     *                    writes in Amazon S3, SQS on the key of a queue, SNS on the key of a topic and Kinesis on the
-     *                    key of a stream
+     *                    writes in Amazon S3, SQS on the key of a queue, SNS on the key of a topic, Kinesis on the
+     *                    key of a stream and Cognito on the key of a user pool's custom sender triggers
      * @return the service response
      */
     public Response invoke(String service, String action, JsonNode requestBody, String region,
@@ -185,7 +185,7 @@ public class AwsServiceRouter {
                 case "monitoring" -> metricsHandler.handle(action, requestBody, region);
                 case "secretsmanager" -> secretsManagerHandler.handle(action, requestBody, region, caller.caller());
                 case "kms" -> kmsHandler.handle(action, requestBody, region);
-                case "cognito-idp" -> cognitoHandler.handle(action, requestBody, region);
+                case "cognito-idp" -> cognitoHandler.handle(action, requestBody, region, caller.caller());
                 case "acm" -> acmHandler.handle(action, requestBody, region);
                 default -> throw new AwsException("UnknownService",
                         "Unsupported AWS service integration: " + service, 400);

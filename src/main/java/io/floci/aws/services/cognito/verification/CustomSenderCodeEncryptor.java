@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito.verification;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.kms.KmsService;
 
 import javax.crypto.Cipher;
@@ -62,19 +61,6 @@ public final class CustomSenderCodeEncryptor {
 
     public CustomSenderCodeEncryptor(KmsService kms) {
         this.kms = kms;
-    }
-
-    /** Whether {@code kmsKeyId} names a key KMS has, which Cognito checks when it creates its grant. */
-    public boolean keyExists(String kmsKeyId, String region) {
-        try {
-            kms.describeKey(kmsKeyId, region);
-            return true;
-        } catch (AwsException e) {
-            if ("NotFoundException".equals(e.getErrorCode())) {
-                return false;
-            }
-            throw e;
-        }
     }
 
     /** Returns the base64 Encryption SDK message that carries {@code secret}, as the event's {@code code}. */
