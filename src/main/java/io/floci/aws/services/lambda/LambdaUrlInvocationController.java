@@ -169,7 +169,7 @@ public class LambdaUrlInvocationController {
         LambdaUrlAuthorizer.Decision decision = urlAuthorizer.decide(urlConfig, region, headers, uriInfo);
         if (decision == LambdaUrlAuthorizer.Decision.SIGNED_FOR_ANOTHER_SERVICE) {
             return withCors(invalidSignature("Credential should be scoped to correct service: '"
-                    + LambdaUrlAuthorizer.SIGNING_NAME + "'. "), cors, headers);
+                    + String.join("' or '", urlAuthorizer.signingNames()) + "'. "), cors, headers);
         }
         if (decision == LambdaUrlAuthorizer.Decision.SIGNED_FOR_ANOTHER_REGION) {
             return withCors(invalidSignature("Credential should be scoped to a valid region. "), cors, headers);
