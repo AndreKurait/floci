@@ -206,7 +206,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         this.mode = mode;
         this.mapper = JacksonConfig.jsonMapper();
         JavaType entriesType = mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType);
-        this.entryReader = mapper.readerFor(entryType);
+        this.entryReader = StoredRecords.json(directory, entryType);
         this.loadedAs = loadedAs;
         this.entriesWriter = mapper.writerFor(entriesType);
         EntryJournal<E> journalFile = new EntryJournal<>(directory.resolve(JOURNAL_FILE),
@@ -1091,7 +1091,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 @Override
                 public Map<String, Map<String, E>> read() {
                     try {
-                        Map<String, Map<String, E>> entries = mapper.readValue(file.toFile(), type);
+                        Map<String, Map<String, E>> entries = StoredRecords.json(file, type).readValue(file.toFile());
                         StoreFile.requireEntries(file, entries);
                         return entries;
                     } catch (JacksonException e) {

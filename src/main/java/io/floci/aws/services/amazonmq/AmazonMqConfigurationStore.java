@@ -3,6 +3,7 @@ package io.floci.aws.services.amazonmq;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StoredRecords;
 import io.floci.aws.services.amazonmq.model.ConfigurationState;
 import io.floci.aws.services.amazonmq.model.ConfigurationState.Scope;
 import io.floci.aws.services.amazonmq.model.MqConfiguration;
@@ -12,6 +13,7 @@ import io.floci.core.storage.StorageJson;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -35,14 +37,16 @@ final class AmazonMqConfigurationStore {
 
     static final String KEY_SEPARATOR = "::";
 
+    private static final String FILE = "amazonmq-configurations.json";
     private static final Logger LOG = Logger.getLogger(AmazonMqConfigurationStore.class);
+    private static final ObjectReader READER = StoredRecords.json(FILE, MqConfiguration.class);
 
     private final AccountAwareStorageBackend<JsonNode> records;
     /** The keys, {@code partition/region}, of the old records of any account that could not be read. */
     private final Set<String> unread = new HashSet<>();
 
     AmazonMqConfigurationStore(StorageFactory storageFactory) {
-        this(storageFactory.create("amazonmq", "amazonmq-configurations.json",
+        this(storageFactory.create("amazonmq", FILE,
                 new TypeReference<Map<String, JsonNode>>() {}));
     }
 
@@ -141,7 +145,7 @@ final class AmazonMqConfigurationStore {
     }
 
     private static MqConfiguration read(JsonNode record) {
-        return StorageJson.mapper().treeToValue(record, MqConfiguration.class);
+        return READER.readValue(record);
     }
 
     private static JsonNode write(MqConfiguration configuration) {

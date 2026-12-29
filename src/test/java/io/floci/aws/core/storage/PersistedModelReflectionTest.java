@@ -95,9 +95,9 @@ class PersistedModelReflectionTest {
     }
 
     /**
-     * A file store writes every property a model shows and reads its file strictly: one property the model does not
-     * take sets the whole file aside, and what it held is lost at the restart. A public {@code is} or {@code get}
-     * method that computes its value is such a property unless it carries {@code @JsonIgnore}.
+     * A file store writes every property a model shows, and names each one that the model does not take in a warning
+     * when it reads the file, as if a later version had written it. A public {@code is} or {@code get} method that
+     * computes its value is such a property unless it carries {@code @JsonIgnore}.
      */
     @Test
     void whatAPersistedTypeWritesIsReadBack() throws Exception {
@@ -118,8 +118,8 @@ class PersistedModelReflectionTest {
         }
         assertTrue(read > 0, "No written property found — the search is broken");
 
-        assertTrue(violations.isEmpty(), () -> "Properties a file store writes and cannot read back; one of them in a"
-                + " file loses all of it at a restart. Annotate a derived method with @JsonIgnore:\n  "
+        assertTrue(violations.isEmpty(), () -> "Properties a file store writes and does not read back; each is"
+                + " warned of at every restart. Annotate a derived method with @JsonIgnore:\n  "
                 + String.join("\n  ", violations.stream().sorted().toList()));
     }
 

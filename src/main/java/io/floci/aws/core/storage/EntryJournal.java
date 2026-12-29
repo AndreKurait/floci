@@ -6,6 +6,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -134,6 +135,8 @@ final class EntryJournal<E> {
         int replayed = 0;
         long consumed = 0;
         long[] position = {0};
+        ObjectReader entryReader = StoredRecords.cbor(path, entryType);
+        ObjectReader entriesReader = entryReader.forType(entriesType);
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
             while (consumed < fileSize) {
                 byte op = in.readByte();
@@ -145,7 +148,7 @@ final class EntryJournal<E> {
                 apply.accept(switch (op) {
                     case OP_PUT_ENTRY -> {
                         String entryKey = readString(in, fileSize, position);
-                        E value = mapper.readValue(readFrame(in, fileSize, position), entryType);
+                        E value = entryReader.readValue(readFrame(in, fileSize, position));
                         if (value == null) {
                             throw new UnreadableRecordException("an entry's value is null");
                         }
@@ -153,7 +156,7 @@ final class EntryJournal<E> {
                     }
                     case OP_REMOVE_ENTRY -> new RemoveEntry<>(key, readString(in, fileSize, position));
                     case OP_PUT -> {
-                        Map<String, E> value = mapper.readValue(readFrame(in, fileSize, position), entriesType);
+                        Map<String, E> value = entriesReader.readValue(readFrame(in, fileSize, position));
                         if (value == null || hasNull(value)) {
                             throw new UnreadableRecordException("a map is null or holds a null");
                         }
