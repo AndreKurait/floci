@@ -266,6 +266,19 @@ class SecurityHubServiceTest {
     }
 
     @Test
+    void aTagKeyMayHaveTheCharactersOfAwsOwnPattern() {
+        String hub = service.hubArn(REGION);
+        service.enableSecurityHub(REGION, objectMapper.readTree("{\"Tags\":{\"sim2real:managed\":\"true\"}}"));
+        service.tagResource(REGION, hub, Map.of("cost-center_1.2/a=b+c", "7"));
+        assertEquals(Map.of("sim2real:managed", "true", "cost-center_1.2/a=b+c", "7"),
+                service.tagsForResource(REGION, hub));
+        for (String key : List.of("with space", "caf\u00e9", "at@home")) {
+            assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                    () -> service.tagResource(REGION, hub, Map.of(key, "1"))).getErrorCode());
+        }
+    }
+
+    @Test
     void invalidAdministratorFeatureIsRejected() {
         AwsException error = assertThrows(AwsException.class,
                 () -> service.enableOrganizationAdminAccount(REGION, "111111111111", "Other"));

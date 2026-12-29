@@ -33,6 +33,11 @@ final class SecurityHubRequestShapes {
                     if ("BatchImportFindings.Findings".equals(path)) {
                         return invalid("Findings must contain between " + min + " and " + max + " findings.");
                     }
+                    if (path.endsWith(".MaxResults")) {
+                        return invalid("Invalid parameter 'MaxResults'. '" + size + "' is "
+                                + (size.longValue() > max ? "greater than maximum value: " + max + "."
+                                : "less than minimum value: '" + min + "'."));
+                    }
                     return invalid(path + " must be between " + min + " and " + max + ".");
                 }
 

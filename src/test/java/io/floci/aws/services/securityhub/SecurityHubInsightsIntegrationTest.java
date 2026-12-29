@@ -13,6 +13,7 @@ import org.junit.jupiter.api.TestInstance;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -28,6 +29,7 @@ class SecurityHubInsightsIntegrationTest {
     private static final String REGION = "eu-west-3";
     private static final String INSIGHTS = "555566668150";
     private static final String ACTIONS = "555566668151";
+    private static final String UNKNOWN = "Cannot find any insight for the given Arn";
     private static final String ACTION = "arn:aws:securityhub:" + REGION + ":" + ACTIONS + ":action/custom/";
 
     /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
@@ -74,6 +76,12 @@ class SecurityHubInsightsIntegrationTest {
         as(INSIGHTS).get("/insights/results/" + arn).then()
                 .body("InsightResults.ResultValues.GroupByAttributeValue", equalTo(List.of("HIGH", "LOW")));
 
+        for (Map.Entry<Integer, String> size : Map.of(101, "'101' is greater than maximum value: 100.",
+                0, "'0' is less than minimum value: '1'.").entrySet()) {
+            as(INSIGHTS).body("{\"MaxResults\": " + size.getKey() + "}").post("/insights/get").then().statusCode(400)
+                    .body("__type", equalTo("InvalidInputException"))
+                    .body("message", equalTo("Invalid parameter 'MaxResults'. " + size.getValue()));
+        }
         String other = create("All", "");
         String token = as(INSIGHTS).body("{\"MaxResults\": 1}").post("/insights/get").then().statusCode(200)
                 .body("Insights.size()", equalTo(1)).body("NextToken", notNullValue()).extract().path("NextToken");
@@ -82,12 +90,13 @@ class SecurityHubInsightsIntegrationTest {
 
         for (String each : List.of(arn, other)) {
             as(INSIGHTS).delete("/insights/" + each).then().statusCode(200).body("InsightArn", equalTo(each));
-            as(INSIGHTS).get("/insights/results/" + each).then().statusCode(404)
-                    .body("__type", equalTo("ResourceNotFoundException"));
+            as(INSIGHTS).get("/insights/results/" + each).then().statusCode(400)
+                    .body("__type", equalTo("InvalidInputException")).body("message", equalTo(UNKNOWN));
         }
         as(INSIGHTS).body("{\"InsightArns\": [\"" + arn + "\"]}").post("/insights/get").then().statusCode(404);
         as(INSIGHTS).body("{}").patch("/insights/" + arn).then().statusCode(404);
-        as(INSIGHTS).delete("/insights/" + arn).then().statusCode(404);
+        as(INSIGHTS).delete("/insights/" + arn).then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException")).body("message", equalTo(UNKNOWN));
     }
 
     @Test
@@ -105,7 +114,8 @@ class SecurityHubInsightsIntegrationTest {
         // Another account's or Region's insight is none of this one.
         for (String arn : List.of("arn:aws:securityhub:eu-west-3:555566668151:insight/555566668151/custom/one",
                 "arn:aws:securityhub:eu-west-1:555566668150:insight/555566668150/custom/one", "one")) {
-            as(INSIGHTS).get("/insights/results/" + arn).then().statusCode(404);
+            as(INSIGHTS).get("/insights/results/" + arn).then().statusCode(400).body("message", equalTo(UNKNOWN));
+            as(INSIGHTS).delete("/insights/" + arn).then().statusCode(404);
         }
     }
 
@@ -114,7 +124,8 @@ class SecurityHubInsightsIntegrationTest {
         as(ACTIONS).body(action("Remediation", "Send to remediation")).post("/actionTargets").then().statusCode(200)
                 .body("ActionTargetArn", equalTo(ACTION + "Remediation"));
         as(ACTIONS).body(action("Remediation", "Other")).post("/actionTargets").then().statusCode(409)
-                .body("__type", equalTo("ResourceConflictException"));
+                .body("__type", equalTo("ResourceConflictException"))
+                .body("message", equalTo("Action with Id: Remediation already exists"));
         for (String body : List.of(action("not-alphanumeric", "One"), action("A".repeat(21), "One"),
                 action("One", "A name of 21 letters."), "{\"Id\": \"One\", \"Name\": \"One\"}")) {
             as(ACTIONS).body(body).post("/actionTargets").then().statusCode(400)
@@ -136,10 +147,16 @@ class SecurityHubInsightsIntegrationTest {
 
         String arn = ACTION + "Remediation";
         as(ACTIONS).delete("/actionTargets/" + arn).then().statusCode(200).body("ActionTargetArn", equalTo(arn));
-        as(ACTIONS).delete("/actionTargets/" + arn).then().statusCode(404);
+        as(ACTIONS).delete("/actionTargets/" + arn).then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("Given Arn: " + arn + " does not exist"));
         as(ACTIONS).body("{}").patch("/actionTargets/" + arn).then().statusCode(404);
-        as(ACTIONS).body("{\"ActionTargetArns\": [\"" + arn + "\"]}").post("/actionTargets/get").then().statusCode(404)
-                .body("__type", equalTo("ResourceNotFoundException"));
+        // One that is gone is left out, and the others are not listed in its place.
+        as(ACTIONS).body("{\"ActionTargetArns\": [\"" + arn + "\"]}").post("/actionTargets/get").then().statusCode(200)
+                .body("ActionTargets.size()", equalTo(0)).body("NextToken", equalTo(null));
+        as(ACTIONS).body("{\"ActionTargetArns\": [\"" + arn + "\", \"" + ACTION + "Action7\"]}")
+                .post("/actionTargets/get").then().statusCode(200)
+                .body("ActionTargets.ActionTargetArn", equalTo(List.of(ACTION + "Action7")));
         as(ACTIONS).body("{}").post("/actionTargets/get").then().body("ActionTargets.size()", equalTo(49));
     }
 
