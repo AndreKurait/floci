@@ -14,6 +14,7 @@ import java.util.Map;
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItems;
@@ -976,10 +977,16 @@ class EcsFargateEdgeCaseIntegrationTest {
     void aDeletedRevisionStaysDescribableAsDeleteInProgress() {
         registerSize("edge-delete-lifecycle", "256", "512", 200);
 
-        // Deleting before deregistering is refused, and a family without a revision is not a
-        // reference this API takes.
-        call("DeleteTaskDefinitions", "{\"taskDefinitions\":[\"edge-delete-lifecycle:1\"]}", 400)
-                .then().body("message", containsString("INACTIVE"));
+        // An active revision, and one that isn't there, is a failure of its own. A family without a revision
+        // is not a reference this API takes.
+        call("DeleteTaskDefinitions",
+                "{\"taskDefinitions\":[\"edge-delete-lifecycle:1\",\"edge-delete-lifecycle:2\"]}", 200).then()
+                .body("taskDefinitions", hasSize(0))
+                .body("failures.arn", contains("edge-delete-lifecycle:1", "edge-delete-lifecycle:2"))
+                .body("failures[0].reason", equalTo("The specified task definition is still in ACTIVE status. Please"
+                        + " deregister the target and try again."))
+                .body("failures[1].reason", equalTo("The specified task definition does not exist. Specify a valid"
+                        + " account, family, revision and try again."));
         call("DeregisterTaskDefinition", "{\"taskDefinition\":\"edge-delete-lifecycle:1\"}", 200)
                 .then().body("taskDefinition.status", equalTo("INACTIVE"));
         call("DeleteTaskDefinitions", "{\"taskDefinitions\":[\"edge-delete-lifecycle\"]}", 400)

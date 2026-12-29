@@ -116,11 +116,11 @@ reported.
 
 A revision goes ACTIVE, then INACTIVE on `DeregisterTaskDefinition` (which stamps
 `deregisteredAt`), then `DELETE_IN_PROGRESS` on `DeleteTaskDefinitions` (which stamps
-`deleteRequestedAt`). Deleting a revision that has not been deregistered is refused, as is a
-reference that names only the family: `DeleteTaskDefinitions` takes a revision, at most 10 per
-call. A deleted revision is not dropped, because AWS keeps describing it and the tasks already on
-it keep running; it just cannot start anything new, so `RunTask`, `CreateService` and
-`UpdateService` refuse it.
+`deleteRequestedAt`). `DeleteTaskDefinitions` deletes the revisions it can and answers one that is
+still `ACTIVE` or does not exist under `failures`, in AWS's words. A reference that names only the
+family is refused: the call takes revisions, at most 10. A deleted revision is not dropped, because
+AWS keeps describing it and the tasks already on it keep running; it just cannot start anything new,
+so `RunTask`, `CreateService` and `UpdateService` refuse it.
 
 `ListTaskDefinitions` lists only `ACTIVE` revisions unless another `status` is asked for, orders
 them lexicographically by family and then numerically by revision (`sort: DESC` reverses it, so
@@ -463,6 +463,12 @@ an inactive task definition, `overrides` whose containers no longer fit in the t
 `memoryReservation`, more than 8,192 characters of them, a `clientToken` of more than 64, and a `volumeConfigurations`
 entry for a volume the definition does not have as `configuredAtLaunch`. `RunTask` also refuses what `CreateService`
 does of a launch type, placement, network configuration and platform version.
+
+A `RunTask` repeated with its `clientToken` answers the tasks of the first request instead of starting others, and
+another request with that token gets a `ConflictException` whose `resourceIds` name those tasks. A token counts in its
+cluster, [for 24 hours](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/ECS_Idempotency.html) or until an hour
+after the last of its tasks stopped. A repeated `CreateService` or `CreateTaskSet` answers what the first one created,
+until that is deleted. Floci forgets the tokens when it restarts.
 
 `RunTask` places at most 10 tasks per call and rejects `propagateTags: SERVICE`, which is a
 service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task beside the

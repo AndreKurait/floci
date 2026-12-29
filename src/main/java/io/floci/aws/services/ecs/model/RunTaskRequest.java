@@ -31,6 +31,7 @@ public class RunTaskRequest {
     private Map<String, String> tags;
     private List<String> containerInstances;
     private Map<String, Object> unparsed;
+    private ClientToken clientToken;
 
     public String getCluster() { return cluster; }
     public void setCluster(String cluster) { this.cluster = cluster; }
@@ -97,4 +98,7 @@ public class RunTaskRequest {
     /** The placement members and volume configurations, which are checked and move no task. */
     public Map<String, Object> getUnparsed() { return unparsed; }
     public void setUnparsed(Map<String, Object> unparsed) { this.unparsed = unparsed; }
+
+    public ClientToken getClientToken() { return clientToken; }
+    public void setClientToken(ClientToken clientToken) { this.clientToken = clientToken; }
 }

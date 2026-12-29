@@ -43,6 +43,7 @@ import io.floci.aws.services.ecs.model.Attribute;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
+import io.floci.aws.services.ecs.model.ClientToken;
 import io.floci.aws.services.ecs.model.ClusterSetting;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
@@ -284,6 +285,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static final int MIN_TASK_CPU = 128;
     /** How long a CloudFormation-provisioned service may take to reach a steady state. */
     private static final Duration SERVICE_STABLE_TIMEOUT = Duration.ofMinutes(5);
+    private static final String RUN_TASK = "RunTask";
+    private static final String CREATE_SERVICE = "CreateService";
+    private static final String CREATE_TASK_SET = "CreateTaskSet";
+    private static final Duration RUN_TOKEN_KEPT = Duration.ofHours(24);
+    private static final Duration RUN_TOKEN_KEPT_AFTER_STOP = Duration.ofHours(1);
     private static final long SERVICE_STABLE_POLL_MILLIS = 50;
     /**
      * Reconcile passes a steady-state wait runs at once instead of waiting for ticks. A pass
@@ -328,6 +334,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // ponytail: distinct services sharing a stripe serialize too; widen if contention shows.
     private static final int SERVICE_LOCK_STRIPES = 64;
     private final StripedLocks serviceLocks = new StripedLocks(SERVICE_LOCK_STRIPES);
+    // Of their own: a launch, which can take a service's lock, runs under one of them.
+    private final StripedLocks runTokenLocks = new StripedLocks(SERVICE_LOCK_STRIPES);
+    private final ClientTokens clientTokens = new ClientTokens();
     // serviceDeploymentArn → ServiceDeployment
     private final Map<String, ServiceDeployment> serviceDeployments = new ConcurrentHashMap<>();
     // serviceRevisionArn → ServiceRevision
@@ -717,6 +726,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         serviceDeployments.clear();
         serviceRevisions.clear();
+        clientTokens.clear();
         inProgressEmitted.clear();
         purgedAccounts.clear();
     }
@@ -756,6 +766,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         serviceRevisions.keySet().removeIf(arn -> isIn(accountId, arn));
         launchFailures.keySet().removeIf(arn -> isIn(accountId, arn));
         unplaced.keySet().removeIf(arn -> isIn(accountId, arn));
+        clientTokens.forgetAccount(accountId);
         publishedInsights.keySet().removeIf(key -> key.startsWith(accountId + "::"));
         if (capacityProviders != null) {
             capacityProviders.forgetAccount(accountId);
@@ -1991,29 +2002,40 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code DELETE_IN_PROGRESS} revision, and tasks and services already on it keep running,
      * which is also why it can no longer be used to start anything new.
      */
-    public List<TaskDefinition> deleteTaskDefinitions(List<String> taskDefinitionRefs, String region) {
+    public DeleteTaskDefinitionsResult deleteTaskDefinitions(List<String> taskDefinitionRefs, String region) {
         if (taskDefinitionRefs.size() > MAX_TASKS_PER_RUN) {
-            throw new AwsException("InvalidParameterException",
-                    "You can specify up to " + MAX_TASKS_PER_RUN + " task definitions.", 400);
+            throw invalidParameter("Size of TaskDefinition references list cannot exceed " + MAX_TASKS_PER_RUN);
         }
         List<TaskDefinition> deleted = new ArrayList<>();
+        List<Failure> failures = new ArrayList<>();
         for (String ref : taskDefinitionRefs) {
             if (!namesARevision(ref)) {
                 throw new AwsException("InvalidParameterException",
                         "You must specify a revision to delete a task definition: " + ref, 400);
             }
-            TaskDefinition td = resolveTaskDefinitionOrThrow(ref, region);
-            if (!STATUS_INACTIVE.equals(td.getStatus())) {
-                throw new AwsException("InvalidParameterException",
-                        "Task definition " + ref + " must be INACTIVE before deletion.", 400);
+            TaskDefinition td = findTaskDefinition(ref, region);
+            if (td == null) {
+                failures.add(new Failure(ref, "The specified task definition does not exist. Specify a valid account,"
+                        + " family, revision and try again.", null));
+                continue;
             }
-            td.setStatus(STATUS_DELETE_IN_PROGRESS);
-            td.setDeleteRequestedAt(clock.instant());
-            storeTaskDefinition(td);
+            if (STATUS_ACTIVE.equals(td.getStatus())) {
+                failures.add(new Failure(ref, "The specified task definition is still in ACTIVE status. Please"
+                        + " deregister the target and try again.", null));
+                continue;
+            }
+            if (!STATUS_DELETE_IN_PROGRESS.equals(td.getStatus())) {
+                td.setStatus(STATUS_DELETE_IN_PROGRESS);
+                td.setDeleteRequestedAt(clock.instant());
+                storeTaskDefinition(td);
+            }
             deleted.add(td);
         }
-        return deleted;
+        return new DeleteTaskDefinitionsResult(deleted, failures);
     }
+
+    /** The revisions being deleted, and a failure for each reference to one that is active or not there. */
+    public record DeleteTaskDefinitionsResult(List<TaskDefinition> deleted, List<Failure> failures) {}
 
     /** A reference names a revision when it carries one, as {@code family:1} or an ARN does. */
     private static boolean namesARevision(String ref) {
@@ -2121,6 +2143,41 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw invalidParameter("Invalid value for propagateTags");
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
+        ClientToken token = request.getClientToken();
+        if (token == null) {
+            return runTasks(cluster, request, region);
+        }
+        String scope = cluster.getClusterArn();
+        synchronized (runTokenLocks.lockFor(scope + token.value())) {
+            Instant now = clock.instant();
+            clientTokens.removeIf(RUN_TASK, run -> hasExpired(run, now));
+            ClientTokens.Made before = clientTokens.find(RUN_TASK, scope, token);
+            if (before == null) {
+                List<EcsTask> launched = runTasks(cluster, request, region);
+                clientTokens.put(RUN_TASK, scope, token, launched.stream().map(EcsTask::getTaskArn).toList(), now);
+                return launched;
+            }
+            if (!before.isRepeatedBy(token)) {
+                throw new AwsException("ConflictException", "The RunTask request could not be processed due to"
+                        + " conflicts. The provided clientToken is already in use with a different request.", 400,
+                        Map.of("resourceIds", before.arns()));
+            }
+            return tasksOf(before);
+        }
+    }
+
+    private List<EcsTask> tasksOf(ClientTokens.Made run) {
+        return run.arns().stream().map(tasks::get).filter(Objects::nonNull).toList();
+    }
+
+    /** A token of RunTask counts for 24 hours, or until an hour after its last task stopped if that is earlier. */
+    private boolean hasExpired(ClientTokens.Made run, Instant now) {
+        return run.at().plus(RUN_TOKEN_KEPT).isBefore(now) || tasksOf(run).stream()
+                .allMatch(task -> TaskStatus.STOPPED.name().equals(task.getLastStatus()) && task.getStoppedAt() != null
+                        && task.getStoppedAt().plus(RUN_TOKEN_KEPT_AFTER_STOP).isBefore(now));
+    }
+
+    private List<EcsTask> runTasks(EcsCluster cluster, RunTaskRequest request, String region) {
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
         TaskRules.check(request, taskDef);
         checkTaskTagCount(taskDef, request);
@@ -3995,6 +4052,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 EcsServiceModel existingSvc = services.get(key);
 
                 if ("ACTIVE".equals(existingSvc.getStatus())) {
+                    ClientTokens.Made before = clientTokens.find(CREATE_SERVICE, existingSvc.getServiceArn(),
+                            request.getClientToken());
+                    if (before != null && before.isRepeatedBy(request.getClientToken())) {
+                        return existingSvc;
+                    }
                     throw new AwsException("InvalidParameterException",
                             "Creation of service was not idempotent.", 400);
                 }
@@ -4076,6 +4138,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             } finally {
                 releaseClientAliases(svc.getServiceArn());
             }
+            clientTokens.put(CREATE_SERVICE, svc.getServiceArn(), request.getClientToken(), List.of(),
+                    svc.getCreatedAt());
             cluster.setActiveServicesCount(cluster.getActiveServicesCount() + 1);
             persistCluster(region, cluster);
             if (taskDefinition != null) {
@@ -4555,6 +4619,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         .map(TaskSet::getTaskSetArn).toList().forEach(taskSets::remove);
                 launchFailures.remove(serviceArn);
                 unplaced.remove(serviceArn);
+                clientTokens.forgetScope(serviceArn);
             }
         }
         // Outside the lock, which other services share: a pull can take minutes.
@@ -6121,8 +6186,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("ServiceNotActiveException",
                         "Service " + current.getServiceName() + " is not active.", 400);
             }
+            ClientTokens.Made before = clientTokens.find(CREATE_TASK_SET, current.getServiceArn(),
+                    request.getClientToken());
+            TaskSet made = before == null || !before.isRepeatedBy(request.getClientToken()) ? null
+                    : taskSets.get(before.arns().getFirst());
+            if (made != null) {
+                return made;
+            }
             applyTaskSetScale(ts, current);
             taskSets.put(ts.getTaskSetArn(), ts);
+            clientTokens.put(CREATE_TASK_SET, current.getServiceArn(), request.getClientToken(),
+                    List.of(ts.getTaskSetArn()), ts.getCreatedAt());
         }
         return ts;
     }

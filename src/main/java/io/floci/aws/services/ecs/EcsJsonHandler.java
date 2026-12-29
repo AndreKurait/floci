@@ -14,6 +14,7 @@ import io.floci.aws.services.ecs.model.Attribute;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
+import io.floci.aws.services.ecs.model.ClientToken;
 import io.floci.aws.services.ecs.model.ClusterSetting;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerDependency;
@@ -422,12 +423,14 @@ public class EcsJsonHandler {
 
     private Response handleDeleteTaskDefinitions(JsonNode req, String region) {
         List<String> refs = jsonArrayToList(req.path("taskDefinitions"));
-        List<TaskDefinition> deleted = service.deleteTaskDefinitions(refs, region);
+        EcsService.DeleteTaskDefinitionsResult result = service.deleteTaskDefinitions(refs, region);
         ObjectNode resp = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
-        deleted.forEach(td -> arr.add(writer.taskDefinitionNode(td)));
+        result.deleted().forEach(td -> arr.add(writer.taskDefinitionNode(td)));
         resp.set("taskDefinitions", arr);
-        resp.set("failures", objectMapper.createArrayNode());
+        ArrayNode failures = objectMapper.createArrayNode();
+        result.failures().forEach(failure -> failures.add(writer.failureNode(failure)));
+        resp.set("failures", failures);
         return Response.ok(resp).build();
     }
 
@@ -457,6 +460,9 @@ public class EcsJsonHandler {
         result.failures().forEach(failure -> failures.add(writer.failureNode(failure)));
         return Response.ok(resp).build();
     }
+
+    /** A token counts in a cluster, however the request names it. */
+    private static final Set<String> NOT_COMPARED_BY_TOKEN = Set.of("clientToken", "cluster");
 
     private static final Set<String> RUN_TASK_CONSUMED = Set.of("cluster", "taskDefinition", "count", "launchType",
             "capacityProviderStrategy", "group", "startedBy", "overrides", "networkConfiguration", "platformVersion",
@@ -512,7 +518,14 @@ public class EcsJsonHandler {
         request.setPropagateTags(JsonNodes.asText(req.path("propagateTags"), null));
         request.setTags(parseTagMap(req.path("tags")));
         request.setUnparsed(EcsJsonPassthrough.capture(req, objectMapper, RUN_TASK_CONSUMED));
+        request.setClientToken(parseClientToken(req));
         return request;
+    }
+
+    private ClientToken parseClientToken(JsonNode req) {
+        String token = JsonNodes.asText(req.path("clientToken"), "");
+        return token.isBlank() ? null
+                : new ClientToken(token, EcsJsonPassthrough.capture(req, objectMapper, NOT_COMPARED_BY_TOKEN));
     }
 
     private Response handleStopTask(JsonNode req, String region) {
@@ -665,6 +678,7 @@ public class EcsJsonHandler {
         request.setRoleArn(req.hasNonNull("role") ? JsonNodes.asText(req.path("role")) : null);
         request.setUnparsed(EcsJsonPassthrough.capture(req, objectMapper, SERVICE_CONSUMED));
 
+        request.setClientToken(parseClientToken(req));
         EcsServiceModel svc = service.createService(request, region);
 
         ObjectNode resp = objectMapper.createObjectNode();
@@ -1137,6 +1151,7 @@ public class EcsJsonHandler {
                 ? parseRawObjectList(req.path("serviceRegistries")) : null);
         request.setTags(parseTagMap(req.path("tags")));
 
+        request.setClientToken(parseClientToken(req));
         TaskSet ts = service.createTaskSet(request, region);
 
         ObjectNode resp = objectMapper.createObjectNode();
