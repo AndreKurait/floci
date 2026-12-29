@@ -987,8 +987,9 @@ public class SsmJsonHandler {
 
     private Response handleGetDocument(JsonNode request, String region) {
         String name = requireDocumentNameOrArn(request);
-        SsmDocument document = ssmService.getDocument(name, region);
-        String effectiveVersion = resolveDocumentVersion(request, document);
+        String version = optionalText(request, "DocumentVersion");
+        SsmDocument document = ssmService.readableDocument(name, version, region);
+        String effectiveVersion = SsmService.resolveDocumentVersion(document, version);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Name", document.getName());
@@ -997,10 +998,6 @@ public class SsmJsonHandler {
         response.put("Content", document.getContentForVersion(effectiveVersion));
         response.put("Status", document.getStatus());
         return Response.ok(response).build();
-    }
-
-    private String resolveDocumentVersion(JsonNode request, SsmDocument document) {
-        return SsmService.resolveDocumentVersion(document, optionalText(request, "DocumentVersion"));
     }
 
     private Response handleCreateDocument(JsonNode request, String region) {
@@ -2460,8 +2457,9 @@ public class SsmJsonHandler {
 
     private Response handleDescribeDocument(JsonNode request, String region) {
         String name = requireDocumentNameOrArn(request);
-        SsmDocument document = ssmService.getDocument(name, region);
-        String effectiveVersion = resolveDocumentVersion(request, document);
+        String version = optionalText(request, "DocumentVersion");
+        SsmDocument document = ssmService.readableDocument(name, version, region);
+        String effectiveVersion = SsmService.resolveDocumentVersion(document, version);
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode documentNode = objectMapper.createObjectNode();
@@ -2476,7 +2474,9 @@ public class SsmJsonHandler {
         documentNode.put("Content", document.getContentForVersion(effectiveVersion));
         documentNode.put("Status", document.getStatus());
         documentNode.put("DefaultVersion", String.valueOf(document.getDefaultVersion()));
-        documentNode.put("LatestVersion", String.valueOf(document.getDocumentVersion()));
+        if (ssmService.readsLatestVersion(name, region)) {
+            documentNode.put("LatestVersion", String.valueOf(document.getDocumentVersion()));
+        }
         ArrayNode tags = documentNode.putArray("Tags");
         document.getTags().forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
         if (document.getCreatedDate() != null) {

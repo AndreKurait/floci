@@ -1888,8 +1888,51 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
      * account not shared with the caller does not exist for it.
      */
     private SsmDocument associatedDocument(String nameOrArn, String region) {
+        return document(nameOrArn, region, BuiltinAwsDocuments::findAssociable);
+    }
+
+    /**
+     * A document of any type the caller reads at {@code version}, by the same names as {@link #associatedDocument}. Of
+     * another account's document it reads what the owner shares: the default version, the latest one, or any.
+     */
+    SsmDocument readableDocument(String nameOrArn, String version, String region) {
+        SsmDocument document = document(nameOrArn, region, BuiltinAwsDocuments::find);
+        String shared = !isAnotherAccounts(nameOrArn) ? "$ALL"
+                : document.getSharedVersions().getOrDefault(regionResolver.getAccountId(), DEFAULT_VERSION);
+        if (!"$ALL".equals(shared) && !versionNumber(document, shared).equals(versionNumber(document, version))) {
+            throw new AwsException("InvalidDocumentVersion",
+                    "The document version is not valid or does not exist.", 400);
+        }
+        return document;
+    }
+
+    /** Whether the caller reads the document's latest version, which another account may not have shared with it. */
+    boolean readsLatestVersion(String nameOrArn, String region) {
+        try {
+            readableDocument(nameOrArn, "$LATEST", region);
+            return true;
+        } catch (AwsException unshared) {
+            return false;
+        }
+    }
+
+    /**
+     * The version of its document an association runs. AWS on CreateAssociation: "State Manager always runs the default
+     * version of a document if shared from another account".
+     */
+    String runVersion(SsmAssociation association) {
+        return association.getDocumentVersion() == null || isAnotherAccounts(association.getName())
+                ? DEFAULT_VERSION : association.getDocumentVersion();
+    }
+
+    private boolean isAnotherAccounts(String nameOrArn) {
+        String caller = regionResolver.getAccountId();
+        return !AwsArnUtils.accountOrDefault(nameOrArn, caller).equals(caller);
+    }
+
+    private SsmDocument document(String nameOrArn, String region, Function<String, Optional<SsmDocument>> builtin) {
         if (!AwsArnUtils.looksLikeArn(nameOrArn)) {
-            return BuiltinAwsDocuments.findAssociable(nameOrArn)
+            return builtin.apply(nameOrArn)
                     .orElseGet(() -> requireOwnedDocument(nameOrArn, region));
         }
         AwsArnUtils.Arn arn;
@@ -1905,7 +1948,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         }
         String name = arn.resource().substring(DOCUMENT_PREFIX.length());
         if (arn.accountId().isEmpty()) {
-            return BuiltinAwsDocuments.findAssociable(name).orElseThrow(() -> missingDocument(nameOrArn));
+            return builtin.apply(name).orElseThrow(() -> missingDocument(nameOrArn));
         }
         String caller = regionResolver.getAccountId();
         if (arn.accountId().equals(caller)) {
@@ -2666,15 +2709,16 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         return Long.toString(parseAssociationVersion(association.getAssociationVersion()));
     }
 
-    static String resolveDocumentVersion(SsmDocument document, String requested) {
-        String version;
-        if (requested == null || requested.isBlank() || "$DEFAULT".equals(requested)) {
-            version = String.valueOf(document.getDefaultVersion());
-        } else if ("$LATEST".equals(requested)) {
-            version = String.valueOf(document.getDocumentVersion());
-        } else {
-            version = requested;
+    /** The number of the version a request names, the default one for none. */
+    private static String versionNumber(SsmDocument document, String requested) {
+        if (requested == null || requested.isBlank() || DEFAULT_VERSION.equals(requested)) {
+            return String.valueOf(document.getDefaultVersion());
         }
+        return "$LATEST".equals(requested) ? String.valueOf(document.getDocumentVersion()) : requested;
+    }
+
+    static String resolveDocumentVersion(SsmDocument document, String requested) {
+        String version = versionNumber(document, requested);
         if (document.isDeletedVersion(version)) {
             throw missingDocumentVersion(document.getName(), version);
         }

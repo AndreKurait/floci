@@ -44,6 +44,9 @@ association and the `document/<name>` its `Name` gives.
 `ModifyDocumentPermission`, given in `Name` by its ARN. With IAM enforcement on, the caller's policy must allow
 that ARN. A document the owner did not share is `InvalidDocument`. `SharedDocumentVersion`, `$DEFAULT`, `$LATEST`
 or `$ALL`, is kept with the share and returned by `DescribeDocumentPermission`, `$DEFAULT` where the owner names none.
+The other account reads that version alone, or any with `$ALL`, through `GetDocument` and `DescribeDocument`, which take
+the ARN too; another one is `InvalidDocumentVersion`, as a version that does not exist, and `DescribeDocument` leaves out
+`LatestVersion` where the latest one is not shared.
 
 `DescribeParameters` includes the stored parameter's `ARN` in each metadata entry, matching
 `GetParameter`. This applies to filtered and paginated results as well.
@@ -529,7 +532,9 @@ it does not run Patch Manager or prove that managed nodes installed patches.
 Association create, describe, list, update and delete operations store and return the
 configuration. A running SSM agent discovers its configuration through
 `ListInstanceAssociations`, fetches the selected version with `GetDocument`, and executes
-the document using its own plugins and schedule. Discovery supports legacy instance
+the document using its own plugins and schedule. Of a document another account shared it runs
+the default version, whichever one the association names, and an association whose document
+cannot be read is listed with an empty `Checksum`, so that it fails alone. Discovery supports legacy instance
 associations, `InstanceIds` targets, and live EC2 tag targets in the caller's account
 and region.
 

@@ -10,11 +10,17 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.DocumentDescription;
 import software.amazon.awssdk.services.ssm.model.DocumentType;
+import software.amazon.awssdk.services.ssm.model.GetDocumentResponse;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -129,6 +135,66 @@ class SsmSharedDocumentAssociationIntegrationTest {
                 owner.deleteDocument(r -> r.name(name).force(true));
             }
         }
+    }
+
+    /** The owner's default version is 2 of 3; what is not shared reads as a version that is not there. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {
+            "none, none $DEFAULT 2, $LATEST 3 1 4",
+            "$LATEST, $LATEST 3, none $DEFAULT 2 1 4",
+            "$ALL, none $DEFAULT $LATEST 1 2 3, 4"})
+    void onlyTheVersionTheOwnerSharesIsRead(String shared, String read, String refused) {
+        String name = "shared-one-" + UUID.randomUUID().toString().substring(0, 8);
+        try (SsmClient owner = AwsTestClients.create(SsmClient.builder(), OWNER, Region.US_EAST_1);
+             SsmClient other = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            createDocument(owner, name);
+            try {
+                for (String word : List.of("second", "third")) {
+                    owner.updateDocument(r -> r.name(name).content(CONTENT.replace("hi", word))
+                            .documentVersion("$LATEST"));
+                }
+                owner.updateDocumentDefaultVersion(r -> r.name(name).documentVersion("2"));
+                share(owner, name, shared);
+
+                for (String version : read.split(" ")) {
+                    assertRead(other, name, version, refused.contains("$LATEST") ? null : "3");
+                }
+                for (String version : refused.split(" ")) {
+                    assertNotShared(() -> other.getDocument(r -> r.name(arn(name)).documentVersion(asked(version))));
+                    assertNotShared(() -> other.describeDocument(
+                            r -> r.name(arn(name)).documentVersion(asked(version))));
+                }
+            } finally {
+                owner.modifyDocumentPermission(
+                        r -> r.name(name).permissionType("Share").accountIdsToRemove(ACCOUNT));
+                owner.deleteDocument(r -> r.name(name).force(true));
+            }
+        }
+    }
+
+    private static void assertRead(SsmClient ssm, String document, String version, String latest) {
+        String number = switch (version) {
+            case "none", "$DEFAULT" -> "2";
+            case "$LATEST" -> "3";
+            default -> version;
+        };
+        GetDocumentResponse read = ssm.getDocument(r -> r.name(arn(document)).documentVersion(asked(version)));
+        assertEquals(number, read.documentVersion());
+        assertEquals(CONTENT.replace("hi", List.of("hi", "second", "third").get(Integer.parseInt(number) - 1)),
+                read.content());
+        DocumentDescription described = ssm.describeDocument(
+                r -> r.name(arn(document)).documentVersion(asked(version))).document();
+        assertEquals(number, described.documentVersion());
+        assertEquals(latest, described.latestVersion());
+    }
+
+    private static void assertNotShared(Executable call) {
+        AwsSdkErrors.assertAwsError("InvalidDocumentVersion", 400,
+                "The document version is not valid or does not exist.", call);
+    }
+
+    private static String asked(String version) {
+        return "none".equals(version) ? null : version;
     }
 
     private static void share(SsmClient owner, String document, String version) {

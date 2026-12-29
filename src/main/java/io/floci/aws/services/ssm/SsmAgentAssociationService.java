@@ -13,6 +13,7 @@ import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -30,6 +31,7 @@ import java.util.Set;
 /** Discovery and execution reports used by the stock agent; the agent executes the document. */
 @ApplicationScoped
 public class SsmAgentAssociationService {
+    private static final Logger LOG = Logger.getLogger(SsmAgentAssociationService.class);
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
 
     private final SsmService associations;
@@ -117,8 +119,17 @@ public class SsmAgentAssociationService {
     }
 
     private ObjectNode summary(SsmAssociation association, String instanceId, String region) {
-        SsmDocument document = associations.getDocument(association.getName(), region);
-        String version = SsmService.resolveDocumentVersion(document, association.getDocumentVersion());
+        String version = associations.runVersion(association);
+        String checksum = "";
+        try {
+            SsmDocument document = associations.readableDocument(association.getName(), version, region);
+            version = SsmService.resolveDocumentVersion(document, version);
+            checksum = Digests.sha256Hex(document.getContentForVersion(version));
+        } catch (AwsException unreadable) {
+            // The agent reads the document next, and the refusal it gets fails this association alone.
+            LOG.debugv("Association {0} of {1} has no document to read: {2}", association.getAssociationId(),
+                    instanceId, unreadable.getMessage());
+        }
         ObjectNode item = JSON.objectNode();
         item.put("AssociationId", association.getAssociationId());
         String associationVersion = SsmService.associationVersion(association);
@@ -126,7 +137,7 @@ public class SsmAgentAssociationService {
         item.put("InstanceId", instanceId);
         item.put("Name", association.getName());
         item.put("DocumentVersion", version);
-        item.put("Checksum", Digests.sha256Hex(document.getContentForVersion(version)));
+        item.put("Checksum", checksum);
         item.put("ScheduleExpression", association.getScheduleExpression() == null ? "" : association.getScheduleExpression());
         ObjectNode parameters = item.putObject("Parameters");
         if (association.getParameters() != null) {
