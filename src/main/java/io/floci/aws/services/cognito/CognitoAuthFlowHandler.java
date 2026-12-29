@@ -220,10 +220,8 @@ final class CognitoAuthFlowHandler {
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
+                // AWS answers this flow without ALLOW_REFRESH_TOKEN_AUTH too.
                 CognitoRefreshTokenRotation.requireOff(client);
-                if (refreshGated(client)) {
-                    requireFlowEnabled(client, authFlow, "ALLOW_REFRESH_TOKEN_AUTH");
-                }
                 yield handleRefreshToken(pool, client, authParameters, clientMetadata);
             }
             case "USER_SRP_AUTH" -> {
@@ -277,9 +275,6 @@ final class CognitoAuthFlowHandler {
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
                 CognitoRefreshTokenRotation.requireOff(client);
-                if (refreshGated(client)) {
-                    requireAdminFlowEnabled(client, "ALLOW_REFRESH_TOKEN_AUTH");
-                }
                 yield handleRefreshToken(pool, client, authParameters, clientMetadata);
             }
             case "ADMIN_USER_SRP_AUTH", "USER_SRP_AUTH" -> {
@@ -333,14 +328,6 @@ final class CognitoAuthFlowHandler {
     private static List<String> enabledAuthFlows(UserPoolClient client) {
         List<String> enabled = client.getExplicitAuthFlows();
         return enabled == null || enabled.isEmpty() ? CognitoService.DEFAULT_EXPLICIT_AUTH_FLOWS : enabled;
-    }
-
-    /**
-     * True when refresh has to be listed explicitly via {@code ALLOW_REFRESH_TOKEN_AUTH}: the client
-     * uses any {@code ALLOW_} value. Clients with only legacy values were never gated for refresh.
-     */
-    private static boolean refreshGated(UserPoolClient client) {
-        return enabledAuthFlows(client).stream().anyMatch(flow -> flow.startsWith("ALLOW_"));
     }
 
     private static AwsException unsupportedAuthFlow(String authFlow) {

@@ -804,7 +804,7 @@ class CognitoOAuthTokenIntegrationTest {
 
     /**
      * AWS refreshes at the token endpoint for a client without ALLOW_REFRESH_TOKEN_AUTH and without
-     * any OAuth settings, unlike the refresh operations of the API.
+     * any OAuth settings.
      */
     @Test
     @Order(39)

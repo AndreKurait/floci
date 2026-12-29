@@ -800,7 +800,8 @@ and the sign-in has to start again. A per-client `AuthSessionValidity` is not su
 An app client only accepts the flows in its `ExplicitAuthFlows`: `ALLOW_USER_PASSWORD_AUTH`,
 `ALLOW_USER_SRP_AUTH`, `ALLOW_CUSTOM_AUTH`, `ALLOW_USER_AUTH`, `ALLOW_ADMIN_USER_PASSWORD_AUTH` and
 `ALLOW_REFRESH_TOKEN_AUTH`, or the legacy `USER_PASSWORD_AUTH`, `ADMIN_NO_SRP_AUTH` and
-`CUSTOM_AUTH_FLOW_ONLY`. Any other flow fails with `InvalidParameterException`.
+`CUSTOM_AUTH_FLOW_ONLY`. Any other flow fails with `InvalidParameterException`. `REFRESH_TOKEN_AUTH` is
+answered whether or not `ALLOW_REFRESH_TOKEN_AUTH` is listed, as on AWS.
 
 A client created without `ExplicitAuthFlows`, or with it cleared to an empty list, stores and describes an
 empty list, matching AWS. It is enforced as if it had `ALLOW_REFRESH_TOKEN_AUTH`, `ALLOW_USER_SRP_AUTH` and
@@ -1112,8 +1113,8 @@ client-credentials flow:
 - `POST /cognito-idp/oauth2/token` with `grant_type=refresh_token` and a `refresh_token` renews a
   session as `GetTokensFromRefreshToken` does, firing the pre token generation trigger with
   `TokenGeneration_RefreshTokens`. It accepts a refresh token from managed login or from a
-  sign-in through the API, and, as on AWS, it requires neither `ALLOW_REFRESH_TOKEN_AUTH`, which
-  `InitiateAuth` `REFRESH_TOKEN_AUTH` requires, nor any OAuth setting on the client. A public
+  sign-in through the API, and, as on AWS, it requires neither `ALLOW_REFRESH_TOKEN_AUTH` nor any
+  OAuth setting on the client. A public
   client sends `client_id`, and a `client_secret` it sends
   in the body is ignored. A client with a secret sends `client_secret` in the body or Basic
   credentials; a Basic header names the client whatever the body's `client_id` says. The access

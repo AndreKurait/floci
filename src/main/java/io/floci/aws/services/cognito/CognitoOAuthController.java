@@ -878,8 +878,8 @@ public class CognitoOAuthController {
      * AWS does. The client is checked before the refresh token: a Basic header names it whatever the
      * body says, and authenticates it with the header's secret. A public client has none, so a secret
      * there is wrong and an empty one names no client; its body {@code client_secret} is ignored.
-     * On a custom domain it must be a client of the domain's pool. Unlike the API's refresh, AWS does
-     * not require {@code ALLOW_REFRESH_TOKEN_AUTH} or any OAuth setting here. A refreshed access token
+     * On a custom domain it must be a client of the domain's pool. AWS requires neither
+     * {@code ALLOW_REFRESH_TOKEN_AUTH} nor any OAuth setting here. A refreshed access token
      * keeps the scopes of the original grant, so no {@code scope} is read. Only a client that rotates its
      * refresh tokens gets a new one.
      */

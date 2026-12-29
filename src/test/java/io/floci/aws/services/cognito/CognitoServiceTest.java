@@ -27,6 +27,7 @@ import io.floci.aws.services.cognito.verification.SlowVerificationCodeStore;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageFactories;
@@ -792,46 +793,34 @@ class CognitoServiceTest {
         assertTrue(result.containsKey("AuthenticationResult"));
     }
 
-    @Test
+    /**
+     * Recorded by AWS for InitiateAuth
+     * (<a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/cognito-idp/check_refresh_token_auth_honoured_on_client_without_refresh_flow.py">
+     * a client without the refresh flow</a>) and for AdminInitiateAuth
+     * (<a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/cognito-idp/check_admin_refresh_token_auth_rejected_while_the_client_rotates_refresh_tokens.py">
+     * the same, once rotation is off</a>).
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH"})
     @SuppressWarnings("unchecked")
-    void refreshTokenAuthIsNotGatedOnClientsWithOnlyLegacyValues() {
+    void refreshTokenAuthIsAnsweredWithoutItsOwnFlowWhileAnotherFlowIsNot(String onlyFlow) {
         UserPool pool = createPoolAndUser();
-        UserPoolClient client = clientWithFlows(pool, "USER_PASSWORD_AUTH");
+        UserPoolClient client = clientWithFlows(pool, onlyFlow);
         Map<String, Object> login = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
         String refreshToken = (String) ((Map<String, Object>) login.get("AuthenticationResult")).get("RefreshToken");
         Map<String, String> params = Map.of("REFRESH_TOKEN", refreshToken);
 
-        assertTrue(service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH", params)
-                .containsKey("AuthenticationResult"));
-        assertTrue(service.adminInitiateAuth(pool.getId(), client.getClientId(), "REFRESH_TOKEN_AUTH", params)
-                .containsKey("AuthenticationResult"));
-    }
-
-    @Test
-    void refreshTokenAuthRequiresAllowRefreshTokenAuthWhenClientUsesAllowValues() {
-        UserPool pool = createPoolAndUser();
-        UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_PASSWORD_AUTH");
-
-        AwsException exception = assertThrows(AwsException.class, () ->
-                service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH",
-                        Map.of("REFRESH_TOKEN", "irrelevant")));
-
-        assertEquals("REFRESH_TOKEN_AUTH flow not enabled for this client", exception.getMessage());
-    }
-
-    @Test
-    void adminRefreshTokenAuthRequiresAllowRefreshTokenAuthWhenClientUsesAllowValues() {
-        UserPool pool = createPoolAndUser();
-        UserPoolClient client = clientWithFlows(pool, "ALLOW_USER_PASSWORD_AUTH");
-
         for (String flow : List.of("REFRESH_TOKEN_AUTH", "REFRESH_TOKEN")) {
-            AwsException exception = assertThrows(AwsException.class, () ->
-                    service.adminInitiateAuth(pool.getId(), client.getClientId(), flow,
-                            Map.of("REFRESH_TOKEN", "irrelevant")));
-            assertEquals("InvalidParameterException", exception.getErrorCode());
-            assertEquals("Auth flow not enabled for this client", exception.getMessage());
+            assertTrue(service.initiateAuth(client.getClientId(), flow, params).containsKey("AuthenticationResult"));
+            assertTrue(service.adminInitiateAuth(pool.getId(), client.getClientId(), flow, params)
+                    .containsKey("AuthenticationResult"));
         }
+        Map<String, String> user = Map.of("USERNAME", "alice");
+        AwsRefusals.assertRefused("InvalidParameterException", 400, "CUSTOM_AUTH flow not enabled for this client",
+                () -> service.initiateAuth(client.getClientId(), "CUSTOM_AUTH", user));
+        AwsRefusals.assertRefused("InvalidParameterException", 400, "Auth flow not enabled for this client",
+                () -> service.adminInitiateAuth(pool.getId(), client.getClientId(), "CUSTOM_AUTH", user));
     }
 
     @Test
