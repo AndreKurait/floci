@@ -1,6 +1,8 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlCharacters;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -9,6 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.LinkedHashMap;
@@ -17,9 +22,12 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.AwsJsonController.CONTENT_TYPE_AWS_JSON_1_0;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.INVALID_PARAMETER_TYPE;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_DEDUPLICATION_ID;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_GROUP_ID;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalid;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalidInBatch;
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -32,7 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class SqsSendMessageChecksIntegrationTest {
 
-    private static final String INVALID_PARAMETER_VALUE = "com.amazon.coral.service#InvalidParameterValueException";
     private static final String MISSING_PARAMETER = "com.amazon.coral.service#MissingRequiredParameterException";
     private static final String INVALID_MESSAGE_CONTENTS = "com.amazonaws.sqs#InvalidMessageContents";
     private static final String UNSUPPORTED_OPERATION = "com.amazonaws.sqs#UnsupportedOperation";
@@ -159,18 +166,18 @@ class SqsSendMessageChecksIntegrationTest {
         try {
             String bad = "\"MessageBody\":\"bad\",\"MessageDeduplicationId\":\"order-42\"";
             jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\"," + bad + "}"),
-                    INVALID_PARAMETER_VALUE, "InvalidParameterValue",
+                    INVALID_PARAMETER_TYPE, "InvalidParameterValue",
                     SqsFifoSendRefusals.standardQueue("order-42"));
             jsonBatchFailure(json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
                     + "{\"Id\":\"a\",\"MessageBody\":\"ok\"},{\"Id\":\"b\"," + bad + "}]}"),
-                    "InvalidParameterValue", SqsFifoSendRefusals.STANDARD_QUEUE);
+                    "InvalidParameterValue", SqsFifoSendRefusals.WRONG_QUEUE_TYPE);
 
             queryError(query("SendMessage", url, params("MessageBody", "bad", "MessageDeduplicationId", "order-42")),
                     "InvalidParameterValue", SqsFifoSendRefusals.standardQueue("order-42"));
             String p = "SendMessageBatchRequestEntry.";
             queryBatchFailure(query("SendMessageBatch", url, params(p + "1.Id", "a", p + "1.MessageBody", "ok",
                     p + "2.Id", "b", p + "2.MessageBody", "bad", p + "2.MessageDeduplicationId", "order-42")),
-                    "InvalidParameterValue", SqsFifoSendRefusals.STANDARD_QUEUE);
+                    "InvalidParameterValue", SqsFifoSendRefusals.WRONG_QUEUE_TYPE);
         } finally {
             query("DeleteQueue", url, Map.of()).statusCode(200);
         }
@@ -257,7 +264,7 @@ class SqsSendMessageChecksIntegrationTest {
     void jsonSendMessageRefusesUnknownSystemAttribute() {
         String url = jsonQueue("checks-json-foo");
         jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"x\"," + sys("Foo", "String", "x")
-                        + "}"), INVALID_PARAMETER_VALUE, "InvalidParameterValue",
+                        + "}"), INVALID_PARAMETER_TYPE, "InvalidParameterValue",
                 "Message system attribute name 'Foo' is invalid.");
     }
 
@@ -322,7 +329,7 @@ class SqsSendMessageChecksIntegrationTest {
                 + sys("AWSTraceHeader", "String", header(65516)) + "}").statusCode(200);
         jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"x\","
                         + sys("AWSTraceHeader", "String", header(65517)) + "}"),
-                INVALID_PARAMETER_VALUE, "InvalidParameterValue",
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue",
                 "One or more parameters are invalid. Reason: Message System Attributes must be shorter than 65536 bytes.");
     }
 
@@ -412,14 +419,38 @@ class SqsSendMessageChecksIntegrationTest {
         String group = ",\"MessageGroupId\":\"g\"";
         jsonError(json("SendMessage", send + "}"), MISSING_PARAMETER, "MissingParameter", MISSING_GROUP_ID);
         jsonError(json("SendMessage", send + group + "}"),
-                INVALID_PARAMETER_VALUE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
         jsonError(json("SendMessage", send + group + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}"),
-                INVALID_PARAMETER_VALUE, "InvalidParameterValue", invalid("MessageDeduplicationId", TOO_LONG_ID));
-        jsonError(json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
-                        + "{\"Id\":\"a\",\"MessageBody\":\"x\"" + group + ",\"MessageDeduplicationId\":\"d\"},"
-                        + "{\"Id\":\"b\",\"MessageBody\":\"x\"" + group + "}]}"),
-                INVALID_PARAMETER_VALUE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", invalid("MessageDeduplicationId", TOO_LONG_ID));
+        jsonError(json("SendMessage", send + group + ",\"MessageDeduplicationId\":\"\"}"),
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", invalid("MessageDeduplicationId", ""));
+        jsonError(json("SendMessage", send + ",\"MessageGroupId\":\"" + TOO_LONG_ID + "\"}"),
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", invalid("MessageGroupId", TOO_LONG_ID));
+        String batch = "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                + "{\"Id\":\"a\",\"MessageBody\":\"x\"" + group + ",\"MessageDeduplicationId\":\"d\"},"
+                + "{\"Id\":\"b\",\"MessageBody\":\"x\"" + group;
+        jsonError(json("SendMessageBatch", batch + "}]}"),
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        jsonError(json("SendMessageBatch", batch + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}]}"),
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", invalidInBatch("MessageDeduplicationId"));
         assertEmpty(url);
+    }
+
+    @Test
+    void sdkKeepsTheQueryCodeForAnOverlongDeduplicationId() {
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            String url = fifoQueue("checks-sdk-" + UUID.randomUUID() + ".fifo");
+            try {
+                AwsServiceException error = assertAwsError("InvalidParameterValue", 400,
+                        invalid("MessageDeduplicationId", TOO_LONG_ID),
+                        () -> sqs.sendMessage(b -> b.queueUrl(url).messageBody("x").messageGroupId("g")
+                                .messageDeduplicationId(TOO_LONG_ID)));
+                assertEquals(INVALID_PARAMETER_TYPE, JacksonConfig.jsonMapper()
+                        .readTree(error.awsErrorDetails().rawResponse().asByteArray()).path("__type").asString());
+            } finally {
+                sqs.deleteQueue(b -> b.queueUrl(url));
+            }
+        }
     }
 
     @Test
@@ -495,7 +526,7 @@ class SqsSendMessageChecksIntegrationTest {
                         .put("MessageBody", "m").set("MessageAttributes", JsonNodeFactory.instance.objectNode()
                                 .set(name, JsonNodeFactory.instance.objectNode().put("DataType", type)
                                         .put("StringValue", value))).toString()),
-                INVALID_PARAMETER_VALUE, "InvalidParameterValue", message);
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", message);
         queryError(query("SendMessage", url, params("MessageBody", "m", "MessageAttribute.1.Name", name,
                         "MessageAttribute.1.Value.DataType", type, "MessageAttribute.1.Value.StringValue", value)),
                 "InvalidParameterValue", message);
@@ -537,7 +568,7 @@ class SqsSendMessageChecksIntegrationTest {
             String message = "Value " + timeout + " for parameter VisibilityTimeout is invalid. "
                     + "Reason: Must be between 0 and 43200, if provided.";
             jsonError(json("ReceiveMessage", "{\"QueueUrl\":\"" + url + "\",\"VisibilityTimeout\":" + timeout + "}"),
-                    INVALID_PARAMETER_VALUE, "InvalidParameterValue", message);
+                    INVALID_PARAMETER_TYPE, "InvalidParameterValue", message);
             queryError(query("ReceiveMessage", url, params("VisibilityTimeout", timeout)), "InvalidParameterValue",
                     message);
         }
@@ -546,7 +577,7 @@ class SqsSendMessageChecksIntegrationTest {
         String message = "Value 43201 for parameter VisibilityTimeout is invalid. "
                 + "Reason: VisibilityTimeout must be an integer between 0 and 43200.";
         jsonError(json("ChangeMessageVisibility", "{\"QueueUrl\":\"" + url + "\",\"ReceiptHandle\":\"" + handle
-                + "\",\"VisibilityTimeout\":43201}"), INVALID_PARAMETER_VALUE, "InvalidParameterValue", message);
+                + "\",\"VisibilityTimeout\":43201}"), INVALID_PARAMETER_TYPE, "InvalidParameterValue", message);
         json("ChangeMessageVisibilityBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":[{\"Id\":\"a\","
                 + "\"ReceiptHandle\":\"" + handle + "\",\"VisibilityTimeout\":43201}]}").statusCode(200)
                 .body("Failed[0].Code", equalTo("InvalidParameterValue"))
@@ -560,7 +591,7 @@ class SqsSendMessageChecksIntegrationTest {
         String url = jsonQueue("checks-wait");
 
         jsonError(json("ReceiveMessage", "{\"QueueUrl\":\"" + url + "\",\"WaitTimeSeconds\":21}"),
-                INVALID_PARAMETER_VALUE, "InvalidParameterValue",
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue",
                 "Value 21 for parameter WaitTimeSeconds is invalid. Reason: Must be >= 0 and <= 20, if provided.");
     }
 
@@ -572,10 +603,10 @@ class SqsSendMessageChecksIntegrationTest {
         jsonError(json("TagQueue", "{\"QueueUrl\":\"" + url + "\",\"Tags\":{}}"), MISSING_PARAMETER, "MissingParameter",
                 none);
         queryError(query("TagQueue", url, params()), "MissingParameter", none);
-        jsonError(json("UntagQueue", "{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"\"]}"), INVALID_PARAMETER_VALUE,
+        jsonError(json("UntagQueue", "{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"\"]}"), INVALID_PARAMETER_TYPE,
                 "InvalidParameterValue", "Tag keys must be between 1 and 128 characters in length.");
         jsonError(json("TagQueue", "{\"QueueUrl\":\"" + url + "\",\"Tags\":{\"Aws:team\":\"x\"}}"),
-                INVALID_PARAMETER_VALUE, "InvalidParameterValue",
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue",
                 "Invalid System Tag: Aws:team must be prefixed with \"aws:\" in lowercase.");
     }
 }
