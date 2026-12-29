@@ -1114,6 +1114,22 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
+    /**
+     * Has the service that owns {@code secretArn} rotate it every {@code days} days from now on. The value the owner
+     * made the secret with counts as its first rotation, as AWS dates it.
+     */
+    public void enableManagedRotation(String secretArn, int days, String region) {
+        synchronized (lockFor(secretArn)) {
+            Secret secret = resolveSecret(secretArn, region);
+            Instant now = clock.instant();
+            secret.setRotationRules(new Secret.RotationRules(days, null, null));
+            secret.setRotationEnabled(true);
+            secret.setLastRotatedDate(now);
+            secret.setNextRotationDate(computeNextRotationDate(secret.getRotationRules(), now));
+            persist(secret, region);
+        }
+    }
+
     /** Finds a secret by full ARN within the account and region that ARN names. */
     private Secret findByArnInAccount(String secretArn, AwsArnUtils.Arn arn) {
         return findByArnInAccount(arn.accountId(), secretArn, arn);
@@ -2243,7 +2259,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 authorizeInvoke).secret();
     }
 
-    /** A secret whose rotation was turned on, and the version the rotation makes, or goes on with. */
+    /**
+     * A secret whose rotation was turned on, and the version the rotation makes, or goes on with; the current one of a
+     * secret another service owns where that service makes none now.
+     */
     record StartedRotation(Secret secret, String versionId) {
     }
 
@@ -2317,7 +2336,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             synchronized (lockFor(secret.getArn())) {
                 Secret latest = resolveSecret(secret.getArn(), region);
                 SecretVersion existing = latest.getVersions() == null ? null : latest.getVersions().get(managedToken);
-                if (existing != null) {
+                if (existing != null && !managedToken.equals(incompleteRotation(latest))) {
                     return new StartedRotation(latest, managedToken);
                 }
                 String activeToken = managedRotationTokens.get(secret.getArn());
@@ -2334,7 +2353,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
         boolean managedReservationAcquired = false;
         boolean rotationPrepared = false;
-        String token = clientRequestToken != null && !clientRequestToken.isEmpty()
+        String token = managedToken != null ? managedToken : clientRequestToken != null && !clientRequestToken.isEmpty()
                 ? clientRequestToken : UUID.randomUUID().toString();
         boolean resumed = false;
         boolean running = false;
@@ -2346,7 +2365,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             synchronized (lockFor(secret.getArn())) {
                 if (managedToken != null && managedRotator != null) {
                     secret = resolveSecret(secret.getArn(), region);
-                    if (secret.getVersions() != null && secret.getVersions().containsKey(managedToken)) {
+                    if (secret.getVersions() != null && secret.getVersions().containsKey(managedToken)
+                            && !managedToken.equals(incompleteRotation(secret))) {
                         return new StartedRotation(secret, managedToken);
                     }
                     managedReleases.add(secret.getArn());
@@ -2354,7 +2374,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 String incomplete = incompleteRotation(secret);
                 if (incomplete != null) {
                     boolean cancelled = secret.isRotationConfigured() && !secret.isRotationEnabled();
-                    if (serviceManaged || !rotateImmediately || !cancelled && !incomplete.equals(token)
+                    if (serviceManaged && (managedRotator == null || !incomplete.equals(managedToken))
+                            || !rotateImmediately || !cancelled && !incomplete.equals(token)
                             || incomplete.equals(rotationTests.get(secretArn))) {
                         throw previousRotationIncomplete();
                     }
@@ -2398,12 +2419,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
 
         if (serviceManaged) {
-            if (managedRotator == null) {
-                return new StartedRotation(secret, token);
-            }
-            if (!rotateImmediately) {
+            if (managedRotator == null || !rotateImmediately) {
                 LOG.infov("Enabled service-managed rotation for secret: {0}", secret.getName());
-                return new StartedRotation(secret, token);
+                return new StartedRotation(secret, secret.getCurrentVersionId() != null
+                        ? secret.getCurrentVersionId() : token);
             }
             String arn = secret.getArn();
             try {
@@ -2455,7 +2474,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /** The version an earlier rotation of {@code secret} left AWSPENDING, null when there is none but the current one. */
-    private static String incompleteRotation(Secret secret) {
+    static String incompleteRotation(Secret secret) {
         SecretVersion pending = findVersionByStage(secret, "AWSPENDING");
         return pending == null || isCurrent(secret, pending.getVersionId()) ? null : pending.getVersionId();
     }
@@ -2473,10 +2492,29 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private void executeManagedRotation(String secretArn, String token, String region,
                                         ManagedSecretRotator rotator) {
         AtomicReference<String> pendingValue = new AtomicReference<>();
-        AtomicBoolean rollbackFailed = new AtomicBoolean();
+        AtomicBoolean keepsPending = new AtomicBoolean();
         try {
             AtomicInteger committed = new AtomicInteger();
+            String staged = stagedValue(secretArn, token, region);
+            // An earlier try may have given the backend this value, so it stays until a rotation is complete.
+            pendingValue.set(staged);
+            keepsPending.set(staged != null);
             rotator.rotate(secretArn, region, new ManagedSecretRotator.Rotation() {
+                @Override
+                public String staged() {
+                    return staged;
+                }
+
+                @Override
+                public void stage(String value) {
+                    synchronized (lockFor(secretArn)) {
+                        Secret current = resolveSecret(secretArn, region);
+                        putPendingManagedVersion(current, token, value);
+                        persist(current, region);
+                    }
+                    pendingValue.set(value);
+                }
+
                 @Override
                 public void commit(Supplier<String> changeBackend, Runnable rollbackBackend) {
                     try {
@@ -2496,7 +2534,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                             rollbackBackend.run();
                         } catch (RuntimeException rollbackError) {
                             rollbackError.addSuppressed(e);
-                            rollbackFailed.set(true);
+                            keepsPending.set(true);
                             throw rollbackError;
                         }
                         throw e;
@@ -2510,22 +2548,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             LOG.errorv(e, "Managed rotation failed for secret {0}", secretArn);
             synchronized (lockFor(secretArn)) {
                 Secret current = resolveSecret(secretArn, region);
-                if (rollbackFailed.get() && pendingValue.get() != null) {
-                    // Backend rollback failed after the backend password changed: keep AWSPENDING with the
-                    // rotated value so the new credential is not lost while AWSCURRENT stays unchanged.
-                    if (current.getVersions() == null) {
-                        current.setVersions(new HashMap<>());
-                    }
-                    SecretVersion pending = current.getVersions().get(token);
-                    if (pending == null) {
-                        pending = new SecretVersion();
-                        pending.setVersionId(token);
-                        pending.setVersionStages(List.of("AWSPENDING"));
-                        pending.setCreatedDate(Instant.now());
-                        current.getVersions().put(token, pending);
-                    }
-                    pending.setSecretString(pendingValue.get());
-                    pending.setKmsKey(encryptionKey(current));
+                if (keepsPending.get() && pendingValue.get() != null) {
+                    // The backend may have the rotated value: keep it as AWSPENDING so the new credential is
+                    // not lost while AWSCURRENT stays unchanged.
+                    putPendingManagedVersion(current, token, pendingValue.get());
                     persist(current, region);
                 } else if (current.getVersions() != null) {
                     SecretVersion pending = current.getVersions().remove(token);
@@ -2538,6 +2564,30 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             clearManagedRotation(secretArn, token);
             rotator.release(secretArn, region);
         }
+    }
+
+    /** The value version {@code token} has as AWSPENDING, null where the rotation of that name is a new one. */
+    private String stagedValue(String secretArn, String token, String region) {
+        synchronized (lockFor(secretArn)) {
+            Secret secret = resolveSecret(secretArn, region);
+            return token.equals(incompleteRotation(secret)) ? secret.getVersions().get(token).getSecretString() : null;
+        }
+    }
+
+    private void putPendingManagedVersion(Secret secret, String token, String value) {
+        if (secret.getVersions() == null) {
+            secret.setVersions(new HashMap<>());
+        }
+        SecretVersion pending = secret.getVersions().get(token);
+        if (pending == null) {
+            pending = new SecretVersion();
+            pending.setVersionId(token);
+            pending.setVersionStages(List.of("AWSPENDING"));
+            pending.setCreatedDate(clock.instant());
+            secret.getVersions().put(token, pending);
+        }
+        pending.setSecretString(value);
+        pending.setKmsKey(encryptionKey(secret));
     }
 
     private void clearManagedRotation(String secretArn, String token) {
@@ -2553,10 +2603,12 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         if (secret.getVersions() == null) {
             secret.setVersions(new HashMap<>());
         }
+        // The backend has the new value now, so none that an incomplete rotation left is pending any more.
         for (SecretVersion version : secret.getVersions().values()) {
-            if (version.getVersionStages().contains(AWSPREVIOUS)) {
+            if (version.getVersionStages().contains(AWSPREVIOUS)
+                    || version.getVersionStages().contains("AWSPENDING")) {
                 List<String> stages = new ArrayList<>(version.getVersionStages());
-                stages.remove(AWSPREVIOUS);
+                stages.removeAll(List.of(AWSPREVIOUS, "AWSPENDING"));
                 version.setVersionStages(stages);
             }
         }

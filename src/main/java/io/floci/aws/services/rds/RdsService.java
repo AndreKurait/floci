@@ -85,6 +85,7 @@ import io.floci.aws.services.rds.proxy.RdsAuthProxy;
 import io.floci.aws.services.rds.proxy.RdsProxyBinding;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.docker.ContainerTeardown;
@@ -124,6 +125,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -138,7 +142,8 @@ import java.util.stream.Stream;
  * Starts DB containers and auth proxies on creation.
  */
 @ApplicationScoped
-public class RdsService implements ContainerTeardown, Resettable, ResourceProvider, AccountPurgeable {
+public class RdsService implements ContainerTeardown, Resettable, ResourceProvider, AccountPurgeable,
+        ManagedSecretRotator {
 
     private static final Logger LOG = Logger.getLogger(RdsService.class);
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
@@ -5520,14 +5525,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         instance.setMasterUserSecretArn(secret.getArn());
         instance.setMasterUserSecretStatus("active");
         instance.setMasterUserSecretKmsKeyId(effectiveKmsKeyId);
+        secretsManagerService.enableManagedRotation(secret.getArn(), MANAGED_SECRET_ROTATION_DAYS, region);
         instance.setManagedSecretCleanupRequired(false);
     }
 
     private String managedMasterSecretString(DbInstance instance) {
+        return managedMasterSecretString(instance, instance.getMasterPassword());
+    }
+
+    private String managedMasterSecretString(DbInstance instance, String password) {
         try {
             return JSON.writeValueAsString(Map.of(
                     "username", instance.getMasterUsername(),
-                    "password", instance.getMasterPassword(),
+                    "password", password,
                     "engine", instance.getEngineIdentifier() != null && !instance.getEngineIdentifier().isBlank()
                             ? instance.getEngineIdentifier().toLowerCase()
                             : instance.getEngine().name().toLowerCase(),
@@ -5553,6 +5563,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setMasterUserSecretArn(secret.getArn());
         cluster.setMasterUserSecretStatus("active");
         cluster.setMasterUserSecretKmsKeyId(effectiveKmsKeyId);
+        secretsManagerService.enableManagedRotation(secret.getArn(), MANAGED_SECRET_ROTATION_DAYS, region);
     }
 
     /**
@@ -5575,11 +5586,227 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (secretArn == null || secretsManagerService == null) {
             return;
         }
-        try {
-            secretsManagerService.deleteSecret(secretArn, null, true, region);
-        } catch (RuntimeException e) {
-            LOG.debugv(e, "Managed master user secret {0} could not be deleted", secretArn);
+        synchronized (rotatingSecrets) {
+            // Secrets Manager deletes no secret whose rotation is going on, so release does it when that is over.
+            if (rotatingSecrets.replace(secretArn, true) != null) {
+                return;
+            }
+            try {
+                secretsManagerService.deleteSecret(secretArn, null, true, region);
+            } catch (RuntimeException e) {
+                LOG.debugv(e, "Managed master user secret {0} could not be deleted", secretArn);
+            }
         }
+    }
+
+    // ── Rotation of the master user passwords RDS manages ───────
+
+    /** "RDS manages the settings for the secret and rotates the secret every seven days by default" (User Guide). */
+    private static final int MANAGED_SECRET_ROTATION_DAYS = 7;
+
+    /** The secrets Secrets Manager rotates now, true for one whose database no longer has it. Guarded by itself. */
+    private final Map<String, Boolean> rotatingSecrets = new HashMap<>();
+
+    @Override
+    public boolean supports(String secretArn, String region) {
+        return AwsArnUtils.isArnFor(secretArn, "secretsmanager")
+                && AwsArnUtils.parse(secretArn).region().equals(region) && databaseOfSecret(secretArn) != null;
+    }
+
+    /** The cluster or instance whose master user password {@code secretArn} holds, null when there is none. */
+    private Object databaseOfSecret(String secretArn) {
+        for (DbCluster cluster : allClusters()) {
+            if (secretArn.equals(cluster.getMasterUserSecretArn())) {
+                return cluster;
+            }
+        }
+        for (DbInstance instance : allInstances()) {
+            if (secretArn.equals(instance.getMasterUserSecretArn())) {
+                return instance;
+            }
+        }
+        return null;
+    }
+
+    /** Refuses the rotation of a database that couldn't take a new password now, which then changes nothing. */
+    @Override
+    public void reserve(String secretArn, String region) {
+        requireRotatable(databaseOfSecret(secretArn));
+        synchronized (rotatingSecrets) {
+            if (rotatingSecrets.putIfAbsent(secretArn, false) != null) {
+                throw new AwsException("InvalidRequestException",
+                        "The master user password of this secret is already being rotated.", 400);
+            }
+        }
+    }
+
+    @Override
+    public void release(String secretArn, String region) {
+        boolean databaseGone;
+        synchronized (rotatingSecrets) {
+            databaseGone = Boolean.TRUE.equals(rotatingSecrets.remove(secretArn));
+        }
+        if (databaseGone) {
+            RequestScopes.runAs(AwsArnUtils.parse(secretArn).accountId(), region,
+                    () -> detachManagedMasterUserSecret(secretArn, region));
+        }
+    }
+
+    @Override
+    public void rotate(String secretArn, String region, ManagedSecretRotator.Rotation rotation) {
+        RequestScopes.runAs(AwsArnUtils.parse(secretArn).accountId(), region, () -> {
+            while (true) {
+                Object database = databaseOfSecret(secretArn);
+                if (database == null) {
+                    throw databaseOfSecretGone();
+                }
+                // In the order of a modification: the database's own monitor, then the service's.
+                synchronized (database) {
+                    synchronized (this) {
+                        if (databaseOfSecret(secretArn) != database) {
+                            continue;
+                        }
+                        requireRotatable(database);
+                        if (database instanceof DbCluster cluster) {
+                            rotateManagedPassword(cluster, region, rotation);
+                        } else {
+                            rotateManagedPassword((DbInstance) database, region, rotation);
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    private boolean isRotating(String secretArn) {
+        synchronized (rotatingSecrets) {
+            return rotatingSecrets.containsKey(secretArn);
+        }
+    }
+
+    private static AwsException databaseOfSecretGone() {
+        return new AwsException("ResourceNotFoundException",
+                "The database of this managed secret no longer exists.", 400);
+    }
+
+    private void requireRotatable(Object database) {
+        if (database == null) {
+            throw databaseOfSecretGone();
+        }
+        DbInstanceStatus status = database instanceof DbCluster cluster ? cluster.getStatus()
+                : ((DbInstance) database).getStatus();
+        String containerId = database instanceof DbCluster cluster ? cluster.getContainerId()
+                : ((DbInstance) database).getContainerId();
+        // The data on disk keeps the password it has, so one that isn't running can't be given another.
+        if (status != DbInstanceStatus.AVAILABLE || !config.services().rds().mock()
+                && containerManager.probeContainer(containerId) != ContainerLiveness.RUNNING) {
+            throw new AwsException("InvalidRequestException",
+                    "The database must be available to rotate its master user password.", 400);
+        }
+        if (isCopied(database)) {
+            throw new AwsException("InvalidRequestException", "The master user password can't be rotated while the "
+                    + "database has a read replica or shares a global cluster, which have the same password.", 400);
+        }
+    }
+
+    /**
+     * Whether other databases started as copies of {@code database} and have its master user password, which nothing
+     * replicates to them: read replicas, and the other clusters of its global cluster. RDS has no such copies of a
+     * database whose password it manages
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html).
+     */
+    private boolean isCopied(Object database) {
+        if (database instanceof DbInstance instance) {
+            return isReplicated(instance);
+        }
+        DbCluster cluster = (DbCluster) database;
+        GlobalCluster global = cluster.getGlobalClusterIdentifier() == null ? null
+                : findGlobalCluster(accountIdFromArn(cluster.getDbClusterArn()), cluster.getGlobalClusterIdentifier());
+        return !readReplicaIdentifiers(cluster).isEmpty() || global != null && global.getMembers().size() > 1;
+    }
+
+    private void rotateManagedPassword(DbCluster cluster, String region, ManagedSecretRotator.Rotation rotation) {
+        String oldPassword = cluster.getMasterPassword();
+        String newPassword = nextManagedPassword(rotation);
+        String rotatedValue = managedMasterSecretString(cluster, newPassword);
+        commitRotation(rotation, rotatedValue,
+                (from, to) -> containerManager.rotateMasterPassword(cluster.getDockerVolumeName(),
+                        cluster.getContainerId(), cluster.getEngine(), cluster.getMasterUsername(), from, to),
+                password -> {
+                    cluster.setMasterPassword(password);
+                    putClusterForScope(currentAccountId(), region, cluster.getDbClusterIdentifier(), cluster);
+                    publishMasterPassword(cluster, region, password);
+                }, oldPassword, newPassword);
+        LOG.infov("Rotated the managed master user password of DB cluster {0}", cluster.getDbClusterIdentifier());
+    }
+
+    private void rotateManagedPassword(DbInstance instance, String region, ManagedSecretRotator.Rotation rotation) {
+        String oldPassword = instance.getMasterPassword();
+        String newPassword = nextManagedPassword(rotation);
+        String rotatedValue = managedMasterSecretString(instance, newPassword);
+        commitRotation(rotation, rotatedValue,
+                (from, to) -> containerManager.rotateMasterPassword(instance.getDockerVolumeName(),
+                        instance.getContainerId(), instance.getEngine(), instance.getMasterUsername(), from, to),
+                password -> {
+                    instance.setMasterPassword(password);
+                    putInstanceForScope(currentAccountId(), region, instance.getDbInstanceIdentifier(), instance);
+                    proxyManager.updateMasterPassword(rdsResourceRelayKey(
+                            instance.getDbInstanceArn(), instance.getDbInstanceIdentifier()), password);
+                }, oldPassword, newPassword);
+        LOG.infov("Rotated the managed master user password of DB instance {0}", instance.getDbInstanceIdentifier());
+    }
+
+    /** The password an earlier try of the rotation may have given the database already, otherwise a new one. */
+    private static String nextManagedPassword(ManagedSecretRotator.Rotation rotation) {
+        if (rotation.staged() == null) {
+            return generatedMasterPassword();
+        }
+        try {
+            return JSON.readTree(rotation.staged()).path("password").asStringOpt()
+                    .filter(password -> !password.isBlank()).orElseGet(RdsService::generatedMasterPassword);
+        } catch (JacksonException e) {
+            LOG.debugv(e, "The pending value of a managed master user secret isn't one of RDS");
+            return generatedMasterPassword();
+        }
+    }
+
+    /**
+     * Has Secrets Manager keep {@code rotatedValue} as pending, then changes the password in the database and in what
+     * Floci stores and hands its proxies. Where a later step fails, the database and the stored password go back to
+     * the old; where it isn't known which one the database has, the pending value stays.
+     */
+    private void commitRotation(ManagedSecretRotator.Rotation rotation, String rotatedValue,
+                                BiConsumer<String, String> changeInDatabase, Consumer<String> store,
+                                String oldPassword, String newPassword) {
+        boolean mock = config.services().rds().mock();
+        AtomicBoolean changed = new AtomicBoolean();
+        AtomicReference<RuntimeException> unconfirmed = new AtomicReference<>();
+        rotation.stage(rotatedValue);
+        rotation.commit(() -> {
+            if (!mock) {
+                try {
+                    changeInDatabase.accept(oldPassword, newPassword);
+                } catch (RdsContainerManager.UnconfirmedPasswordException e) {
+                    unconfirmed.set(e);
+                    throw e;
+                }
+            }
+            changed.set(true);
+            store.accept(newPassword);
+            return rotatedValue;
+        }, () -> {
+            if (unconfirmed.get() != null) {
+                throw new IllegalStateException("The database may have the new master user password");
+            }
+            if (!changed.get()) {
+                return;
+            }
+            if (!mock) {
+                changeInDatabase.accept(newPassword, oldPassword);
+            }
+            store.accept(oldPassword);
+        });
     }
 
     private String matchingManagedSecretArn(String secretName, Secret.Tag ownerTag, String region) {
@@ -10233,7 +10460,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 throw new AwsException("InvalidParameterCombination",
                         "RotateMasterUserPassword requires an existing RDS-managed master user secret.", 400);
             }
-            if (cluster.getStatus() != DbInstanceStatus.AVAILABLE) {
+            if (cluster.getStatus() != DbInstanceStatus.AVAILABLE || isRotating(cluster.getMasterUserSecretArn())) {
                 throw new AwsException("InvalidDBClusterStateFault",
                         "The DB cluster must be available to rotate its master user password.", 400);
             }
@@ -10363,11 +10590,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Accepted credentials belong to every endpoint even before a backend is provisioned.
         // Running backends have already accepted the rotation before metadata is published.
         if (passwordChanged) {
-            proxyManager.updateMasterPassword(
-                    rdsResourceRelayKey(cluster.getDbClusterArn(), id), acceptedPassword);
-            updateClusterMembers(cluster, effectiveRegion,
-                    member -> member.setMasterPassword(acceptedPassword),
-                    relayKey -> proxyManager.updateMasterPassword(relayKey, acceptedPassword));
+            publishMasterPassword(cluster, effectiveRegion, acceptedPassword);
         }
 
         if (iamEnabled != null) {
@@ -10379,6 +10602,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
         LOG.infov("DB cluster {0} modified", id);
         return cluster;
+    }
+
+    private void publishMasterPassword(DbCluster cluster, String region, String password) {
+        proxyManager.updateMasterPassword(
+                rdsResourceRelayKey(cluster.getDbClusterArn(), cluster.getDbClusterIdentifier()), password);
+        updateClusterMembers(cluster, region, member -> member.setMasterPassword(password),
+                relayKey -> proxyManager.updateMasterPassword(relayKey, password));
     }
 
     private void updateClusterMembers(DbCluster cluster, String region,

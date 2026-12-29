@@ -1509,6 +1509,31 @@ The secret is named `rds!` and the resource ID of the instance (`db-...`) or clu
 `rds!*`, `rds!db-*` or `rds!cluster-*` matches it. AWS's examples have those prefixes; what follows them isn't
 documented.
 
+## Rotation of managed passwords
+
+A secret RDS manages for a DB instance or cluster is made with rotation on, every seven days, as on AWS:
+`DescribeSecret` answers `RotationEnabled`, `RotationRules`, `LastRotatedDate` and `NextRotationDate`, and no rotation
+function. A rotation changes the password of the running database, then the one the endpoints of the database and of
+the cluster's members take, and stores the new value as the `AWSCURRENT` version; the preceding one becomes
+`AWSPREVIOUS`. Open sessions stay.
+
+- It starts when the schedule comes due, at `RotateSecret`, which answers the `VersionId` it makes, and for a cluster
+  with `RotateMasterUserPassword`, below.
+- Give `RotateSecret` other `RotationRules` for another schedule, with `RotateImmediately` false to leave the password
+  as it is. `CancelRotateSecret` is refused, as for every secret another service owns.
+- The database has to be available. `RotateSecret` answers `InvalidRequestException` for one that is stopped or whose
+  container isn't running, and a rotation that comes due meanwhile runs once the database is available again.
+- A database with a read replica, instance or cluster, and a cluster that shares its global cluster with others keep
+  their password, and `RotateSecret` answers `InvalidRequestException`. These copies start with the password of their
+  source and Floci replicates no later one to them. AWS lists them as unsupported for a managed password. A replica
+  that was promoted keeps the password it has while its former source is rotated again, so give it one of its own.
+- The new value is stored as `AWSPENDING` before the database takes it. Where the change is cut off and Floci can't
+  tell which password the database has, it stays there, and the next scheduled rotation goes on with it. `RotateSecret`
+  with that version's ID as `ClientRequestToken` does so at once.
+- Read the password from the secret for each new connection: one that was copied stops working with the next rotation.
+- A secret made by an earlier version of Floci has rotation off until `RotateSecret` turns it on.
+- `MasterUserSecret` keeps the status `active`: `rotating` and `impaired` aren't reported.
+
 ## Aurora managed password rotation
 
 `ModifyDBCluster` supports `RotateMasterUserPassword=true` for an existing
@@ -1522,8 +1547,7 @@ member proxy credentials. The preceding version becomes `AWSPREVIOUS`. If secret
 publication fails, Floci attempts to restore the previous database credential and
 secret version labels. A backend failure leaves the previous secret current.
 Metadata-only RDS mock mode updates the secret and stored credentials without
-starting a database. Scheduled RDS-owned rotation through Secrets Manager remains
-outside this `ModifyDBCluster` operation.
+starting a database.
 
 ```bash
 aws --endpoint-url http://localhost:4566 rds modify-db-cluster \
