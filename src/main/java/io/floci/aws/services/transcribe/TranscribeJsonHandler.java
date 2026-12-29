@@ -141,8 +141,7 @@ public class TranscribeJsonHandler {
     }
 
     private Response found(VocabularyKind kind, String action, JsonNode request) {
-        TranscribeRequestShapes.check(action, request);
-        VocabularyInfo vocabulary = vocabularyService.get(kind, vocabularyName(kind, request));
+        VocabularyInfo vocabulary = vocabularyService.get(kind, storedOrCheckedName(kind, action, request));
         ObjectNode root = summary(kind, vocabulary);
         if (vocabulary.failureReason() != null) {
             root.put("FailureReason", vocabulary.failureReason());
@@ -177,8 +176,7 @@ public class TranscribeJsonHandler {
     }
 
     private Response deleted(VocabularyKind kind, String action, JsonNode request) {
-        TranscribeRequestShapes.check(action, request);
-        vocabularyService.delete(kind, vocabularyName(kind, request));
+        vocabularyService.delete(kind, storedOrCheckedName(kind, action, request));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -211,6 +209,18 @@ public class TranscribeJsonHandler {
 
     private String vocabularyName(VocabularyKind kind, JsonNode request) {
         return getStringField(request, nameMember(kind));
+    }
+
+    /**
+     * The name in a request that has no other member. An older Floci stored vocabularies under names that AWS refuses,
+     * so a name is checked only where the caller has none stored under it.
+     */
+    private String storedOrCheckedName(VocabularyKind kind, String action, JsonNode request) {
+        JsonNode name = request == null ? null : request.get(nameMember(kind));
+        if (name == null || !name.isString() || !vocabularyService.holds(kind, JsonNodes.asText(name))) {
+            TranscribeRequestShapes.check(action, request);
+        }
+        return vocabularyName(kind, request);
     }
 
     /** "US English (en-US) is the only language supported with Amazon Transcribe Medical" (API Reference). */
