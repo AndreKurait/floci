@@ -151,21 +151,36 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     @Test
     void malformedAssertionIsRejected() {
         String role = createRole(true);
-        assume(role, "not-an-assertion", PROVIDER).statusCode(400).body(containsString("InvalidIdentityToken"));
+        assertUnreadable(assume(role, "not-an-assertion", PROVIDER), "Invalid base64 SAMLResponse");
     }
 
     @Test
     void unsignedAssertionIsRejected() {
         String role = createRole(true);
-        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, false), PROVIDER)
-                .statusCode(400).body(containsString("InvalidIdentityToken"));
+        String sentence = "Response \\(with optional signature\\) must contain an assertion with a mandatory signature";
+        assertUnreadable(assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER,
+                false), PROVIDER), sentence);
+        String failedSignIn = "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" ID=\"_r\"/>";
+        assertUnreadable(assume(role, Base64.getEncoder().encodeToString(failedSignIn.getBytes(StandardCharsets.UTF_8)),
+                PROVIDER), sentence);
     }
 
     @Test
     void expiredAssertionIsRejected() {
         String role = createRole(true);
-        assume(role, assertion(role, PROVIDER, Instant.now().minusSeconds(1), AUDIENCE, ISSUER, true), PROVIDER)
-                .statusCode(400).body(containsString("InvalidIdentityToken"));
+        assertRefused(assume(role, assertion(role, PROVIDER, Instant.now().minusSeconds(1), AUDIENCE, ISSUER, true),
+                PROVIDER), "ExpiredTokenException", "Response has expired");
+    }
+
+    /** The five minutes count from the assertion's issuance and come before its own expiry, passed or not. */
+    @Test
+    void anAssertionIssuedMoreThanFiveMinutesAgoIsRejected() {
+        String role = createRole(true);
+        for (long expiresIn : new long[] {600, -1}) {
+            assertRefused(assume(role, assertionIssued(role, 301, expiresIn), PROVIDER),
+                    "ExpiredTokenException", "Token must be redeemed within 5 minutes of issuance");
+        }
+        assume(role, assertionIssued(role, 240, 600), PROVIDER).statusCode(200);
     }
 
     @Test
@@ -356,7 +371,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRole(true);
         String altered = tamper(assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true),
                 "saml-subject", "altered-subject");
-        assume(role, altered, PROVIDER).statusCode(400).body(containsString("InvalidIdentityToken"));
+        assertRefused(assume(role, altered, PROVIDER), "InvalidIdentityToken", "Response signature invalid");
     }
 
     @Test
@@ -422,8 +437,9 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     void wrongRoleAndPrincipalPairIsRejected() {
         String role = createRole(true);
         String otherRole = "arn:aws:iam::" + ACCOUNT + ":role/not-the-requested-role";
-        assume(role, assertion(otherRole, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
-                .statusCode(400).body(containsString("InvalidIdentityToken"));
+        assertRefused(assume(role, assertion(otherRole, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER,
+                true), PROVIDER), "InvalidIdentityToken",
+                "SAML Assertion doesn't contain the requested Role and Metadata in the attributes");
     }
 
     @Test
@@ -1290,6 +1306,26 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     private static String auth(String service, String region) {
         return "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260907/" + region + "/" + service
                 + "/aws4_request, SignedHeaders=host, Signature=test";
+    }
+
+    /** An assertion issued {@code age} seconds ago that expires in {@code expiresIn}. */
+    private static String assertionIssued(String role, long age, long expiresIn) {
+        return assertion(role, PROVIDER, Instant.now().plusSeconds(expiresIn), AUDIENCE, ISSUER, true, false,
+                factory -> List.of(enveloped(factory)), document -> document.getDocumentElement()
+                        .setAttribute("IssueInstant", Instant.now().minusSeconds(age).toString()));
+    }
+
+    private static void assertRefused(ValidatableResponse answer, String code, String message) {
+        answer.statusCode(400).body("ErrorResponse.Error.Code", equalTo(code))
+                .body("ErrorResponse.Error.Message", equalTo(message));
+    }
+
+    /** The answer of the service that reads assertions, with a request ID of its own. */
+    private static void assertUnreadable(ValidatableResponse answer, String sentence) {
+        answer.statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidIdentityToken"))
+                .body("ErrorResponse.Error.Message", matchesPattern(sentence + " \\(Service: AWSOpenIdDiscoveryService;"
+                        + " Status Code: 400; Error Code: AuthSamlInvalidSamlResponseException;"
+                        + " Request ID: [0-9a-f-]{36}; Proxy: null\\)"));
     }
 
     private static String assertion(String role, String provider, Instant expiry, String audience,

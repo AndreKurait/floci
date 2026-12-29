@@ -19,6 +19,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -75,8 +76,10 @@ class SamlAssertionEncryptionIntegrationTest {
         String role = role();
         EncryptedAssertion encrypted = EncryptedAssertion.forKey(OLD.getPublic());
 
-        assertInvalid(assume(role, encrypted.response(assertion(role, ISSUER, false))),
-                SAMLAssertionVerifier.ASSERTION_INVALID);
+        assume(role, encrypted.response(assertion(role, ISSUER, false))).statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidIdentityToken"))
+                .body("ErrorResponse.Error.Message", startsWith("Response (with optional signature) must contain an"
+                        + " assertion with a mandatory signature (Service: AWSOpenIdDiscoveryService;"));
         assertInvalid(assume(role, encrypted.response(assertion(role, "https://other.example.test", true))),
                 SAMLAssertionVerifier.ASSERTION_INVALID);
     }

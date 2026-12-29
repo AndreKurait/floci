@@ -65,7 +65,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 
@@ -1582,15 +1581,6 @@ public class StsQueryHandler {
         return schemeEnd < 0 ? issuer : issuer.substring(schemeEnd + 3);
     }
 
-    /**
-     * AWS's refusal of an assertion before it is verified, which carries the answer of the service that reads
-     * assertions: its sentence, its {@code errorCode} and a request ID of its own.
-     */
-    private static AwsException samlRefusal(String sentence, String errorCode) {
-        return new AwsException("InvalidIdentityToken", sentence + " (Service: AWSOpenIdDiscoveryService; Status Code:"
-                + " 400; Error Code: " + errorCode + "; Request ID: " + UUID.randomUUID() + "; Proxy: null)", 400);
-    }
-
     private Response handleAssumeRoleWithSAML(String iamAction, MultivaluedMap<String, String> params) {
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {
@@ -1613,18 +1603,18 @@ public class StsQueryHandler {
         StsSessionPolicies.checkInline(getParam(params, "Policy"));
 
         SAMLProvider provider = samlProviderService.find(principalArn).orElseThrow(() ->
-                samlRefusal("Specified provider doesn't exist", "AuthSamlManifestNotFoundException"));
+                new AwsException("InvalidIdentityToken", SAMLAssertionVerifier.readerRefusal(
+                        "Specified provider doesn't exist", "AuthSamlManifestNotFoundException"), 400));
         SAMLAssertionVerifier.Verified verified;
         try {
             verified = SAMLAssertionVerifier.verify(getParam(params, "SAMLAssertion"), provider, clock.instant());
         } catch (SAMLAssertionVerifier.InvalidAssertionException e) {
-            throw new AwsException("InvalidIdentityToken", e.awsMessage(), 400);
+            throw e.refusal();
         }
         boolean rolePair = verified.roles().stream().anyMatch(pair ->
                 roleArn.equals(pair.roleArn()) && principalArn.equals(pair.principalArn()));
         if (!rolePair) {
-            throw new AwsException("InvalidIdentityToken",
-                    "The SAML assertion does not contain the requested role and principal.", 400);
+            throw new AwsException("InvalidIdentityToken", SAMLAssertionVerifier.ROLE_NOT_ASSERTED, 400);
         }
 
         String callerAccountId = regionResolver.getAccountId();

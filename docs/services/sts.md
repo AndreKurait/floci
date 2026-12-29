@@ -113,6 +113,18 @@ answering these for SAML; the two on `RoleArn` are Floci's reading for a web ide
 that does not let the identity in is `AccessDenied` with `Not authorized to perform
 sts:AssumeRoleWithSAML`, or the web identity action, which names neither the caller nor the role.
 
+A SAML assertion is refused as AWS's evaluation suite records it: with `InvalidIdentityToken` and
+`Invalid base64 SAMLResponse (Service: ...)` for one that is no base64, `Response (with optional
+signature) must contain an assertion with a mandatory signature (Service: ...)` for one without a
+signature, `Response signature invalid` for one whose signature does not match or that declares an XPath
+transform, and `SAML Assertion doesn't contain the requested Role and Metadata in the attributes` for one
+that names another role or provider; with `ExpiredTokenException` and `Token must be redeemed within 5
+minutes of issuance` for one whose `IssueInstant` is more than five minutes past, or else `Response has
+expired` once its `NotOnOrAfter` has passed. A response that holds no assertion is answered as one
+without a signature, which is Floci's reading. What the suite has no case for keeps Floci's own
+sentence, `The SAML assertion is invalid.`: another issuer, audience or recipient, or a `NotBefore`
+still to come. An assertion that gives no `IssueInstant` is not held to the five minutes.
+
 `AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
 with `AWSReservedSSO_`, whatever its trust policy says.
 
