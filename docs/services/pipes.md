@@ -359,7 +359,8 @@ target input.
 - CreatePipe and UpdatePipe refuse an SQS target whose queue name ends in `.fifo` when it has no
   `SqsQueueParameters` or no `MessageGroupId`. They refuse a `MessageDeduplicationId` on a standard
   queue. They refuse a `MessageGroupId` or `MessageDeduplicationId` that starts with `$.` but is not a
-  valid JSON path. The errors are reported together in `fieldList`.
+  valid JSON path. The errors are reported together in `fieldList`. A stored pipe that still has a
+  `MessageDeduplicationId` for a standard queue delivers without it.
 - A Kinesis stream target writes one record per event, with the event JSON, or the rendered
   `InputTemplate`, as its data. `KinesisStreamParameters` `PartitionKey` is a literal or a JSON path read
   off the event before the `InputTemplate` renders. A number becomes its text. A path that names

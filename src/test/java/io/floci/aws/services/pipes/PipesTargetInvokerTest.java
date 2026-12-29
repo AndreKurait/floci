@@ -295,6 +295,16 @@ class PipesTargetInvokerTest {
                 eq("us-east-1"));
     }
 
+    /** Catches: a pipe stored before CreatePipe refused the ID for a standard queue, whose deliveries all fail. */
+    @Test
+    void sqs_aStoredPipesDeduplicationIdDoesNotReachAStandardQueue() {
+        Pipe pipe = createPipe("arn:aws:sqs:us-east-1:000000000000:target", sqsParameters("grp", "$.body.missing"));
+
+        invoker.invoke(pipe, "{}", "us-east-1");
+
+        verify(sqsService).sendMessage(anyString(), eq("{}"), isNull(), eq("grp"), isNull(), eq("us-east-1"));
+    }
+
     @Test
     void sqs_pathsReadTheEventBeforeTheTemplateRenders() {
         ObjectNode tp = sqsParameters("$.body.g", "$.body.d");
