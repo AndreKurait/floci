@@ -15153,6 +15153,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dms_kms_permissions
                 import fetch_dsql_kms_permissions
                 import fetch_opensearch_kms_permissions
+                import fetch_pipes_kms_permissions
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_ecr_kms_permissions
@@ -15472,7 +15473,6 @@ def main(argv: list[str] | None = None) -> int:
                           f"the EventBridge user guide does (run tools/aws/fetch_eventbridgev2_target_permissions.py)",
                           file=sys.stderr)
                     return 1
-                import fetch_pipes_kms_permissions
                 import fetch_pipes_role_permissions
                 if fetch_pipes_role_permissions.stale(load_pipes_role_permissions()):
                     print(f"error: {PIPES_ROLE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "

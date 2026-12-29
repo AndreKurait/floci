@@ -4,7 +4,9 @@ Run with: pytest tools/aws -q  (or: make iam-authorized-actions-test)
 """
 from __future__ import annotations
 
+import ast
 import copy
+import inspect
 import json
 import shlex
 import subprocess
@@ -596,6 +598,16 @@ def test_generating_from_saved_files_writes_a_file_check_accepts(tmp_path):
     assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
     assert r.main(["--check", "--output", str(output), "--routes", routes]) == 0
     assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
+
+
+def test_the_online_verification_imports_each_fetcher_before_it_compares_its_source():
+    # The other verifications here read saved documents, so none of them gets to the pages the fetchers read.
+    main = ast.parse(inspect.getsource(r.main))
+    imported = {alias.name: node.lineno for node in ast.walk(main) if isinstance(node, ast.Import)
+                for alias in node.names}
+    late = {node.id for node in ast.walk(main) if isinstance(node, ast.Name) and node.id.startswith("fetch_")
+            and node.lineno < imported.get(node.id, sys.maxsize)}
+    assert late <= set(vars(r)), "used before main imports it"
 
 
 def test_verification_fails_where_the_reference_no_longer_lists_the_operation_a_post_is_served_as(tmp_path, monkeypatch,
