@@ -142,6 +142,11 @@ public final class EksTestNode {
         do {
             awaitApiServer(apiServerTimeout, notRunningGrace, pollInterval);
             eksClusterManager.finalizeCluster(cluster);
+            // This test branch alone: the node of the IRSA check exits once at this point.
+            if (cluster.getName().startsWith("irsa-dock-") && restarts.get() == 0) {
+                LOG.warnv("Killing the node {0} of {1} for this check", containerId(), cluster.getName());
+                dockerClient.killContainerCmd(containerId()).exec();
+            }
         } while (!awaitDefaultServiceAccount(notRunningGrace, pollInterval));
         startedUp = true;
     }
