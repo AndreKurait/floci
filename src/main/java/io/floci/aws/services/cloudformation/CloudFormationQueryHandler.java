@@ -922,7 +922,12 @@ public class CloudFormationQueryHandler {
         String stackName = params.getFirst("StackName");
         String templateBody = params.getFirst("TemplateBody");
         String templateUrl = params.getFirst("TemplateURL");
+        String stackSetName = params.getFirst("StackSetName");
         try {
+            CloudFormationService.requireOneTemplate(stackName, stackSetName, templateBody, templateUrl);
+            if (stackSetName != null && !stackSetName.isBlank()) {
+                templateBody = stackSetService.describeStackSet(stackSetName).getTemplateBody();
+            }
             TemplateSummary summary = cfnService.getTemplateSummary(stackName, templateBody, templateUrl, region);
 
             XmlBuilder xml = new XmlBuilder()

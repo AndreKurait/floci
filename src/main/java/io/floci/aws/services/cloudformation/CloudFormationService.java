@@ -67,6 +67,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -4078,14 +4079,15 @@ public class CloudFormationService implements ResourceProvider {
             "AWS::IAM::InstanceProfile", "InstanceProfileName");
 
     /**
-     * Summarizes a template's Parameters, Resources, Transform and Metadata sections. Accepts the
-     * same three input modes as the real API: an existing stack by name, an inline TemplateBody, or
-     * a TemplateURL. Floci does not enforce IAM capabilities on CreateStack/UpdateStack, so the
+     * Summarizes a template's Parameters, Resources, Transform and Metadata sections. The template is
+     * an existing stack's, a TemplateBody, which is a stack set's where the request names one, or the
+     * one at a TemplateURL. Floci does not enforce IAM capabilities on CreateStack/UpdateStack, so the
      * Capabilities/CapabilitiesReason fields here are informational only, derived by scanning for
      * AWS::IAM:: resource types.
      */
     public TemplateSummary getTemplateSummary(String stackName, String templateBody, String templateUrl,
                                               String region) {
+        requireOneTemplate(stackName, templateBody, templateUrl);
         String resolvedBody;
         if (stackName != null && !stackName.isBlank()) {
             Stack stack = getStackOrThrow(stackName, region);
@@ -4099,12 +4101,22 @@ public class CloudFormationService implements ResourceProvider {
                     : stack.getTemplateBody() != null ? stack.getTemplateBody() : "{}";
         } else {
             resolvedBody = resolveTemplateBody(templateBody, templateUrl, region);
-            if (resolvedBody == null) {
-                throw new AwsException("ValidationError",
-                        "One of StackName, TemplateBody or TemplateURL must be specified.", 400);
-            }
         }
         return buildTemplateSummary(readTemplate(resolvedBody));
+    }
+
+    /**
+     * "You must specify only one of the following parameters: StackName, StackSetName, TemplateBody, or TemplateURL."
+     * The refusal of a stack beside a template is as AWS's evaluation suite records it.
+     *
+     * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_GetTemplateSummary.html">GetTemplateSummary</a>
+     * @see <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/cloudformation/check_get_template_summary_stackname_and_templatebody_together_rejected.py">The recorded refusal</a>
+     */
+    static void requireOneTemplate(String... sources) {
+        if (Arrays.stream(sources).filter(source -> source != null && !source.isBlank()).count() != 1) {
+            throw new AwsException("ValidationError",
+                    "Exactly one of Template URL, Template Body, Stack Name must be specified.", 400);
+        }
     }
 
     private AttributeValueResolver resourceValueResolver(JsonNode definitions) {
