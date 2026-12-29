@@ -52,6 +52,8 @@ io.floci.aws.services.amazonmq.AmazonMqResourceType	BROKER	prefix	broker:
 io.floci.aws.services.amazonmq.AmazonMqResourceType	BROKER	stem	broker
 io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	APP	prefix	app/
 io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	APP	stem	app
+io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	DOMAIN	prefix	/domain/
+io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	DOMAIN	stem	/domain
 io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	ENVIRONMENT	prefix	/environment/
 io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	ENVIRONMENT	stem	/environment
 io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	DEPLOYMENT	prefix	/deployment/
