@@ -6,7 +6,7 @@
     ],
     "fetcher": "tools/aws/fetch_swf_conditions.py",
     "retrieved": "2026-12-29",
-    "note": "Each key with the parameter of each action's request it constrains (`request`), an element of a list by its place in it (`at(0)`)."
+    "note": "Each key with the parameter of each action's request it constrains (`request`), an element of a list by its place in it (`at(0)`). `pseudoActions`: what a request holds that is an action of its own, each with the parameter of its attributes each key constrains, and the keys no check of one has."
   },
   "keys": [
     {
@@ -319,5 +319,51 @@
         }
       }
     }
-  ]
+  ],
+  "pseudoActions": {
+    "swf:RespondDecisionTaskCompleted": {
+      "entries": "decisions",
+      "actions": {
+        "swf:CancelTimer": {},
+        "swf:CancelWorkflowExecution": {},
+        "swf:CompleteWorkflowExecution": {},
+        "swf:ContinueAsNewWorkflowExecution": {
+          "swf:tagList.member.0": "tagList.at(0)",
+          "swf:tagList.member.1": "tagList.at(1)",
+          "swf:tagList.member.2": "tagList.at(2)",
+          "swf:tagList.member.3": "tagList.at(3)",
+          "swf:tagList.member.4": "tagList.at(4)",
+          "swf:taskList.name": "taskList.name",
+          "swf:workflowType.version": "workflowTypeVersion",
+          "swf:workflowTypeVersion": "workflowTypeVersion"
+        },
+        "swf:FailWorkflowExecution": {},
+        "swf:RecordMarker": {},
+        "swf:RequestCancelActivityTask": {},
+        "swf:RequestCancelExternalWorkflowExecution": {},
+        "swf:ScheduleActivityTask": {
+          "swf:activityType.name": "activityType.name",
+          "swf:activityType.version": "activityType.version",
+          "swf:taskList.name": "taskList.name"
+        },
+        "swf:SignalExternalWorkflowExecution": {},
+        "swf:StartChildWorkflowExecution": {
+          "swf:tagList.member.0": "tagList.at(0)",
+          "swf:tagList.member.1": "tagList.at(1)",
+          "swf:tagList.member.2": "tagList.at(2)",
+          "swf:tagList.member.3": "tagList.at(3)",
+          "swf:tagList.member.4": "tagList.at(4)",
+          "swf:taskList.name": "taskList.name",
+          "swf:workflowType.name": "workflowType.name",
+          "swf:workflowType.version": "workflowType.version"
+        },
+        "swf:StartTimer": {}
+      },
+      "notCarried": [
+        "aws:SecureTransport",
+        "aws:SourceIP",
+        "aws:UserAgent"
+      ]
+    }
+  }
 }

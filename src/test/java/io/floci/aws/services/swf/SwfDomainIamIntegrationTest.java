@@ -13,10 +13,12 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.swf.SwfClient;
 import software.amazon.awssdk.services.swf.model.Decision;
+import software.amazon.awssdk.services.swf.model.HistoryEvent;
 import software.amazon.awssdk.services.swf.model.SwfException;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -124,6 +126,169 @@ class SwfDomainIamIntegrationTest {
                 admin.deprecateDomain(request -> request.name(domain));
             }
         }
+    }
+
+    /** "Your policy can express permissions for the members of this API in the same way as the regular API." */
+    @Test
+    void aDecisionIsCheckedAsAnActionOfItsOwn() throws Exception {
+        try (SwfClient admin = client("test", "test"); Domain domain = new Domain(admin)) {
+            Decision timer = Decision.builder().decisionType("StartTimer").startTimerDecisionAttributes(started ->
+                    started.timerId("t").startToFireTimeout("60")).build();
+            Decision marker = Decision.builder().decisionType("RecordMarker")
+                    .recordMarkerDecisionAttributes(recorded -> recorded.markerName("m")).build();
+            Decision complete = Decision.builder().decisionType("CompleteWorkflowExecution").build();
+
+            assertEquals(List.of("StartTimerFailed refused", "MarkerRecorded",
+                            "CompleteWorkflowExecutionFailed refused", "DecisionTaskScheduled"),
+                    domain.answered(allow("swf:RecordMarker", domain.arn(), "{}"), timer, marker, complete));
+            assertEquals(List.of("StartTimerFailed refused", "DecisionTaskScheduled"),
+                    domain.answered(allow("swf:StartTimer", domain.arn() + "-other", "{}"), timer));
+            String allButTimers = allow("swf:*", "*", "{}") + ", " + statement("Deny", "swf:StartTimer",
+                    domain.arn(), "{}");
+            assertEquals(List.of("StartTimerFailed refused", "MarkerRecorded", "CompleteWorkflowExecutionFailed",
+                    "DecisionTaskScheduled"), domain.answered(allButTimers, timer, marker, complete));
+            assertEquals(List.of("MarkerRecorded", "WorkflowExecutionCompleted"),
+                    domain.answered(allButTimers, marker, complete));
+        }
+    }
+
+    /** "The aws:SourceIP, aws:UserAgent, and aws:SecureTransport keys are not available for the pseudo API." */
+    @Test
+    void aDecisionIsCheckedWithoutTheKeysOfItsConnection() throws Exception {
+        try (SwfClient admin = client("test", "test"); Domain domain = new Domain(admin)) {
+            Decision marker = Decision.builder().decisionType("RecordMarker")
+                    .recordMarkerDecisionAttributes(recorded -> recorded.markerName("m")).build();
+            for (String condition : List.of("{\"Bool\": {\"aws:SecureTransport\": \"false\"}}",
+                    "{\"IpAddress\": {\"aws:SourceIp\": \"0.0.0.0/0\"}}",
+                    "{\"StringLike\": {\"aws:UserAgent\": \"*\"}}")) {
+                assertEquals(List.of("RecordMarkerFailed refused", "DecisionTaskScheduled"),
+                        domain.answered(allow("swf:RecordMarker", "*", condition), marker), condition);
+            }
+        }
+    }
+
+    @Test
+    void aDecisionIsConstrainedByItsParameters() throws Exception {
+        try (SwfClient admin = client("test", "test"); Domain domain = new Domain(admin)) {
+            for (String activity : List.of("charge", "refund")) {
+                admin.registerActivityType(request -> request.domain(domain.name()).name(activity).version("1")
+                        .defaultTaskList(list -> list.name("own")).defaultTaskHeartbeatTimeout("NONE")
+                        .defaultTaskScheduleToStartTimeout("NONE").defaultTaskStartToCloseTimeout("NONE")
+                        .defaultTaskScheduleToCloseTimeout("NONE"));
+            }
+            String scheduler = allow("swf:ScheduleActivityTask", domain.arn(), """
+                    {"StringEquals": {"swf:activityType.name": "charge"},
+                     "StringEqualsIfExists": {"swf:taskList.name": "own"}}""");
+            assertEquals(List.of("ActivityTaskScheduled", "ActivityTaskScheduled", "ScheduleActivityTaskFailed refused",
+                            "ScheduleActivityTaskFailed refused", "DecisionTaskScheduled"),
+                    domain.answered(scheduler, schedule("a", "charge", null), schedule("b", "charge", "own"),
+                            schedule("c", "charge", "other"), schedule("d", "refund", null)));
+
+            String starter = allow("swf:StartChildWorkflowExecution", domain.arn(), """
+                    {"StringEquals": {"swf:workflowType.name": "orders", "swf:workflowType.version": "1",
+                                      "swf:tagList.member.0": "some_ok_tag"},
+                     "Null": {"swf:tagList.member.1": "true"}}""");
+            assertEquals(List.of("StartChildWorkflowExecutionInitiated", "ChildWorkflowExecutionStarted",
+                            "StartChildWorkflowExecutionFailed refused", "StartChildWorkflowExecutionFailed refused",
+                            "DecisionTaskScheduled"),
+                    domain.answered(starter, child("some_ok_tag"), child("any"), child("some_ok_tag", "any")));
+            SwfException sixTags = assertThrows(SwfException.class, () ->
+                    domain.answered(starter, child("some_ok_tag", "b", "c", "d", "e", "f")));
+            assertTrue(sixTags.getMessage().contains("less than or equal to 5"), sixTags.getMessage());
+
+            for (String key : List.of("swf:workflowType.version", "swf:workflowTypeVersion")) {
+                String renewer = allow("swf:ContinueAsNewWorkflowExecution", domain.arn(),
+                        "{\"StringEqualsIfExists\": {\"" + key + "\": \"1\"}}");
+                assertEquals(List.of("ContinueAsNewWorkflowExecutionFailed refused", "DecisionTaskScheduled"),
+                        domain.answered(renewer, renew("2")), key);
+                assertEquals(List.of("WorkflowExecutionContinuedAsNew"), domain.answered(renewer, renew("1")), key);
+            }
+        }
+    }
+
+    private static Decision schedule(String id, String activity, String taskList) {
+        return Decision.builder().decisionType("ScheduleActivityTask").scheduleActivityTaskDecisionAttributes(task -> {
+            task.activityId(id).activityType(type -> type.name(activity).version("1"));
+            if (taskList != null) {
+                task.taskList(list -> list.name(taskList));
+            }
+        }).build();
+    }
+
+    private static Decision child(String... tags) {
+        return Decision.builder().decisionType("StartChildWorkflowExecution")
+                .startChildWorkflowExecutionDecisionAttributes(child -> child.workflowId("child-" + UUID.randomUUID())
+                        .workflowType(type -> type.name("orders").version("1")).tagList(tags)
+                        .taskList(list -> list.name("children"))).build();
+    }
+
+    private static Decision renew(String version) {
+        return Decision.builder().decisionType("ContinueAsNewWorkflowExecution")
+                .continueAsNewWorkflowExecutionDecisionAttributes(next -> next.workflowTypeVersion(version)).build();
+    }
+
+    /** A new domain with a workflow type, retired when closed. */
+    private final class Domain implements AutoCloseable {
+
+        private final SwfClient admin;
+        private final String name = "decisions-" + UUID.randomUUID();
+
+        private Domain(SwfClient admin) {
+            this.admin = admin;
+            register(admin, name);
+        }
+
+        private String name() {
+            return name;
+        }
+
+        private String arn() {
+            return domainArn(name);
+        }
+
+        /**
+         * The events that follow when a decider with {@code statements}, beside a grant to answer, answers the task of
+         * a new execution with {@code decisions}: each by its type, and whether the policies refused the decision.
+         */
+        private List<String> answered(String statements, Decision... decisions) throws Exception {
+            String workflow = "w-" + UUID.randomUUID();
+            String run = admin.startWorkflowExecution(request -> request.domain(name).workflowId(workflow)
+                    .workflowType(type -> type.name("orders").version("1"))).runId();
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[%s, %s]}""".formatted(
+                    allow("swf:RespondDecisionTaskCompleted", arn(), "{}"), statements);
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "swf-decider-", "workflow", policy);
+                 SwfClient decider = client(user.accessKeyId(), user.secretAccessKey())) {
+                String task = admin.pollForDecisionTask(request -> request.domain(name)
+                        .taskList(list -> list.name("orders"))).taskToken();
+                decider.respondDecisionTaskCompleted(request -> request.taskToken(task).decisions(decisions));
+                List<HistoryEvent> events = admin.getWorkflowExecutionHistory(request -> request.domain(name)
+                        .execution(execution -> execution.workflowId(workflow).runId(run))).events();
+                return events.stream().skip(4).map(event -> event.eventTypeAsString()
+                        + (event.toString().contains("OPERATION_NOT_PERMITTED") ? " refused" : "")).toList();
+            } finally {
+                admin.listOpenWorkflowExecutions(request -> request.domain(name)
+                                .startTimeFilter(filter -> filter.oldestDate(Instant.EPOCH))).executionInfos()
+                        .forEach(open -> admin.terminateWorkflowExecution(request -> request.domain(name)
+                                .workflowId(open.execution().workflowId()).runId(open.execution().runId())
+                                .childPolicy("ABANDON")));
+            }
+        }
+
+        @Override
+        public void close() {
+            admin.deprecateDomain(request -> request.name(name));
+        }
+    }
+
+    private static String allow(String action, String resource, String condition) {
+        return statement("Allow", action, resource, condition);
+    }
+
+    private static String statement(String effect, String action, String resource, String condition) {
+        return """
+                {"Effect":"%s","Action":"%s","Resource":"%s","Condition":%s}""".formatted(effect, action, resource,
+                condition);
     }
 
     private static void assertNotAuthorized(String domain, Executable call) {

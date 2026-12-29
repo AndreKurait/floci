@@ -6,6 +6,7 @@ import tools.jackson.databind.JsonNode;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -37,7 +39,37 @@ final class RequestConditionKeys {
 
     private static final Pattern WHOLE_NUMBER = Pattern.compile("[+-]?\\d+");
 
+    private static final Map<String, PseudoAction> PSEUDO_ACTIONS = pseudoActions();
+
     private RequestConditionKeys() {}
+
+    /**
+     * An action no request is made for: what another action's request holds, which AWS checks with the policies as if
+     * it were one (Amazon SWF's decisions). {@code members} is the member of its attributes giving each of its keys a
+     * value, and {@code notCarried} the global keys, in any letter case, that are not available for it.
+     */
+    record PseudoAction(Map<String, String> members, Set<String> notCarried) {}
+
+    private static Map<String, PseudoAction> pseudoActions() {
+        Map<String, PseudoAction> found = new HashMap<>();
+        for (JsonNode request : TABLE.path("pseudoActions")) {
+            Set<String> notCarried = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            request.path("notCarried").forEach(key -> notCarried.add(JsonNodes.asText(key)));
+            request.path("actions").properties().forEach(action -> {
+                Map<String, String> members = new LinkedHashMap<>();
+                action.getValue().properties().forEach(member ->
+                        members.put(member.getKey(), JsonNodes.asText(member.getValue())));
+                found.put(action.getKey(), new PseudoAction(Collections.unmodifiableMap(members),
+                        Collections.unmodifiableSet(notCarried)));
+            });
+        }
+        return Map.copyOf(found);
+    }
+
+    /** What the table says of {@code action}, one no request is made for ({@link PseudoAction}); null for another. */
+    static PseudoAction pseudoAction(String action) {
+        return action == null ? null : PSEUDO_ACTIONS.get(action);
+    }
 
     /** The table's section {@code name} as the generator writes it; a missing node when it has none. */
     static JsonNode section(String name) {

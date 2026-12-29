@@ -2929,6 +2929,30 @@ class IamConditionContextResolverTest {
     }
 
     @Test
+    void aDecisionHasTheKeysOfItsAttributesAndNoneOfItsConnection() throws Exception {
+        assertEquals(Optional.of(Map.of("swf:taskList.name", List.of("own"), "swf:tagList.member.1", List.of("b"),
+                        "swf:workflowType.version", List.of("2"), "swf:workflowTypeVersion", List.of("2"))),
+                IamConditionContextResolver.pseudoActionConditions("swf:ContinueAsNewWorkflowExecution",
+                        mapper.readTree("""
+                                {"taskList": {"name": "own"}, "tagList": [null, "b"], "workflowTypeVersion": 2}""")));
+        assertEquals(Optional.of(Map.of()), IamConditionContextResolver.pseudoActionConditions("swf:StartTimer",
+                mapper.readTree("{\"timerId\": \"t\"}")));
+        assertEquals(Optional.of(Map.of()), IamConditionContextResolver.pseudoActionConditions(
+                "swf:ScheduleActivityTask", mapper.missingNode()));
+        assertEquals(Optional.empty(), IamConditionContextResolver.pseudoActionConditions(
+                "swf:RespondDecisionTaskCompleted", mapper.readTree("{}")));
+
+        RequestConnection connection = new RequestConnection("10.0.0.1", true,
+                Map.of("aws:UserAgent", "sdk", "aws:Referer", "page"));
+        Map<String, List<String>> decision = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(decision, connection, "swf:StartTimer");
+        assertEquals(Map.of("aws:Referer", List.of("page")), decision);
+        Map<String, List<String>> answer = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(answer, connection, "swf:RespondDecisionTaskCompleted");
+        assertEquals(Set.of("aws:Referer", "aws:SecureTransport", "aws:SourceIp", "aws:UserAgent"), answer.keySet());
+    }
+
+    @Test
     void eachTagOfAnExecutionIsReadByItsPlace() throws Exception {
         IamConditionContextResolver reading = resolverReading();
         assertEquals(Map.of("swf:taskList.name", List.of("own"), "swf:tagList.member.0", List.of("a"),

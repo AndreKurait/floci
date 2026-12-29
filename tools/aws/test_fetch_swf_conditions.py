@@ -10,12 +10,17 @@ import fetch_swf_conditions as f
 
 START, POLL, ANSWER, RESTORE = ("StartWorkflowExecution", "PollForActivityTask", "RespondActivityTaskCompleted",
                                 "UndeprecateActivityType")
-GIVEN = {START: ["tagList.member.0", "tagList.member.1", "taskList.name"], POLL: ["taskList.name"], ANSWER: []}
+GIVEN = {START: ["tagList.member.0", "tagList.member.1", "taskList.name", "workflowType.version"], POLL: ["taskList.name"], ANSWER: []}
 LISTED = {**{action: [f"swf:{parameter}" for parameter in given] for action, given in GIVEN.items()},
           ANSWER: ["swf:taskList.name"], RESTORE: ["swf:activityType.name"]}
+TIMER, RENEW = "StartTimer", "ContinueAsNewWorkflowExecution"
+DECIDED = {TIMER: [], RENEW: ["tagList.member.0", "workflowTypeVersion"]}
+MISSING = "The aws:SourceIP, aws:UserAgent, and aws:SecureTransport keys are not available for the pseudo API."
+VERSION = "<code>workflowType.version</code> – String constraint. The key is <code>swf:workflowType.version</code>."
 
 
-def guide(given: dict[str, list[str]], none: str = f.NONE) -> str:
+def guide(given: dict[str, list[str]], none: str = f.NONE, decided: dict | None = None,
+          missing: str = MISSING) -> str:
     def item(content: str) -> str:
         return f'<li class="listitem">\n <p>{content}</p>\n</li>'
 
@@ -27,28 +32,41 @@ def guide(given: dict[str, list[str]], none: str = f.NONE) -> str:
                 f'<div><p><code class="code">{name}</code> requires nothing else.</p></div>')
     return ('<h2 id="a">Regular API</h2><p>This section lists the regular API members.</p>'
             + "".join(section(*entry) for entry in given.items())
-            + '<h2 id="b">Pseudo API</h2><p><code class="code">StartTimer</code></p>'
-              f'<ul class="itemizedlist">{item(f.NONE)}</ul>')
+            + f'<h2 id="b">Pseudo API</h2><p>{missing}</p>'
+            + "".join(section(*entry) for entry in (DECIDED | (decided or {})).items()))
 
 
 def pages(given: dict | None = None, listed: dict | None = None, **page) -> dict[str, str]:
-    on = LISTED | (listed or {})
+    on = LISTED | {TIMER: [], RENEW: []} | (listed or {})
     return {f.GUIDE: guide(GIVEN | (given or {}), **page), f.REFERENCE: json.dumps({
         "ConditionKeys": [{"Name": key} for key in sorted({key for keys in LISTED.values() for key in keys})],
         "Actions": [{"Name": name, "ActionConditionKeys": ["aws:TagKeys", *keys]} for name, keys in on.items()]})}
 
 
 def model(says: str = "<code>activityType.name</code>: String constraint. The key is "
-                      "<code>swf:activityType.name</code>.") -> dict:
+                      "<code>swf:activityType.name</code>.",
+          version: str = VERSION, types: tuple[str, ...] = (TIMER, RENEW, "ScheduleLambdaFunction"),
+          cause: str = "OPERATION_NOT_PERMITTED") -> dict:
     return {"operations": {name: {"input": {"shape": name}, "documentation": says if name == RESTORE else ""}
                            for name in LISTED},
             "shapes": {"Text": {"type": "string"}, "Tags": {"type": "list", "member": {"shape": "Text"}},
-                       "Named": {"type": "structure", "members": {"name": {"shape": "Text"}}},
+                       "Named": {"type": "structure", "members": {"name": {"shape": "Text"},
+                                                                  "version": {"shape": "Text"}}},
                        START: {"type": "structure", "members": {"tagList": {"shape": "Tags"},
-                                                                "taskList": {"shape": "Named"}}},
+                                                                "taskList": {"shape": "Named"},
+                                                                "workflowType": {"shape": "Named"}}},
                        POLL: {"type": "structure", "members": {"taskList": {"shape": "Named"}}},
                        ANSWER: {"type": "structure", "members": {}},
-                       RESTORE: {"type": "structure", "members": {"activityType": {"shape": "Named"}}}}}
+                       RESTORE: {"type": "structure", "members": {"activityType": {"shape": "Named"}}},
+                       "Decision": {"type": "structure", "members": {
+                           "decisionType": {"shape": "DecisionType"}, "startTimerDecisionAttributes": {"shape": TIMER},
+                           "continueAsNewWorkflowExecutionDecisionAttributes": {"shape": RENEW}}},
+                       "DecisionType": {"type": "string", "enum": list(types)},
+                       TIMER: {"type": "structure", "members": {"timerId": {"shape": "Text"}}},
+                       RENEW: {"type": "structure", "documentation": version, "members": {
+                           "tagList": {"shape": "Tags"}, "workflowTypeVersion": {"shape": "Text"}}},
+                       f"{TIMER}FailedCause": {"type": "string", "enum": [cause]},
+                       f"{RENEW}FailedCause": {"type": "string", "enum": ["OPERATION_NOT_PERMITTED"]}}}
 
 
 def test_each_key_is_read_from_the_parameter_the_guide_gives_it():
@@ -57,7 +75,34 @@ def test_each_key_is_read_from_the_parameter_the_guide_gives_it():
             for entry in built["keys"]} == {
         "swf:activityType.name": {RESTORE: ["activityType.name"]},
         "swf:tagList.member.0": {START: ["tagList.at(0)"]}, "swf:tagList.member.1": {START: ["tagList.at(1)"]},
-        "swf:taskList.name": {POLL: ["taskList.name"], START: ["taskList.name"]}}
+        "swf:taskList.name": {POLL: ["taskList.name"], START: ["taskList.name"]},
+        "swf:workflowType.version": {START: ["workflowType.version"]}}
+
+
+def test_each_decision_is_an_action_with_the_parameters_the_guide_gives_it():
+    assert f.build(pages().__getitem__, model())["pseudoActions"] == {"swf:RespondDecisionTaskCompleted": {
+        "entries": "decisions", "notCarried": ["aws:SecureTransport", "aws:SourceIP", "aws:UserAgent"],
+        "actions": {f"swf:{RENEW}": {"swf:tagList.member.0": "tagList.at(0)",
+                                     "swf:workflowType.version": "workflowTypeVersion",
+                                     "swf:workflowTypeVersion": "workflowTypeVersion"},
+                    f"swf:{TIMER}": {}}}}
+
+
+@pytest.mark.parametrize("changed, says, problem", [
+    ({}, {"types": (TIMER, RENEW)}, "are not the actions the guide lists"),
+    ({}, {"types": (TIMER, RENEW, "ScheduleLambdaFunction", "Sleep")}, "are not the actions the guide lists"),
+    ({"listed": {"ScheduleLambdaFunction": []}, "given": {"ScheduleLambdaFunction": []}}, {},
+     "are not the actions the guide lists"),
+    ({"listed": {TIMER: ["swf:taskList.name"]}}, {}, "the guide or botocore []"),
+    ({"missing": "No key is missing."}, {}, "names no keys that are not available"),
+    ({}, {"cause": "TIMER_ID_ALREADY_IN_USE"}, "does not fail with OPERATION_NOT_PERMITTED"),
+    ({}, {"version": VERSION.replace("workflowType.version", "input")}, "the API reference by ['swf:input']"),
+    ({"decided": {TIMER: ["timerId"]}}, {}, "constrains StartTimer by ['swf:timerId']"),
+    ({"decided": {TIMER: ["taskList.name"]}}, {}, "has no taskList.name")])
+def test_a_decision_a_page_or_a_model_says_something_else_of_is_refused(changed, says, problem):
+    with pytest.raises(ValueError) as refused:
+        f.build(pages(**changed).__getitem__, model(**says))
+    assert problem in str(refused.value)
 
 
 @pytest.mark.parametrize("changed, says, problem", [
@@ -86,7 +131,7 @@ def test_a_page_without_the_section_is_refused():
 def test_main_writes_the_file_and_verify_refuses_one_whose_page_moved(tmp_path, monkeypatch):
     monkeypatch.setattr(f.vendored_sources, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(f, "OUTPUT", tmp_path / "swf.json")
-    monkeypatch.setattr(f, "build", lambda read: {"_source": {}, "keys": [read(f.GUIDE)]})
+    monkeypatch.setattr(f, "build", lambda read: {"_source": {}, "keys": [read(f.GUIDE)], "pseudoActions": {}})
     assert f.main([], lambda url: "a") == 0
     assert f.main(["--verify"], lambda url: "a") == 0
     assert f.main(["--verify"], lambda url: "b") == 1

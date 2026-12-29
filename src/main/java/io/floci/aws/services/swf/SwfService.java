@@ -837,15 +837,51 @@ public class SwfService implements Resettable {
                         decision.type(), execution.getRunId());
                 return;
             }
+            if (!decision.permitted()) {
+                refuseDecision(execution, decision, decisionEventId);
+                continue;
+            }
             if (execution.isDecisionNeeded() && SwfConstants.CLOSING_DECISIONS.contains(decision.type())) {
-                appendEvent(execution, decision.type() + "Failed")
-                        .attr("cause", "UNHANDLED_DECISION")
-                        .attr("decisionTaskCompletedEventId", decisionEventId);
-                execution.setDecisionNeeded(true);
+                appendFailed(execution, decision, decisionEventId, "UNHANDLED_DECISION");
                 return;
             }
             applyDecision(execution, decision, queued, decisionEventId);
         }
+    }
+
+    /**
+     * Fails a decision the caller's policies do not allow, which fails it alone and not the request: "If cause is set
+     * to OPERATION_NOT_PERMITTED, the decision failed because it lacked sufficient permissions."
+     */
+    private void refuseDecision(SwfWorkflowExecution execution, Decision decision, long decisionEventId) {
+        String cause = "OPERATION_NOT_PERMITTED";
+        switch (decision.type()) {
+            case "ScheduleActivityTask" ->
+                    appendScheduleActivityTaskFailed(execution, decision, decisionEventId, cause);
+            case "StartChildWorkflowExecution" ->
+                    appendStartChildFailed(execution, decision, decisionEventId, cause, 0L);
+            case "RequestCancelActivityTask" -> appendFailed(execution, decision, decisionEventId, cause)
+                    .attr("activityId", nullToEmpty(decision.string("activityId")));
+            case "StartTimer", "CancelTimer" -> appendFailed(execution, decision, decisionEventId, cause)
+                    .attr("timerId", nullToEmpty(decision.string("timerId")));
+            case "RecordMarker" -> appendFailed(execution, decision, decisionEventId, cause)
+                    .attr("markerName", nullToEmpty(decision.string("markerName")));
+            case "SignalExternalWorkflowExecution", "RequestCancelExternalWorkflowExecution" ->
+                    appendFailed(execution, decision, decisionEventId, cause)
+                            .attr("workflowId", nullToEmpty(decision.string("workflowId")))
+                            .attr("runId", decision.string("runId"))
+                            .attr("initiatedEventId", 0L)
+                            .attr("control", decision.string("control"));
+            default -> appendFailed(execution, decision, decisionEventId, cause);
+        }
+    }
+
+    private SwfHistoryEvent appendFailed(SwfWorkflowExecution execution, Decision decision, long decisionEventId,
+                                         String cause) {
+        execution.setDecisionNeeded(true);
+        return appendEvent(execution, decision.type() + "Failed")
+                .attr("cause", cause)
+                .attr("decisionTaskCompletedEventId", decisionEventId);
     }
 
     private void applyDecision(SwfWorkflowExecution execution, Decision decision,
@@ -2274,32 +2310,36 @@ public class SwfService implements Resettable {
 
     /**
      * One decision from RespondDecisionTaskCompleted, already unwrapped from its
-     * {@code <type>DecisionAttributes} envelope so the service reads plain fields.
+     * {@code <type>DecisionAttributes} envelope so the service reads plain fields, and whether
+     * the caller's policies allow it. A number or a boolean is read as its text, as the policies
+     * read it.
      */
-    public record Decision(String type, Map<String, Object> attributes) {
+    public record Decision(String type, Map<String, Object> attributes, boolean permitted) {
+
+        /** A decision the caller's policies allow. */
+        public Decision(String type, Map<String, Object> attributes) {
+            this(type, attributes, true);
+        }
 
         public String string(String field) {
-            Object value = attributes.get(field);
-            return value instanceof String s && !s.isEmpty() ? s : null;
+            return text(attributes.get(field));
         }
 
-        @SuppressWarnings("unchecked")
         public String nested(String field, String key) {
-            Object value = attributes.get(field);
-            if (value instanceof Map<?, ?> map) {
-                Object nested = ((Map<String, Object>) map).get(key);
-                return nested instanceof String s && !s.isEmpty() ? s : null;
+            return attributes.get(field) instanceof Map<?, ?> map ? text(map.get(key)) : null;
+        }
+
+        public List<String> stringList(String field) {
+            if (attributes.get(field) instanceof List<?> list && !list.isEmpty()) {
+                return new ArrayList<>(list.stream().map(String::valueOf).toList());
             }
             return null;
         }
 
-        @SuppressWarnings("unchecked")
-        public List<String> stringList(String field) {
-            Object value = attributes.get(field);
-            if (value instanceof List<?> list && !list.isEmpty()) {
-                return new ArrayList<>((List<String>) list);
-            }
-            return null;
+        private static String text(Object value) {
+            String text = value instanceof String || value instanceof Number || value instanceof Boolean
+                    ? value.toString() : null;
+            return text == null || text.isEmpty() ? null : text;
         }
     }
 
