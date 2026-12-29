@@ -2452,22 +2452,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 return actual != null && isValidNumericFilter(comparisons)
                         && PipesFilterMatcher.matchesNumeric(comparisons, actual);
             }
+            // As above, Anything-but matching: it matches anything except what the rule names, so a null, a boolean
+            // or a number matches where only strings are named.
             if (element.has("anything-but")) {
-                JsonNode anythingBut = element.get("anything-but");
-                if (anythingBut.isValueNode()) {
-                    return actual != null && !actual.isNull() && !matchesExactValue(anythingBut, actual);
-                }
-                if (anythingBut.isArray()) {
-                    for (JsonNode v : anythingBut) {
-                        if (matchesExactValue(v, actual)) {
-                            return false;
-                        }
-                    }
-                    return actual != null && !actual.isNull();
-                }
-                if (anythingBut.isObject() && ANYTHING_BUT_OPERATORS.stream().anyMatch(anythingBut::has)) {
-                    return value != null && !matchesAnythingButOperator(anythingBut, value);
-                }
+                return actual != null && actual.isValueNode() && !isExcluded(element.get("anything-but"), actual);
             }
             if (element.has("exists")) {
                 boolean shouldExist = JsonNodes.asBoolean(element.get("exists"), false);
@@ -2478,6 +2466,23 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         // Exact literal match (string, null, boolean, number)
         return matchesExactValue(element, actual);
+    }
+
+    /** Whether {@code actual} is one of the values {@code anythingBut} names; an unknown operator names all of them. */
+    private boolean isExcluded(JsonNode anythingBut, JsonNode actual) {
+        if (anythingBut.isObject()) {
+            return ANYTHING_BUT_OPERATORS.stream().noneMatch(anythingBut::has)
+                    || actual.isString() && matchesAnythingButOperator(anythingBut, JsonNodes.asText(actual));
+        }
+        if (anythingBut.isArray()) {
+            for (JsonNode excluded : anythingBut) {
+                if (matchesExactValue(excluded, actual)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return matchesExactValue(anythingBut, actual);
     }
 
     /**
