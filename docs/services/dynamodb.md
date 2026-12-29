@@ -457,8 +457,9 @@ For legacy `Expected` conditions it also accepts `ComparisonOperator` with a sin
 number of operands returns `ValidationException` without changing the item.
 `NULL` and `NOT_NULL` take no operands.
 
-A member of a request that is null is read as one the request does not have, so a null `TableName` names no
-table, not one called `null`.
+A member of a request that is null, at any depth, is read as one the request does not have, so a null `TableName`
+names no table, not one called `null`. A null entry of a list or of a map is still refused, as are a null attribute
+value and a null member `SearchVectors` requires.
 
 These behaviors were verified against AWS in `us-east-1` on October 12, 2026:
 40 pairs of equivalent conditional writes, matching and nonmatching queries,
