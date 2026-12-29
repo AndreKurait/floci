@@ -5310,6 +5310,23 @@
       "transcribe:OutputEncryptionKMSKeyId",
       "transcribe:OutputKey"
     ],
+    "transfer:CreateConnector": [
+      "transfer:RequestSecurityPolicyName"
+    ],
+    "transfer:CreateServer": [
+      "transfer:RequestSecurityPolicyName",
+      "transfer:RequestServerDomain",
+      "transfer:RequestServerEndpointType",
+      "transfer:RequestServerProtocols"
+    ],
+    "transfer:UpdateConnector": [
+      "transfer:RequestSecurityPolicyName"
+    ],
+    "transfer:UpdateServer": [
+      "transfer:RequestSecurityPolicyName",
+      "transfer:RequestServerEndpointType",
+      "transfer:RequestServerProtocols"
+    ],
     "vpc-lattice:CreateListener": [
       "vpc-lattice:Protocol"
     ],
@@ -7927,6 +7944,18 @@
     ],
     "transcribe:OutputLocation": [
       "String"
+    ],
+    "transfer:RequestSecurityPolicyName": [
+      "String"
+    ],
+    "transfer:RequestServerDomain": [
+      "String"
+    ],
+    "transfer:RequestServerEndpointType": [
+      "String"
+    ],
+    "transfer:RequestServerProtocols": [
+      "ArrayOfString"
     ],
     "vpc-lattice:AuthType": [
       "String"
@@ -18557,6 +18586,41 @@
         "OutputKey"
       ]
     },
+    "transfer:CreateConnector": {
+      "transfer:RequestSecurityPolicyName": [
+        "SecurityPolicyName"
+      ]
+    },
+    "transfer:CreateServer": {
+      "transfer:RequestSecurityPolicyName": [
+        "SecurityPolicyName"
+      ],
+      "transfer:RequestServerDomain": [
+        "Domain"
+      ],
+      "transfer:RequestServerEndpointType": [
+        "EndpointType"
+      ],
+      "transfer:RequestServerProtocols": [
+        "Protocols.*"
+      ]
+    },
+    "transfer:UpdateConnector": {
+      "transfer:RequestSecurityPolicyName": [
+        "SecurityPolicyName"
+      ]
+    },
+    "transfer:UpdateServer": {
+      "transfer:RequestSecurityPolicyName": [
+        "SecurityPolicyName"
+      ],
+      "transfer:RequestServerEndpointType": [
+        "EndpointType"
+      ],
+      "transfer:RequestServerProtocols": [
+        "Protocols.*"
+      ]
+    },
     "vpc-lattice:CreateListener": {
       "vpc-lattice:Protocol": [
         "protocol"
@@ -23121,6 +23185,23 @@
       "OutputEncryptionKMSKeyId": "KMSKeyId",
       "OutputKey": "OutputKey"
     },
+    "transfer:CreateConnector": {
+      "SecurityPolicyName": "ConnectorSecurityPolicyName"
+    },
+    "transfer:CreateServer": {
+      "Domain": "Domain",
+      "EndpointType": "EndpointType",
+      "Protocols.*": "Protocol",
+      "SecurityPolicyName": "SecurityPolicyName"
+    },
+    "transfer:UpdateConnector": {
+      "SecurityPolicyName": "ConnectorSecurityPolicyName"
+    },
+    "transfer:UpdateServer": {
+      "EndpointType": "EndpointType",
+      "Protocols.*": "Protocol",
+      "SecurityPolicyName": "SecurityPolicyName"
+    },
     "vpc-lattice:CreateListener": {
       "protocol": "ListenerProtocol"
     },
@@ -27624,6 +27705,23 @@
       "OutputEncryptionKMSKeyId": "string",
       "OutputKey": "string"
     },
+    "transfer:CreateConnector": {
+      "SecurityPolicyName": "string"
+    },
+    "transfer:CreateServer": {
+      "Domain": "string",
+      "EndpointType": "string",
+      "Protocols.*": "string",
+      "SecurityPolicyName": "string"
+    },
+    "transfer:UpdateConnector": {
+      "SecurityPolicyName": "string"
+    },
+    "transfer:UpdateServer": {
+      "EndpointType": "string",
+      "Protocols.*": "string",
+      "SecurityPolicyName": "string"
+    },
     "vpc-lattice:CreateListener": {
       "protocol": "string"
     },
@@ -29254,6 +29352,10 @@
     "transcribe:StartMedicalScribeJob": "smithy-rpc-v2-cbor",
     "transcribe:StartMedicalTranscriptionJob": "smithy-rpc-v2-cbor",
     "transcribe:StartTranscriptionJob": "smithy-rpc-v2-cbor",
+    "transfer:CreateConnector": "json",
+    "transfer:CreateServer": "json",
+    "transfer:UpdateConnector": "json",
+    "transfer:UpdateServer": "json",
     "vpc-lattice:CreateListener": "rest-json",
     "vpc-lattice:CreateService": "rest-json",
     "vpc-lattice:CreateServiceNetwork": "rest-json",

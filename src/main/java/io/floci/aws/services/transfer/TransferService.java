@@ -140,6 +140,7 @@ public class TransferService {
                                String securityPolicyName,
                                Map<String, String> tags,
                                ServerSettings settings) {
+        ServerSettings.requireServed(domain, protocols, endpointType);
         String serverId = generateServerId();
         region = currentRegion();
         String arn = regionResolver.buildArn("transfer", region, TransferResourceType.SERVER.prefix() + serverId);
@@ -251,6 +252,7 @@ public class TransferService {
                                String loggingRole,
                                String securityPolicyName,
                                ServerSettings settings) {
+        ServerSettings.requireServed(null, protocols, endpointType);
         Server server = getServer(serverId);
         if (settings != null) {
             server.setSettings(server.getSettings().mergedWith(settings));

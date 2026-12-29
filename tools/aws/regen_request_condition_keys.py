@@ -190,6 +190,10 @@ it. Two readings say which, and where:
   read from the one `AVAILABLE_KEY_MEMBERS` gives it (`apigateway:Request/ApiName`, CreateRestApi's `name`), and a v1
   update from the value its patch operations leave at that member's path (`patchOperations[path=/name].value`).
 
+- `transfer`: a CreateServer or UpdateServer request is checked with its `SecurityPolicyName`, `EndpointType` and
+  `Protocols` as `transfer:RequestSecurityPolicyName`, `transfer:RequestServerEndpointType` and
+  `transfer:RequestServerProtocols`, and a CreateServer one with its `Domain` as `transfer:RequestServerDomain`, each
+  "passed in the request": a member left out gives its key no value.
 - `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
 
 The table comes from two sources:
@@ -324,6 +328,7 @@ import fetch_lambda_permissions
 import fetch_lambda_vpc_conditions
 import fetch_memorydb_conditions
 import fetch_mwaa_airflow_access
+import fetch_named_member_conditions
 import fetch_payment_cryptography_conditions
 import fetch_ram_request_conditions
 import fetch_rds_conditions
@@ -620,6 +625,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "emr-containers": [{"model": "emr-containers",
                         "source": REPO_ROOT / "tools/aws/sources/emr-containers-condition-keys.json",
                         "fetcher": fetch_emr_containers_conditions}],
+    **{fetcher.namespace: [{"model": fetcher.model, "source": fetcher.OUTPUT, "fetcher": fetcher}]
+       for fetcher in fetch_named_member_conditions.FETCHERS},
     "ram": [{"model": "ram", "source": REPO_ROOT / "tools/aws/sources/ram-request-condition-keys.json",
              "fetcher": fetch_ram_request_conditions}],
     "states": [{"model": "stepfunctions",
