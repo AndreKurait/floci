@@ -384,6 +384,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         requireTransitEncryptionWithAuthToken(request.authMode(), request.authToken(),
                 settings.transitEncryptionEnabled());
         settings.validateTransitEncryption(effectiveTransitEncryption(request));
+        requireRequiredEncryptionForAccessControl(request, settings);
         requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName(), regionResolver);
         // resolved with the other validations, before a port is taken or a container started
         ReplicationGroupSettings resolvedSettings =
@@ -988,6 +989,46 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             throw new AwsException("InvalidParameterCombination",
                     "Transit encryption must be enabled to use an auth token.", 400);
         }
+    }
+
+    /**
+     * A group whose mode is {@code preferred} takes unencrypted connections too, so AWS gives it no user groups
+     * ("create-replication-group returns an InvalidParameterCombination error",
+     * https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html#Users-groups-to-RGs) and no AUTH token
+     * (the mode "must be required or omitted for authentication",
+     * https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth.html#auth-using).
+     */
+    private static void requireRequiredEncryptionForAccessControl(CreateReplicationGroupRequest request,
+                                                                  ReplicationGroupSettings settings) {
+        if (!"preferred".equals(settings.transitEncryptionMode())) {
+            return;
+        }
+        if (request.userGroupIds() != null && !request.userGroupIds().isEmpty()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "TransitEncryptionMode must be required to associate a user group.", 400);
+        }
+        if (request.authMode() == AuthMode.PASSWORD
+                || (request.authToken() != null && !request.authToken().isBlank())) {
+            throw new AwsException("InvalidParameterCombination",
+                    "TransitEncryptionMode must be required to use an auth token.", 400);
+        }
+    }
+
+    /**
+     * Refuses user groups for a group whose mode is still {@code preferred}, as a call to ModifyReplicationGroup "can't
+     * change the mode and add the user group" at once. An update of a stack may:
+     * https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html#Users-groups-to-RGs is about the call.
+     */
+    void requireTakesUserGroups(String groupId) {
+        if ("preferred".equals(getReplicationGroup(groupId).getTransitEncryptionMode())) {
+            throw modeTakesNoUserGroup();
+        }
+    }
+
+    /** "If you try, modify-replication-group returns an InvalidParameterValue error". */
+    private static AwsException modeTakesNoUserGroup() {
+        return new AwsException("InvalidParameterValue", "A user group cannot be associated with a replication group"
+                + " whose TransitEncryptionMode is preferred.", 400);
     }
 
     private static boolean effectiveTransitEncryption(CreateReplicationGroupRequest request) {
@@ -3263,9 +3304,13 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             }
             // every check before any change: the store hands out its own object, so a mutation
             // made before a later refusal would stay visible
+            String mode = settings.transitEncryptionMode() != null
+                    ? settings.transitEncryptionMode() : group.getTransitEncryptionMode();
             if (authToken.givesToken()) {
-                requireTakesTokenUpdate(group, authToken, encryptedInTransit, settings.transitEncryptionMode() != null
-                        ? settings.transitEncryptionMode() : group.getTransitEncryptionMode());
+                requireTakesTokenUpdate(group, authToken, encryptedInTransit, mode);
+            }
+            if (userGroupIdsToAdd != null && !userGroupIdsToAdd.isEmpty() && "preferred".equals(mode)) {
+                throw modeTakesNoUserGroup();
             }
             synchronized (userGroupLock) {
                 Set<String> userGroupsToAdd = new LinkedHashSet<>();

@@ -386,6 +386,9 @@ public class ElastiCacheQueryHandler {
                             ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null,
                     boolParam(params, "AutoMinorVersionUpgrade"), params.getFirst("PreferredMaintenanceWindow"),
                     params.getFirst("NotificationTopicArn"), params.getFirst("IpDiscovery"), null);
+            if (!userGroupIdsToAdd.isEmpty()) {
+                service.requireTakesUserGroups(groupId);
+            }
             ReplicationGroup group = service.modifyReplicationGroup(groupId,
                     userGroupIdsToAdd.isEmpty() ? null : userGroupIdsToAdd,
                     userGroupIdsToRemove.isEmpty() ? null : userGroupIdsToRemove,
