@@ -71,7 +71,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "docker-e2e"))[0]) as $g | [($g | .name = "docker-e2e-routing" | .classes = "io/floci/aws/core/common/docker/IdleContainerDockerIntegrationTest io/floci/aws/services/ec2/net/VpcRouteChangeDockerIntegrationTest io/floci/aws/services/ec2/net/VpcHotAttachedDeviceDockerIntegrationTest io/floci/aws/services/ec2/net/VpcNetworkTeardownDockerIntegrationTest io/floci/aws/services/ec2/net/VpcHotAttachAcrossAddressSpacesPacketIntegrationTest io/floci/aws/services/ec2/net/VpcExternalFrontendPacketIntegrationTest io/floci/aws/services/ec2/Ec2PublicPeerPacketIntegrationTest io/floci/aws/services/ec2/Ec2PrivateAddressPacketIntegrationTest io/floci/aws/services/ec2/Ec2InternalControlDnsPacketIntegrationTest"), ($g | .name = "docker-e2e-groups" | .classes = "io/floci/aws/services/ec2/SecurityGroupFirewallDockerNightlyIntegrationTest io/floci/aws/services/ec2/SecurityGroupAccountRefreshDockerIntegrationTest io/floci/aws/services/ec2/SecurityGroupNamespaceDnsDockerIntegrationTest io/floci/aws/services/ec2/Ec2HotAttachedRestartDockerIntegrationTest io/floci/aws/services/ec2/Ec2AttachedInterfaceIpv6DockerIntegrationTest io/floci/aws/services/ec2/Ec2ControlNetworkDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2ControlNetworkRestartDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2InstanceRoutesDockerNightlyIntegrationTest io/floci/aws/services/ec2/VpcPeeringDockerNightlyIntegrationTest io/floci/aws/services/ec2/TransitGatewayDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2OwnVpcNetworkDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2GuestShutdownDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2PendingStopDockerNightlyIntegrationTest")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   # Fills the Maven cache the groups restore, when none they can read holds this pom.xml, as on a branch that is
   # neither main nor dev.
@@ -211,7 +214,8 @@ jobs:
         run: >
           port_floor="$(sysctl -n net.ipv4.ip_unprivileged_port_start)";
           trap 'sudo sysctl -w "net.ipv4.ip_unprivileged_port_start=$port_floor" >/dev/null' EXIT;
-          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53;
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0;
+          export FLOCI_TEST_HOST_DNS_ADDRESS="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')";
           bash .github/ci/run-nightly-checks.sh
 
       - name: Image prefetch results
