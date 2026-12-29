@@ -165,11 +165,6 @@ public class StepFunctionsJsonHandler {
         String stateMachineArn = requiredText(request, "stateMachineArn");
         String definition = optionalText(request, "definition");
         String roleArn = optionalText(request, "roleArn");
-        // AWS requires at least one updatable field; a bare stateMachineArn returns MissingRequiredParameter.
-        if (definition == null && roleArn == null) {
-            throw new AwsException("MissingRequiredParameter",
-                    "Either the definition or the roleArn must be specified.", 400);
-        }
         boolean publish = parseOptionalBoolean(request, "publish", false);
         StepFunctionsService.UpdateStateMachineResult result = service.updateStateMachine(
                 stateMachineArn,

@@ -3,9 +3,8 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.dynamodb.DynamoDbFacade;
-import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend;
-import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend.Invocation;
+import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -19,9 +18,11 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.mutiny.core.Vertx;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -35,6 +36,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -70,14 +72,14 @@ class AslExecutorTaskHistoryEventsTest {
     void setUp() {
         lambdaExecutor = mock(LambdaExecutorService.class);
         functionStore = mock(LambdaFunctionStore.class);
-        executor = newExecutor(mock(DynamoDbFacade.class));
+        executor = newExecutor(mock(DynamoDbJsonHandler.class));
     }
 
-    private AslExecutor newExecutor(DynamoDbFacade dynamoDb) {
+    private AslExecutor newExecutor(DynamoDbJsonHandler dynamoDb) {
         return newExecutor(dynamoDb, false);
     }
 
-    private AslExecutor newExecutor(DynamoDbFacade dynamoDb, boolean enforcing) {
+    private AslExecutor newExecutor(DynamoDbJsonHandler dynamoDb, boolean enforcing) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().stepfunctions().maxWaitSeconds()).thenReturn(30);
         when(config.services().iam().enforcementEnabled()).thenReturn(enforcing);
@@ -85,7 +87,7 @@ class AslExecutorTaskHistoryEventsTest {
         return AslExecutorFixture.builder()
                 .lambdaExecutor(lambdaExecutor)
                 .functionStore(functionStore)
-                .dynamoDb(dynamoDb)
+                .dynamoDbJsonHandler(dynamoDb)
                 .objectMapper(objectMapper)
                 .config(config)
                 .vertx(vertx)
@@ -97,9 +99,14 @@ class AslExecutorTaskHistoryEventsTest {
      * the one in the state machine ARN, and to the state machine's region.
      */
     @Test
-    void optimizedDynamoDbTaskRunsAsTheExecutionAccountInTheStateMachineRegion() {
-        RecordingDynamoDbBackend backend = new RecordingDynamoDbBackend();
-        AslExecutor recordingExecutor = newExecutor(new DynamoDbFacade(backend, backend, regionResolver));
+    void optimizedDynamoDbTaskRunsAsTheExecutionAccountInTheStateMachineRegion() throws Exception {
+        DynamoDbJsonHandler dynamoDb = mock(DynamoDbJsonHandler.class);
+        List<String> accounts = new ArrayList<>();
+        when(dynamoDb.handle(eq("PutItem"), any(), eq("eu-west-1"),
+                eq(Caller.role("arn:aws:iam::111122223333:role/test-role")))).thenAnswer(call -> {
+                    accounts.add(regionResolver.getAccountId());
+                    return Response.ok(objectMapper.createObjectNode()).build();
+                });
         StateMachine stateMachine = new StateMachine();
         stateMachine.setName("ddb");
         stateMachine.setStateMachineArn("arn:aws:states:eu-west-1:111122223333:stateMachine:ddb");
@@ -115,11 +122,11 @@ class AslExecutorTaskHistoryEventsTest {
         execution.setStateMachineArn(stateMachine.getStateMachineArn());
         execution.setInput("{}");
 
-        recordingExecutor.executeSync(stateMachine, execution, new ArrayList<>(), (updated, events) -> {
+        newExecutor(dynamoDb).executeSync(stateMachine, execution, new ArrayList<>(), (updated, events) -> {
         });
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
-        assertEquals(List.of(new Invocation("putItem", "111122223333", "eu-west-1")), backend.invocations());
+        assertEquals(List.of("111122223333"), accounts);
     }
 
     @Test
@@ -164,7 +171,7 @@ class AslExecutorTaskHistoryEventsTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void declaredCredentialsAppearInTaskScheduled(boolean enforcing) throws Exception {
-        executor = newExecutor(mock(DynamoDbFacade.class), enforcing);
+        executor = newExecutor(mock(DynamoDbJsonHandler.class), enforcing);
 
         Map<String, Object> details = scheduledDetails("TaskScheduled", SQS_RESOURCE,
                 "\"Credentials\": {\"RoleArn\": \"" + TASK_ROLE + "\"},", "{}");
@@ -175,7 +182,7 @@ class AslExecutorTaskHistoryEventsTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void credentialsResolvedFromTheInputAppearInTaskScheduled(boolean enforcing) throws Exception {
-        executor = newExecutor(mock(DynamoDbFacade.class), enforcing);
+        executor = newExecutor(mock(DynamoDbJsonHandler.class), enforcing);
 
         Map<String, Object> details = scheduledDetails("TaskScheduled", SQS_RESOURCE,
                 "\"Credentials\": {\"RoleArn.$\": \"$.role\"},", "{\"role\":\"" + TASK_ROLE + "\"}");
@@ -186,7 +193,7 @@ class AslExecutorTaskHistoryEventsTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void declaredCredentialsAppearInLambdaFunctionScheduled(boolean enforcing) throws Exception {
-        executor = newExecutor(mock(DynamoDbFacade.class), enforcing);
+        executor = newExecutor(mock(DynamoDbJsonHandler.class), enforcing);
 
         Map<String, Object> details = scheduledDetails("LambdaFunctionScheduled", lambdaArn("worker"),
                 "\"Credentials\": {\"RoleArn\": \"" + TASK_ROLE + "\"},", "{}");
@@ -197,7 +204,7 @@ class AslExecutorTaskHistoryEventsTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void noCredentialsMeansNoTaskCredentials(boolean enforcing) throws Exception {
-        executor = newExecutor(mock(DynamoDbFacade.class), enforcing);
+        executor = newExecutor(mock(DynamoDbJsonHandler.class), enforcing);
 
         assertFalse(scheduledDetails("TaskScheduled", SQS_RESOURCE, "", "{}").containsKey("taskCredentials"));
     }
@@ -206,7 +213,7 @@ class AslExecutorTaskHistoryEventsTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void anActivityNeverRecordsTaskCredentials(boolean enforcing) throws Exception {
-        executor = newExecutor(mock(DynamoDbFacade.class), enforcing);
+        executor = newExecutor(mock(DynamoDbJsonHandler.class), enforcing);
 
         assertFalse(scheduledDetails("ActivityScheduled",
                 "arn:aws:states:%s:%s:activity:work".formatted(REGION, ACCOUNT),
@@ -238,6 +245,46 @@ class AslExecutorTaskHistoryEventsTest {
     void credentialsNamingNoRoleAreOmitted() throws Exception {
         assertFalse(scheduledDetails("TaskScheduled", SQS_RESOURCE,
                 "\"Credentials\": {\"RoleArn\": 42},", "{}").containsKey("taskCredentials"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"TimeoutSecondsPath\": \"$.budget\", \"HeartbeatSecondsPath\": \"$.gap\",",
+            "\"InputPath\": \"$.nested\", \"TimeoutSecondsPath\": \"$.budget\", \"HeartbeatSeconds\": 5,",
+            "\"TimeoutSecondsPath\": \"$$.Execution.Input.budget\", \"HeartbeatSecondsPath\": \"$.nested.gap\",",
+            "\"QueryLanguage\": \"JSONata\", \"TimeoutSeconds\": \"{% $states.input.gap * 6 %}\","
+                    + " \"HeartbeatSeconds\": \"{% $states.input.gap %}\","})
+    void timesReadFromTheInputAppearInTaskScheduled(String times) throws Exception {
+        Map<String, Object> scheduled = scheduledDetails("TaskScheduled", SQS_RESOURCE, times,
+                "{\"budget\": 30, \"gap\": 5, \"nested\": {\"budget\": 30, \"gap\": \"5\"}}");
+
+        assertEquals(30L, scheduled.get("timeoutInSeconds"));
+        assertEquals(5L, scheduled.get("heartbeatInSeconds"));
+    }
+
+    /** The first two causes are AWS's own. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            "TimeoutSecondsPath": "$.over" | States.Runtime | The value referenced by TimeoutSecondsPath must be an \
+            integer between 0 and 99999999 but was 100000000
+            "HeartbeatSecondsPath": "$.text" | States.Runtime | The HeartbeatSecondsPath parameter cannot be parsed \
+            as a long value: $.text == "soon"
+            "HeartbeatSecondsPath": "$.absent" | States.Runtime | The JSONPath '$.absent' specified for the field \
+            'HeartbeatSecondsPath' could not be found in the input '{"over":100000000,"text":"soon"}'
+            "QueryLanguage": "JSONata", "TimeoutSeconds": "{% $states.input.text %}" | States.QueryEvaluationError | \
+            TimeoutSeconds must evaluate to an integer between 0 and 99999999
+            """, quoteCharacter = '`')
+    void timesThatAreNoSecondsFailTheTaskBeforeItIsScheduled(String times, String error, String cause)
+            throws Exception {
+        ArrayList<HistoryEvent> history = new ArrayList<>();
+        Execution execution = run("""
+                {"StartAt": "Send", "States": {"Send": {"Type": "Task", "Resource": "%s", %s, "End": true}}}
+                """.formatted(SQS_RESOURCE, times), "{\"over\":100000000,\"text\":\"soon\"}",
+                testCase(Map.of("Send", List.of(returnStep(0, 0, "{}")))), history);
+
+        assertEquals(error, execution.getError());
+        assertTrue(execution.getCause().endsWith(cause), execution.getCause());
+        assertFalse(typesOf(history).contains("TaskScheduled"), "history: " + typesOf(history));
     }
 
     private Map<String, Object> scheduledDetails(String eventType, String resource, String credentials, String input)
