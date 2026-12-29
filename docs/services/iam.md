@@ -6523,10 +6523,12 @@ floci populates:
   `codebuild:secondarySources/mySecondSource.location` from the location of the secondary source whose
   `sourceIdentifier` is `mySecondSource`. A blank value is read as the request gives it, and a later element of a name
   replaces an earlier one, as CodeBuild's build takes the last environment variable of a name. A key the Service
-  Reference types as a boolean is read only from a boolean member: CodeBuild's `codebuild:source.buildspec`, which its
-  guide says "supports only the Null operator" and "doesn't evaluate the content of the buildspec", names a string and
-  is not read. `StartBuild` and `StartBuildBatch` send their settings as `...Override` members, which no key names, so
-  their CodeBuild keys are not read. An EC2 Instance
+  Reference types as a boolean is read only from a boolean member, but for CodeBuild's, which
+  `tools/aws/fetch_codebuild_conditions.py` reads from the CodeBuild user guide: a key on an argument that is no boolean
+  holds `true` where the request has the argument and is absent where it has not, as `codebuild:source.buildspec`, which
+  "supports only the Null operator" and "doesn't evaluate the content of the buildspec". `StartBuild` and
+  `StartBuildBatch` are checked with the settings of the project they override: `codebuild:source.buildspec` from
+  `buildspecOverride`, `codebuild:environment.image` from `imageOverride`. An EC2 Instance
   Connect `OpenTunnel` is a WebSocket upgrade botocore does not model, and its `ec2-instance-connect:remotePort`,
   `privateIpAddress` and `maxTunnelDuration` are read from the parameters of its presigned URL: a vendored source,
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,

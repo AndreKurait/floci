@@ -367,6 +367,7 @@ def test_a_member_whose_cases_take_any_value_is_not_read(cases, unread):
 def test_a_counted_list_is_the_list():
     assert r.entry_members("NodeGroupConfiguration.count()") == ["NodeGroupConfiguration"]
     assert r.entry_members("PreferredAvailabilityZones.distinct()") == ["PreferredAvailabilityZones"]
+    assert r.entry_members("source.buildspec.given()") == ["source.buildspec"]
 
 
 @pytest.mark.parametrize("resource_type, member, given", [
