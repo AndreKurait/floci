@@ -57,6 +57,11 @@ public class ServiceEnabledFilter implements ContainerRequestFilter {
         String owner = UnlistedRoutes.serviceOf(resource);
         Optional<ServiceDescriptor> resourceMatch = owner == null
                 ? catalog.byResourceClass(resource) : catalog.byExternalKey(owner);
+        if (resourceMatch.filter(service -> "apigateway".equals(service.externalKey())).isPresent()
+                && ctx.getUriInfo().getPath().startsWith("/v2/")) {
+            // One controller serves the operations of both API Gateway services, those of V2 below /v2.
+            resourceMatch = catalog.byExternalKey("apigatewayv2");
+        }
         if (resourceMatch.isPresent()) {
             ServiceDescriptor descriptor = resourceMatch.get();
             return new ResolvedRequest(descriptor.externalKey(), descriptor.defaultProtocol());
