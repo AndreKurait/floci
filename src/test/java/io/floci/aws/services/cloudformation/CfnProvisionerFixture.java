@@ -408,6 +408,7 @@ import io.floci.aws.services.cur.CurJsonHandler;
 import io.floci.aws.services.cur.CurService;
 import io.floci.aws.services.datasync.DataSyncService;
 import io.floci.aws.services.dlm.DlmService;
+import io.floci.aws.services.dms.DmsKeyAccess;
 import io.floci.aws.services.dms.DmsService;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
@@ -928,7 +929,8 @@ final class CfnProvisionerFixture {
             discovered.add(new SageMakerDomainCfnProvisioner(mock(SageMakerDomainService.class)));
             discovered.add(new SageMakerNamedResourceCfnProvisioner(mock(SageMakerNotebookService.class),
                     mock(SageMakerModelPackageGroupService.class), mock(CfnOperationCaller.class), access));
-            discovered.add(new DmsCfnProvisioner(mock(DmsService.class)));
+            discovered.add(new DmsCfnProvisioner(mock(DmsService.class), mock(DmsKeyAccess.class),
+                    mock(CfnOperationCaller.class)));
             discovered.add(new PrometheusCfnProvisioner(mock(ApsService.class), mock(ApsAnomalyDetectorService.class),
                     mock(ApsWorkspaceKeys.class), mock(CfnOperationCaller.class), mock(CfnResourceAccess.class)));
             discovered.add(new PrometheusScraperCfnProvisioner(mock(ApsScraperService.class), mock(ApsService.class)));

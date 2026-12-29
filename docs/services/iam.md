@@ -3971,6 +3971,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Amazon ElastiCache's are what the create handlers of its caches and backups all need, for each operation with a
   `KmsKeyId`, once for each service its user guide has a `kms:ViaService` condition name: see
   [KMS keys](elasticache.md#kms-keys).
+  AWS DMS's come from its user guide, for each operation with a `KmsKeyId`. It doesn't say which request makes which use
+  of the key, nor what the grant holds: see [KMS keys](dms.md#kms-keys).
   What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
   by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
   [Customer managed keys](pipes.md#kms-keys).

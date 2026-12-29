@@ -335,6 +335,17 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("elasticache:ModifyReplicationGroup"));
     }
 
+    /** The DMS user guide allows these to whoever uses DMS with a custom KMS key, its wildcard spelled out. */
+    @Test
+    void theOperationsThatGiveDmsAKeyNeedTheKeyActionsOfItsGuide() {
+        for (String operation : List.of("CreateEndpoint", "ModifyEndpoint", "CreateReplicationInstance",
+                "CreateReplicationConfig", "ModifyReplicationConfig", "ImportCertificate")) {
+            assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant", "kms:Encrypt", "kms:ReEncryptFrom",
+                    "kms:ReEncryptTo"), keyActions("dms:" + operation));
+        }
+        assertEquals(List.of(), keyActions("dms:ModifyReplicationInstance"));
+    }
+
     /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
     @Test
     void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {

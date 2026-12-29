@@ -622,6 +622,9 @@ OPENSEARCH_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/opensearch-kms-permi
 # What a cache or a backup of ElastiCache encrypted with a customer managed key takes of AWS KMS: the user guide's page,
 # as tools/aws/fetch_elasticache_kms_permissions.py copies it.
 ELASTICACHE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/elasticache-kms-permissions.json"
+# What the AWS DMS user guide says whoever has DMS encrypt with a customer managed key needs of AWS KMS, as
+# tools/aws/fetch_dms_kms_permissions.py copies it.
+DMS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dms-kms-permissions.json"
 # What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
 # the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
@@ -2683,6 +2686,13 @@ def load_elasticache_kms_permissions(source: Path = ELASTICACHE_KMS_PERMISSIONS)
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_dms_kms_permissions(source: Path = DMS_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS DMS user guide's AWS KMS permissions of whoever uses DMS with a customer managed key, with what
+    DMS encrypts with it and the kind of key it takes. The file is required: without it a caller could have DMS encrypt
+    with a key that caller may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_opensearch_kms_permissions(source: Path = OPENSEARCH_KMS_PERMISSIONS) -> dict:
     """The vendored Amazon OpenSearch Service developer guide's sentence on the AWS KMS permission of whoever encrypts a
     domain with a key other than the AWS owned key, with the condition it gives a key policy. The file is required:
@@ -3247,6 +3257,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **dsql_forwarded(documents, load_dsql_kms_permissions(), load_managed_policy_documents()),
             **opensearch_forwarded(documents, load_opensearch_kms_permissions(), load_via_services()),
             **agentcore_forwarded(documents, load_agentcore_kms_permissions()),
+            **dms_forwarded(documents, load_dms_kms_permissions(), via_services),
             **handler_keys_forwarded(documents, via_services, load_managed_policy_documents(),
                                      {"elasticache": load_elasticache_kms_permissions()}),
             **route53_forwarded(documents)}
@@ -9428,6 +9439,68 @@ def agentcore_role_keys(documents: list[dict], source: dict, model: dict | None 
     return {AGENTCORE: {of: sorted(uses, key=lambda use: use["action"] != AGENTCORE_GATEWAY_FIRST)}}
 
 
+# How the AWS KMS guide's table of `kms:ViaService` values names DMS, the CloudFormation type whose handlers name AWS
+# KMS's actions, and botocore's names of the key a request names and of the answer for one DMS cannot use.
+DMS_VIA_SERVICE_NAME = "AWS Database Migration Service (AWS DMS)"
+DMS_ENDPOINT = "AWS::DMS::Endpoint"
+DMS_KEY_MEMBER = "KmsKeyId"
+DMS_KEY_ERROR = "KMSKeyNotAccessibleFault"
+
+
+def dms_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None,
+                  handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a DMS operation that has DMS encrypt with a customer managed key makes as the caller, on the
+    key the request names, from the user guide's statement for whoever uses DMS with a custom KMS key (`source`,
+    `load_dms_kms_permissions`). The operations are those the Service Reference lists whose request holds a `KmsKeyId`
+    at any depth in botocore's `model` of DMS: what they make holds the storage and the connection information the guide
+    says DMS encrypts. Each answers KMSKeyNotAccessibleFault, "DMS cannot access the KMS key".
+
+    The guide has the statement for every use of the key and does not say which operation makes which request, so each
+    operation needs all of it. An action with a wildcard stands for those of the reference it matches. One the reference
+    gives no resource type, kms:ListAliases, lists the account's aliases and is no request on the key. AWS's handlers of
+    AWS::DMS::Endpoint (`handlers`, the vendored CloudFormation handler permissions) call DMS as whom the stack acts as
+    and have to need the rest for a create and an update alike.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of DMS's row in the AWS KMS guide (`via_services`, `load_via_services`). The guide says nothing else of
+    the requests, so the rest is undecided (`_undocumented_uses`). None carries `calledVia`.
+
+    A row with another endpoint than botocore's, an action the reference doesn't have or doesn't give a key alone,
+    handlers that don't need it, or no operation answering that error for the key it names, fails rather than dropping a
+    check."""
+    by_name = {document.get("Name"): document for document in documents}
+    dms = by_name.get("dms")
+    if dms is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("dms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(DMS_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives DMS the ViaService value {via_services.get(DMS_VIA_SERVICE_NAME)}, "
+                         f"not the endpoint of its operations in the Region, {model['metadata']['endpointPrefix']}")
+    actions = []
+    for given in source["required"]["actions"]:
+        name, wildcard = given.removeprefix("kms:").removesuffix("*"), given.endswith("*")
+        matching = [action for action in by_name["kms"].get("Actions") or []
+                    if (action["Name"].startswith(name) if wildcard else action["Name"] == name)]
+        if not matching:
+            raise ValueError(f"the DMS guide requires {given}, which the Service Reference does not list")
+        actions += ["kms:" + action["Name"] for action in matching if action.get("Resources")]
+    needing = [set(handlers[DMS_ENDPOINT]["handlers"].get(handler, [])) for handler in ("create", "update")]
+    if not actions or any(not set(actions) <= each for each in needing):
+        raise ValueError(f"the DMS guide requires {actions} on a key, which the create and update handlers of "
+                         f"{DMS_ENDPOINT} don't both need")
+    listed = {operation.get("Name") for operation in dms.get("Operations") or []}
+    names = sorted(name for name in listed if DMS_KEY_MEMBER in _members_at_any_depth(model, name))
+    answering = {name for name in names if DMS_KEY_ERROR in
+                 [error["shape"] for error in model["operations"][name].get("errors") or []]}
+    if not names or answering != set(names):
+        raise ValueError(f"the DMS operations naming a {DMS_KEY_MEMBER} are {names}, of which {sorted(answering)} "
+                         f"answer {DMS_KEY_ERROR}")
+    return {"dms": {name: _undocumented_uses(by_name, actions, via.group("endpoint"), name) for name in names}}
+
+
 # The services whose guide does not list what a caller who names a customer managed key needs on it, by their IAM
 # namespace, which is botocore's name of them too: how the AWS KMS guide's table of `kms:ViaService` values names the
 # service, the CloudFormation types whose create handlers name a key in a request, botocore's name of the key, and the
@@ -14147,6 +14220,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_appconfig_kms_permissions
                 import fetch_backup_kms_permissions
                 import fetch_codeartifact_kms_permissions
+                import fetch_dms_kms_permissions
                 import fetch_dsql_kms_permissions
                 import fetch_opensearch_kms_permissions
                 import fetch_dynamodb_global_tables_permissions
@@ -14225,6 +14299,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_agentcore_kms_permissions.fetch_all, "Bedrock AgentCore developer guide"),
                     (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
+                    (DMS_KMS_PERMISSIONS, load_dms_kms_permissions(), fetch_dms_kms_permissions,
+                     fetch_dms_kms_permissions.fetch_all, "AWS DMS user guide"),
                     (ELASTICACHE_KMS_PERMISSIONS, load_elasticache_kms_permissions(), fetch_elasticache_kms_permissions,
                      fetch_elasticache_kms_permissions.fetch_all, "Amazon ElastiCache user guide"),
                     (OPENSEARCH_KMS_PERMISSIONS, load_opensearch_kms_permissions(), fetch_opensearch_kms_permissions,
