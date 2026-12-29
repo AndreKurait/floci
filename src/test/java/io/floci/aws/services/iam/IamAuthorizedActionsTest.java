@@ -311,6 +311,15 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("bedrock-agentcore:UpdateMemory"));
     }
 
+    /** AWS's handlers of AWS::MSK::Cluster need these two, and AmazonMSKFullAccess allows them. */
+    @Test
+    void theOperationsThatEncryptAnMskClusterNeedTheKeyActionsOfItsHandlers() {
+        for (String operation : List.of("CreateCluster", "CreateClusterV2", "UpdateSecurity")) {
+            assertEquals(List.of("kms:CreateGrant", "kms:DescribeKey"), keyActions("kafka:" + operation));
+        }
+        assertEquals(List.of(), keyActions("kafka:UpdateMonitoring"));
+    }
+
     /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
     @Test
     void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {

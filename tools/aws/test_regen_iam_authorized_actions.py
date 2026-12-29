@@ -10653,6 +10653,86 @@ def test_an_operation_two_pages_give_requests_for_fails():
         r._of_one_namespace({"lambda": {"Invoke": []}}, {"lambda": {"Invoke": []}})
 
 
+MSK_REFERENCE = [
+    {"Name": "kafka", "Operations": [{"Name": name} for name in ("CreateCluster", "CreateClusterV2",
+                                                                 "DescribeCluster")]},
+    {"Name": "kms", "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantIsForAWSResource", "kms:GrantOperations", "kms:ViaService"]},
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:RequestAlias", "kms:ViaService"]}]}]
+MSK_VIA = {"Amazon Managed Streaming for Apache Kafka (Amazon MSK)": "kafka.AWS_region.amazonaws.com"}
+# botocore's model of MSK, whose second create holds the key a level deeper.
+MSK_KEY_MODEL = {"metadata": {"endpointPrefix": "kafka"},
+             "operations": {"CreateCluster": {"input": {"shape": "Provisioned"}},
+                            "CreateClusterV2": {"input": {"shape": "V2"}}, "DescribeCluster": {}},
+             "shapes": {"V2": {"type": "structure", "members": {"Provisioned": {"shape": "Provisioned"}}},
+                        "Provisioned": {"type": "structure", "members": {"EncryptionInfo": {"shape": "AtRest"}}},
+                        "AtRest": {"type": "structure", "members": {"DataVolumeKMSKeyId": {"shape": "Text"}}},
+                        "Text": {"type": "string"}}}
+
+
+def msk_handlers(create=("kafka:CreateClusterV2", "kms:CreateGrant", "kms:DescribeKey"),
+                 update=("kms:DescribeKey", "kms:CreateGrant")):
+    return {"AWS::MSK::Cluster": {"handlers": {"create": list(create), "update": list(update)}}}
+
+
+def msk_policy(actions=("kms:DescribeKey", "kms:CreateGrant"), **changed):
+    return {"AmazonMSKFullAccess": {"Statement": [
+        {"Effect": "Allow", "Action": list(actions), "Resource": "*", **changed}]}}
+
+
+def handler_keys_forwarded(documents=MSK_REFERENCE, via=None, policies=None, handlers=None, model=None):
+    return r.handler_keys_forwarded(documents, MSK_VIA if via is None else via,
+                                    msk_policy() if policies is None else policies, handlers or msk_handlers(),
+                                    lambda name: {"kafka": model or MSK_KEY_MODEL}[name])
+
+
+def test_a_request_giving_an_msk_cluster_its_key_needs_what_the_handlers_do():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "kafka"}
+    uses = [{"action": "kms:CreateGrant", **use, "request": dict.fromkeys((*r.UNDOCUMENTED_GRANT, "Operations"))},
+            {"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]}]
+    found = handler_keys_forwarded()
+    # Not an operation that names no key.
+    assert found == {"kafka": {"CreateCluster": uses, "CreateClusterV2": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert handler_keys_forwarded(MSK_REFERENCE[1:]) == handler_keys_forwarded(MSK_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_handlers_and_policies_give_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]
+    for namespace in r.HANDLER_KEYS:
+        uses = next(iter(vendored[namespace].values()))
+        kms = {"Name": "kms", "Actions": [
+            {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],
+             "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *use.get("undocumented", [])]}
+            for use in uses]}
+        reference = {"Name": namespace, "Operations": [
+            {"Name": name} for name in r._botocore_model(namespace)["operations"]]}
+        found = r.handler_keys_forwarded([reference, kms], r.load_via_services(), r.load_managed_policy_documents())
+        assert found == {namespace: vendored[namespace]}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {next(iter(MSK_VIA)): "msk.AWS_region.amazonaws.com"}}, "not the endpoint of its operations"),
+    ({"handlers": msk_handlers(update=("kms:DescribeKey",))}, "not the same"),
+    ({"handlers": msk_handlers(("kafka:CreateCluster",), ())}, "not the same"),
+    ({"policies": {}}, "does not allow on any key"),
+    ({"policies": msk_policy(("kms:DescribeKey",))}, r"need \['kms:CreateGrant'\]"),
+    ({"policies": msk_policy(Effect="Deny")}, "does not allow on any key"),
+    ({"policies": msk_policy(Resource="arn:aws:kms:*:*:key/one")}, "does not allow on any key"),
+    ({"policies": msk_policy(Condition={"Bool": {"kms:GrantIsForAWSResource": "true"}})}, "does not allow on any key"),
+    ({"documents": [MSK_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "does not give a key alone"),
+    ({"model": {**MSK_KEY_MODEL, "operations": {}}}, "no operation of kafka names a DataVolumeKMSKeyId"),
+])
+def test_handlers_the_generator_cannot_read_fail_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        handler_keys_forwarded(**changed)
+
+
 # The EventBridge user guide on the key of a pipe, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KEY_SOURCE = {"required": {"actions": ["kms:DescribeKey", "kms:Decrypt"]}, "role": "pipe-execution-role",
                     "context": {"key": "aws:pipe:arn", "service": "pipes", "resource": "pipe",

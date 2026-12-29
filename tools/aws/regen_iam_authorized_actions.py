@@ -3237,6 +3237,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **dsql_forwarded(documents, load_dsql_kms_permissions(), load_managed_policy_documents()),
             **opensearch_forwarded(documents, load_opensearch_kms_permissions(), load_via_services()),
             **agentcore_forwarded(documents, load_agentcore_kms_permissions()),
+            **handler_keys_forwarded(documents, via_services, load_managed_policy_documents()),
             **route53_forwarded(documents)}
 
 
@@ -9414,6 +9415,69 @@ def agentcore_role_keys(documents: list[dict], source: dict, model: dict | None 
                                    if context else {}),
                          **_undocumented(use, listed, sent), **({"request": request} if request else {})})
     return {AGENTCORE: {of: sorted(uses, key=lambda use: use["action"] != AGENTCORE_GATEWAY_FIRST)}}
+
+
+# The services whose guide names a customer managed key and not what the caller needs on it, by their IAM namespace,
+# which is botocore's name of them too: how the AWS KMS guide's table of `kms:ViaService` values names the service, the
+# CloudFormation type whose handlers say what a request that names a key needs, botocore's name of the key, and the
+# managed policy for those who manage the service.
+HANDLER_KEYS = {
+    "kafka": {"viaServiceName": "Amazon Managed Streaming for Apache Kafka (Amazon MSK)", "type": "AWS::MSK::Cluster",
+              "member": "DataVolumeKMSKeyId", "policy": "AmazonMSKFullAccess"},
+}
+
+
+def handler_keys_forwarded(documents: list[dict], via_services: dict[str, str], policies: dict,
+                           handlers: dict | None = None, models=None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a service of `HANDLER_KEYS` makes as the caller on the customer managed key a request names,
+    for each operation the Service Reference lists whose request holds the key at any depth in botocore's model
+    (`models` reads one by its name, `_botocore_model` unless given).
+
+    AWS's handlers of the service's CloudFormation type say which (`handlers`, the vendored CloudFormation handler
+    permissions): they call the service as whom the stack acts as, with these permissions of AWS KMS for a create and an
+    update alike. The managed policy for those who manage the service has to allow each on any key under no condition
+    (`policies`, `load_managed_policy_documents`).
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of the service's row in the AWS KMS guide (`via_services`, `load_via_services`). No page says anything
+    else of the requests, so the rest is undecided (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint than botocore's, handlers that differ or need nothing of AWS KMS, a policy that doesn't allow what
+    they need, no such operation, or an action the reference doesn't give a key alone, fails rather than dropping a
+    check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "kms" not in by_name:
+        return {}
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    found = {}
+    for namespace, named in HANDLER_KEYS.items():
+        if namespace not in by_name:
+            continue
+        model = (models or _botocore_model)(namespace)
+        via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(named["viaServiceName"], ""))
+        if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+            raise ValueError(f"the AWS KMS guide gives {named['viaServiceName']} the ViaService value "
+                             f"{via_services.get(named['viaServiceName'])}, not the endpoint of its operations in the "
+                             f"Region, {model['metadata']['endpointPrefix']}")
+        needed, updated = ([action for action in handlers[named["type"]]["handlers"][handler]
+                            if action.startswith("kms:")] for handler in ("create", "update"))
+        if not needed or sorted(needed) != sorted(updated):
+            raise ValueError(f"the create handler of {named['type']} needs {needed} of AWS KMS and its update handler "
+                             f"{updated}, not the same")
+        allowed = {action for statement in policies.get(named["policy"], {}).get("Statement", [])
+                   if statement["Effect"] == "Allow" and statement.get("Resource") == "*"
+                   and not statement.get("Condition") for action in statement.get("Action", [])}
+        if not set(needed) <= allowed:
+            raise ValueError(f"the handlers of {named['type']} need {sorted(set(needed) - allowed)}, which "
+                             f"{named['policy']} does not allow on any key")
+        listed = {operation.get("Name") for operation in by_name[namespace].get("Operations") or []}
+        names = sorted(name for name in listed if named["member"] in _members_at_any_depth(model, name))
+        if not names:
+            raise ValueError(f"no operation of {namespace} names a {named['member']} any more")
+        found[namespace] = {name: _undocumented_uses(by_name, needed, via.group("endpoint"), named["type"])
+                            for name in names}
+    return found
 
 
 # The CloudFormation type whose handlers make and change a cluster, botocore's name of the key a request names, and the

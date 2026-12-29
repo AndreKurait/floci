@@ -899,7 +899,7 @@ final class CfnProvisionerFixture {
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class), mock(RdsFamilyIdentifiers.class),
                     mock(CfnOperationCaller.class)));
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
-                    mock(CfnResourceAccess.class)));
+                    mock(CfnResourceAccess.class), mock(CfnOperationCaller.class)));
             discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
             discovered.add(new SecurityHubCfnProvisioner(mock(SecurityHubService.class), mock(RegionResolver.class),
                     mock(CfnResourceAccess.class)));

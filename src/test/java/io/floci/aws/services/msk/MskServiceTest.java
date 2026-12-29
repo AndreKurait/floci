@@ -126,7 +126,8 @@ class MskServiceTest {
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
         brokerAddresses = Mockito.mock(MskBrokerAddresses.class);
-        mskService = new MskService(storageFactory, config, regionResolver, redpandaManager, brokerAddresses);
+        mskService = new MskService(storageFactory, config, regionResolver, redpandaManager, brokerAddresses,
+                Mockito.mock(MskClusterKeys.class));
     }
 
     @Test
@@ -1346,7 +1347,7 @@ class MskServiceTest {
         when(config.services().msk().mock()).thenReturn(false);
         Mockito.doReturn(true).when(redpandaManager).tryStartContainer(Mockito.any());
         MskService restarted = new MskService(storageFactory, config, regionResolver, redpandaManager,
-                brokerAddresses);
+                brokerAddresses, Mockito.mock(MskClusterKeys.class));
 
         restarted.restorePersistedRuntime().join();
 
