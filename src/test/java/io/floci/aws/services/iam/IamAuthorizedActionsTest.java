@@ -270,6 +270,16 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("firehose:StopDeliveryStreamEncryption"));
     }
 
+    /** AWS's handlers of AWS::DSQL::Cluster need these four of the permissions the Aurora DSQL user guide requires. */
+    @Test
+    void theOperationsThatGiveADsqlClusterItsKeyNeedTheKeyActionsOfItsHandlers() {
+        for (String operation : List.of("CreateCluster", "UpdateCluster")) {
+            assertEquals(List.of("kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "kms:DescribeKey"),
+                    keyActions("dsql:" + operation));
+        }
+        assertEquals(List.of(), keyActions("dsql:GetCluster"));
+    }
+
     private static List<String> keyActions(String operation) {
         return IamAuthorizedActions.forwarded(operation).stream()
                 .map(IamAuthorizedActions.Forwarded::action).toList();

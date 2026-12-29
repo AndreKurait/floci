@@ -1624,6 +1624,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3vectors_kms_permissions.py \
 	tools/aws/sources/firehose-kms-permissions.json tools/aws/fetch_firehose_kms_permissions.py \
 	tools/aws/test_fetch_firehose_kms_permissions.py \
+	tools/aws/sources/dsql-kms-permissions.json tools/aws/fetch_dsql_kms_permissions.py \
+	tools/aws/test_fetch_dsql_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \
 	tools/aws/test_fetch_emr_serverless_kms_permissions.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \

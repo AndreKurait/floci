@@ -1182,7 +1182,7 @@ final class CfnProvisionerFixture {
                         new RegionResolver("us-east-1", "000000000000")));
             }
             if (dsqlService != null) {
-                discovered.add(new DsqlCfnProvisioner(dsqlService));
+                discovered.add(new DsqlCfnProvisioner(dsqlService, mock(CfnOperationCaller.class)));
             }
             if (ssoAdminService != null) {
                 discovered.add(new SsoPermissionSetCfnProvisioner(ssoAdminService, CfnResourceAccesses.unchecked()));

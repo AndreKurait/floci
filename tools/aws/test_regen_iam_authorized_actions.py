@@ -10233,6 +10233,105 @@ def test_an_efs_guide_the_generator_cannot_read_fails_rather_than_dropping_a_che
         efs_forwarded(**changed)
 
 
+# The Aurora DSQL user guide on the key of a cluster, as tools/aws/fetch_dsql_kms_permissions.py copies it.
+DSQL_KEY_SOURCE = {"required": {"actions": ["kms:Encrypt", "kms:Decrypt", "kms:ReEncryptFrom", "kms:DescribeKey"]},
+                   "context": {"key": "aws:dsql:ClusterId", "value": "identifier", "resource": "cluster"}}
+DSQL_KEY_REFERENCE = [
+    {**service("dsql", {name: [f"dsql:{name}"] for name in ("CreateCluster", "GetCluster", "UpdateCluster")}),
+     "Resources": [{"Name": "Cluster", "ARNFormats": [
+         "arn:${Partition}:dsql:${Region}:${Account}:cluster/${Identifier}"]}]},
+    {"Name": "kms", "Actions": [
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:RequestAlias", "kms:ViaService"]},
+        {"Name": "Decrypt", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:EncryptionAlgorithm", "kms:EncryptionContext:${EncryptionContextKey}",
+                                 "kms:EncryptionContextKeys", "kms:ViaService"]}]}]
+DSQL_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "dsql"},
+    "operations": {name: {"input": {"shape": name}} for name in (
+        "CreateCluster", "GetCluster", "UpdateCluster", "CopyUnlisted")},
+    "shapes": {"CreateCluster": {"type": "structure", "members": {"kmsEncryptionKey": {"shape": "Key"}}},
+               "GetCluster": {"type": "structure", "members": {"identifier": {"shape": "Key"}}},
+               "UpdateCluster": {"type": "structure", "members": {"kmsEncryptionKey": {"shape": "Key"}}},
+               "CopyUnlisted": {"type": "structure", "members": {"kmsEncryptionKey": {"shape": "Key"}}},
+               "Key": {"type": "string"}}}
+DSQL_KMS_MODEL = {
+    "operations": {"Decrypt": {"input": {"shape": "Decrypt"}}, "DescribeKey": {"input": {"shape": "DescribeKey"}}},
+    "shapes": {"Decrypt": {"type": "structure", "members": {"EncryptionContext": {"shape": "Text"}}},
+               "DescribeKey": {"type": "structure", "members": {"KeyId": {"shape": "Text"}}},
+               "Text": {"type": "string"}}}
+
+
+def dsql_handlers(create=("kms:Decrypt", "kms:DescribeKey"), update=("kms:DescribeKey", "kms:Decrypt")):
+    return {"AWS::DSQL::Cluster": {"handlers": {"create": ["dsql:CreateCluster", *create], "update": [*update]}}}
+
+
+def dsql_policies(via="dsql.*.amazonaws.com", context="aws:dsql:ClusterId", describe=("kms:DescribeKey",)):
+    """The two statements of AmazonAuroraDSQLFullAccess on AWS KMS."""
+    through = {"StringLike": {"kms:ViaService": [via]}}
+    return {"AmazonAuroraDSQLFullAccess": {"Statement": [
+        {"Effect": "Allow", "Action": ["dsql:CreateCluster"], "Resource": "*"},
+        {"Effect": "Allow", "Action": [*describe], "Resource": "*", "Condition": through},
+        {"Effect": "Allow", "Action": ["kms:Decrypt"], "Resource": "*",
+         "Condition": {**through, "ForAnyValue:StringEquals": {"kms:EncryptionContextKeys": context}}}]}}
+
+
+def dsql_forwarded(documents=DSQL_KEY_REFERENCE, source=DSQL_KEY_SOURCE, policies=None, model=None, kms_model=None,
+                   handlers=None):
+    return r.dsql_forwarded(documents, source, dsql_policies() if policies is None else policies,
+                            model or DSQL_KEY_MODEL, kms_model or DSQL_KMS_MODEL, handlers or dsql_handlers())
+
+
+def test_a_request_giving_a_dsql_cluster_its_key_needs_what_both_handlers_do_on_it():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "dsql"}
+    uses = [{"action": "kms:Decrypt", **use,
+             "context": {"member": "EncryptionContext", "pairs": {"aws:dsql:ClusterId": "name"}},
+             "undocumented": ["kms:EncryptionAlgorithm"]},
+            {"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]}]
+    found = dsql_forwarded()
+    # Not an operation that names no key, nor one the Service Reference does not list.
+    assert found == {"dsql": {"CreateCluster": uses, "UpdateCluster": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert dsql_forwarded(DSQL_KEY_REFERENCE[1:]) == dsql_forwarded(DSQL_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_dsql_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["dsql"]
+    kms = {"Name": "kms", "Actions": [
+        {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *use["undocumented"]]}
+        for use in vendored["CreateCluster"]]}
+    assert r.dsql_forwarded([DSQL_KEY_REFERENCE[0], kms], r.load_dsql_kms_permissions(),
+                            r.load_managed_policy_documents())["dsql"] == vendored
+
+
+def test_the_vendored_dsql_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_dsql_kms_permissions(tmp_path / "dsql-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"policies": {}}, "does not allow kms:Decrypt through dsql"),
+    ({"policies": dsql_policies(via="*")}, "does not allow kms:Decrypt through dsql"),
+    ({"policies": dsql_policies(context="aws:dsql:other")}, "under aws:dsql:ClusterId"),
+    ({"policies": dsql_policies(describe=())}, "does not allow kms:DescribeKey through dsql"),
+    ({"source": {**DSQL_KEY_SOURCE, "context": {**DSQL_KEY_SOURCE["context"], "value": "name"}}},
+     "no ARN of the Service"),
+    ({"source": {**DSQL_KEY_SOURCE, "context": {**DSQL_KEY_SOURCE["context"], "resource": "stream"}}},
+     "no ARN of the Service"),
+    ({"source": {**DSQL_KEY_SOURCE, "required": {"actions": ["kms:DescribeKey"]}}}, "does not require"),
+    ({"documents": [DSQL_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
+    ({"handlers": dsql_handlers(update=("kms:Decrypt",))}, "not the same"),
+    ({"handlers": dsql_handlers((), ())}, "not the same"),
+    ({"model": {**DSQL_KEY_MODEL, "operations": {}}}, "no operation of Aurora DSQL names a kmsEncryptionKey"),
+])
+def test_a_dsql_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        dsql_forwarded(**changed)
+
+
 # The AWS Backup developer guide on the key of a vault, as tools/aws/fetch_backup_kms_permissions.py copies it.
 BACKUP_VIA = {"AWS Backup": "backup.AWS_region.amazonaws.com"}
 BACKUP_KEY_SOURCE = {

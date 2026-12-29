@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.dsql.DsqlService.ClusterSettings;
@@ -46,17 +47,20 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
     private static final Set<String> SETTLED = Set.of("ACTIVE", "PENDING_SETUP");
 
     private final DsqlService dsqlService;
+    private final CfnOperationCaller operationCaller;
     private final LongSupplier nanoTime;
     private final Sleeper sleeper;
 
     @Inject
-    public DsqlCfnProvisioner(DsqlService dsqlService) {
-        this(dsqlService, System::nanoTime, Thread::sleep);
+    public DsqlCfnProvisioner(DsqlService dsqlService, CfnOperationCaller operationCaller) {
+        this(dsqlService, operationCaller, System::nanoTime, Thread::sleep);
     }
 
     /** For tests that put the wait for a new cluster on a timeline they control. */
-    DsqlCfnProvisioner(DsqlService dsqlService, LongSupplier nanoTime, Sleeper sleeper) {
+    DsqlCfnProvisioner(DsqlService dsqlService, CfnOperationCaller operationCaller, LongSupplier nanoTime,
+                       Sleeper sleeper) {
         this.dsqlService = dsqlService;
+        this.operationCaller = operationCaller;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
     }
@@ -121,7 +125,7 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
                             left.test("KmsEncryptionKey") ? null : kms, keepsRegions ? null : witnessRegion,
                             keepsRegions ? null : linkedClusters,
                             new ClusterSettings(left.test("MetricGroups") ? null : metricGroups,
-                                    keepsRecovery ? null : recovery));
+                                    keepsRecovery ? null : recovery), operationCaller.caller(region));
                 }
                 if (!left.test("PolicyDocument")) {
                     dsqlService.replaceClusterPolicy(region, identifier, policy);
@@ -135,7 +139,8 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
             tags.forEach(request.putObject("tags")::put);
             ctx.requireCall(resource, CREATE_CLUSTER, request);
             cluster = dsqlService.createCluster(region, deletionProtection, kms, tags, null, witnessRegion,
-                    linkedClusters, policy, false, new ClusterSettings(metricGroups, recoveryPeriodInDays));
+                    linkedClusters, policy, false, new ClusterSettings(metricGroups, recoveryPeriodInDays),
+                    operationCaller.caller(region));
             cluster = awaitSettled(region, cluster.getIdentifier());
         }
 
