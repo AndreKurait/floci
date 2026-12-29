@@ -1529,6 +1529,11 @@ DescribeFlowLogs, DescribeHosts and DescribeAddressesAttribute among them, so th
 not known to refuse it. Of the other actions that answer in pages, DescribeInstances, DescribeNetworkInterfaces and
 DescribeFleets refuse it too, and DescribeVolumes answers it.
 
+### Filters
+
+A describe action refuses a filter without a name (`InvalidParameterValue`, "The filter 'null' is invalid") and more
+than 200 filter values in one call (`FilterLimitExceeded`), as AWS does.
+
 ### IDs that are not there
 
 A describe action that names an ID which is not there is refused, with the code and text AWS uses for that action, and
@@ -1580,8 +1585,8 @@ that it may be used again.
 | ModifyInstancePlacement | Changes the [placement group](#placement-groups), tenancy, [Dedicated Host](#dedicated-hosts) or affinity of an instance. All but the affinity need the instance stopped, as on AWS, and answer `InvalidInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`, `HostResourceGroupArn` with `UnsupportedOperation`. |
 | ModifyPrivateDnsNameOptions | Changes the [options for an instance's host names](#instance-host-names) the request names. Another `PrivateDnsHostnameType` needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`. |
 
-`DescribeInstances` evaluates every filter name the API reference lists, and `tag-value`. A value is compared with
-what the response reports for the instance, case-sensitively, and `*` and `?` are wildcards (`?` stands for exactly
+`DescribeInstances` evaluates every filter name the API reference lists, `tag-value` and `group-id`. A value is compared
+with what the response reports for the instance, case-sensitively, and `*` and `?` are wildcards (`?` stands for exactly
 one character). A name for something Floci always reports the same way, such as
 `network-interface.deny-all-igw-traffic`, `network-interface.ipv6-native` and
 `network-interface.operator.managed` (all `false`), matches that value only, on an instance that has an interface for
@@ -1590,7 +1595,8 @@ below, so a filter on one of them matches no instance, whatever its values and a
 widens the result. Floci logs each such filter at debug level (logger `io.floci.aws.services.ec2.Ec2Service`), so an
 empty answer can be traced to it:
 
-`boot-mode`, `current-instance-boot-mode`, `metadata-options.http-protocol-ipv4`,
+`boot-mode`, `current-instance-boot-mode`, `group-id` (AWS takes it for the groups of EC2-Classic; for a VPC's it is
+`instance.group-id`), `metadata-options.http-protocol-ipv4`,
 `network-interface.addresses.association.carrier-ip`, `network-interface.addresses.association.customer-owned-ip`,
 `network-interface.association.carrier-ip`, `network-interface.association.customer-owned-ip`,
 `network-interface.attachment.network-card-index`,
@@ -1696,7 +1702,7 @@ caller's policies. See [VPC gateway endpoints](iam.md#vpc-gateway-endpoints).
 | Action | Description |
 |--------|-------------|
 | CreateSubnet | Creates a subnet in a VPC, with the requested blocks or with [blocks out of IPAM pools](#ipam) (`Ipv4IpamPoolId`, `Ipv4NetmaskLength`, `Ipv6IpamPoolId`, `Ipv6NetmaskLength`). `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error or a missing `VpcId` or VPC keeps its own error; the CIDR block, zone, IPv6 block and overlap with other subnets are checked only without `DryRun`. |
-| DescribeSubnets | Lists or returns stored subnets. The `default-for-az` filter and its `defaultForAz` alias select default or non-default subnets; values are ORed and separate filters are ANDed. Every other documented filter name is answered from the subnet's own response, and a name DescribeSubnets does not document is refused with `InvalidParameterValue`; `customer-owned-ipv4-pool`, `enable-lni-at-device-index` and `outpost-arn` match no subnet, and `ipv6-native` matches `false` only, because no subnet carries them. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeSubnets | Lists or returns stored subnets. The `default-for-az` filter and its `defaultForAz` alias select default or non-default subnets, and `vpcId` and `mapPublicIpOnLaunch` stand for `vpc-id` and `map-public-ip-on-launch` as on AWS; values are ORed and separate filters are ANDed. Every other documented filter name is answered from the subnet's own response, and a name DescribeSubnets does not document is refused with `InvalidParameterValue`; `customer-owned-ipv4-pool`, `enable-lni-at-device-index` and `outpost-arn` match no subnet, and `ipv6-native` matches `false` only, because no subnet carries them. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteSubnet | Deletes a subnet from the local EC2 store. Fails with `DependencyViolation` while the subnet still has a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything holding a network interface in it: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version whose `VpcConfig` names the subnet. |
 | ModifySubnetAttribute | Updates supported subnet attributes. |
 | AssociateSubnetCidrBlock | Associates an IPv6 block with a subnet that has none; it is `associated` at once. The block must lie in one of the VPC's IPv6 blocks and have a [prefix length](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-associate-ipv6-cidr.html) from /44 to /64 in steps of 4 (`InvalidSubnet.Range`), and overlap no other subnet's (`InvalidSubnet.Conflict`). A second block is refused with `InvalidParameterValue`. `Ipv6IpamPoolId` takes the block [out of an IPAM pool](#ipam). |
@@ -3508,7 +3514,7 @@ Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived det
 | Action | Description |
 |--------|-------------|
 | CreateFleet | Creates a fleet of type `instant`, `request` or `maintain` (the default) from up to 50 launch template configurations and their overrides. An `instant` fleet launches its whole target capacity while the request waits and answers its instances; if one launch fails, the others are taken back and the request fails. The other types answer only `fleetId` and launch in the background. `DryRun` is answered once every launch has been resolved. |
-| DescribeFleets | Lists fleets, by `FleetId` or filtered by `activity-status`, `excess-capacity-termination-policy`, `fleet-state`, `replace-unhealthy-instances` and `type`. As on AWS, an `instant` fleet is returned only when its ID is given. |
+| DescribeFleets | Lists fleets, by `FleetId` or filtered by `activity-status`, `excess-capacity-termination-policy`, `fleet-state`, `replace-unhealthy-instances`, `type` and `tag:<key>`. As on AWS, an `instant` fleet is returned only when its ID is given. |
 | DescribeFleetInstances | Lists the running instances of a `request` or `maintain` fleet, optionally filtered by `instance-type`. An `instant` fleet is refused; its instances are in `DescribeFleets`. |
 | DescribeFleetHistory | Lists what happened to a fleet since `StartTime`, optionally by `EventType`: at most its last 1000 events of the last 48 hours. |
 | ModifyFleet | Changes the target capacity and the excess capacity termination policy of a `maintain` fleet that is `submitted` or `active`. `LaunchTemplateConfig` is refused with `UnsupportedOperation`. |
