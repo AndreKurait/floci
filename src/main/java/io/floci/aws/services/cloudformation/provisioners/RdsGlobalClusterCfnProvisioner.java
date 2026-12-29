@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Provisions {@code AWS::RDS::GlobalCluster} through the RDS service. {@code Ref} is the identifier, which RDS stores
@@ -27,6 +28,7 @@ public class RdsGlobalClusterCfnProvisioner extends RdsCfnLifecycle implements C
 
     private static final String TYPE = "AWS::RDS::GlobalCluster";
     private static final int IDENTIFIER_MAX_LENGTH = 63;
+    private static final String DELETION_PROTECTION = "deletionProtection";
 
     private final RdsService rds;
 
@@ -65,8 +67,11 @@ public class RdsGlobalClusterCfnProvisioner extends RdsCfnLifecycle implements C
             }
             String upgrade = Objects.equals(engineVersion, text(prior, "EngineVersion", ctx.priorEngine()))
                     ? null : engineVersion;
+            boolean protectionLeft = deletionProtection == null
+                    && text(prior, "DeletionProtection", ctx.priorEngine()) == null;
             GlobalCluster before = rds.describeGlobalCluster(id);
             updateInPlace(r, ctx, id, before.getGlobalClusterArn(), new HashMap<>(before.getTags()), tags,
+                    protectionLeft ? Set.of(DELETION_PROTECTION) : Set.of(),
                     () -> rds.modifyGlobalCluster(id, null, deletionProtection, upgrade, true));
         } else {
             create(r, ctx, stub, () -> rds.createGlobalCluster(id,
@@ -87,12 +92,13 @@ public class RdsGlobalClusterCfnProvisioner extends RdsCfnLifecycle implements C
 
     @Override
     void recordSettings(String name, String region, ObjectNode snapshot) {
-        snapshot.put("deletionProtection", rds.describeGlobalCluster(name).isDeletionProtection());
+        snapshot.put(DELETION_PROTECTION, rds.describeGlobalCluster(name).isDeletionProtection());
     }
 
     @Override
     String restoreSettings(String name, String region, JsonNode snapshot) {
-        return rds.modifyGlobalCluster(name, null, snapshot.path("deletionProtection").booleanValue(), null, null)
+        JsonNode protection = snapshot.get(DELETION_PROTECTION);
+        return rds.modifyGlobalCluster(name, null, protection == null ? null : protection.booleanValue(), null, null)
                 .getGlobalClusterArn();
     }
 
