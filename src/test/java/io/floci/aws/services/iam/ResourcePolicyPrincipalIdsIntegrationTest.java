@@ -28,6 +28,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import java.net.URI;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.UnaryOperator;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -1176,6 +1177,53 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
                 return caller.json("events", "AWSEvents." + operation, body);
             }
         },
+        APP_MONITOR {
+            @Override
+            String create(Caller owner, String name, PartitionCleanup cleanup) {
+                done(rum(owner).body("{\"Name\":\"%s\",\"Domain\":\"example.com\"}".formatted(name)).when()
+                        .post("/appmonitor"));
+                return madeArn(name, null);
+            }
+
+            @Override
+            String madeArn(String name, String attribute) {
+                return "arn:aws:rum:us-east-1:" + ACCOUNT + ":appmonitor/" + name;
+            }
+
+            @Override
+            void grant(Caller owner, String arn, String principal) {
+                String policy = EnforcementFixtures.policyOf(granting(principal, "rum:PutRumEvents", arn));
+                done(rum(owner).body("{\"PolicyDocument\":%s}".formatted(quoted(policy))).when()
+                        .put("/appmonitor/{name}/policy", name(arn)));
+            }
+
+            @Override
+            String policy(Caller owner, String arn) {
+                return done(rum(owner).when().get("/appmonitor/{name}/policy", name(arn))).path("PolicyDocument");
+            }
+
+            @Override
+            Response use(Caller caller, String arn) {
+                String id = done(rum(new Caller(caller.port(), ACCOUNT, null)).when()
+                        .get("/appmonitor/{name}", name(arn))).path("AppMonitor.Id");
+                return rum(caller).body("""
+                        {"BatchId":"%1$s","AppMonitorDetails":{},"UserDetails":{},"RumEvents":[]}"""
+                        .formatted(UUID.randomUUID())).when().post("/appmonitors/{id}/", id);
+            }
+
+            @Override
+            void delete(Caller owner, String arn) {
+                done(rum(owner).when().delete("/appmonitor/{name}", name(arn)));
+            }
+
+            private String name(String arn) {
+                return AwsArnUtils.afterLastSlash(arn);
+            }
+
+            private RequestSpecification rum(Caller caller) {
+                return caller.signed("rum").contentType("application/json");
+            }
+        },
         /** Each of its permissions names one principal; {@link #policy} writes the first as a policy's statement. */
         SIGNING_PROFILE {
             @Override
@@ -1227,6 +1275,11 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
          * needs beside itself.
          */
         abstract String create(Caller owner, String name, PartitionCleanup cleanup);
+
+        /** The ARN of the resource {@code name} a stack made, whose {@code attribute} is its ARN where it has one. */
+        String madeArn(String name, String attribute) {
+            return attribute;
+        }
 
         /** Gives the resource a policy whose one statement allows {@code principal} the request {@link #use} makes. */
         abstract void grant(Caller owner, String arn, String principal);
@@ -1300,7 +1353,7 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
     /**
      * The policy a stack's rollback puts back is the one that was shown, which names the role of before. The
      * {@code properties} take the resource's name, its ARN and its policy, as an object and as a text; the ARN is the
-     * attribute {@code made} of a resource the stack itself makes.
+     * attribute {@code made} of a resource the stack itself makes, or made of it ({@link Guarded#madeArn}).
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
@@ -1342,6 +1395,8 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
                     + "'DomainName':'%1$s','PermissionsPolicyDocument':%3$s | codeartifact:DescribeDomain | Arn",
             "CODE_REPOSITORY | CodeArtifact::Repository | 'DomainName':'%1$s','RepositoryName':'app',"
                     + "'PermissionsPolicyDocument':%3$s | codeartifact:DescribeRepository | Arn",
+            "APP_MONITOR | RUM::AppMonitor | 'Name':'%1$s','Domain':'example.com',"
+                    + "'ResourcePolicy':{'PolicyDocument':%4$s} | rum:PutRumEvents | Id",
             "BUS | Events::EventBus | 'Name':'%1$s','Policy':%3$s | events:DescribeEventBus | Arn",
             "BUS_V2 | EventsV2::ResourcePolicy | "
                     + "'EventBusArn':'%2$s','PolicyDocument':%3$s | events:DescribeEventBus |"})
@@ -1371,7 +1426,7 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
         cleanup.register(() -> EnforcementFixtures.query(baseUri.getPort(), authorization, "DeleteStack",
                 "StackName", name).statusCode(200));
         String arn = existing != null ? existing
-                : CfnRequests.output(CfnRequests.describe(name, authorization), "Arn");
+                : guarded.madeArn(name, CfnRequests.output(CfnRequests.describe(name, authorization), "Arn"));
         EnforcementFixtures.removeRole(baseUri.getPort(), auth(ACCOUNT, "iam"), name);
         Caller again = roleSession(name);
 

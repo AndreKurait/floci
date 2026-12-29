@@ -66,7 +66,11 @@ aws rum batch-create-rum-metric-definitions \
 
 ## Resource policies
 
-Once a request assigns a `PolicyRevisionId`, changing or deleting the policy needs that id. Floci stores the policy but does not evaluate it, so it neither allows nor refuses `PutRumEvents`.
+Once a request assigns a `PolicyRevisionId`, changing or deleting the policy needs that id.
+
+With [IAM enforcement](iam.md) on, the policy decides `PutRumEvents` on its app monitor beside the caller's own policies: a `Deny` refuses the call and an `Allow` grants it. It decides no other operation, as the CloudWatch user guide's [page on these policies](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-RUM-resource-policies.html) says. A role, user or role session it names is kept by its unique ID, as [a queue's policy does](sqs.md#queue-policies-under-iam-enforcement).
+
+Differences from AWS: an unsigned `PutRumEvents` is refused with IAM enforcement on, whatever the policy allows, and a condition on `rum:alias` finds no value, as for a request without an `Alias`.
 
 ## Configuration
 
