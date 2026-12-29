@@ -5568,6 +5568,62 @@ class Ec2ServiceTest {
         }
     }
 
+    /** Catches: a device that is left out for good because a stop or a start came between the answer and the device,
+     *  and one that waits on for an instance that ends. */
+    @ParameterizedTest
+    @CsvSource({"stopping, stopped", "pending, running", "stopping, shutting-down"})
+    void aDeviceWaitsForTheEndOfAStopOrAStart(String transition, String settled) throws Exception {
+        Map<String, InstanceState> states = Map.of("stopping", InstanceState.stopping(), "stopped",
+                InstanceState.stopped(), "pending", InstanceState.pending(), "running", InstanceState.running(),
+                "shutting-down", InstanceState.shuttingDown());
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.246.0.0/24"),
+                null);
+        instance.setInstanceType("m5.large");
+        List<String> extras = new ArrayList<>();
+        for (String cidr : List.of("10.247.0.0/24", "10.248.0.0/24")) {
+            extras.add(service.createNetworkInterface(region, publicSubnet(service, region, cidr), null, null,
+                    List.of(), List.of(), List.of()).getNetworkInterfaceId());
+        }
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> plugged = new CopyOnWriteArrayList<>();
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            plugged.add(call.<InstanceNetworkInterface>getArgument(1).getNetworkInterfaceId() + " "
+                    + instance.getState().getName());
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        try {
+            NetworkInterfaceAttachment first = service.beginNetworkInterfaceAttachment(region, extras.get(0),
+                    instance.getInstanceId(), 1, 0);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            NetworkInterfaceAttachment second = service.beginNetworkInterfaceAttachment(region, extras.get(1),
+                    instance.getInstanceId(), 2, 0);
+            instance.setState(states.get(transition));
+            release.countDown();
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("attached", service.attachmentStatus(first.getAttachmentId())));
+            Thread.sleep(500);
+            assertEquals("attaching", service.attachmentStatus(second.getAttachmentId()));
+
+            instance.setState(states.get(settled));
+
+            Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("attached", service.attachmentStatus(second.getAttachmentId())));
+            List<String> expected = new ArrayList<>(List.of(extras.get(0) + " " + transition));
+            if (!"shutting-down".equals(settled)) {
+                expected.add(extras.get(1) + " " + settled);
+            }
+            assertEquals(expected, plugged);
+        } finally {
+            release.countDown();
+        }
+    }
+
     /** Catches: an attachment that stays without a device, so that every further try finds the interface in use. */
     @Test
     void aDeviceThatCannotBeAddedLeavesTheInterfaceAvailable() {
