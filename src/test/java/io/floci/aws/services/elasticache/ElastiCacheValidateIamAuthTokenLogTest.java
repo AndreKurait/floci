@@ -30,7 +30,8 @@ class ElastiCacheValidateIamAuthTokenLogTest {
                 .thenThrow(new IllegalStateException("could not read token " + SECRET));
         RegionResolver regionResolver = mock(RegionResolver.class);
         ElastiCacheQueryHandler handler = new ElastiCacheQueryHandler(validator, mock(ElastiCacheService.class),
-                mock(ElastiCacheMemcachedService.class), regionResolver, mock(ElastiCacheServerlessQueryHandler.class));
+                mock(ElastiCacheMemcachedService.class), regionResolver, mock(ElastiCacheServerlessQueryHandler.class),
+                mock(ElastiCacheKeyAccess.class));
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("Token", "cache-cluster-01/?Action=connect&X-Amz-Security-Token=" + SECRET);
         Response[] answered = new Response[1];

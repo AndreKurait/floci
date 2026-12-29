@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -56,7 +57,8 @@ class ElastiCacheStackAuthTokenTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ElastiCacheServiceFixture fixture = new ElastiCacheServiceFixture();
     private final ElastiCacheCfnProvisioner provisioner =
-            new ElastiCacheCfnProvisioner(fixture.service, mock(ElastiCacheMemcachedService.class));
+            new ElastiCacheCfnProvisioner(fixture.service, mock(ElastiCacheMemcachedService.class),
+                    mock(ElastiCacheKeyAccess.class), mock(CfnOperationCaller.class));
 
     // Catches: a stack that reports another token while the group goes on taking the former one alone.
     @Test

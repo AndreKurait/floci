@@ -26,6 +26,7 @@ import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -59,31 +60,41 @@ public class ElastiCacheQueryHandler {
     private final ElastiCacheMemcachedService memcachedService;
     private final RegionResolver regionResolver;
     private final ElastiCacheServerlessQueryHandler serverlessHandler;
+    private final ElastiCacheKeyAccess keyAccess;
 
     @Inject
     public ElastiCacheQueryHandler(SigV4Validator sigV4Validator, ElastiCacheService service,
                                    ElastiCacheMemcachedService memcachedService,
                                    RegionResolver regionResolver,
-                                   ElastiCacheServerlessQueryHandler serverlessHandler) {
+                                   ElastiCacheServerlessQueryHandler serverlessHandler,
+                                   ElastiCacheKeyAccess keyAccess) {
         this.sigV4Validator = sigV4Validator;
         this.service = service;
         this.memcachedService = memcachedService;
         this.regionResolver = regionResolver;
         this.serverlessHandler = serverlessHandler;
+        this.keyAccess = keyAccess;
     }
 
-    /** A request that gives its names as they are stored. */
+    /**
+     * A request that gives its names as they are stored, of nobody known: with IAM enforcement on, one that names an
+     * AWS KMS key is refused.
+     */
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
-        return handle(action, params, params, region);
+        return handle(action, params, params, region, null);
     }
 
-    /** The request {@code params} gives with its names as they are stored, and {@code sent} in the letters it came. */
+    /**
+     * The request {@code params} gives with its names as they are stored, and {@code sent} in the letters it came.
+     *
+     * @param caller who sent it, asked for the permissions on an AWS KMS key it names ({@link ElastiCacheKeyAccess})
+     */
     public Response handle(String action, MultivaluedMap<String, String> params, MultivaluedMap<String, String> sent,
-                           String region) {
+                           String region, Caller caller) {
         LOG.debugv("ElastiCache action: {0}", action);
         return switch (action) {
             case "ValidateIamAuthToken"       -> handleValidateIamAuthToken(params, region);
-            case "CreateReplicationGroup"     -> handleCreateReplicationGroup(params, region);
+            case "CreateReplicationGroup"     -> handleCreateReplicationGroup(params, region, caller);
             case "DescribeReplicationGroups"  -> handleDescribeReplicationGroups(params);
             case "ModifyReplicationGroup"     -> handleModifyReplicationGroup(params);
             case "IncreaseReplicaCount"       -> handleReplicaCount(params, true);
@@ -101,7 +112,7 @@ public class ElastiCacheQueryHandler {
             case "CreateCacheCluster"         -> handleCreateCacheCluster(params, region);
             case "CreateServerlessCache", "DescribeServerlessCaches", "ModifyServerlessCache", "DeleteServerlessCache",
                  "CreateServerlessCacheSnapshot", "DescribeServerlessCacheSnapshots",
-                 "DeleteServerlessCacheSnapshot" -> serverlessHandler.handle(action, params);
+                 "DeleteServerlessCacheSnapshot" -> serverlessHandler.handle(action, params, region, caller);
             case "DescribeCacheClusters"      -> handleDescribeCacheClusters(params, sent);
             case "DeleteCacheCluster"         -> handleDeleteCacheCluster(params, sent);
             case "CreateCacheSubnetGroup"     -> handleCreateCacheSubnetGroup(params);
@@ -117,7 +128,7 @@ public class ElastiCacheQueryHandler {
             case "RemoveTagsFromResource" -> handleRemoveTagsFromResource(params, region);
             case "ListTagsForResource" -> handleListTagsForResource(params);
             case "DescribeCacheEngineVersions" -> handleDescribeCacheEngineVersions(params);
-            case "CreateSnapshot" -> handleCreateSnapshot(params);
+            case "CreateSnapshot" -> handleCreateSnapshot(params, region, caller);
             case "DescribeSnapshots" -> handleDescribeSnapshots(params);
             case "DeleteSnapshot" -> handleDeleteSnapshot(params);
             default -> AwsQueryResponse.error("UnsupportedOperation",
@@ -127,7 +138,8 @@ public class ElastiCacheQueryHandler {
 
     // ── Replication Groups ────────────────────────────────────────────────────
 
-    private Response handleCreateReplicationGroup(MultivaluedMap<String, String> params, String region) {
+    private Response handleCreateReplicationGroup(MultivaluedMap<String, String> params, String region,
+                                                  Caller caller) {
         String groupId = params.getFirst("ReplicationGroupId");
         String description = params.getFirst("ReplicationGroupDescription");
         String authToken = params.getFirst("AuthToken");
@@ -146,6 +158,8 @@ public class ElastiCacheQueryHandler {
         }
 
         try {
+            keyAccess.require("CreateReplicationGroup", caller, params.getFirst("KmsKeyId"),
+                    ElastiCacheResourceType.REPLICATION_GROUP, groupId, region);
             String snapshotName = params.getFirst("SnapshotName");
             ElastiCacheService.CreateReplicationGroupRequest request =
                     new ElastiCacheService.CreateReplicationGroupRequest(
@@ -835,8 +849,10 @@ public class ElastiCacheQueryHandler {
         }
     }
 
-    private Response handleCreateSnapshot(MultivaluedMap<String, String> params) {
+    private Response handleCreateSnapshot(MultivaluedMap<String, String> params, String region, Caller caller) {
         try {
+            keyAccess.require("CreateSnapshot", caller, params.getFirst("KmsKeyId"),
+                    ElastiCacheResourceType.SNAPSHOT, params.getFirst("SnapshotName"), region);
             ElastiCacheSnapshot snapshot = service.createSnapshot(params.getFirst("SnapshotName"),
                     params.getFirst("ReplicationGroupId"), params.getFirst("CacheClusterId"), parseTags(params));
             XmlBuilder xml = new XmlBuilder();

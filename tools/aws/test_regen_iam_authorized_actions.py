@@ -10684,8 +10684,68 @@ def msk_policy(actions=("kms:DescribeKey", "kms:CreateGrant"), **changed):
 
 def handler_keys_forwarded(documents=MSK_REFERENCE, via=None, policies=None, handlers=None, model=None):
     return r.handler_keys_forwarded(documents, MSK_VIA if via is None else via,
-                                    msk_policy() if policies is None else policies, handlers or msk_handlers(),
+                                    msk_policy() if policies is None else policies, {}, handlers or msk_handlers(),
                                     lambda name: {"kafka": model or MSK_KEY_MODEL}[name])
+
+
+CACHE_KEY_REFERENCE = [
+    {"Name": "elasticache", "Operations": [{"Name": name} for name in ("CreateServerlessCache", "CreateUser")]},
+    MSK_REFERENCE[1]]
+CACHE_VIA = {"Amazon ElastiCache": r.BOTH_VIA_SERVICES
+             + "elasticache.AWS_region.amazonaws.com dax.AWS_region.amazonaws.com"}
+CACHE_GUIDE = {"grants": {"cache": "Encrypting an ElastiCache cache using KMS key requires one grant per cache."},
+               "viaService": {"endpoints": ["elasticache", "dax"]}}
+CACHE_MODEL = {"metadata": {"endpointPrefix": "elasticache"},
+               "operations": {"CreateServerlessCache": {"input": {"shape": "Create"}}, "CreateUser": {}},
+               "shapes": {"Create": {"type": "structure", "members": {"KmsKeyId": {"shape": "Text"}}},
+                          "Text": {"type": "string"}}}
+
+
+def cache_handlers(group=("kms:Decrypt", "kms:CreateGrant", "kms:DescribeKey"), cache=("kms:DescribeKey",
+                                                                                       "kms:CreateGrant")):
+    """AWS's create handlers of ElastiCache's types, of which the one of a replication group needs more."""
+    kinds = r.HANDLER_KEYS["elasticache"]["types"]
+    return {kind: {"handlers": {"create": list(cache if at else group)}} for at, kind in enumerate(kinds)}
+
+
+def cache_keys_forwarded(via=CACHE_VIA, guide=None, handlers=None, policies=None):
+    policies = policies or {"AmazonElastiCacheFullAccess": msk_policy(("kms:DescribeKey",))["AmazonMSKFullAccess"]}
+    return r.handler_keys_forwarded(CACHE_KEY_REFERENCE, via, policies,
+                                    {"elasticache": CACHE_GUIDE if guide is None else guide},
+                                    handlers or cache_handlers(), {"elasticache": CACHE_MODEL}.__getitem__)
+
+
+def test_a_cache_needs_what_every_handler_does_for_a_key_through_either_endpoint():
+    found = cache_keys_forwarded()
+    assert list(found["elasticache"]) == ["CreateServerlessCache"]
+    uses = found["elasticache"]["CreateServerlessCache"]
+    # Not what the handler of a replication group alone needs.
+    assert [(use["action"], use["endpoint"]) for use in uses] == [
+        ("kms:CreateGrant", "elasticache"), ("kms:DescribeKey", "elasticache"),
+        ("kms:CreateGrant", "dax"), ("kms:DescribeKey", "dax")]
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {"Amazon ElastiCache": "elasticache.AWS_region.amazonaws.com"}}, "or its own guide another"),
+    ({"via": {"Amazon ElastiCache": CACHE_VIA["Amazon ElastiCache"].replace("both", "one of the")}},
+     "not the endpoint of its operations"),
+    ({"guide": {**CACHE_GUIDE, "viaService": {"endpoints": ["elasticache"]}}}, "or its own guide another"),
+    ({"guide": {"viaService": CACHE_GUIDE["viaService"]}}, r"need \['kms:CreateGrant'\]"),
+    ({"handlers": cache_handlers(cache=("kms:Encrypt",))}, "don't share what a key needs"),
+    ({"policies": msk_policy()}, r"need \['kms:DescribeKey'\]"),
+])
+def test_a_guide_of_elasticache_that_does_not_bear_out_its_handlers_is_refused(changed, message):
+    with pytest.raises(ValueError, match=message):
+        cache_keys_forwarded(**changed)
+
+
+def test_the_vendored_elasticache_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_elasticache_kms_permissions(tmp_path / "elasticache-kms-permissions.json")
 
 
 def test_a_request_giving_an_msk_cluster_its_key_needs_what_the_handlers_do():
@@ -10711,15 +10771,16 @@ def test_the_vendored_handlers_and_policies_give_the_vendored_requests():
             for use in uses]}
         reference = {"Name": namespace, "Operations": [
             {"Name": name} for name in r._botocore_model(namespace)["operations"]]}
-        found = r.handler_keys_forwarded([reference, kms], r.load_via_services(), r.load_managed_policy_documents())
+        found = r.handler_keys_forwarded([reference, kms], r.load_via_services(), r.load_managed_policy_documents(),
+                                         {"elasticache": r.load_elasticache_kms_permissions()})
         assert found == {namespace: vendored[namespace]}
 
 
 @pytest.mark.parametrize("changed, message", [
     ({"via": {}}, "not the endpoint of its operations"),
     ({"via": {next(iter(MSK_VIA)): "msk.AWS_region.amazonaws.com"}}, "not the endpoint of its operations"),
-    ({"handlers": msk_handlers(update=("kms:DescribeKey",))}, "not the same"),
-    ({"handlers": msk_handlers(("kafka:CreateCluster",), ())}, "not the same"),
+    ({"handlers": msk_handlers(update=("kms:DescribeKey",))}, "don't share what a key needs"),
+    ({"handlers": msk_handlers(("kafka:CreateCluster",), ())}, "don't share what a key needs"),
     ({"policies": {}}, "does not allow on any key"),
     ({"policies": msk_policy(("kms:DescribeKey",))}, r"need \['kms:CreateGrant'\]"),
     ({"policies": msk_policy(Effect="Deny")}, "does not allow on any key"),

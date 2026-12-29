@@ -44,7 +44,7 @@ class ElastiCacheAuthTokenTest {
     private final ElastiCacheServiceFixture fixture = new ElastiCacheServiceFixture();
     private final ElastiCacheQueryHandler handler = new ElastiCacheQueryHandler(mock(SigV4Validator.class),
             fixture.service, mock(ElastiCacheMemcachedService.class), new RegionResolver("us-east-1", "000000000000"),
-            mock(ElastiCacheServerlessQueryHandler.class));
+            mock(ElastiCacheServerlessQueryHandler.class), mock(ElastiCacheKeyAccess.class));
 
     // Catches: a ROTATE or SET that is answered like one done while the group still takes the former token alone.
     @Test

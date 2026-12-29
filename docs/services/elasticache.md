@@ -117,7 +117,7 @@ answers `InvalidParameterCombination` or `InvalidParameterValue`.
 | Action | Description |
 | --- | --- |
 | `ValidateIamAuthToken` | Validate an IAM auth token (data-plane auth) |
-| `CreateReplicationGroup` | Start a new Redis/Valkey cluster; `AtRestEncryptionEnabled`, `KmsKeyId` (resolved to the key ARN), `SnapshotRetentionLimit`, `SnapshotWindow`, `Tags`, `UserGroupIds` and `LogDeliveryConfigurations` are kept and returned, with the group `ARN`. Each enabled log delivery configuration reads back as `active`, or as `error` with a `Message` when it names a CloudWatch Logs group that does not exist (the group is not created); Floci delivers no logs. `UserGroupIds` needs `TransitEncryptionEnabled` or an `AuthToken` |
+| `CreateReplicationGroup` | Start a new Redis/Valkey cluster; `AtRestEncryptionEnabled`, `KmsKeyId` (resolved to the key ARN, see [KMS keys](#kms-keys)), `SnapshotRetentionLimit`, `SnapshotWindow`, `Tags`, `UserGroupIds` and `LogDeliveryConfigurations` are kept and returned, with the group `ARN`. Each enabled log delivery configuration reads back as `active`, or as `error` with a `Message` when it names a CloudWatch Logs group that does not exist (the group is not created); Floci delivers no logs. `UserGroupIds` needs `TransitEncryptionEnabled` or an `AuthToken` |
 | `DescribeReplicationGroups` | List clusters and their connection info |
 | `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit` and `SnapshotWindow`, and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. `AuthToken` changes the AUTH token, see [Changing the AUTH token](#changing-the-auth-token) |
 | `IncreaseReplicaCount` | Raise a cluster-mode-disabled group's replicas to `NewReplicaCount` (up to 5), with `ApplyImmediately=true`. See [Replicas and failover](#replicas-and-failover) |
@@ -137,7 +137,7 @@ answers `InvalidParameterCombination` or `InvalidParameterValue`.
 | `DescribeServerlessCaches` | List serverless caches, settings and endpoints |
 | `ModifyServerlessCache` | Update metadata and user-group association while retaining cache data |
 | `DeleteServerlessCache` | Delete serverless metadata and its backing runtime; `FinalSnapshotName` takes a snapshot first, and one that cannot be taken keeps the cache. See [Serverless snapshots](#serverless-snapshots) |
-| `CreateServerlessCacheSnapshot` | Take a manual snapshot of a Valkey or Redis serverless cache: its RDB data, `available` as soon as the call returns. `Tags` and `KmsKeyId` are kept; Floci does not encrypt it |
+| `CreateServerlessCacheSnapshot` | Take a manual snapshot of a Valkey or Redis serverless cache: its RDB data, `available` as soon as the call returns. `Tags` and `KmsKeyId` are kept; Floci does not encrypt it, see [KMS keys](#kms-keys) |
 | `DescribeServerlessCacheSnapshots` | List snapshots by `ServerlessCacheName`, `ServerlessCacheSnapshotName` and `SnapshotType`, paged by `MaxResults` (1 to 50) and `NextToken` |
 | `DeleteServerlessCacheSnapshot` | Delete a serverless cache snapshot and its data |
 | `DescribeCacheClusters` | List cache clusters: Memcached, single-node Redis/Valkey, and replication group members |
@@ -187,7 +187,7 @@ is removed. IAM authentication validates tokens against the public serverless ca
 
 Descriptions, security groups, usage limits, snapshot schedules and user-group associations can
 be modified without recreating the runtime or dropping cached values. Supplied subnets, security
-groups and KMS keys must exist in the caller's account and region; network resources must belong
+groups and [KMS keys](#kms-keys) must exist in the caller's account and region; network resources must belong
 to one VPC. Names, settings, tags, owner account and runtime identity use the existing ElastiCache
 storage mode. Restart recovery reserves proxy ports and restores authentication and endpoints;
 the cache keyspace itself comes back empty, as for the other local cache runtimes.
@@ -471,6 +471,29 @@ users) are supported". The guide gives a serverless cache reached through a VPC 
 `aws:VpcSourceIp`, `aws:SourceVpc` and `aws:SourceVpce` instead, which Floci does not set, as it
 reaches a serverless cache through no VPC endpoint.
 
+### KMS keys {#kms-keys}
+
+`CreateReplicationGroup`, `CreateServerlessCache`, `CreateSnapshot` and `CreateServerlessCacheSnapshot` take the key
+that encrypts what they make as `KmsKeyId`, by its ID, its ARN or an alias. Floci encrypts nothing with it.
+
+- **The caller's permissions.** With IAM enforcement on, a caller who names a customer managed key also needs
+  `kms:CreateGrant` and `kms:DescribeKey` on it, and one who lacks either is answered `AccessDenied` (403). The create
+  handlers of AWS's CloudFormation types for these caches and snapshots all need both, and
+  [At-Rest Encryption in ElastiCache](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/at-rest-encryption.html)
+  says that a cache takes one grant on its key and a backup another. A cache or a snapshot of a stack needs them of
+  whoever the stack acts as. A request that names no key asks for nothing.
+- **The key itself.** With IAM enforcement on, a key that is disabled, pending deletion or asymmetric, or that does not
+  exist in the Region, is refused with `InvalidParameterValue` (400), and so nothing is made. With enforcement off
+  `CreateServerlessCache` refuses the same keys, `CreateReplicationGroup` takes an asymmetric one, and the two snapshot
+  operations take any.
+- **Conditions.** Each permission is asked for through both services the guide says a `kms:ViaService` condition has to
+  name, `elasticache.<region>.amazonaws.com` and `dax.<region>.amazonaws.com`. The grant carries
+  `kms:GrantIsForAWSResource` as `true`. AWS does not document what the grant holds, so a policy that limits it by
+  anything else, such as `kms:GrantOperations`, refuses the request.
+
+The handler of `AWS::ElastiCache::ReplicationGroup` lists `kms:Decrypt`, `kms:Encrypt` and `kms:GenerateDataKey` too.
+Floci asks for none of them, as no other source names them for the request. Floci creates no grant.
+
 ## Replicas and failover
 
 The members of a cluster-mode-disabled replication group share one backend, so a replica is a
@@ -617,7 +640,8 @@ cache under [`DeletionPolicy: Snapshot`](cloudformation.md#deletion-policies), o
 
 [`AWS::ElastiCache::Snapshot`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-snapshot.html)
 takes one in a CloudFormation stack, with the same limits. `Ref` returns its ARN, only `Tags` update in place, and it
-is deleted with the stack. `KmsKeyId` is ignored: Floci doesn't encrypt snapshots.
+is deleted with the stack. `KmsKeyId` is checked as [KMS keys](#kms-keys) says and otherwise ignored: Floci doesn't
+encrypt snapshots.
 
 A group created from a snapshot starts with the snapshot file already in its backend's data
 directory (the image's working directory, where a server started without `--dir` keeps its data),
