@@ -1,14 +1,14 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -25,12 +25,24 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
+import static io.floci.aws.testing.IamTestPolicies.allow;
+import static io.floci.aws.testing.IamTestPolicies.deny;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class RestAuthenticationOwnershipIntegrationTest {
+    private static final String LIST_LAYERS = allow("\"lambda:ListLayers\"", "*");
+
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+
     @TestHTTPResource("/")
     URI endpoint;
 
@@ -82,50 +94,32 @@ class RestAuthenticationOwnershipIntegrationTest {
     @Test
     void unsignedLambdaCreationCannotPublishCodeSigningConfiguration() {
         String description = "ownership-" + UUID.randomUUID();
-        try (LambdaClient client = lambda("test", "test")) {
-            Response response = given().contentType("application/json").body(Map.of(
-                    "Description", description, "AllowedPublishers", Map.of("SigningProfileVersionArns",
-                            new String[]{"arn:aws:signer:us-east-1:000000000000:/signing-profiles/test/1234567890"})))
-                    .post(endpoint.resolve("2020-04-22/code-signing-configs"));
-            try {
-                assertEquals(403, response.statusCode(), response.asString());
-                assertFalse(client.listCodeSigningConfigs(request -> request.maxItems(1000)).codeSigningConfigs().stream()
-                        .anyMatch(config -> description.equals(config.description())));
-            } finally {
-                client.listCodeSigningConfigs(request -> request.maxItems(1000)).codeSigningConfigs().stream()
-                        .filter(config -> description.equals(config.description()))
-                        .forEach(config -> client.deleteCodeSigningConfig(request ->
-                                request.codeSigningConfigArn(config.codeSigningConfigArn())));
-            }
-        }
+        LambdaClient client = account.client(LambdaClient.builder());
+        Response response = given().contentType("application/json").body(Map.of(
+                "Description", description, "AllowedPublishers", Map.of("SigningProfileVersionArns",
+                        new String[]{"arn:aws:signer:us-east-1:000000000000:/signing-profiles/test/1234567890"})))
+                .post(endpoint.resolve("2020-04-22/code-signing-configs"));
+        assertEquals(403, response.statusCode(), response.asString());
+        assertFalse(client.listCodeSigningConfigs(request -> request.maxItems(1000)).codeSigningConfigs().stream()
+                .anyMatch(config -> description.equals(config.description())));
     }
 
     @Test
-    void signedLambdaSdkStillRequiresAnIdentityGrant() throws Exception {
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ownership-allow-", "allow", """
-                {"Statement":{"Effect":"Allow","Action":"lambda:ListLayers","Resource":"*"}}
-                """); LambdaClient client = lambda(user.accessKeyId(), user.secretAccessKey())) {
-            assertNotNull(client.listLayers());
-        }
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ownership-deny-", "deny", """
-                {"Statement":{"Effect":"Deny","Action":"lambda:ListLayers","Resource":"*"}}
-                """); LambdaClient client = lambda(user.accessKeyId(), user.secretAccessKey())) {
-            assertEquals(403, assertThrows(LambdaException.class, client::listLayers).statusCode());
-        }
+    void signedLambdaSdkStillRequiresAnIdentityGrant() {
+        assertNotNull(account.userClient(LambdaClient.builder(), LIST_LAYERS).listLayers());
+        LambdaClient denied = account.userClient(LambdaClient.builder(), deny(LIST_LAYERS));
+        assertEquals(403, assertThrows(LambdaException.class, denied::listLayers).statusCode());
     }
 
     @Test
     void presignedLambdaUsesTheSameIdentityPolicyAndSignatureValidation() throws Exception {
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ownership-query-", "allow", """
-                {"Statement":{"Effect":"Allow","Action":"lambda:ListLayers","Resource":"*"}}
-                """)) {
-            URI valid = AwsRequestSigner.signedAs(user.accessKeyId(), user.secretAccessKey(), "lambda")
-                    .presignedUri("GET", endpoint.resolve("2018-10-31/layers"), Map.of(), new byte[0]);
-            given().urlEncodingEnabled(false).get(valid).then().statusCode(200);
-            URI invalid = AwsRequestSigner.signedAs(user.accessKeyId(), "wrong-secret", "lambda")
-                    .presignedUri("GET", endpoint.resolve("2018-10-31/layers"), Map.of(), new byte[0]);
-            given().urlEncodingEnabled(false).get(invalid).then().statusCode(403);
-        }
+        AwsRequestSigner user = account.userSigner("lambda", LIST_LAYERS);
+        URI layers = endpoint.resolve("2018-10-31/layers");
+        given().urlEncodingEnabled(false).get(user.presignedUri("GET", layers, Map.of(), new byte[0]))
+                .then().statusCode(200);
+        given().urlEncodingEnabled(false)
+                .get(user.withSecret("wrong-secret").presignedUri("GET", layers, Map.of(), new byte[0]))
+                .then().statusCode(403);
     }
 
     @Test
@@ -138,7 +132,8 @@ class RestAuthenticationOwnershipIntegrationTest {
 
     @Test
     void s3ControlDenialPreservesAccountSettingsAndUsesItsOwnXmlNamespace() {
-        String account = "%012d".formatted(Math.floorMod(UUID.randomUUID().getMostSignificantBits(), 1_000_000_000_000L));
+        String account = "%012d".formatted(Math.floorMod(UUID.randomUUID().getMostSignificantBits(),
+                1_000_000_000_000L));
         try (S3ControlClient client = S3ControlClient.builder().region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .endpointProvider(params -> CompletableFuture.completedFuture(Endpoint.builder().url(endpoint).build()))
@@ -164,20 +159,15 @@ class RestAuthenticationOwnershipIntegrationTest {
 
     @Test
     void unsignedSharedTagWritesCannotChangeSignedSdkResourceTags() {
-        try (ApiGatewayClient client = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1)) {
-            String id = client.createRestApi(request -> request.name("tag-ownership-" + UUID.randomUUID())).id();
-            String arn = "arn:aws:apigateway:us-east-1::/restapis/" + id;
-            try {
-                client.tagResource(request -> request.resourceArn(arn).tags(Map.of("owner", "original")));
-                Response response = given().contentType("application/json")
-                        .body(Map.of("tags", Map.of("owner", "unverified")))
-                        .post(endpoint.resolve("tags/" + arn));
-                assertEquals(403, response.statusCode(), response.asString());
-                assertEquals("original", client.getTags(request -> request.resourceArn(arn)).tags().get("owner"));
-            } finally {
-                client.deleteRestApi(request -> request.restApiId(id));
-            }
-        }
+        ApiGatewayClient client = account.client(ApiGatewayClient.builder());
+        String id = client.createRestApi(request -> request.name("tag-ownership-" + UUID.randomUUID())).id();
+        String arn = "arn:aws:apigateway:us-east-1::/restapis/" + id;
+        client.tagResource(request -> request.resourceArn(arn).tags(Map.of("owner", "original")));
+        Response response = given().contentType("application/json")
+                .body(Map.of("tags", Map.of("owner", "unverified")))
+                .post(endpoint.resolve("tags/" + arn));
+        assertEquals(403, response.statusCode(), response.asString());
+        assertEquals("original", client.getTags(request -> request.resourceArn(arn)).tags().get("owner"));
     }
 
     @Test
@@ -195,9 +185,5 @@ class RestAuthenticationOwnershipIntegrationTest {
         Response response = given().header("Authorization", authorization)
                 .get(endpoint.resolve("things/absent/jobs/absent"));
         assertEquals(404, response.statusCode(), response.asString());
-    }
-
-    private LambdaClient lambda(String key, String secret) {
-        return AwsTestClients.create(LambdaClient.builder(), key, secret, Region.US_EAST_1);
     }
 }

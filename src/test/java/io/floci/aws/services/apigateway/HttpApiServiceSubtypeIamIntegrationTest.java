@@ -4,19 +4,19 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.CreateIntegrationResponse;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +25,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.IamTestPolicies.allow;
+import static io.floci.aws.testing.IamTestPolicies.both;
+import static io.floci.aws.testing.IamTestPolicies.trustService;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -38,41 +41,41 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class HttpApiServiceSubtypeIamIntegrationTest {
 
     private static final String REGION = "us-east-1";
-    private static final String ACCOUNT = "000000000000";
     private static final String FOREIGN = "444455556666";
     private static final String PASSTHROUGH = "arn:aws:iam::*:user/*";
 
     @Inject
     SqsService sqs;
 
-    @TestHTTPResource("/")
-    URI endpoint;
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    private final ApiGatewayV2Client api = account.client(ApiGatewayV2Client.builder());
 
     @Test
     void sqsSendMessageIsRefusedWhenTheRoleMayNotSend() throws Exception {
         String queue = "sqs-role-denied-" + suffix();
-        String queueUrl = createQueue(ACCOUNT, queue);
-        String role = role("sqs:ReceiveMessage", queueArn(ACCOUNT, queue));
+        String queueUrl = createQueue(account.id(), queue);
+        String role = role("sqs:ReceiveMessage", queueArn(account.id(), queue));
         String apiId = api("AWS_PROXY", "SQS-SendMessage", role, "NONE", sendParameters(queueUrl));
 
         Response response = invoke(apiId, "{\"msg\":\"denied\"}");
 
         assertEquals(403, response.statusCode(), response.asString());
         assertEquals("AccessDenied", response.jsonPath().getString("Error.Code"), response.asString());
-        assertEquals(0L, messages(ACCOUNT, queue));
+        assertEquals(0L, messages(account.id(), queue));
     }
 
     @Test
     void sqsSendMessageIsSentWhenTheRoleMaySend() throws Exception {
         String queue = "sqs-role-allowed-" + suffix();
-        String queueUrl = createQueue(ACCOUNT, queue);
-        String role = role("sqs:SendMessage", queueArn(ACCOUNT, queue));
+        String queueUrl = createQueue(account.id(), queue);
+        String role = role("sqs:SendMessage", queueArn(account.id(), queue));
         String apiId = api("AWS_PROXY", "SQS-SendMessage", role, "NONE", sendParameters(queueUrl));
 
         Response response = invoke(apiId, "{\"msg\":\"allowed\"}");
 
         assertEquals(200, response.statusCode(), response.asString());
-        assertEquals(1L, messages(ACCOUNT, queue));
+        assertEquals(1L, messages(account.id(), queue));
     }
 
     @Test
@@ -124,23 +127,17 @@ class HttpApiServiceSubtypeIamIntegrationTest {
     @Test
     void callerPassthroughUnderIamSendsOnlyWhenTheVerifiedCallerMaySend() throws Exception {
         String queue = "sqs-passthrough-" + suffix();
-        String queueUrl = createQueue(ACCOUNT, queue);
-        String queueArn = queueArn(ACCOUNT, queue);
-        try (SignedIamUsers.User denied = SignedIamUsers.createUser(endpoint, "pt-denied-", "p", invokeAnd(
-                "sqs:ReceiveMessage", queueArn))) {
-            String apiId = api("AWS_PROXY", "SQS-SendMessage", PASSTHROUGH, "AWS_IAM", sendParameters(queueUrl));
-            Response response = signedInvoke(apiId, denied, "{\"msg\":\"denied\"}");
-            assertEquals(403, response.statusCode(), response.asString());
-            assertEquals(true, response.asString().contains("sqs:SendMessage"), response.asString());
-            assertEquals(0L, messages(ACCOUNT, queue));
-        }
-        try (SignedIamUsers.User allowed = SignedIamUsers.createUser(endpoint, "pt-allowed-", "p", invokeAnd(
-                "sqs:SendMessage", queueArn))) {
-            String apiId = api("AWS_PROXY", "SQS-SendMessage", PASSTHROUGH, "AWS_IAM", sendParameters(queueUrl));
-            Response response = signedInvoke(apiId, allowed, "{\"msg\":\"allowed\"}");
-            assertEquals(200, response.statusCode(), response.asString());
-            assertEquals(1L, messages(ACCOUNT, queue));
-        }
+        String queueUrl = createQueue(account.id(), queue);
+        String queueArn = queueArn(account.id(), queue);
+        String apiId = api("AWS_PROXY", "SQS-SendMessage", PASSTHROUGH, "AWS_IAM", sendParameters(queueUrl));
+        Response denied = signedInvoke(apiId, invokeAnd("sqs:ReceiveMessage", queueArn), "{\"msg\":\"denied\"}");
+        assertEquals(403, denied.statusCode(), denied.asString());
+        assertEquals(true, denied.asString().contains("sqs:SendMessage"), denied.asString());
+        assertEquals(0L, messages(account.id(), queue));
+
+        Response allowed = signedInvoke(apiId, invokeAnd("sqs:SendMessage", queueArn), "{\"msg\":\"allowed\"}");
+        assertEquals(200, allowed.statusCode(), allowed.asString());
+        assertEquals(1L, messages(account.id(), queue));
     }
 
     /** Lets API Gateway send to a queue of the other account for the route {@code source} names. */
@@ -148,7 +145,7 @@ class HttpApiServiceSubtypeIamIntegrationTest {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Principal\":{\"Service\":\"apigateway.amazonaws.com\"},\"Action\":\"sqs:SendMessage\","
                 + "\"Resource\":\"" + queueArn(FOREIGN, queue) + "\",\"Condition\":{\"ArnLike\":{\"aws:SourceArn\":\""
-                + "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + source + "\"}}}]}";
+                + "arn:aws:execute-api:" + REGION + ":" + account.id() + ":" + source + "\"}}}]}";
         RequestScopes.runAs(FOREIGN, REGION, () -> sqs.setQueueAttributes(queueUrl, Map.of("Policy", policy), REGION));
     }
 
@@ -159,20 +156,14 @@ class HttpApiServiceSubtypeIamIntegrationTest {
 
     private String api(String type, String subtype, String credentials, String authorizationType,
                        Map<String, String> parameters, String routeKey) {
-        try (ApiGatewayV2Client api = client()) {
-            String apiId = api.createApi(r -> r.name("svc-" + suffix()).protocolType("HTTP")).apiId();
-            CreateIntegrationResponse integration = api.createIntegration(r -> {
-                r.apiId(apiId).integrationType(type).integrationSubtype(subtype).payloadFormatVersion("1.0");
-                if (credentials != null) {
-                    r.credentialsArn(credentials);
-                }
-                r.requestParameters(parameters);
-            });
-            api.createRoute(r -> r.apiId(apiId).routeKey(routeKey).authorizationType(authorizationType)
-                    .target("integrations/" + integration.integrationId()));
-            api.createStage(r -> r.apiId(apiId).stageName("test").autoDeploy(true));
-            return apiId;
-        }
+        String apiId = api.createApi(r -> r.name("svc-" + suffix()).protocolType("HTTP")).apiId();
+        CreateIntegrationResponse integration = api.createIntegration(r -> r.apiId(apiId).integrationType(type)
+                .integrationSubtype(subtype).payloadFormatVersion("1.0").credentialsArn(credentials)
+                .requestParameters(parameters));
+        api.createRoute(r -> r.apiId(apiId).routeKey(routeKey).authorizationType(authorizationType)
+                .target("integrations/" + integration.integrationId()));
+        api.createStage(r -> r.apiId(apiId).stageName("test").autoDeploy(true));
+        return apiId;
     }
 
     private static Map<String, String> sendParameters(String queueUrl) {
@@ -181,22 +172,11 @@ class HttpApiServiceSubtypeIamIntegrationTest {
 
     /** The policy of an SQS action on {@code resource} plus execute-api:Invoke, which an AWS_IAM route also needs. */
     private static String invokeAnd(String action, String resource) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"" + action
-                + "\",\"Resource\":\"" + resource + "\"},{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\","
-                + "\"Resource\":\"*\"}]}";
+        return both(allow("\"" + action + "\"", resource), allow("\"execute-api:Invoke\"", "*"));
     }
 
-    private String role(String action, String resource) throws Exception {
-        String name = "svc-role-" + suffix();
-        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":"
-                + "\"apigateway.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"" + action
-                + "\",\"Resource\":\"" + resource + "\"}]}";
-        SignedIamUsers.iam(endpoint, "CreateRole", Map.of("RoleName", name, "AssumeRolePolicyDocument", trust))
-                .then().statusCode(200);
-        SignedIamUsers.iam(endpoint, "PutRolePolicy", Map.of("RoleName", name, "PolicyName", "p",
-                "PolicyDocument", policy)).then().statusCode(200);
-        return "arn:aws:iam::" + ACCOUNT + ":role/" + name;
+    private String role(String action, String resource) {
+        return account.role(trustService("apigateway.amazonaws.com"), allow("\"" + action + "\"", resource)).arn();
     }
 
     private String createQueue(String account, String name) {
@@ -218,17 +198,15 @@ class HttpApiServiceSubtypeIamIntegrationTest {
                 .post("/execute-api/" + apiId + "/test/send").then().extract().response();
     }
 
-    private Response signedInvoke(String apiId, SignedIamUsers.User user, String body) throws Exception {
+    private Response signedInvoke(String apiId, String policy, String body) throws Exception {
+        AccessKey user = account.user(policy);
         String path = "/execute-api/" + apiId + "/test/send";
-        String host = endpoint.getHost() + ":" + endpoint.getPort();
-        Map<String, String> headers = ExecuteApiRequestSigner.signedHeaders("POST", path, Map.of(), host,
-                body.getBytes(StandardCharsets.UTF_8), user.accessKeyId(), user.secretAccessKey(), REGION,
-                Instant.now());
-        return given().headers(headers).contentType("application/json").body(body).post(path).then().extract().response();
-    }
-
-    private ApiGatewayV2Client client() {
-        return AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1);
+        URI endpoint = AwsTestClients.endpoint();
+        Map<String, String> headers = ExecuteApiRequestSigner.signedHeaders("POST", path, Map.of(),
+                endpoint.getHost() + ":" + endpoint.getPort(), body.getBytes(StandardCharsets.UTF_8),
+                user.accessKeyId(), user.secretAccessKey(), REGION, Instant.now());
+        return given().headers(headers).contentType("application/json").body(body).post(path).then().extract()
+                .response();
     }
 
     private static String queueArn(String account, String name) {

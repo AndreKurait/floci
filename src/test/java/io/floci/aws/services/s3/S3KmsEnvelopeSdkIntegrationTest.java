@@ -1,24 +1,27 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.S3TestClients;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.CreateGrantResponse;
+import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
 import software.amazon.awssdk.services.kms.model.GrantConstraints;
 import software.amazon.awssdk.services.kms.model.KmsException;
+import software.amazon.awssdk.services.kms.model.ReEncryptRequest;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.ChecksumType;
@@ -27,7 +30,6 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -37,8 +39,14 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.allow;
+import static io.floci.aws.testing.IamTestPolicies.both;
+import static io.floci.aws.testing.IamTestPolicies.deny;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,112 +57,70 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @TestProfile(IamEnforcementProfile.class)
 class S3KmsEnvelopeSdkIntegrationTest {
 
-    @TestHTTPResource("/")
-    URI endpoint;
-    @Inject
-    IamService iam;
-    private S3Client s3;
-    private S3Client caller;
-    private KmsClient kms;
-    private String bucket;
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    private final S3Client s3 = account.client(S3Client.builder().forcePathStyle(true));
+    private final KmsClient kms = account.client(KmsClient.builder());
+    private final String bucket = "kms-envelope-" + UUID.randomUUID();
     private String keyArn;
-    private String user;
-    private AccessKey access;
+    private AccessKey user;
+    private String principal;
+    private S3Client caller;
+    private KmsClient direct;
 
     @BeforeEach
     void setup() {
-        s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1, endpoint);
-        kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint);
-        bucket = "kms-envelope-" + UUID.randomUUID();
         s3.createBucket(request -> request.bucket(bucket));
         keyArn = kms.createKey().keyMetadata().arn();
-        user = "S3Envelope" + UUID.randomUUID();
-        iam.createUser(user, "/");
-        access = iam.createAccessKey(user);
-        iam.putUserPolicy(user, "Objects", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"s3:*","Resource":"*"}
-                ]}
-                """);
-        caller = AwsTestClients.create(S3Client.builder().forcePathStyle(true),
-                access.getAccessKeyId(), access.getSecretAccessKey(), Region.US_EAST_1, endpoint);
-    }
-
-    @AfterEach
-    void cleanup() {
-        try {
-            s3.listMultipartUploads(request -> request.bucket(bucket)).uploads().forEach(upload ->
-                    s3.abortMultipartUpload(request -> request.bucket(bucket).key(upload.key())
-                            .uploadId(upload.uploadId())));
-            s3.listObjectsV2(request -> request.bucket(bucket)).contents().forEach(object ->
-                    s3.deleteObject(request -> request.bucket(bucket).key(object.key())));
-            s3.deleteBucket(request -> request.bucket(bucket));
-            iam.deleteUserPolicy(user, "Objects");
-            iam.deleteAccessKey(user, access.getAccessKeyId());
-            iam.deleteUser(user);
-            kms.scheduleKeyDeletion(request -> request.keyId(keyArn).pendingWindowInDays(7));
-        } finally {
-            caller.close();
-            s3.close();
-            kms.close();
-        }
+        user = account.user(allow("\"s3:*\"", "*"));
+        principal = "arn:aws:iam::" + account.id() + ":user/" + user.userName();
+        caller = account.client(S3Client.builder().forcePathStyle(true), user);
+        direct = account.client(KmsClient.builder(), user);
     }
 
     @Test
     void putRequiresAnExistingKmsKey() {
-        assertThrows(S3Exception.class, () -> s3.putObject(request -> request.bucket(bucket).key("missing")
-                        .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(UUID.randomUUID().toString()),
-                RequestBody.fromString("must not be stored")));
-        assertEquals(0, s3.listObjectsV2(request -> request.bucket(bucket)).keyCount());
+        assertThrows(S3Exception.class, () ->
+                put(s3, "missing", UUID.randomUUID().toString(), "must not be stored"));
+        assertEquals(0, objects());
     }
 
     @Test
     void putRequiresGenerateDataKeyPermission() {
-        S3Exception denied = assertThrows(S3Exception.class, () -> caller.putObject(request ->
-                        request.bucket(bucket).key("denied").serverSideEncryption(ServerSideEncryption.AWS_KMS)
-                                .ssekmsKeyId(keyArn), RequestBody.fromString("must not be stored")));
-        assertEquals(403, denied.statusCode());
-        assertEquals(0, s3.listObjectsV2(request -> request.bucket(bucket)).keyCount());
+        denied(() -> put(caller, "denied", keyArn, "must not be stored"));
+        assertEquals(0, objects());
     }
 
     @Test
     void getRequiresDecryptPermission() {
-        put("private");
-        S3Exception denied = assertThrows(S3Exception.class, () ->
-                caller.getObjectAsBytes(request -> request.bucket(bucket).key("private")));
-        assertEquals(403, denied.statusCode());
+        put(s3, "private", keyArn, "KMS envelope protected body");
+        denied(() -> read(caller, "private"));
     }
 
     @Test
     void disablingTheWrappingKeyPreventsReadingTheObject() {
-        put("disabled");
+        put(s3, "disabled", keyArn, "KMS envelope protected body");
         kms.disableKey(request -> request.keyId(keyArn));
-        assertThrows(S3Exception.class, () ->
-                s3.getObjectAsBytes(request -> request.bucket(bucket).key("disabled")));
+        assertThrows(S3Exception.class, () -> read(s3, "disabled"));
     }
 
     @Test
     void multipartInitiationRequiresGenerateDataKeyPermission() {
-        S3Exception denied = assertThrows(S3Exception.class, () -> caller.createMultipartUpload(request ->
-                request.bucket(bucket).key("multipart").serverSideEncryption(ServerSideEncryption.AWS_KMS)
-                        .ssekmsKeyId(keyArn)));
-        assertEquals(403, denied.statusCode());
+        denied(() -> caller.createMultipartUpload(request -> request.bucket(bucket).key("multipart")
+                .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(keyArn)));
         assertEquals(0, s3.listMultipartUploads(request -> request.bucket(bucket)).uploads().size());
     }
 
     @Test
     void authorizedCallerRoundTripsAndCopiesEncryptedRanges() {
-        iam.putUserPolicy(user, "Objects", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":["s3:*","kms:GenerateDataKey","kms:Decrypt"],"Resource":"*"}
-                ]}
-                """);
+        account.setPolicy(user, allow("[\"s3:*\",\"kms:GenerateDataKey\",\"kms:Decrypt\"]", "*"));
         byte[] body = new byte[150_000];
         new Random(24).nextBytes(body);
         caller.putObject(request -> request.bucket(bucket).key("roundtrip")
                         .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(keyArn),
                 RequestBody.fromBytes(body));
-        assertArrayEquals(body, caller.getObjectAsBytes(request -> request.bucket(bucket).key("roundtrip")).asByteArray());
+        assertArrayEquals(body,
+                caller.getObjectAsBytes(request -> request.bucket(bucket).key("roundtrip")).asByteArray());
         assertArrayEquals(Arrays.copyOfRange(body, 65_530, 65_560),
                 caller.getObjectAsBytes(request -> request.bucket(bucket).key("roundtrip")
                         .range("bytes=65530-65559")).asByteArray());
@@ -214,8 +180,7 @@ class S3KmsEnvelopeSdkIntegrationTest {
 
     @Test
     void keyPolicyServiceAndEncryptionContextConditionsAreEnforced() {
-        String principal = iam.getUser(user).getArn();
-        String policy = """
+        setKeyPolicy("""
                 {"Version":"2012-10-17","Statement":[{
                   "Effect":"Allow","Principal":{"AWS":"%s"},
                   "Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"*",
@@ -224,143 +189,81 @@ class S3KmsEnvelopeSdkIntegrationTest {
                     "kms:EncryptionContext:aws:s3:arn":"arn:aws:s3:::%s/allowed"
                   }}
                 }]}
-                """.formatted(principal, bucket);
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy(policy)
-                .bypassPolicyLockoutSafetyCheck(true));
-        caller.putObject(request -> request.bucket(bucket).key("allowed")
-                        .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(keyArn),
-                RequestBody.fromString("conditional body"));
-        assertEquals("conditional body", caller.getObjectAsBytes(request -> request.bucket(bucket).key("allowed"))
-                .asUtf8String());
-        assertThrows(S3Exception.class, () -> caller.putObject(request -> request.bucket(bucket).key("wrong-context")
-                        .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(keyArn),
-                RequestBody.fromString("refused")));
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            assertThrows(KmsException.class, () ->
-                    direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                            .encryptionContext(Map.of("aws:s3:arn", "arn:aws:s3:::" + bucket + "/allowed"))));
-        }
+                """.formatted(principal, bucket));
+        put(caller, "allowed", keyArn, "conditional body");
+        assertEquals("conditional body", read(caller, "allowed"));
+        denied(() -> put(caller, "wrong-context", keyArn, "refused"));
+        makesNoDataKey(Map.of("aws:s3:arn", "arn:aws:s3:::" + bucket + "/allowed"));
     }
 
     @Test
     void explicitKeyPolicyDenyOverridesCallerIdentityGrant() {
-        iam.putUserPolicy(user, "Objects", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":["s3:*","kms:*"],"Resource":"*"}
-                ]}
-                """);
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
+        account.setPolicy(user, allow("[\"s3:*\",\"kms:*\"]", "*"));
+        setKeyPolicy("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Deny","Principal":"*","Action":"kms:GenerateDataKey","Resource":"*"}
                 ]}
-                """).bypassPolicyLockoutSafetyCheck(true));
-        assertThrows(S3Exception.class, () -> caller.putObject(request -> request.bucket(bucket).key("denied-policy")
-                        .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(keyArn),
-                RequestBody.fromString("refused")));
-        assertEquals(0, s3.listObjectsV2(request -> request.bucket(bucket)).keyCount());
+                """);
+        denied(() -> put(caller, "denied-policy", keyArn, "refused"));
+        assertEquals(0, objects());
     }
 
     @Test
     void awsManagedS3KeyAllowsOnlyDelegatedSameAccountUse() {
-        caller.putObject(request -> request.bucket(bucket).key("managed")
-                        .serverSideEncryption(ServerSideEncryption.AWS_KMS), RequestBody.fromString("managed body"));
-        assertEquals("managed body", caller.getObjectAsBytes(request -> request.bucket(bucket).key("managed"))
-                .asUtf8String());
+        put(caller, "managed", null, "managed body");
+        assertEquals("managed body", read(caller, "managed"));
     }
 
-    @Test
-    void nativeGrantContextEqualsKeysIgnoreCaseAndValuesRemainCaseSensitive() {
-        verifyGrantContextKeyCase(true);
-    }
-
-    @Test
-    void nativeGrantContextSubsetKeysIgnoreCaseAndValuesRemainCaseSensitive() {
-        verifyGrantContextKeyCase(false);
-    }
-
-    private void verifyGrantContextKeyCase(boolean equals) {
-        String principal = iam.getUser(user).getArn();
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
-                {"Version":"2012-10-17","Statement":[]}
-                """).bypassPolicyLockoutSafetyCheck(true));
-        GrantConstraints constraints = equals
-                ? GrantConstraints.builder().encryptionContextEquals(Map.of("Tenant", "allowed")).build()
-                : GrantConstraints.builder().encryptionContextSubset(Map.of("Tenant", "allowed")).build();
-        kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("GenerateDataKey").constraints(constraints));
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            assertEquals(32, direct.generateDataKey(request -> request.keyId(keyArn)
-                    .keySpec("AES_256").encryptionContext(Map.of("tenant", "allowed")))
-                    .plaintext().asByteArray().length);
-            assertThrows(KmsException.class, () -> direct.generateDataKey(request -> request.keyId(keyArn)
-                    .keySpec("AES_256").encryptionContext(Map.of("tenant", "Allowed"))));
-            assertThrows(KmsException.class, () -> direct.generateDataKey(request -> request.keyId(keyArn)
-                    .keySpec("AES_256").encryptionContext(Map.of("other", "allowed"))));
-            assertEquals(32, direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                    .encryptionContext(Map.of("Tenant", "allowed"))).plaintext().asByteArray().length);
-            Map<String, String> distinctKeys = Map.of("tenant", "allowed", "purpose", "different");
-            if (equals) {
-                assertThrows(KmsException.class, () -> direct.generateDataKey(request -> request.keyId(keyArn)
-                        .keySpec("AES_256").encryptionContext(distinctKeys)));
-            } else {
-                assertEquals(32, direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                        .encryptionContext(distinctKeys)).plaintext().asByteArray().length);
-            }
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void nativeGrantContextKeysIgnoreCaseAndValuesRemainCaseSensitive(boolean equals) {
+        closeKey(keyArn);
+        Map<String, String> tenant = Map.of("Tenant", "allowed");
+        grant(kms, equals ? equalTo(tenant) : holding(tenant), "GenerateDataKey");
+        makesADataKey(Map.of("tenant", "allowed"));
+        makesNoDataKey(Map.of("tenant", "Allowed"));
+        makesNoDataKey(Map.of("other", "allowed"));
+        makesADataKey(Map.of("Tenant", "allowed"));
+        Map<String, String> distinctKeys = Map.of("tenant", "allowed", "purpose", "different");
+        if (equals) {
+            makesNoDataKey(distinctKeys);
+        } else {
+            makesADataKey(distinctKeys);
         }
     }
 
     @Test
     void nativeGrantEnforcesEncryptionContextAndRevocation() {
-        String principal = iam.getUser(user).getArn();
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
-                {"Version":"2012-10-17","Statement":[]}
-                """).bypassPolicyLockoutSafetyCheck(true));
-        String grant = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("GenerateDataKey", "Decrypt")
-                .constraints(constraints -> constraints.encryptionContextEquals(
-                        Map.of("aws:s3:arn", "arn:aws:s3:::" + bucket + "/granted")))).grantId();
-        caller.putObject(request -> request.bucket(bucket).key("granted")
-                        .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(keyArn),
-                RequestBody.fromString("grant body"));
-        assertEquals("grant body", caller.getObjectAsBytes(request -> request.bucket(bucket).key("granted"))
-                .asUtf8String());
-        assertThrows(S3Exception.class, () -> caller.putObject(request -> request.bucket(bucket).key("not-granted")
-                        .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(keyArn),
-                RequestBody.fromString("refused")));
+        closeKey(keyArn);
+        String grant = grant(kms, equalTo(Map.of("aws:s3:arn", "arn:aws:s3:::" + bucket + "/granted")),
+                "GenerateDataKey", "Decrypt").grantId();
+        put(caller, "granted", keyArn, "grant body");
+        assertEquals("grant body", read(caller, "granted"));
+        denied(() -> put(caller, "not-granted", keyArn, "refused"));
         kms.revokeGrant(request -> request.keyId(keyArn).grantId(grant));
-        assertThrows(S3Exception.class, () -> caller.getObjectAsBytes(request -> request.bucket(bucket).key("granted")));
+        denied(() -> read(caller, "granted"));
     }
 
     @Test
     void identityPolicyCannotManufactureItsOwnKeyGrant() {
-        iam.putUserPolicy(user, "Objects", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":["s3:*","kms:*"],"Resource":"*"}
-                ]}
-                """);
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
-                {"Version":"2012-10-17","Statement":[]}
-                """).bypassPolicyLockoutSafetyCheck(true));
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            assertThrows(KmsException.class, () ->
-                    direct.createGrant(request -> request.keyId(keyArn).granteePrincipal(iam.getUser(user).getArn())
-                            .operationsWithStrings("GenerateDataKey", "Decrypt")));
-            assertThrows(KmsException.class, () ->
-                    direct.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
-                            {"Version":"2012-10-17","Statement":[{
-                              "Effect":"Allow","Principal":"*","Action":"kms:*","Resource":"*"
-                            }]}
-                            """).bypassPolicyLockoutSafetyCheck(true)));
-        }
+        account.setPolicy(user, allow("[\"s3:*\",\"kms:*\"]", "*"));
+        setKeyPolicy(EMPTY_POLICY_DOCUMENT);
+        keyDenied(() -> grant(direct, null, "GenerateDataKey", "Decrypt"));
+        keyDenied(() -> direct.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":"*","Action":"kms:*","Resource":"*"
+                }]}
+                """).bypassPolicyLockoutSafetyCheck(true)));
     }
 
+    /** A browser's form reaches the buckets of the default account, so this bucket and its key are there. */
     @Test
     void numericForeignCallerRetainsItsAccountForDelegatedKms() {
+        S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1);
+        KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1);
+        s3.createBucket(request -> request.bucket(bucket));
+        String keyArn = kms.createKey().keyMetadata().arn();
         String foreignAccount = "222222222222";
-        String ownerAccount = keyArn.split(":")[4];
         String credential = foreignAccount + "/" + LocalDate.now(ZoneOffset.UTC)
                 .format(DateTimeFormatter.BASIC_ISO_DATE) + "/us-east-1/s3/aws4_request";
         s3.putBucketPolicy(request -> request.bucket(bucket).policy("""
@@ -377,29 +280,28 @@ class S3KmsEnvelopeSdkIntegrationTest {
                    "Condition":{"StringEquals":{"kms:CallerAccount":"%s"}}}]}
                 """;
         kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default")
-                .policy(policy.formatted(ownerAccount, foreignAccount, foreignAccount)));
+                .policy(policy.formatted("000000000000", foreignAccount, foreignAccount)));
         s3.putBucketEncryption(request -> request.bucket(bucket).serverSideEncryptionConfiguration(configuration ->
                 configuration.rules(rule -> rule.applyServerSideEncryptionByDefault(defaults ->
                         defaults.sseAlgorithm(ServerSideEncryption.AWS_KMS).kmsMasterKeyID(keyArn)))));
         given().multiPart("key", "numeric")
                 .multiPart("x-amz-credential", credential)
                 .multiPart("file", "upload.txt", "numeric caller".getBytes(StandardCharsets.UTF_8), "text/plain")
-                .when().post(endpoint.resolve(bucket)).then().statusCode(204);
-        assertEquals("numeric caller", s3.getObjectAsBytes(request -> request.bucket(bucket)
-                .key("numeric")).asUtf8String());
+                .when().post(AwsTestClients.endpoint().resolve("/" + bucket)).then().statusCode(204);
+        assertEquals("numeric caller", read(s3, "numeric"));
         kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default")
-                .policy(policy.formatted(ownerAccount, foreignAccount, "333333333333")));
+                .policy(policy.formatted("000000000000", foreignAccount, "333333333333")));
         given().multiPart("key", "denied-numeric")
                 .multiPart("x-amz-credential", credential)
                 .multiPart("file", "upload.txt", "denied".getBytes(StandardCharsets.UTF_8), "text/plain")
-                .when().post(endpoint.resolve(bucket)).then().statusCode(403);
+                .when().post(AwsTestClients.endpoint().resolve("/" + bucket)).then().statusCode(403);
         assertEquals(1, s3.listObjectsV2(request -> request.bucket(bucket)).keyCount());
+        S3TestClients.deleteBucket(s3, bucket);
+        kms.scheduleKeyDeletion(request -> request.keyId(keyArn).pendingWindowInDays(7));
     }
 
     @Test
     void nativeDescribeKeyHonorsCallerAccountWithoutEncryptionContext() {
-        String principal = iam.getUser(user).getArn();
-        String account = principal.split(":")[4];
         String policy = """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Principal":{"AWS":"%s"},
@@ -408,19 +310,13 @@ class S3KmsEnvelopeSdkIntegrationTest {
                   {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
                    "Action":["kms:PutKeyPolicy","kms:ScheduleKeyDeletion"],"Resource":"*"}]}
                 """;
-        iam.putUserPolicy(user, "Objects", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"kms:DescribeKey","Resource":"*"}]}
-                """);
-        try (KmsClient nativeCaller = AwsTestClients.create(KmsClient.builder(),
-                access.getAccessKeyId(), access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default")
-                    .policy(policy.formatted(principal, account, account)));
-            assertEquals(keyArn, nativeCaller.describeKey(request -> request.keyId(keyArn)).keyMetadata().arn());
-            kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default")
-                    .policy(policy.formatted(principal, "999999999999", account)));
-            assertThrows(KmsException.class, () -> nativeCaller.describeKey(request -> request.keyId(keyArn)));
-        }
+        account.setPolicy(user, allow("\"kms:DescribeKey\"", "*"));
+        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default")
+                .policy(policy.formatted(principal, account.id(), account.id())));
+        assertEquals(keyArn, direct.describeKey(request -> request.keyId(keyArn)).keyMetadata().arn());
+        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default")
+                .policy(policy.formatted(principal, "999999999999", account.id())));
+        keyDenied(() -> direct.describeKey(request -> request.keyId(keyArn)));
     }
 
     @Test
@@ -441,7 +337,8 @@ class S3KmsEnvelopeSdkIntegrationTest {
                 .sseCustomerAlgorithm("AES256").sseCustomerKey(customerKey).sseCustomerKeyMD5(customerMd5)
                 .multipartUpload(parts -> parts.parts(part -> part.partNumber(1).eTag(tag))));
         assertArrayEquals(data, caller.getObjectAsBytes(request -> request.bucket(bucket).key("customer-parts")
-                .sseCustomerAlgorithm("AES256").sseCustomerKey(customerKey).sseCustomerKeyMD5(customerMd5)).asByteArray());
+                .sseCustomerAlgorithm("AES256").sseCustomerKey(customerKey).sseCustomerKeyMD5(customerMd5))
+                .asByteArray());
         assertNull(caller.headObject(request -> request.bucket(bucket).key("customer-parts")
                 .sseCustomerAlgorithm("AES256").sseCustomerKey(customerKey).sseCustomerKeyMD5(customerMd5))
                 .ssekmsKeyId());
@@ -451,230 +348,116 @@ class S3KmsEnvelopeSdkIntegrationTest {
 
     @Test
     void nativeGrantConstraintValuesRemainLiteral() {
-        String principal = iam.getUser(user).getArn();
-        String account = principal.split(":")[4];
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
-                {"Version":"2012-10-17","Statement":[]}
-                """).bypassPolicyLockoutSafetyCheck(true));
-        kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("GenerateDataKey")
-                .constraints(constraints -> constraints.encryptionContextEquals(
-                        Map.of("purpose", "${aws:PrincipalAccount}"))));
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            assertThrows(KmsException.class, () -> direct.generateDataKey(request -> request.keyId(keyArn)
-                    .keySpec("AES_256").encryptionContext(Map.of("purpose", account))));
-            assertEquals(32, direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                    .encryptionContext(Map.of("purpose", "${aws:PrincipalAccount}"))).plaintext().asByteArray().length);
-            assertThrows(KmsException.class, () -> direct.generateDataKey(request -> request.keyId(keyArn)
-                    .keySpec("AES_256").encryptionContext(Map.of("purpose", "${aws:principalaccount}"))));
-        }
+        closeKey(keyArn);
+        grant(kms, equalTo(Map.of("purpose", "${aws:PrincipalAccount}")), "GenerateDataKey");
+        makesNoDataKey(Map.of("purpose", account.id()));
+        makesADataKey(Map.of("purpose", "${aws:PrincipalAccount}"));
+        makesNoDataKey(Map.of("purpose", "${aws:principalaccount}"));
     }
 
     @Test
     void nativeGrantManagementOperationsIgnoreEncryptionContextConstraints() {
-        String principal = iam.getUser(user).getArn();
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
-                {"Version":"2012-10-17","Statement":[]}
-                """).bypassPolicyLockoutSafetyCheck(true));
-        String grant = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("DescribeKey", "RetireGrant", "GenerateDataKey")
-                .constraints(constraints -> constraints.encryptionContextEquals(Map.of("purpose", "allowed"))))
-                .grantId();
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            assertEquals(keyArn, direct.describeKey(request -> request.keyId(keyArn)).keyMetadata().arn());
-            assertThrows(KmsException.class, () -> direct.generateDataKey(request -> request.keyId(keyArn)
-                    .keySpec("AES_256")));
-            assertThrows(KmsException.class, () -> direct.generateDataKey(request -> request.keyId(keyArn)
-                    .keySpec("AES_256").encryptionContext(Map.of("purpose", "denied"))));
-            assertEquals(32, direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                    .encryptionContext(Map.of("purpose", "allowed"))).plaintext().asByteArray().length);
-            direct.retireGrant(request -> request.keyId(keyArn).grantId(grant));
-            assertThrows(KmsException.class, () -> direct.describeKey(request -> request.keyId(keyArn)));
-        }
+        closeKey(keyArn);
+        String grant = grant(kms, equalTo(Map.of("purpose", "allowed")),
+                "DescribeKey", "RetireGrant", "GenerateDataKey").grantId();
+        assertEquals(keyArn, direct.describeKey(request -> request.keyId(keyArn)).keyMetadata().arn());
+        makesNoDataKey(null);
+        makesNoDataKey(Map.of("purpose", "denied"));
+        makesADataKey(Map.of("purpose", "allowed"));
+        direct.retireGrant(request -> request.keyId(keyArn).grantId(grant));
+        keyDenied(() -> direct.describeKey(request -> request.keyId(keyArn)));
     }
 
     @Test
     void nativeRetirementPermissionCannotDeleteAnotherGrantOnTheSameKey() {
-        String principal = iam.getUser(user).getArn();
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
-                {"Version":"2012-10-17","Statement":[]}
-                """).bypassPolicyLockoutSafetyCheck(true));
-        String permitted = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("RetireGrant")).grantId();
-        String other = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("DescribeKey")).grantId();
-        String token = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("Encrypt")).grantToken();
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            assertEquals("AccessDeniedException", assertThrows(KmsException.class,
-                    () -> direct.retireGrant(request -> request.keyId(keyArn).grantId(other)))
-                    .awsErrorDetails().errorCode());
-            assertEquals("AccessDeniedException", assertThrows(KmsException.class,
-                    () -> direct.retireGrant(request -> request.grantToken(token)))
-                    .awsErrorDetails().errorCode());
-            assertEquals(3, kms.listGrants(request -> request.keyId(keyArn)).grants().size());
-            direct.retireGrant(request -> request.keyId(keyArn).grantId(permitted));
-            assertEquals(2, kms.listGrants(request -> request.keyId(keyArn)).grants().size());
-        }
+        closeKey(keyArn);
+        String permitted = grant(kms, null, "RetireGrant").grantId();
+        String other = grant(kms, null, "DescribeKey").grantId();
+        String token = grant(kms, null, "Encrypt").grantToken();
+        keyDenied(() -> direct.retireGrant(request -> request.keyId(keyArn).grantId(other)));
+        keyDenied(() -> direct.retireGrant(request -> request.grantToken(token)));
+        assertEquals(3, grants());
+        direct.retireGrant(request -> request.keyId(keyArn).grantId(permitted));
+        assertEquals(2, grants());
     }
 
     @Test
     void nativeRetiringPrincipalCanRetireOnlyItsGrantWithoutOperationPermission() {
-        String principal = iam.getUser(user).getArn();
-        kms.putKeyPolicy(request -> request.keyId(keyArn).policyName("default").policy("""
-                {"Version":"2012-10-17","Statement":[]}
-                """).bypassPolicyLockoutSafetyCheck(true));
-        String grantee = principal.substring(0, principal.indexOf(":user/")) + ":root";
-        String permitted = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(grantee)
+        closeKey(keyArn);
+        String root = "arn:aws:iam::" + account.id() + ":root";
+        String permitted = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(root)
                 .retiringPrincipal(principal).operationsWithStrings("DescribeKey")).grantId();
-        String token = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(grantee)
+        String token = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(root)
                 .retiringPrincipal(principal).operationsWithStrings("Encrypt")).grantToken();
-        String other = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(grantee)
+        String other = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(root)
                 .operationsWithStrings("DescribeKey")).grantId();
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            assertThrows(KmsException.class, () -> direct.retireGrant(request -> request.keyId(keyArn).grantId(other)));
-            direct.retireGrant(request -> request.keyId(keyArn).grantId(permitted));
-            direct.retireGrant(request -> request.grantToken(token));
-            assertEquals(1, kms.listGrants(request -> request.keyId(keyArn)).grants().size());
-        }
+        keyDenied(() -> direct.retireGrant(request -> request.keyId(keyArn).grantId(other)));
+        direct.retireGrant(request -> request.keyId(keyArn).grantId(permitted));
+        direct.retireGrant(request -> request.grantToken(token));
+        assertEquals(1, grants());
     }
 
     @Test
     void childGrantCannotEscalateOperationsOrCombineParents() {
-        String principal = iam.getUser(user).getArn();
-        kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("CreateGrant", "Encrypt"));
-        kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("Decrypt"));
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            int before = kms.listGrants(request -> request.keyId(keyArn)).grants().size();
-            assertEquals(400, assertThrows(KmsException.class, () -> direct.createGrant(request ->
-                    request.keyId(keyArn).granteePrincipal(principal).operationsWithStrings("Decrypt"))).statusCode());
-            assertEquals(before, kms.listGrants(request -> request.keyId(keyArn)).grants().size());
-            direct.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                    .operationsWithStrings("Encrypt"));
-        }
+        grant(kms, null, "CreateGrant", "Encrypt");
+        grant(kms, null, "Decrypt");
+        assertEquals(400, assertThrows(KmsException.class, () -> grant(direct, null, "Decrypt")).statusCode());
+        assertEquals(2, grants());
+        grant(direct, null, "Encrypt");
     }
 
     @Test
     void childGrantMustRetainOrStrengthenParentConstraints() {
-        String principal = iam.getUser(user).getArn();
-        kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("CreateGrant", "Decrypt")
-                .constraints(GrantConstraints.builder().encryptionContextSubset(Map.of("Department", "IT")).build()));
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            int before = kms.listGrants(request -> request.keyId(keyArn)).grants().size();
-            for (Map<String, String> pairs : List.of(Map.<String, String>of(), Map.of("Department", "HR"),
-                    Map.of("department", "IT"))) {
-                assertThrows(KmsException.class, () -> direct.createGrant(request -> request.keyId(keyArn)
-                        .granteePrincipal(principal).operationsWithStrings("Decrypt")
-                        .constraints(GrantConstraints.builder().encryptionContextSubset(pairs).build())));
-            }
-            assertEquals(before, kms.listGrants(request -> request.keyId(keyArn)).grants().size());
-            direct.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                    .operationsWithStrings("Decrypt").constraints(GrantConstraints.builder()
-                            .encryptionContextEquals(Map.of("Department", "IT", "Purpose", "Test")).build()));
+        grant(kms, holding(Map.of("Department", "IT")), "CreateGrant", "Decrypt");
+        for (Map<String, String> pairs : List.of(Map.<String, String>of(), Map.of("Department", "HR"),
+                Map.of("department", "IT"))) {
+            assertThrows(KmsException.class, () -> grant(direct, holding(pairs), "Decrypt"));
         }
+        assertEquals(1, grants());
+        grant(direct, equalTo(Map.of("Department", "IT", "Purpose", "Test")), "Decrypt");
     }
 
     @Test
     void combinedParentGrantCannotDelegateSubsetOnlyAuthority() {
-        String principal = iam.getUser(user).getArn();
-        GrantConstraints constraints = GrantConstraints.builder()
-                .encryptionContextEquals(Map.of("Tenant", "A"))
-                .encryptionContextSubset(Map.of("Tenant", "A")).build();
-        kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("CreateGrant", "GenerateDataKey").constraints(constraints));
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            int before = kms.listGrants(request -> request.keyId(keyArn)).grants().size();
-            assertEquals("AccessDeniedException", assertThrows(KmsException.class, () ->
-                    direct.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                            .operationsWithStrings("GenerateDataKey").constraints(child ->
-                                    child.encryptionContextSubset(Map.of("Tenant", "A")))))
-                    .awsErrorDetails().errorCode());
-            assertEquals(before, kms.listGrants(request -> request.keyId(keyArn)).grants().size());
-            direct.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                    .operationsWithStrings("GenerateDataKey").constraints(constraints));
-            assertEquals(32, direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                    .encryptionContext(Map.of("Tenant", "A"))).plaintext().asByteArray().length);
-            assertEquals("AccessDeniedException", assertThrows(KmsException.class, () ->
-                    direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                            .encryptionContext(Map.of("Tenant", "A", "Purpose", "B"))))
-                    .awsErrorDetails().errorCode());
-        }
+        Map<String, String> tenant = Map.of("Tenant", "A");
+        GrantConstraints constraints = equalTo(tenant).toBuilder().encryptionContextSubset(tenant).build();
+        grant(kms, constraints, "CreateGrant", "GenerateDataKey");
+        keyDenied(() -> grant(direct, holding(tenant), "GenerateDataKey"));
+        assertEquals(1, grants());
+        grant(direct, constraints, "GenerateDataKey");
+        makesADataKey(tenant);
+        makesNoDataKey(Map.of("Tenant", "A", "Purpose", "B"));
     }
 
     @Test
     void childGrantCannotReplaceTheParentValueThroughACaseFoldedKey() {
-        String principal = iam.getUser(user).getArn();
-        kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("CreateGrant", "GenerateDataKey")
-                .constraints(child -> child.encryptionContextSubset(Map.of("Tenant", "A"))));
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            int before = kms.listGrants(request -> request.keyId(keyArn)).grants().size();
-            assertEquals("AccessDeniedException", assertThrows(KmsException.class, () ->
-                    direct.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                            .operationsWithStrings("GenerateDataKey").constraints(child -> child
-                                    .encryptionContextSubset(Map.of("Tenant", "A"))
-                                    .encryptionContextEquals(Map.of("tenant", "B")))))
-                    .awsErrorDetails().errorCode());
-            assertEquals(before, kms.listGrants(request -> request.keyId(keyArn)).grants().size());
-        }
+        GrantConstraints parent = holding(Map.of("Tenant", "A"));
+        grant(kms, parent, "CreateGrant", "GenerateDataKey");
+        keyDenied(() -> grant(direct, parent.toBuilder().encryptionContextEquals(Map.of("tenant", "B")).build(),
+                "GenerateDataKey"));
+        assertEquals(1, grants());
     }
 
     @Test
     void equivalentCaseFoldedChildGrantWorksAfterParentRevocation() {
-        String principal = iam.getUser(user).getArn();
-        String parent = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("CreateGrant", "GenerateDataKey")
-                .constraints(child -> child.encryptionContextSubset(Map.of("Tenant", "A")))).grantId();
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            direct.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                    .operationsWithStrings("GenerateDataKey").constraints(child -> child
-                            .encryptionContextSubset(Map.of("Tenant", "A"))
-                            .encryptionContextEquals(Map.of("tenant", "A"))));
-            kms.revokeGrant(request -> request.keyId(keyArn).grantId(parent));
-            assertEquals(32, direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                    .encryptionContext(Map.of("tenant", "A"))).plaintext().asByteArray().length);
-            assertEquals("AccessDeniedException", assertThrows(KmsException.class, () ->
-                    direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256")
-                            .encryptionContext(Map.of("tenant", "B")))).awsErrorDetails().errorCode());
-        }
+        GrantConstraints parent = holding(Map.of("Tenant", "A"));
+        String grant = grant(kms, parent, "CreateGrant", "GenerateDataKey").grantId();
+        grant(direct, parent.toBuilder().encryptionContextEquals(Map.of("tenant", "A")).build(), "GenerateDataKey");
+        kms.revokeGrant(request -> request.keyId(keyArn).grantId(grant));
+        makesADataKey(Map.of("tenant", "A"));
+        makesNoDataKey(Map.of("tenant", "B"));
     }
 
     @Test
     void independentPolicyCreateGrantIsNotLimitedByParentGrant() {
-        String principal = iam.getUser(user).getArn();
-        kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("CreateGrant"));
-        iam.putUserPolicy(user, "Objects", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"kms:CreateGrant","Resource":"*"}]}
-                """);
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            direct.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                    .operationsWithStrings("Decrypt"));
-        }
+        grant(kms, null, "CreateGrant");
+        account.setPolicy(user, allow("\"kms:CreateGrant\"", "*"));
+        grant(direct, null, "Decrypt");
     }
 
     @Test
     void nativeReEncryptUsesDirectionalGrantsAndContexts() {
-        String destination = kms.createKey().keyMetadata().arn();
-        try {
-            verifyReEncryptGrants(destination, Map.of(), Map.of());
-        } finally {
-            kms.scheduleKeyDeletion(request -> request.keyId(destination).pendingWindowInDays(7));
-        }
+        verifyReEncryptGrants(kms.createKey().keyMetadata().arn(), Map.of(), Map.of());
     }
 
     @Test
@@ -684,63 +467,103 @@ class S3KmsEnvelopeSdkIntegrationTest {
 
     private void verifyReEncryptGrants(String destination, Map<String, String> sourceContext,
                                        Map<String, String> destinationContext) {
-        String principal = iam.getUser(user).getArn();
-        iam.putUserPolicy(user, "Objects", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"kms:*","Resource":"*"}]}
-                """);
+        String allowed = allow("\"kms:*\"", "*");
+        account.setPolicy(user, allowed);
         SdkBytes ciphertext = kms.encrypt(request -> request.keyId(keyArn)
                 .plaintext(SdkBytes.fromUtf8String("directional grant body"))
                 .encryptionContext(sourceContext)).ciphertextBlob();
-        for (String key : keyArn.equals(destination)
-                ? List.of(keyArn) : List.of(keyArn, destination)) {
-            kms.putKeyPolicy(request -> request.keyId(key).policyName("default")
-                    .policy("{\"Version\":\"2012-10-17\",\"Statement\":[]}")
-                    .bypassPolicyLockoutSafetyCheck(true));
+        for (String key : Set.copyOf(List.of(keyArn, destination))) {
+            closeKey(key);
         }
-        String sourceGrant = kms.createGrant(request -> request.keyId(keyArn).granteePrincipal(principal)
-                .operationsWithStrings("ReEncryptFrom")
-                .constraints(sourceContext.isEmpty() ? null :
-                        GrantConstraints.builder()
-                                .encryptionContextEquals(sourceContext).build())).grantId();
-        try (KmsClient direct = AwsTestClients.create(KmsClient.builder(), access.getAccessKeyId(),
-                access.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            assertThrows(KmsException.class, () -> direct.reEncrypt(request -> request.ciphertextBlob(ciphertext)
-                    .destinationKeyId(destination).sourceEncryptionContext(sourceContext)
-                    .destinationEncryptionContext(destinationContext)));
-            String destinationGrant = kms.createGrant(request -> request.keyId(destination).granteePrincipal(principal)
-                    .operationsWithStrings("ReEncryptTo")
-                    .constraints(destinationContext.isEmpty() ? null :
-                            GrantConstraints.builder()
-                                    .encryptionContextEquals(destinationContext).build())).grantId();
-            SdkBytes result = direct.reEncrypt(request -> request.ciphertextBlob(ciphertext)
-                    .destinationKeyId(destination).sourceEncryptionContext(sourceContext)
-                    .destinationEncryptionContext(destinationContext)).ciphertextBlob();
-            assertEquals("directional grant body", kms.decrypt(request -> request.ciphertextBlob(result)
-                    .encryptionContext(destinationContext)).plaintext().asUtf8String());
-            iam.putUserPolicy(user, "Objects", """
-                    {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Action":"kms:*","Resource":"*"},
-                      {"Effect":"Deny","Action":"kms:ReEncryptTo","Resource":"%s"}]}
-                    """.formatted(destination));
-            assertThrows(KmsException.class, () -> direct.reEncrypt(request -> request.ciphertextBlob(ciphertext)
-                    .destinationKeyId(destination).sourceEncryptionContext(sourceContext)
-                    .destinationEncryptionContext(destinationContext)));
-            iam.putUserPolicy(user, "Objects", """
-                    {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Action":"kms:*","Resource":"*"}]}
-                    """);
-            kms.revokeGrant(request -> request.keyId(keyArn).grantId(sourceGrant));
-            assertThrows(KmsException.class, () -> direct.reEncrypt(request -> request.sourceKeyId(keyArn)
-                    .ciphertextBlob(ciphertext).destinationKeyId(destination).sourceEncryptionContext(sourceContext)
-                    .destinationEncryptionContext(destinationContext)));
-            kms.revokeGrant(request -> request.keyId(destination).grantId(destinationGrant));
-        }
+        ReEncryptRequest reEncrypt = ReEncryptRequest.builder().ciphertextBlob(ciphertext)
+                .destinationKeyId(destination).sourceEncryptionContext(sourceContext)
+                .destinationEncryptionContext(destinationContext).build();
+        String sourceGrant = grant(kms, keyArn, sourceContext.isEmpty() ? null : equalTo(sourceContext),
+                "ReEncryptFrom").grantId();
+        keyDenied(() -> direct.reEncrypt(reEncrypt));
+        String destinationGrant = grant(kms, destination,
+                destinationContext.isEmpty() ? null : equalTo(destinationContext), "ReEncryptTo").grantId();
+        SdkBytes result = direct.reEncrypt(reEncrypt).ciphertextBlob();
+        assertEquals("directional grant body", kms.decrypt(request -> request.ciphertextBlob(result)
+                .encryptionContext(destinationContext)).plaintext().asUtf8String());
+        account.setPolicy(user, both(allowed, deny(allow("\"kms:ReEncryptTo\"", destination))));
+        keyDenied(() -> direct.reEncrypt(reEncrypt));
+        account.setPolicy(user, allowed);
+        kms.revokeGrant(request -> request.keyId(keyArn).grantId(sourceGrant));
+        keyDenied(() -> direct.reEncrypt(reEncrypt.toBuilder().sourceKeyId(keyArn).build()));
+        kms.revokeGrant(request -> request.keyId(destination).grantId(destinationGrant));
     }
 
-    private void put(String object) {
-        s3.putObject(request -> request.bucket(bucket).key(object)
-                        .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(keyArn),
-                RequestBody.fromString("KMS envelope protected body"));
+    private void put(S3Client by, String object, String key, String body) {
+        by.putObject(request -> request.bucket(bucket).key(object)
+                .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(key), RequestBody.fromString(body));
+    }
+
+    private String read(S3Client by, String object) {
+        return by.getObjectAsBytes(request -> request.bucket(bucket).key(object)).asUtf8String();
+    }
+
+    private int objects() {
+        return s3.listObjectsV2(request -> request.bucket(bucket)).keyCount();
+    }
+
+    private void setKeyPolicy(String policy) {
+        setKeyPolicy(keyArn, policy);
+    }
+
+    /** Leaves {@code key} to the account's root user alone, so that anyone else uses it by a grant. */
+    private void closeKey(String key) {
+        String root = "arn:aws:iam::" + account.id() + ":root";
+        setKeyPolicy(key, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"kms:*","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalArn":"%s"}}}]}
+                """.formatted(root, root));
+    }
+
+    private void setKeyPolicy(String key, String policy) {
+        kms.putKeyPolicy(request -> request.keyId(key).policyName("default").policy(policy)
+                .bypassPolicyLockoutSafetyCheck(true));
+    }
+
+    private CreateGrantResponse grant(KmsClient by, GrantConstraints constraints, String... operations) {
+        return grant(by, keyArn, constraints, operations);
+    }
+
+    private CreateGrantResponse grant(KmsClient by, String key, GrantConstraints constraints, String... operations) {
+        return by.createGrant(request -> request.keyId(key).granteePrincipal(principal)
+                .operationsWithStrings(operations).constraints(constraints));
+    }
+
+    private int grants() {
+        return kms.listGrants(request -> request.keyId(keyArn)).grants().size();
+    }
+
+    private static GrantConstraints equalTo(Map<String, String> context) {
+        return GrantConstraints.builder().encryptionContextEquals(context).build();
+    }
+
+    private static GrantConstraints holding(Map<String, String> context) {
+        return GrantConstraints.builder().encryptionContextSubset(context).build();
+    }
+
+    private void makesADataKey(Map<String, String> context) {
+        assertEquals(32, dataKey(context).plaintext().asByteArray().length);
+    }
+
+    private void makesNoDataKey(Map<String, String> context) {
+        keyDenied(() -> dataKey(context));
+    }
+
+    private GenerateDataKeyResponse dataKey(Map<String, String> context) {
+        return direct.generateDataKey(request -> request.keyId(keyArn).keySpec("AES_256").encryptionContext(context));
+    }
+
+    private static void denied(Executable call) {
+        assertAwsError("AccessDenied", 403, call);
+    }
+
+    private static void keyDenied(Executable call) {
+        assertAwsError("AccessDeniedException", 400, call);
     }
 }

@@ -2,9 +2,11 @@ package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.S3TestClients;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -51,23 +53,25 @@ class CloudFrontTrustedSignersIntegrationTest {
             TrustedSigners.builder().enabled(true).quantity(1).items("self").build();
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     private final String bucket = "signers-" + UUID.randomUUID();
-    private CloudFrontClient client;
+    private final CloudFrontClient client = account.client(CloudFrontClient.builder());
+    /** In the default account, which is where CloudFront reads the bucket of an origin. */
+    private final S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test",
+            Region.US_EAST_1);
 
     @BeforeEach
     void makeOrigin() {
-        client = AwsTestClients.create(CloudFrontClient.builder(), "test", Region.US_EAST_1);
-        cleanup.register(client::close);
-        S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1);
-        cleanup.register(s3::close);
         s3.createBucket(r -> r.bucket(bucket));
-        cleanup.register(() -> s3.deleteBucket(r -> r.bucket(bucket)));
         for (String key : List.of("open.txt", "private/a.txt")) {
             s3.putObject(r -> r.bucket(bucket).key(key), RequestBody.fromString(key));
-            cleanup.register(() -> s3.deleteObject(r -> r.bucket(bucket).key(key)));
         }
+    }
+
+    @AfterEach
+    void deleteOrigin() {
+        S3TestClients.deleteBucket(s3, bucket);
     }
 
     @Test
@@ -82,8 +86,6 @@ class CloudFrontTrustedSignersIntegrationTest {
         get(made, signed(made, keys, key), 403);
 
         String group = client.createKeyGroup(r -> r.keyGroupConfig(c -> c.name(bucket).items(key))).keyGroup().id();
-        cleanup.register(() -> client.deleteKeyGroup(r -> r.id(group).ifMatch(
-                client.getKeyGroup(g -> g.id(group)).eTag())));
         update(made, behavior -> behavior.trustedKeyGroups(t -> t.enabled(true).quantity(1).items(group)));
         get(made, signed(made, keys, key), 200);
         get(made, "/private/a.txt", 403);
@@ -126,37 +128,27 @@ class CloudFrontTrustedSignersIntegrationTest {
     @Test
     void aStacksSignersCount() {
         String stack = "trusted-signers-" + UUID.randomUUID();
-        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test",
-                Region.US_EAST_1)) {
-            CfnStackWaits.createStack(cfn, stack, """
-                    {"Resources":{"Distribution":{"Type":"AWS::CloudFront::Distribution","Properties":{
-                       "DistributionConfig":{"Enabled":true,
-                         "Origins":[{"Id":"files","DomainName":"%s.s3.us-east-1.amazonaws.com","S3OriginConfig":{}}],
-                         "CacheBehaviors":[{"PathPattern":"/private/*","TargetOriginId":"files",
-                           "ViewerProtocolPolicy":"allow-all","CachePolicyId":"%s","TrustedSigners":["self"]}],
-                         "DefaultCacheBehavior":{"TargetOriginId":"files","ViewerProtocolPolicy":"allow-all",
-                           "CachePolicyId":"%s"}}}}}}""".formatted(bucket, CACHING_DISABLED, CACHING_DISABLED),
-                    "CREATE_COMPLETE");
-            cleanup.register(() -> deleteStack(stack));
-            String id = cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("Distribution"))
-                    .stackResourceDetail().physicalResourceId();
-            Distribution made = client.getDistribution(r -> r.id(id)).distribution();
+        CloudFormationClient cfn = account.client(CloudFormationClient.builder());
+        CfnStackWaits.createStack(cfn, stack, """
+                {"Resources":{"Distribution":{"Type":"AWS::CloudFront::Distribution","Properties":{
+                   "DistributionConfig":{"Enabled":true,
+                     "Origins":[{"Id":"files","DomainName":"%s.s3.us-east-1.amazonaws.com","S3OriginConfig":{}}],
+                     "CacheBehaviors":[{"PathPattern":"/private/*","TargetOriginId":"files",
+                       "ViewerProtocolPolicy":"allow-all","CachePolicyId":"%s","TrustedSigners":["self"]}],
+                     "DefaultCacheBehavior":{"TargetOriginId":"files","ViewerProtocolPolicy":"allow-all",
+                       "CachePolicyId":"%s"}}}}}}""".formatted(bucket, CACHING_DISABLED, CACHING_DISABLED),
+                "CREATE_COMPLETE");
+        String id = cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("Distribution"))
+                .stackResourceDetail().physicalResourceId();
+        Distribution made = client.getDistribution(r -> r.id(id)).distribution();
 
-            get(made, "/open.txt", 200);
-            get(made, "/private/a.txt", 403);
-        }
-    }
-
-    private static void deleteStack(String stack) {
-        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test",
-                Region.US_EAST_1)) {
-            CfnStackWaits.deleteStack(cfn, stack);
-        }
+        get(made, "/open.txt", 200);
+        get(made, "/private/a.txt", 403);
     }
 
     private static void get(Distribution distribution, String path, int status) {
-        ValidatableResponse answer = given().urlEncodingEnabled(false).header("Host", distribution.domainName()).get(path).then()
-                .statusCode(status);
+        ValidatableResponse answer = given().urlEncodingEnabled(false).header("Host", distribution.domainName())
+                .get(path).then().statusCode(status);
         if (status == 200) {
             answer.body(equalTo(path.substring(1).split("\\?")[0]));
         }
@@ -179,11 +171,8 @@ class CloudFrontTrustedSignersIntegrationTest {
     private String publicKey(KeyPair keys) {
         String pem = "-----BEGIN PUBLIC KEY-----\n" + Base64.getMimeEncoder(64, new byte[] {'\n'})
                 .encodeToString(keys.getPublic().getEncoded()) + "\n-----END PUBLIC KEY-----\n";
-        String id = client.createPublicKey(r -> r.publicKeyConfig(c -> c.name(bucket).callerReference(bucket)
+        return client.createPublicKey(r -> r.publicKeyConfig(c -> c.name(bucket).callerReference(bucket)
                 .encodedKey(pem))).publicKey().id();
-        cleanup.register(() -> client.deletePublicKey(r -> r.id(id).ifMatch(
-                client.getPublicKey(g -> g.id(id)).eTag())));
-        return id;
     }
 
     private void update(Distribution distribution, Consumer<CacheBehavior.Builder> change) {
@@ -196,7 +185,7 @@ class CloudFrontTrustedSignersIntegrationTest {
     private Distribution create(Consumer<CacheBehavior.Builder> change) {
         CacheBehavior files = CacheBehavior.builder().pathPattern("/private/*").targetOriginId("files")
                 .viewerProtocolPolicy("allow-all").cachePolicyId(CACHING_DISABLED).applyMutation(change).build();
-        Distribution made = client.createDistribution(r -> r.distributionConfig(c -> c
+        return client.createDistribution(r -> r.distributionConfig(c -> c
                 .callerReference(bucket).comment("files").enabled(true)
                 .origins(o -> o.quantity(1).items(i -> i.id("files")
                         .domainName(bucket + ".s3.us-east-1.amazonaws.com").s3OriginConfig(s -> s
@@ -204,12 +193,5 @@ class CloudFrontTrustedSignersIntegrationTest {
                 .cacheBehaviors(b -> b.quantity(1).items(files))
                 .defaultCacheBehavior(b -> b.targetOriginId("files").viewerProtocolPolicy("allow-all")
                         .cachePolicyId(CACHING_DISABLED)))).distribution();
-        cleanup.register(() -> {
-            GetDistributionConfigResponse read = client.getDistributionConfig(r -> r.id(made.id()));
-            String tag = client.updateDistribution(r -> r.id(made.id()).ifMatch(read.eTag()).distributionConfig(
-                    read.distributionConfig().copy(c -> c.enabled(false)))).eTag();
-            client.deleteDistribution(r -> r.id(made.id()).ifMatch(tag));
-        });
-        return made;
     }
 }

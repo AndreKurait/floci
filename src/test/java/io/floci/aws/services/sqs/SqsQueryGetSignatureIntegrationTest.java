@@ -1,8 +1,7 @@
 package io.floci.aws.services.sqs;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -10,6 +9,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -23,6 +23,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.IamTestPolicies.allowIf;
+import static io.floci.aws.testing.IamTestPolicies.equal;
+import static io.floci.aws.testing.IamTestPolicies.on;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -30,6 +33,9 @@ import static org.hamcrest.Matchers.equalTo;
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class SqsQueryGetSignatureIntegrationTest {
+
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -44,22 +50,18 @@ class SqsQueryGetSignatureIntegrationTest {
     void signedQueuePathGetsReachSqsAndRejectTamperedSignatures(
             String region, String partition, boolean presigned, boolean trailingSlash) throws Exception {
         String name = "query-get-" + UUID.randomUUID();
-        try (SqsClient sqs = client(region)) {
-            String queueUrl = sqs.createQueue(r -> r.queueName(name)).queueUrl();
-            String path = URI.create(queueUrl).getPath() + (trailingSlash ? "/" : "");
-            AwsRequestSigner signer = AwsRequestSigner.signedAs("test", "test", "sqs").inRegion(region);
-            try {
-                request(signer, path, attributes(), presigned).then().statusCode(200)
-                        .body(containsString("arn:" + partition + ":sqs:" + region + ":000000000000:" + name));
-                request(signer.withSecret("wrong-secret"), path, attributes(), presigned).then().statusCode(403)
-                        .contentType(containsString("xml"))
-                        .body("ErrorResponse.Error.Code", equalTo("SignatureDoesNotMatch"));
-            } finally {
-                sqs.deleteQueue(r -> r.queueUrl(queueUrl));
-            }
-            request(signer, path, attributes(), presigned).then().statusCode(400)
-                    .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
-        }
+        SqsClient sqs = account.client(SqsClient.builder(), Region.of(region));
+        String queueUrl = sqs.createQueue(r -> r.queueName(name)).queueUrl();
+        String path = URI.create(queueUrl).getPath() + (trailingSlash ? "/" : "");
+        AwsRequestSigner signer = account.signer("sqs").inRegion(region);
+        request(signer, path, attributes(), presigned).then().statusCode(200)
+                .body(containsString("arn:" + partition + ":sqs:" + region + ":" + account.id() + ":" + name));
+        request(signer.withSecret("wrong-secret"), path, attributes(), presigned).then().statusCode(403)
+                .contentType(containsString("xml"))
+                .body("ErrorResponse.Error.Code", equalTo("SignatureDoesNotMatch"));
+        sqs.deleteQueue(r -> r.queueUrl(queueUrl));
+        request(signer, path, attributes(), presigned).then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
     }
 
     @ParameterizedTest
@@ -68,30 +70,19 @@ class SqsQueryGetSignatureIntegrationTest {
         String region = "us-west-2";
         String allowed = "query-allowed-" + UUID.randomUUID();
         String denied = "query-denied-" + UUID.randomUUID();
-        try (SqsClient sqs = client(region)) {
-            String allowedUrl = sqs.createQueue(r -> r.queueName(allowed)).queueUrl();
-            String deniedUrl = sqs.createQueue(r -> r.queueName(denied)).queueUrl();
-            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "sqs-query-", "queue-read", """
-                    {"Version":"2012-10-17","Statement":[{
-                      "Effect":"Allow","Action":"sqs:GetQueueAttributes",
-                      "Resource":"arn:aws:sqs:us-west-2:000000000000:%s",
-                      "Condition":{"StringEquals":{"aws:RequestedRegion":"us-west-2"}}
-                    }]}
-                    """.formatted(allowed))) {
-                AwsRequestSigner signer = user.signer("sqs").inRegion(region);
-                request(signer, URI.create(allowedUrl).getPath(), attributes(), presigned).then().statusCode(200)
-                        .body(containsString(allowed));
-                Map<String, String> misleading = Map.of("Action", "GetQueueAttributes", "Version", "2012-11-05",
-                        "AttributeName.1", "QueueArn", "QueueUrl", allowedUrl);
-                request(signer, URI.create(deniedUrl).getPath(), misleading, presigned).then().statusCode(403)
-                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
-                request(signer.inRegion("us-east-1"), URI.create(allowedUrl).getPath(), attributes(), presigned)
-                        .then().statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
-            } finally {
-                sqs.deleteQueue(r -> r.queueUrl(allowedUrl));
-                sqs.deleteQueue(r -> r.queueUrl(deniedUrl));
-            }
-        }
+        SqsClient sqs = account.client(SqsClient.builder(), Region.of(region));
+        String allowedUrl = sqs.createQueue(r -> r.queueName(allowed)).queueUrl();
+        String deniedUrl = sqs.createQueue(r -> r.queueName(denied)).queueUrl();
+        AwsRequestSigner signer = account.userSigner("sqs", on("arn:aws:sqs:us-west-2:" + account.id() + ":" + allowed,
+                allowIf(equal("aws:RequestedRegion", region), "\"sqs:GetQueueAttributes\""))).inRegion(region);
+        request(signer, URI.create(allowedUrl).getPath(), attributes(), presigned).then().statusCode(200)
+                .body(containsString(allowed));
+        Map<String, String> misleading = Map.of("Action", "GetQueueAttributes", "Version", "2012-11-05",
+                "AttributeName.1", "QueueArn", "QueueUrl", allowedUrl);
+        request(signer, URI.create(deniedUrl).getPath(), misleading, presigned).then().statusCode(403)
+                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        request(signer.inRegion("us-east-1"), URI.create(allowedUrl).getPath(), attributes(), presigned)
+                .then().statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
     }
 
     @ParameterizedTest
@@ -119,10 +110,6 @@ class SqsQueryGetSignatureIntegrationTest {
             given().filter(S3RequestSigner.signedAs("test", "test")).delete(path).then().statusCode(204);
             given().filter(S3RequestSigner.signedAs("test", "test")).delete("/" + bucket).then().statusCode(204);
         }
-    }
-
-    private SqsClient client(String region) {
-        return AwsTestClients.create(SqsClient.builder(), "test", Region.of(region));
     }
 
     private static Map<String, String> attributes() {
