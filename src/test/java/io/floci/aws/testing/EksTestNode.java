@@ -3,6 +3,7 @@ package io.floci.aws.testing;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.services.eks.EksClusterManager;
@@ -34,8 +35,8 @@ public final class EksTestNode {
     private static final Logger LOG = Logger.getLogger(EksTestNode.class);
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(2);
     /**
-     * How often a node that exits before its API server was ever ready is started again: as often as a flaky k3s start
-     * may need, and few enough that a node which can never start still fails the test with its last lines.
+     * How often a node that exits before {@link #start} is through with it is started again: as often as a flaky k3s
+     * start may need, and few enough that a node which can never start still fails the test with its last lines.
      */
     static final int MAX_RESTARTS = 2;
     /**
@@ -49,7 +50,7 @@ public final class EksTestNode {
     private final Cluster cluster;
     private final boolean restartsAnExitedNode;
     private final AtomicInteger restarts = new AtomicInteger();
-    private volatile boolean wasReady;
+    private volatile boolean startedUp;
 
     private EksTestNode(DockerClient dockerClient, EksClusterManager eksClusterManager, Cluster cluster,
                         boolean restartsAnExitedNode) {
@@ -73,9 +74,10 @@ public final class EksTestNode {
     /**
      * Starts {@code cluster}'s node and waits, up to {@code apiServerTimeout}, until its API server answers, then until
      * the controller manager has created the default service account, which a pod needs before it can be created.
-     * A node that exits before its API server was ever ready is started again, at most {@link #MAX_RESTARTS} times,
-     * as {@code EksService} starts again the node of a cluster it records: a k3s start can end by itself, its cloud
-     * controller manager failing on a permission the API server has not granted yet. A cluster that records no status
+     * A node that exits before all of that is started again and waited for from the beginning, at most
+     * {@link #MAX_RESTARTS} times, as {@code EksService} starts again the node of a cluster it records: a k3s start can
+     * end by itself, its cloud controller manager failing on a permission the API server has not granted yet, which can
+     * be seconds after the API server first answered. A cluster that records no status
      * is recorded as {@code CREATING}, as {@code EksService} records a cluster being created, so that a node that
      * never was ready is made again on fresh data, which one stopped that early never recovers from.
      */
@@ -87,10 +89,7 @@ public final class EksTestNode {
         eksClusterManager.startCluster(cluster);
         assertNotNull(cluster.getContainerId(), "Container ID must not be null");
         EksTestNode node = started(dockerClient, eksClusterManager, cluster);
-        node.awaitApiServer(apiServerTimeout);
-        eksClusterManager.finalizeCluster(cluster);
-        await("default serviceaccount created").atMost(Duration.ofSeconds(30)).pollInterval(POLL_INTERVAL)
-                .until(() -> node.kubectl("get", "serviceaccount", "default").exitCode() == 0);
+        node.awaitStarted(apiServerTimeout, NOT_RUNNING_GRACE, POLL_INTERVAL);
         return node;
     }
 
@@ -130,12 +129,42 @@ public final class EksTestNode {
         await("k3s API server ready").atMost(timeout).pollInterval(pollInterval)
                 .until(() -> {
                     failIfTheNodeStaysDown(downSince, notRunningGrace);
-                    boolean ready = eksClusterManager.isReady(cluster);
-                    if (ready) {
-                        wasReady = true;
-                    }
-                    return ready;
+                    return eksClusterManager.isReady(cluster);
                 });
+    }
+
+    /**
+     * The waits of {@link #start}, all of them again on a node that was started again meanwhile, whose API server has
+     * yet to answer and whose cluster is to be finalized again, as {@code EksService} does it. After them an exit is a
+     * failure of the test's cluster, not a start to be tried again.
+     */
+    void awaitStarted(Duration apiServerTimeout, Duration notRunningGrace, Duration pollInterval) {
+        do {
+            awaitApiServer(apiServerTimeout, notRunningGrace, pollInterval);
+            eksClusterManager.finalizeCluster(cluster);
+        } while (!awaitDefaultServiceAccount(notRunningGrace, pollInterval));
+        startedUp = true;
+    }
+
+    /** Waits until the default service account is there, or, returning {@code false}, until the node is started again. */
+    private boolean awaitDefaultServiceAccount(Duration notRunningGrace, Duration pollInterval) {
+        int restartsBefore = restarts.get();
+        AtomicReference<Instant> downSince = new AtomicReference<>();
+        await("default serviceaccount created").atMost(Duration.ofSeconds(30)).pollInterval(pollInterval)
+                .until(() -> {
+                    failIfTheNodeStaysDown(downSince, notRunningGrace);
+                    return restarts.get() != restartsBefore || downSince.get() == null && hasDefaultServiceAccount();
+                });
+        return restarts.get() == restartsBefore;
+    }
+
+    private boolean hasDefaultServiceAccount() {
+        try {
+            return kubectl("get", "serviceaccount", "default").exitCode() == 0;
+        } catch (ConflictException | NotFoundException exited) {
+            // The node exited since it was seen running: the next poll starts it again.
+            return false;
+        }
     }
 
     private void failIfTheNodeStaysDown(AtomicReference<Instant> downSince, Duration notRunningGrace) {
@@ -165,18 +194,18 @@ public final class EksTestNode {
 
     /**
      * Starts the node again, as {@code EksService} does when the node of a cluster it records exits without Floci
-     * stopping it, if it exited before its API server was ever ready and has been started again fewer than
+     * stopping it, if it exited before {@link #start} was through and has been started again fewer than
      * {@link #MAX_RESTARTS} times. Its exit code and last lines are logged each time, as the container is made again.
      *
      * @return whether the node, or another container in its place, may be running again
      */
     private boolean startedAgain(String id, InspectContainerResponse.ContainerState state) {
-        if (!restartsAnExitedNode || wasReady || state == null || restarts.get() >= MAX_RESTARTS) {
+        if (!restartsAnExitedNode || startedUp || state == null || restarts.get() >= MAX_RESTARTS) {
             return false;
         }
         int exitCode = state.getExitCodeLong() == null ? -1 : state.getExitCodeLong().intValue();
         int attempt = restarts.incrementAndGet();
-        LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}) before its API server was ready; "
+        LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}) before its start was through; "
                 + "starting it again (attempt {3} of {4}). Its last lines, filtered:\n{5}", id, cluster.getName(),
                 String.valueOf(exitCode), String.valueOf(attempt), String.valueOf(MAX_RESTARTS), lastLines(id));
         EksClusterManager.NodeExitOutcome outcome = eksClusterManager.restartExitedNode(
