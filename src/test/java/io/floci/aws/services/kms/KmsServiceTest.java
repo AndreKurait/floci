@@ -4594,6 +4594,28 @@ class KmsServiceTest {
             assertEquals("AWS", kmsService.describeKey("alias/aws/s3", REGION).getKeyManager());
         }
 
+        @ParameterizedTest
+        @ValueSource(strings = {"alias/AWS/mine", "alias/Aws/mine", "alias/aWs/s3"})
+        void aNewAliasIsRefusedUnderTheReservedPrefixInAnyCaseAndAStoredOneStays(String name) {
+            KmsKey mine = kmsService.createKey("mine", REGION);
+            AwsException created = assertThrows(AwsException.class,
+                    () -> kmsService.createAlias(name, mine.getKeyId(), REGION));
+            assertEquals("NotAuthorizedException", created.getErrorCode());
+            assertEquals("The alias name for a customer managed CMK cannot begin with alias/aws/.",
+                    created.getMessage());
+            assertTrue(aliasStore.get(REGION + "::" + name).isEmpty());
+            kmsService.createAlias("alias/awsome", mine.getKeyId(), REGION);
+
+            aliasStore.put(REGION + "::" + name,
+                    new KmsAlias(name, "arn:aws:kms:" + REGION + ":000000000000:" + name, mine.getKeyId()));
+            assertEquals(mine.getKeyId(), kmsService.describeKey(name, REGION).getKeyId());
+            KmsKey other = kmsService.createKey("other", REGION);
+            kmsService.updateAlias(name, other.getKeyId(), REGION);
+            assertEquals(other.getKeyId(), kmsService.describeKey(name, REGION).getKeyId());
+            kmsService.deleteAlias(name, REGION);
+            assertTrue(aliasStore.get(REGION + "::" + name).isEmpty());
+        }
+
         @Test
         void anUnknownAliasUnderTheReservedPrefixIsStillNotFound() {
             AwsException exception = assertThrows(AwsException.class,

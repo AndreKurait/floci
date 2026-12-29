@@ -2269,7 +2269,7 @@ public class KmsService implements ResourceProvider {
 
     /**
      * Associates {@code aliasName} with the key {@code targetKeyId} names. A name without the {@code alias/} prefix is
-     * refused with ValidationException and one in the reserved {@code alias/aws/} namespace with
+     * refused with ValidationException and one in the reserved {@code alias/aws/} namespace, in any case, with
      * NotAuthorizedException, as AWS answers each, its message fixed, naming nothing of the request. botocore's model
      * says the name "must begin with alias/ followed by a name", so the bare prefix is refused as a name without it.
      */
@@ -2278,7 +2278,7 @@ public class KmsService implements ResourceProvider {
             throw new AwsException("ValidationException", "Alias must start with the prefix \"alias/\". Please see "
                     + "https://docs.aws.amazon.com/kms/latest/developerguide/kms-alias.html", 400);
         }
-        if (AwsManagedKeys.isReservedAlias(aliasName)) {
+        if (AwsManagedKeys.isRefusedForNewAlias(aliasName)) {
             // AWS reserves the whole alias/aws/ namespace for its own keys and rejects the name
             // outright, so a module that tries to claim one fails here exactly as it would there.
             throw new AwsException("NotAuthorizedException",
