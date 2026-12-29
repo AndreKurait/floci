@@ -4234,12 +4234,17 @@ address spaces. With it, Floci:
 - removes IPv6 from the namespace's other interfaces;
 - runs one IPv6 VPC router per deployment. It joins each VPC network a dual-stack instance attaches to at the
   subnet's reserved base + 3 address (in an isolated address space, at a Docker transport address), drops its IPv4 there, holds `fe80:ec2::1`, the link-local address the VPC User Guide lists as reserved for the VPC router ("The link-local IPv6 address FE80:ec2::1", "Subnet CIDR blocks"), and routes that VPC's IPv6 block.
-  IPv6 therefore reaches instances in other dual-stack VPCs and nothing else: the router has no default route,
-  and the host gets no IPv6 address or route.
+  With VPC networks it also joins the VPC of each internet-facing `dualstack` load balancer and routes the one address of each
+  node there, see [Elastic Load Balancing](elb.md).
+  IPv6 therefore reaches instances in other dual-stack VPCs, these nodes and nothing else: the router has no
+  default route, and the host gets no IPv6 address or route.
+  It drops a packet whose sender is not where the route back leads. That needs nftables' `fib` expression in the
+  kernel and in the helper image. Without it the router does not start, and neither do instances with guest IPv6.
 
 Docker networks stay IPv4-only, and the Docker daemon needs no IPv6 setting. With security-group enforcement, the
 instance's groups filter its IPv6 traffic by their IPv6 ranges, and IPv6 neighbor discovery is exempt, as DHCP is.
-Not modelled: the router joins a VPC without checking for an internet gateway or a `::/0` route, and a rule that
+Not modelled: instances in two VPCs reach each other without an internet gateway or a `::/0` route, or not at
+all when `floci.network.vpc-routing.enabled` is on, and a rule that
 references a security group admits only its members' IPv4 addresses.
 With the setting off (the default), addresses are assigned and reported, and no namespace changes.
 

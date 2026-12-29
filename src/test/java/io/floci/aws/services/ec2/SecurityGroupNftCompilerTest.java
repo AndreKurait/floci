@@ -491,6 +491,79 @@ class SecurityGroupNftCompilerTest {
         assertTrue(reset >= 0 && reset < accept, allowed);
     }
 
+    /** The client's groups decide on the node's address as on the internet's, by ranges alone, and its routes after them. */
+    @Test
+    void aGuestWithIpv6IsNotRefusedAtALoadBalancersIpv6AddressAndItsRangesDecide() {
+        SecurityGroup everywhere = ipv6Group("::/0");
+        everywhere.getIpPermissionsEgress().addAll(everywhere.getIpPermissions());
+        SecurityGroupNftCompiler.Endpoint node = new SecurityGroupNftCompiler.Endpoint("000000000000", "us-east-1",
+                "vpc-2", "eni-node", "10.1.0.4", List.of("2600:1f18:0:b600::4"), "172.18.0.4", "fd00::4",
+                Set.of("sg-1"), List.of(everywhere), List.of(), false, Set.of(), List.of(), Map.of(), true, true);
+        SecurityGroupNftCompiler.Endpoint other = dualStack("eni-other", "10.0.0.9", List.of(), "172.18.0.9",
+                "fd00::9", everywhere);
+        for (SecurityGroup group : List.of(everywhere, ipv6Group("::/0"))) {
+            SecurityGroupNftCompiler.Endpoint guest = new SecurityGroupNftCompiler.Endpoint("000000000000",
+                    "us-east-1", "vpc-1", "eni-guest", "10.0.0.2", List.of("2600:1f18:0:a600::2"), "172.18.0.2",
+                    "fd00::2", Set.of("sg-1"), List.of(group), List.of(), false, Set.of("10.0.0.2"), List.of(),
+                    Map.of(), false, true).withPolicy(Set.of("sg-1"), List.of(group))
+                    .withIpv6Addresses(List.of("2600:1f18:0:a600::3"));
+            String rules = SecurityGroupNftCompiler.compile(guest, List.of(node, other), Map.of(), List.of(), true);
+
+            assertFalse(rules.contains("reject with tcp reset"), rules);
+            assertFalse(rules.contains(" egress ip6 daddr fd00::4 drop"), rules);
+            assertTrue(rules.contains(" egress ip6 daddr fd00::9 drop"), rules);
+            assertEquals(group == everywhere, rules.contains(" egress ip6 daddr ::/0 tcp dport 443 accept"), rules);
+
+            // Without a way to the node, or from one node to another, nothing is different from any other client.
+            SecurityGroupNftCompiler.Endpoint unserved = new SecurityGroupNftCompiler.Endpoint("000000000000",
+                    "us-east-1", "vpc-2", "eni-node", "10.1.0.4", List.of("2600:1f18:0:b600::4"), "172.18.0.4",
+                    "fd00::4", Set.of("sg-1"), List.of(everywhere), List.of(), false, Set.of(), List.of(), Map.of(),
+                    true, false);
+            String reset = " egress ip6 daddr fd00::4 meta l4proto tcp reject with tcp reset";
+            assertTrue(SecurityGroupNftCompiler.compile(guest, List.of(unserved), Map.of(), List.of(), true)
+                    .contains(reset));
+            assertFalse(node.hasIpv6PathTo(node));
+        }
+    }
+
+    /** On AWS the node's address is one of the VPC's block and its interface has the load balancer's group. */
+    @Test
+    void inTheSameVpcAGroupOrTheVpcsBlockAdmitsAGuestToTheNodesIpv6Address() {
+        SecurityGroup none = ipv6Group("2600:1f18:0:b600::/64");
+        for (String named : List.of("block", "group")) {
+            SecurityGroup group = new SecurityGroup();
+            group.setGroupId("sg-guest");
+            group.setOwnerId("000000000000");
+            group.setVpcId("vpc-1");
+            IpPermission permission = new IpPermission();
+            permission.setIpProtocol("tcp");
+            permission.setFromPort(443);
+            permission.setToPort(443);
+            if ("block".equals(named)) {
+                Ipv6Range range = new Ipv6Range();
+                range.setCidrIpv6("2600:1f18:0:a600::/64");
+                permission.getIpv6Ranges().add(range);
+            } else {
+                UserIdGroupPair pair = new UserIdGroupPair();
+                pair.setUserId("000000000000");
+                pair.setGroupId("sg-1");
+                permission.getUserIdGroupPairs().add(pair);
+            }
+            group.getIpPermissionsEgress().add(permission);
+            SecurityGroupNftCompiler.Endpoint guest = new SecurityGroupNftCompiler.Endpoint("000000000000",
+                    "us-east-1", "vpc-1", "eni-guest", "10.0.0.2", List.of("2600:1f18:0:a600::2"), "172.18.0.2",
+                    "fd00::2", Set.of("sg-guest"), List.of(group), List.of(), false, Set.of("10.0.0.2"), List.of(),
+                    Map.of(), false, true);
+            SecurityGroupNftCompiler.Endpoint node = new SecurityGroupNftCompiler.Endpoint("000000000000",
+                    "us-east-1", "vpc-1", "eni-node", "10.0.0.4", List.of("2600:1f18:0:a600::4"), "172.18.0.4",
+                    "fd00::4", Set.of("sg-1"), List.of(none), List.of(), false, Set.of("10.0.0.4"), List.of(),
+                    Map.of(), true, true);
+            String rules = SecurityGroupNftCompiler.compile(guest, List.of(node), Map.of(), List.of(), true);
+            int accept = rules.indexOf(" egress ip6 daddr fd00::4 tcp dport 443 accept");
+            assertTrue(accept >= 0 && accept < rules.indexOf(" egress ip6 daddr fd00::4 drop"), named + "\n" + rules);
+        }
+    }
+
     // Catches: a rule allowing a peer's IPv6 range never matching it, because only its IPv4 address was an identity.
     @Test
     void aRuleOnAnIpv6RangeMatchesThePeerOnItsIpv6Transport() {

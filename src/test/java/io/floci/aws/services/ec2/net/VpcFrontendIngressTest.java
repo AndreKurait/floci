@@ -37,6 +37,53 @@ class VpcFrontendIngressTest {
     }
 
     @Test
+    void theVpcInterfaceServesTheLoadBalancersOwnVpcWithoutAnInternetGateway() {
+        VpcFrontendIngress.Ipv6 decisions = VpcFrontendIngress.Ipv6.fromRoutes("fd22::42", "vpc",
+                List.of(ipv6Route("::/0", "igw"), ipv6Route("2600:1f18:a::/56", "local")), List.of(gateway("vpc")),
+                id -> List.of(), "eth1");
+        StringBuilder rules = new StringBuilder();
+        VpcFrontendIngress frontend = new VpcFrontendIngress("192.0.2.10", "eth0", Set.of(443), List.of(), decisions);
+        frontend.appendIngress(rules);
+        frontend.appendReply(rules);
+        String script = rules.toString();
+        String arriving = "ingress iifname \"%s\" ip6 daddr fd22::42 tcp dport { 443 } ip6 saddr %s counter %s\n";
+        assertTrue(script.contains(arriving.formatted("eth0", "2600:1f18:a::/56", "drop")), script);
+        assertTrue(script.contains(arriving.formatted("eth1", "2600:1f18:a::/56", "accept")), script);
+        assertTrue(script.contains(arriving.formatted("eth1", "::/0", "accept")), script);
+        assertTrue(script.contains("ingress iifname \"eth1\" ip6 daddr fd22::42 counter drop"), script);
+        assertTrue(script.contains("egress oifname \"eth1\" meta l4proto tcp ct direction reply ct original"
+                + " ip6 daddr fd22::42 ct original proto-dst { 443 } ip6 daddr ::/0 counter accept"), script);
+    }
+
+    @Test
+    void theMostSpecificIpv6RouteDecidesWhetherAClientReachesANode() {
+        Route internet = ipv6Route("::/0", "igw");
+        assertTrue(reaches(internet));
+        assertFalse(reaches());
+        assertFalse(reaches(route("0.0.0.0/0", "igw")), "an IPv4 route");
+        assertFalse(reaches(ipv6Route("::/0", "detached")));
+        assertFalse(reaches(internet, ipv6Route("fd22::/16", "local")));
+        assertTrue(reaches(internet, ipv6Route("fd23::/16", "local")));
+        Route gone = ipv6Route("fd22::/16", "igw");
+        gone.setState("blackhole");
+        assertFalse(reaches(internet, gone));
+        Route egressOnly = ipv6Route("::/0", null);
+        egressOnly.setEgressOnlyInternetGatewayId("eigw");
+        assertTrue(reaches(egressOnly));
+    }
+
+    private static boolean reaches(Route... routes) {
+        return VpcFrontendIngress.Ipv6.reaches("fd22::42", "vpc", List.of(routes), List.of(gateway("vpc")),
+                id -> List.of());
+    }
+
+    private static Route ipv6Route(String destination, String gateway) {
+        Route route = route(null, gateway);
+        route.setDestinationIpv6CidrBlock(destination);
+        return route;
+    }
+
+    @Test
     void moreSpecificBlackholeAndLocalRoutesPrecedeTheInternetDefault() {
         Route blocked = route("192.0.2.0/24", "igw");
         blocked.setState("blackhole");
