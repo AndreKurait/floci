@@ -38,6 +38,7 @@ import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnPro
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayUsagePlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2DomainCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayVpcLinkCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApplicationAutoScalingCfnProvisioner;
@@ -550,6 +551,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new ApiGatewayClientCertificateCfnProvisioner(apiGatewayService,
                         Mockito.mock(ApiGatewayClientCertificateService.class)));
                 discovered.add(new ApiGatewayDocumentationCfnProvisioner(apiGatewayService));
+                discovered.add(new ApiGatewayVpcLinkCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayUsagePlanCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayDomainCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayV2DomainCfnProvisioner(apiGatewayService));
