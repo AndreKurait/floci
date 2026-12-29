@@ -1599,13 +1599,17 @@ class RequestResourcesTest {
     @Test
     void generatedIdTargetsReadModelListsAndSerializedQueryNamesInOrder() throws Exception {
         String instance = "arn:aws:ec2:us-east-1:000000000000:instance/i-one";
+        String image = "arn:aws:ec2:us-east-1::image/ami-one";
+        // Each type botocore gives an id prefix is read by id (an image's "ami-"); a key pair's, which it gives none,
+        // is not.
         for (String operation : List.of("ec2:CreateTags", "ec2:DeleteTags")) {
             assertTrue(RequestResources.hasIndividualTargets(operation));
             assertFalse(RequestResources.actsOnNoResource(operation));
-            assertEquals(List.of(instance, "*", instance), of(operation,
-                    json("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}")));
-            assertEquals(List.of(instance, "*", instance), RequestResources.ofBody(operation,
-                    JacksonConfig.jsonMapper().readTree("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}"),
+            assertEquals(List.of(instance, "*", image, instance), of(operation,
+                    json("{\"Resources\":[\"i-one\",\"key-one\",\"ami-one\",\"i-one\"]}")));
+            assertEquals(List.of(instance, "*", image, instance), RequestResources.ofBody(operation,
+                    JacksonConfig.jsonMapper().readTree(
+                            "{\"Resources\":[\"i-one\",\"key-one\",\"ami-one\",\"i-one\"]}"),
                     "aws", "us-east-1", "000000000000", null));
             assertEquals(List.of(), of(operation, json("{\"Resources\":\"i-one\"}")));
         }
@@ -1651,9 +1655,9 @@ class RequestResourcesTest {
         for (String operation : List.of("ec2:CreateTags", "ec2:DeleteTags")) {
             assertEquals(List.of(own + "vpc/vpc-one", "arn:aws:ec2::000000000000:ipam/ipam-one",
                             own + "key-pair/deploy", own + "vpc-flow-log/fl-one",
-                            own + "network-interface/eni-one", "*", "*"),
+                            own + "network-interface/eni-one", "*", own + "vpc/vpc-two", "*"),
                     RequestResources.ofBody(operation, tree("{\"Resources\":[\"vpc-one\",\"ipam-one\",\"key-one\","
-                                    + "\"fl-one\",\"eni-one\",\"odd-one\",\"vpc-two\"]}"),
+                                    + "\"fl-one\",\"eni-one\",\"odd-one\",\"vpc-two\",\"new-one\"]}"),
                             "aws", "us-east-1", "000000000000", ec2));
             assertTrue(RequestResources.isTarget(operation, own + "vpc-flow-log/fl-one"));
             assertTrue(RequestResources.isTarget(operation, "arn:aws:ec2::000000000000:ipam/ipam-one"));
@@ -1673,10 +1677,15 @@ class RequestResourcesTest {
     @Test
     void aCreateReadThroughItsTargetsActsOnThemThenOnWhatItMakes() throws Exception {
         String networkInterface = "arn:aws:ec2:us-east-1:000000000000:network-interface/eni-one";
+        String vpc = "arn:aws:ec2:us-east-1:000000000000:vpc/vpc-one";
+        String subnet = "arn:aws:ec2:us-east-1:000000000000:subnet/subnet-one";
         String flowLog = "arn:aws:ec2:us-east-1:000000000000:vpc-flow-log/*";
-        assertEquals(List.of(networkInterface, "*", flowLog), of("ec2:CreateFlowLogs", form(
-                "Action=CreateFlowLogs&Version=2016-11-15&ResourceId.1=eni-one&ResourceId.2=vpc-one")));
-        assertEquals(List.of(networkInterface, "*", flowLog), RequestResources.ofBody("ec2:CreateFlowLogs",
+        // A VPC's and a subnet's ids, whose prefixes botocore gives, name them; a transit gateway's, whose prefix it
+        // gives none of, names none.
+        assertEquals(List.of(networkInterface, vpc, subnet, "*", flowLog), of("ec2:CreateFlowLogs", form(
+                "Action=CreateFlowLogs&Version=2016-11-15&ResourceId.1=eni-one&ResourceId.2=vpc-one"
+                        + "&ResourceId.3=subnet-one&ResourceId.4=tgw-one")));
+        assertEquals(List.of(networkInterface, vpc, flowLog), RequestResources.ofBody("ec2:CreateFlowLogs",
                 JacksonConfig.jsonMapper().readTree("{\"ResourceIds\":[\"eni-one\",\"vpc-one\"]}"),
                 "aws", "us-east-1", "000000000000", null));
         assertTrue(RequestResources.isTarget("ec2:CreateFlowLogs", networkInterface));

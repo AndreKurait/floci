@@ -2769,7 +2769,8 @@ def test_security_group_rule_calls_find_their_group_by_the_name_documented_as_it
          for operation, entry in document["operations"].items()},
         document["arnFormats"], document["namespaces"], data)
     models = r.load_models(data, set(document["namespaces"]["ec2"]))
-    prefixes = r.documented_id_prefixes("ec2", models, r.load_examples(data, set(document["namespaces"]["ec2"])))
+    prefixes = r.documented_id_prefixes("ec2", models, tuple(document["arnFormats"]["ec2"]),
+                                        r.load_examples(data, set(document["namespaces"]["ec2"])))
 
     def groups(operation):
         entry = document["operations"][operation]
@@ -4204,7 +4205,7 @@ def ec2_entry(operation: str, types: list[str], formats: dict[str, str], ec2: di
     """The entry of an EC2 operation that is its own action, with the id prefixes the model's documentation gives."""
     action, models = "ec2:" + operation, {"ec2": ec2}
     return r.entry_for(action, {"action": action, "types": types}, formats, models,
-                       r.namespace_id_prefixes("ec2", models))
+                       r.namespace_id_prefixes("ec2", models, tuple(formats)))
 
 
 def test_create_vpc_reads_the_new_vpc_and_each_optional_pool():
@@ -4329,7 +4330,6 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
             "shape": "Boolean"}}},
         "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
-    monkeypatch.setattr(r, "ID_TARGETS", {"ec2": ()})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
     monkeypatch.setattr(r, "ROW_KEY_SOURCES", ())
     document = {"Name": "ram", "ConditionKeys": [], "Resources": [
@@ -4455,11 +4455,7 @@ def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_
     expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"},
                                                "ecs:PlacementGroup": {"member": "hostArn"}}}}
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
-    # In a namespace STRUCTURE_KEYS opts in, the member holding the ARN goes before a structure's reading.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ecs",))
-    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
     # Two members documented as one type's ARN name none of them.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
     members = model["shapes"]["ServiceDeployment"]["members"]
     members["hostClusterArn"] = documented("The ARN of the cluster that hosts it.")
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == {
@@ -4928,11 +4924,6 @@ def test_structure_keys_fill_another_types_arn_from_the_structure_the_key_begins
         "ec2:AccepterVpc": {"member": "AccepterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
         "ec2:RequesterVpc": {"member": "RequesterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
         "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
-    # A namespace not opted in reads no structure.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
-    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
-        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ec2",))
     # A structure no member of which is documented as an account's id fills no ARN, and the key is left out.
     undocumented = copy.deepcopy(PEERING_SHAPES)
     del undocumented["VpcInfo"]["members"]["OwnerId"]["documentation"]
@@ -5018,7 +5009,6 @@ def test_a_ram_key_of_a_thing_with_the_specified_name_reads_the_member_documente
             "owningAccountId": with_documentation("The ID of the account that owns the resource share.", "String")}},
         "String": {"type": "string"}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
-    monkeypatch.setattr(r, "ID_TARGETS", {"ec2": ()})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
     rows = tmp_path / "ram-condition-keys.json"
     rows.write_text(json.dumps({"keys": [{"key": "ram:ResourceShareName", "thing": "resource share",
@@ -5195,9 +5185,6 @@ def test_an_arn_key_naming_another_type_with_no_structure_reads_that_types_id(mo
     assert r.resource_keys([PARENT_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {
         "snapshot": {"ec2:ParentVolume": {"member": "VolumeId", "arn": "volume"}},
         "volume": {"ec2:ParentSnapshot": {"member": "SnapshotId", "arn": "snapshot"}}}}
-    # A namespace not opted in reads neither.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
-    assert r.resource_keys([PARENT_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {}
 
 
 def peering_create_model(request_members):
@@ -5366,8 +5353,10 @@ def test_vpc_endpoint_prefix_remains_unknown_when_botocore_has_none():
     ec2["shapes"]["VpcEndpointId"] = {"type": "string"}
     ec2["shapes"]["VpcEndpointIdList"] = {"type": "list", "member": {"shape": "VpcEndpointId"}}
     assert r.id_prefixes({"ec2": ec2}, ("vpc-endpoint",)) == {}
-    assert r.namespace_id_prefixes("ec2", {"ec2": ec2}) == {}
-    assert r.namespace_id_prefixes("other", {"ec2": ec2}) is None
+    assert r.namespace_id_prefixes("ec2", {"ec2": ec2}, ("vpc-endpoint",)) == {}
+    # A namespace whose client speaks no EC2 protocol is not read by id.
+    other = model({"DescribeVpcEndpoints": {"VpcEndpointIds": "Strings"}})
+    assert r.namespace_id_prefixes("other", {"other": other}, ("vpc-endpoint",)) is None
 
 
 def test_id_targets_reject_unknown_types_ambiguous_prefixes_and_malformed_members():
@@ -5438,7 +5427,7 @@ def test_send_command_checks_the_instances_it_names_beside_its_document():
 def test_outside_the_covered_namespaces_only_two_operations_list_resources_by_id():
     table = json.loads(r.OUTPUT.read_text())["operations"]
     assert [operation for operation, entry in table.items()
-            if "targets" in entry and r.namespace_of(operation) not in r.ID_TARGETS] == [
+            if "targets" in entry and r.namespace_of(operation) != "ec2"] == [
         "ssm:DescribeInstancePatchStates", "ssm:SendCommand"]
 
 
@@ -8062,8 +8051,10 @@ def test_a_further_list_of_the_shape_of_a_filled_id_names_more_of_its_type():
                      {**first, "fill": {"AllocationId": "AvailabilityZoneAddresses[].AllocationIds[]"}},
                      {**first, "fill": {"AllocationId": "SecondaryAllocationIds[]"}}]
     assert r.with_further_lists(named, "ec2:CreateNatGateway", models) == named
-    # Another namespace's lists are read by its own rules, and a shape not named as the variable names no resource.
-    assert r.with_further_lists([first], "svc:CreateNatGateway", models) == [first]
+    # The lists of a client of another protocol are read by its own rules, and a shape not named as the variable names
+    # no resource.
+    query = {"svc": {**models["ec2"], "metadata": {"apiVersion": "2016-11-15", "protocol": "query"}}}
+    assert r.with_further_lists([first], "svc:CreateNatGateway", query) == [first]
     other = {"type": "elastic-ip", "fill": {"PublicIp": "AllocationId"}}
     assert r.with_further_lists([other], "ec2:CreateNatGateway", models) == [other]
 
@@ -9185,7 +9176,8 @@ def test_vendored_owner_requires_a_modeled_string(tmp_path):
 
 
 def reference_endpoint_model():
-    return {"ec2": {"operations": {"CreateVpcEndpoint": {"output": {"shape": "Result"}}}, "shapes": {
+    return {"ec2": {"metadata": {"protocol": "ec2"}, "operations": {
+        "CreateVpcEndpoint": {"output": {"shape": "Result"}}}, "shapes": {
         "Result": {"type": "structure", "members": {"VpcEndpoint": {
             "shape": "VpcEndpoint", "locationName": "vpcEndpoint"}}},
         "VpcEndpoint": {"type": "structure", "members": {"VpcEndpointId": {
@@ -9233,18 +9225,23 @@ def test_documented_prefix_refuses_to_override_conflicting_botocore_evidence(mon
     source.write_text(json.dumps(reference_endpoint_source()))
     monkeypatch.setattr(r, "ID_EXAMPLE_SOURCES", {"ec2": source})
     models = reference_endpoint_model()
-    assert r.documented_id_prefixes("ec2", models).prefixes == {"vpc-endpoint": "vpce-"}
+    assert r.documented_id_prefixes("ec2", models, ("vpc-endpoint",)).prefixes == {"vpc-endpoint": "vpce-"}
     monkeypatch.setattr(r, "namespace_id_prefixes", lambda *args: {"vpc-endpoint": "other-"})
     with pytest.raises(ValueError, match="disagree"):
-        r.documented_id_prefixes("ec2", models)
+        r.documented_id_prefixes("ec2", models, ("vpc-endpoint",))
+
+
+def vendored_ec2_types():
+    """Every resource type the vendored table gives EC2 an ARN format of."""
+    return tuple(json.loads(r.OUTPUT.read_text(encoding="utf-8"))["arnFormats"]["ec2"])
 
 
 def test_vendored_ec2_examples_resolve_through_the_actual_pinned_response_members():
     data, _ = r.resolve_botocore_data(None)
     models = r.load_models(data, {"ec2"})
     source = json.loads(r.fetch_ec2_id_examples.OUTPUT.read_text())
-    assert r.reference_id_prefixes(models, r.ID_TARGETS["ec2"], source)["vpc-endpoint"] == "vpce-"
-    prefixes = r.documented_id_prefixes("ec2", models, r.load_examples(data, {"ec2"}))
+    assert r.reference_id_prefixes(models, vendored_ec2_types(), source)["vpc-endpoint"] == "vpce-"
+    prefixes = r.documented_id_prefixes("ec2", models, vendored_ec2_types(), r.load_examples(data, {"ec2"}))
     assert prefixes.prefixes["vpc-endpoint"] == "vpce-"
     assert prefixes.prefixes["image"] == "ami-"
     assert prefixes.prefixes["snapshot"] == "snap-"
@@ -9261,8 +9258,8 @@ def test_identifier_reference_verification_reports_unavailable_pages(monkeypatch
 def test_reference_prefix_supplements_generic_lists_without_changing_typed_endpoint_deletion():
     data, _ = r.resolve_botocore_data(None)
     models = r.load_models(data, {"ec2"})
-    known = r.namespace_id_prefixes("ec2", models, r.load_examples(data, {"ec2"}))
-    generic = r.documented_id_prefixes("ec2", models, r.load_examples(data, {"ec2"}))
+    known = r.namespace_id_prefixes("ec2", models, vendored_ec2_types(), r.load_examples(data, {"ec2"}))
+    generic = r.documented_id_prefixes("ec2", models, vendored_ec2_types(), r.load_examples(data, {"ec2"}))
     formats = {"vpc-endpoint": "arn:${Partition}:ec2:${Region}:${Account}:vpc-endpoint/${VpcEndpointId}"}
     for operation in ("ec2:CreateTags", "ec2:DeleteTags"):
         assert r.id_targets(operation, ["vpc-endpoint"], formats, models, generic)["prefixes"] == {
@@ -9536,20 +9533,21 @@ def test_a_reference_prefix_joins_botocores_without_making_a_typed_list(monkeypa
     source.write_text(json.dumps(reference_endpoint_source()))
     monkeypatch.setattr(r, "ID_EXAMPLE_SOURCES", {"ec2": source})
     monkeypatch.setattr(r, "namespace_id_prefixes", lambda *args: {"instance": "i-"})
-    found = r.documented_id_prefixes("ec2", reference_endpoint_model())
+    found = r.documented_id_prefixes("ec2", reference_endpoint_model(), ("instance", "vpc-endpoint"))
     assert found.prefixes == {"instance": "i-", "vpc-endpoint": "vpce-"}
     assert found.typed == frozenset({"instance"})
     monkeypatch.setattr(r, "namespace_id_prefixes", lambda *args: {"vpc-endpoint": "other-"})
     with pytest.raises(ValueError, match="disagree"):
-        r.documented_id_prefixes("ec2", reference_endpoint_model())
+        r.documented_id_prefixes("ec2", reference_endpoint_model(), ("instance", "vpc-endpoint"))
 
 
 def test_the_vendored_ec2_examples_give_tag_calls_the_endpoint_prefix_and_leave_endpoint_deletion_typed():
     data, _ = r.resolve_botocore_data(None)
     models = r.load_models(data, {"ec2"})
     examples = r.load_examples(data, {"ec2"})
-    known = r.namespace_id_prefixes("ec2", models, examples)
-    merged = r.documented_id_prefixes("ec2", models, examples)
+    kinds = vendored_ec2_types()
+    known = r.namespace_id_prefixes("ec2", models, kinds, examples)
+    merged = r.documented_id_prefixes("ec2", models, kinds, examples)
     assert "vpc-endpoint" not in known
     assert merged.prefixes["vpc-endpoint"] == "vpce-"
     formats = {"vpc-endpoint": "arn:${Partition}:ec2:${Region}:${Account}:vpc-endpoint/${VpcEndpointId}"}

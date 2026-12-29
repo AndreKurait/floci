@@ -5397,11 +5397,13 @@ EC2 tagging targets come from `regen_iam_request_resources.py`, with EC2 among i
 The Service Reference supplies the resource types and ARN formats, botocore supplies the
 `Resources` list and its EC2 Query spelling (`ResourceId.N`), and the id prefix botocore gives
 each type, in its documentation or its request and response examples (`"GroupId": "sg-903004f8"`),
-identifies instance, security-group, network-acl, route-table and network-interface IDs.
+identifies the IDs of every EC2 type it gives one for: instances, security groups, network ACLs, route tables,
+network interfaces, VPCs, subnets, internet, NAT, customer and VPN gateways, DHCP option sets, images, snapshots,
+volumes and launch templates (and the VPC endpoints the cited API examples give).
 The generated entries select `CreateTags` and `DeleteTags` from their input shapes and resource
 types, without an operation-name branch in Java. Each ARN is evaluated with that target's own
-stored tags; every target must be authorized before the handler changes any tags. An ID of
-another type is told by EC2, which mints it (`subnet-`, `igw-`, `lt-`; a key pair's ARN ends in
+stored tags; every target must be authorized before the handler changes any tags. An ID of a type
+botocore gives no prefix for is told by EC2, which mints it (`tgw-`; a key pair's ARN ends in
 its name), and checked on that type's ARN where the Service Reference lists the type for the
 action. An ID of a type EC2 does not know retains wildcard authorization against every target
 context, including mixed batches. Resource resolution reuses the decoded form parameters rather than reparsing the body
