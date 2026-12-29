@@ -1000,6 +1000,11 @@ policy's revision is the one `GetPolicy` answers; it moves with the policy's sta
 published version gives the function a new revision too; with nothing changed since, publishing again answers that
 version.
 
+`UpdateFunctionCode` and `UpdateFunctionConfiguration` change `$LATEST` alone. A name with a version or an alias answers
+`InvalidParameterValueException`, "This API only supports unqualified ARN or $LATEST.", and changes nothing.
+`CreateAlias` and `UpdateAlias` answer `404` `ResourceNotFoundException` for a `FunctionVersion` the function doesn't
+have; an alias stored with one stays, and its other members can be changed.
+
 **AWS-managed layers:** a layer AWS publishes for every account attaches to a function by its ARN with no
 configuration (`lambda/aws-managed-layers.tsv` lists each region's owner account, from the AppConfig and
 CloudWatch Lambda Insights documentation). Lambda Insights attaches and mounts nothing. The AWS AppConfig agent
