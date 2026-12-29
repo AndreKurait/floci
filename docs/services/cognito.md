@@ -1417,6 +1417,13 @@ alias."), and the sign-up code stays usable. `UpdateUserAttributes` takes an add
 alias, unverified; where `AttributesRequireVerificationBeforeUpdate` lists the attribute, `VerifyUserAttribute`
 then answers `AliasExistsException`.
 
+Where `AliasAttributes` has `preferred_username`, a value names one user, by username or by
+`preferred_username`. One that names another user is refused: with `AliasExistsException` by
+`UpdateUserAttributes`, `AdminUpdateUserAttributes` and an answer to `NEW_PASSWORD_REQUIRED`, with
+`UsernameExistsException` by `AdminCreateUser`, also with `ForceAliasCreation`. A new user's username that is
+another user's `preferred_username` counts as taken. `SignUp` takes no `preferred_username` in such a pool
+(`InvalidParameterException`), only a user who exists does.
+
 With `UsernameConfiguration.CaseSensitive=false`, username, email and `preferred_username`
 lookups and duplicate checks ignore case. An omitted setting or `CaseSensitive=true` keeps
 exact matching. Email sign-in still resolves to the same canonical UUID, and `SECRET_HASH`

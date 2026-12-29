@@ -31,6 +31,7 @@ import java.util.function.Supplier;
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -49,7 +50,11 @@ class CognitoAliasOwnerTest {
     private static final String FUNCTION = "pre-sign-up";
     private static final String TAKEN = "User account already exists for the alias.";
 
+    private final InMemoryStorage<String, UserPool> pools = new InMemoryStorage<>();
+    private final InMemoryStorage<String, UserPoolClient> clients = new InMemoryStorage<>();
+    private final InMemoryStorage<String, CognitoUser> users = new InMemoryStorage<>();
     private LambdaService lambda;
+    private CognitoMessageDispatcher messages;
     private CognitoService service;
     private String poolId;
     private UserPoolClient client;
@@ -59,7 +64,7 @@ class CognitoAliasOwnerTest {
     @BeforeEach
     void setUp() {
         lambda = mock(LambdaService.class);
-        CognitoMessageDispatcher messages = inlineMock(CognitoMessageDispatcher.class);
+        messages = inlineMock(CognitoMessageDispatcher.class);
         Answer<Void> send = invocation -> {
             if (undeliverable) {
                 throw new IllegalStateException("mail unavailable");
@@ -69,14 +74,7 @@ class CognitoAliasOwnerTest {
         };
         doAnswer(send).when(messages).dispatch(any(), any(), any(), anyString(), any(), any());
         doAnswer(send).when(messages).dispatch(any(), any(), any(), anyString(), any(), any(), any(Supplier.class));
-        service = new CognitoService(
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
-                new RegionResolver("us-east-1", "000000000000"),
-                new CognitoTriggerInvoker(lambda, allowServiceCalls()), null,
-                new VerificationCodeService(new InMemoryStorageFactory("000000000000"), Clock.systemUTC()), messages,
-                null);
+        service = serviceOnTheStores();
         pool(Map.of("AliasAttributes", List.of("email"), "AutoVerifiedAttributes", List.of("email")));
     }
 
@@ -212,6 +210,125 @@ class CognitoAliasOwnerTest {
         assertEquals("true", attribute("bob", "email_verified"));
     }
 
+    /** "Alias values must be unique in a user pool", and a username counts among them. */
+    @ParameterizedTest
+    @CsvSource({"bobby", "bob", "BOBBY"})
+    void aPreferredUsernameThatNamesAnotherUserIsRefused(String name) {
+        pool(Map.of("AliasAttributes", List.of("preferred_username"),
+                "UsernameConfiguration", Map.of("CaseSensitive", false)));
+        service.adminCreateUser(poolId, "bob", Map.of("preferred_username", "bobby"), "TempPass1!");
+        String token = tokenOfCarol();
+        Map<String, String> taken = Map.of("preferred_username", name);
+
+        AwsRefusals.assertRefused("AliasExistsException", 400, TAKEN,
+                () -> service.updateUserAttributes(token, taken));
+        AwsRefusals.assertRefused("AliasExistsException", 400, TAKEN,
+                () -> service.adminUpdateUserAttributes(poolId, "carol", taken));
+        AwsRefusals.assertRefused("UsernameExistsException", 400, "User account already exists",
+                () -> service.adminCreateUser(poolId, "dave", taken, "TempPass1!", null, true));
+        assertNull(attribute("carol", "preferred_username"));
+        assertEquals("bob", service.adminGetUser(poolId, name).getUsername());
+
+        service.updateUserAttributes(token, Map.of("preferred_username", "carol"));
+        service.updateUserAttributes(token, Map.of("preferred_username", "caro"));
+        assertEquals("carol", service.adminGetUser(poolId, "caro").getUsername());
+    }
+
+    @Test
+    void anAnswerToNewPasswordRequiredTakesNoPreferredUsernameOfAnotherUser() {
+        pool(Map.of("AliasAttributes", List.of("preferred_username")));
+        service.adminCreateUser(poolId, "bob", Map.of("preferred_username", "bobby"), "TempPass1!");
+        service.adminCreateUser(poolId, "carol", Map.of(), "TempPass1!");
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "carol", "PASSWORD", "TempPass1!"));
+
+        AwsRefusals.assertRefused("AliasExistsException", 400, TAKEN,
+                () -> service.respondToAuthChallenge(client.getClientId(), "NEW_PASSWORD_REQUIRED",
+                        (String) challenge.get("Session"), Map.of("USERNAME", "carol", "NEW_PASSWORD", PASSWORD,
+                                "userAttributes.preferred_username", "bobby")));
+
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(poolId, "carol").getUserStatus());
+        assertEquals("bob", service.adminGetUser(poolId, "bobby").getUsername());
+    }
+
+    @Test
+    void aUsernameThatIsAnotherUsersPreferredUsernameIsTaken() {
+        pool(Map.of("AliasAttributes", List.of("preferred_username")));
+        service.adminCreateUser(poolId, "bob", Map.of("preferred_username", "bobby"), "TempPass1!");
+
+        AwsRefusals.assertRefused("UsernameExistsException", 400, "User already exists",
+                () -> service.signUp(client.getClientId(), "bobby", PASSWORD, Map.of(), Map.of(), Map.of()));
+        AwsRefusals.assertRefused("UsernameExistsException", 400, "User account already exists",
+                () -> service.adminCreateUser(poolId, "bobby", Map.of(), "TempPass1!"));
+        assertEquals("bob", service.adminGetUser(poolId, "bobby").getUsername());
+    }
+
+    /** "They can't provide the value during registration." Where it is no alias it is any attribute. */
+    @Test
+    void signUpTakesNoPreferredUsernameWhereItIsAnAlias() {
+        pool(Map.of("AliasAttributes", List.of("preferred_username")));
+        Map<String, String> attributes = Map.of("preferred_username", "caro");
+
+        AwsRefusals.assertRefused("InvalidParameterException", 400,
+                "Preferred username cannot be provided for unconfirmed account, since user pool is configured for "
+                        + "preferred username alias.",
+                () -> service.signUp(client.getClientId(), "carol", PASSWORD, attributes, Map.of(), Map.of()));
+        AwsRefusals.assertRefused("UserNotFoundException", 400, "User does not exist.",
+                () -> service.adminGetUser(poolId, "carol"));
+
+        pool(Map.of());
+        service.signUp(client.getClientId(), "carol", PASSWORD, attributes, Map.of(), Map.of());
+        service.signUp(client.getClientId(), "dave", PASSWORD, attributes, Map.of(), Map.of());
+        assertEquals("caro", attribute("dave", "preferred_username"));
+    }
+
+    @Test
+    void aUsersOwnNameIsNoOtherUsersPreferredUsername() {
+        pool(Map.of("AliasAttributes", List.of("preferred_username")));
+        Map<String, String> ownName = Map.of("preferred_username", "carol");
+
+        service.adminCreateUser(poolId, "carol", ownName, "TempPass1!");
+        service.adminUpdateUserAttributes(poolId, "carol", ownName);
+
+        assertEquals("carol", service.adminGetUser(poolId, "carol").getUsername());
+        assertEquals("carol", attribute("carol", "preferred_username"));
+    }
+
+    /** Users stored with one value between them before it had to be unique. */
+    @Test
+    void storedUsersWhoShareAPreferredUsernameKeepTheirOwnNames() {
+        pool(Map.of("AliasAttributes", List.of("preferred_username")));
+        for (String username : List.of("bob", "carol")) {
+            service.adminCreateUser(poolId, username, Map.of("preferred_username", username + "by"), "TempPass1!");
+            service.adminSetUserPassword(poolId, username, PASSWORD, true);
+            CognitoUser stored = users.get(poolId + "::" + username).orElseThrow();
+            stored.getAttributes().put("preferred_username", "shared");
+            users.put(poolId + "::" + username, stored);
+        }
+
+        service = serviceOnTheStores();
+
+        for (String username : List.of("bob", "carol")) {
+            String token = tokenOf(username);
+            assertEquals(username, service.getUser(token).get("Username"));
+            service.updateUserAttributes(token, Map.of("name", username));
+            assertEquals(username, attribute(username, "name"));
+            assertEquals("shared", attribute(username, "preferred_username"));
+        }
+        service.adminUpdateUserAttributes(poolId, "carol", Map.of("preferred_username", "caro"));
+        assertEquals("bob", service.adminGetUser(poolId, "shared").getUsername());
+    }
+
+    private CognitoService serviceOnTheStores() {
+        return new CognitoService(
+                pools, clients, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), users,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
+                new RegionResolver("us-east-1", "000000000000"),
+                new CognitoTriggerInvoker(lambda, allowServiceCalls()), null,
+                new VerificationCodeService(new InMemoryStorageFactory("000000000000"), Clock.systemUTC()), messages,
+                null);
+    }
+
     private void pool(Map<String, Object> settings) {
         Map<String, Object> request = new HashMap<>(settings);
         request.put("PoolName", "alias-pool");
@@ -243,8 +360,12 @@ class CognitoAliasOwnerTest {
         service.adminCreateUser(poolId, "carol", Map.of("email", "carol@example.com", "email_verified", "true"),
                 "TempPass1!");
         service.adminSetUserPassword(poolId, "carol", PASSWORD, true);
+        return tokenOf("carol");
+    }
+
+    private String tokenOf(String username) {
         Map<?, ?> tokens = (Map<?, ?>) service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
-                Map.of("USERNAME", "carol", "PASSWORD", PASSWORD)).get("AuthenticationResult");
+                Map.of("USERNAME", username, "PASSWORD", PASSWORD)).get("AuthenticationResult");
         return (String) tokens.get("AccessToken");
     }
 
