@@ -1822,12 +1822,20 @@ normal threshold, evaluation range and `TreatMissingData` policy to the calculat
 `PERIOD(metric)` returns the metric's period in seconds. `SERVICE_QUOTA(metric)` "Returns the
 service quota for the given usage metric". It reads the quota whose Service Quotas `UsageMetric`
 is the metric (the same namespace, name and dimensions) from Floci's Service Quotas service, in
-alarms and in `GetMetricData`. The catalog has two such quotas:
+alarms and in `GetMetricData`. The catalog has four such quotas:
 - CloudWatch's `L-8BC498D4` "Rate of PutMetricData requests" (500), for the `AWS/Usage` `CallCount`
   metric with `Service` `CloudWatch`, `Type` `API` and `Resource` `PutMetricData`. A `Class` `None`
   dimension may be present too;
 - Lambda's `L-B99A9384` "Concurrent executions", for account-wide `AWS/Lambda`
-  `ConcurrentExecutions`.
+  `ConcurrentExecutions`;
+- Fargate's `L-3032A538` "Fargate On-Demand vCPU resource count" (6), for the `AWS/Usage` `ResourceCount`
+  metric with `Service` `Fargate`, `Type` `Resource`, `Resource` `vCPU` and `Class` `Standard/OnDemand`;
+- SNS's `L-F8E2BA85` "Messages Published per Second", with the value of the Region, for the `AWS/Usage`
+  `ResourceCount` metric with `Service` `SNS`, `Type` `Resource` and `Resource`
+  `NumberOfMessagesPublishedPerAccount`.
+
+Floci publishes neither of the two `ResourceCount` metrics itself, so an alarm on them has no data unless
+something else puts it.
 
 A metric that no quota in the catalog tracks is refused with `InvalidParameterValue`. AWS
 documents no such error; it is Floci's signal that the catalog lacks the quota. The values are
@@ -1845,7 +1853,7 @@ short period can briefly read the filler; use an M out of N alarm (`DatapointsTo
 alarms. AWS leaves some details open, and Floci takes these readings: a gap
 before the first value in range stays empty for `REPEAT` and `LINEAR`, a gap after the last value
 stays empty for `LINEAR`, values before `StartTime` are not consulted, and a non-finite filler
-(such as `1/0`) fills nothing. The array forms (`FILL(METRICS(), ...)`) and a time-series filler
+(such as `1/0`) fills nothing. The array forms (`FILL([a, b], ...)`, `FILL(METRICS(), ...)`) and a time-series filler
 are refused.
 
 `[a, b]` is an array of time series, whose elements can be expressions and arrays too. `AVG`, `MAX`,
@@ -1857,6 +1865,20 @@ scalar or a time series applies to each series of an array: `SUM(100 / [m1, m2])
 array for other expressions, but one that returns data has to yield a single time series, also in
 `GetMetricData`, where AWS returns every series of an array.
 
+`METRICS()` is the array of all metrics of the request, without its expressions, and `METRICS("errors")` the
+array of those with `errors` in their ID: `SUM(METRICS())`. A string that no ID contains is refused.
+
+`==`, `!=`, `<=`, `>=`, `<` and `>` compare two time series, a time series and a scalar or two scalars, and
+return 1 or 0. `AND` (`&&`) and `OR` (`||`) join such results; a value other than 0 is true. For a time at which
+only one of two series has a value, the other counts as 0. Comparisons bind less tightly than arithmetic, `AND`
+less than comparisons and `OR` less than `AND`. Arrays are refused.
+
+`IF(condition, then, otherwise)` returns, for each data point of `condition`, the value of `then` if it is not 0
+and of `otherwise` if it is: `IF(errors >= 10, 100 * errors / total, 0)`. A chosen series without a value at that
+time gives 0. Without `otherwise` a false data point is dropped, and so is one for which `then` is a scalar and the
+series `otherwise` has no value. With a scalar as its condition `IF` returns the whole series it chooses; scalar
+values are refused there.
+
 An alarm based on an anomaly detection model names an `ANOMALY_DETECTION_BAND(m1, 2)` expression in
 `ThresholdMetricId`, with one of the three comparison operators AWS keeps for such alarms
 (`LessThanLowerOrGreaterThanUpperThreshold`, `LessThanLowerThreshold` and `GreaterThanUpperThreshold`), and is
@@ -1867,7 +1889,7 @@ can take up to 3 hours to appear. `GetMetricData` refuses the function, and so d
 
 The supported expressions require matching metric periods. Cyclic references, unsupported
 functions, scalar-only results, mixed periods and cross-account queries are refused.
-Invalid updates preserve the existing alarm. Other functions, `METRICS()`, search
+Invalid updates preserve the existing alarm. Other functions, search
 and other service-quota metric bindings remain unsupported. Expressions have bounded
 syntax size and depth. Each generated series (`FILL` or `SERVICE_QUOTA`) is limited to 100800
 points, and the series a request's expressions compute (arithmetic, functions of arrays, `FILL` and

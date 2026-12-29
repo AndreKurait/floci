@@ -80,6 +80,8 @@ public class ServiceQuotasService {
             Map.entry("monitoring", "Amazon CloudWatch"),
             Map.entry("events", "Amazon EventBridge (CloudWatch Events)"));
 
+    private static final String SNS_MESSAGES = "L-F8E2BA85";
+
     private static final Map<String, List<QuotaDefinition>> CURATED_QUOTAS = Map.of(
             "codebuild", List.of(
                     new QuotaDefinition("L-2DC20C30", "Concurrently running builds", GENERIC_QUOTA_VALUE, false)),
@@ -96,6 +98,17 @@ public class ServiceQuotasService {
                     new QuotaDefinition("L-8BC498D4", "Rate of PutMetricData requests", 500.0, false, "ACCOUNT",
                             new UsageMetric("AWS/Usage", "CallCount", Map.of("Service", "CloudWatch", "Type", "API",
                                     "Resource", "PutMetricData"), "Sum"))),
+            // AWS Fargate usage metrics (Amazon ECS Developer Guide): ResourceCount with Service Fargate, Type Resource,
+            // Resource vCPU and Class Standard/OnDemand.
+            "fargate", List.of(
+                    new QuotaDefinition("L-3032A538", "Fargate On-Demand vCPU resource count", 6.0, false, "ACCOUNT",
+                            new UsageMetric("AWS/Usage", "ResourceCount", Map.of("Service", "Fargate", "Type", "Resource",
+                                    "Resource", "vCPU", "Class", "Standard/OnDemand"), "Maximum"))),
+            // "Amazon SNS usage metrics" (Amazon SNS Developer Guide). The value differs by Region: messagesPerSecond.
+            "sns", List.of(
+                    new QuotaDefinition(SNS_MESSAGES, "Messages Published per Second", 300.0, false, "ACCOUNT",
+                            new UsageMetric("AWS/Usage", "ResourceCount", Map.of("Service", "SNS", "Type", "Resource",
+                                    "Resource", "NumberOfMessagesPublishedPerAccount"), "Sum"))),
             "organizations", List.of(
                     new QuotaDefinition("L-E619E033", "Maximum number of accounts", 50.0, true)),
             "ec2", List.of(
@@ -272,6 +285,9 @@ public class ServiceQuotasService {
         if (applied && "vpc".equals(serviceCode) && "L-0EA8095F".equals(quota.quotaCode())) {
             value = rulesPerSecurityGroup;
         }
+        if (SNS_MESSAGES.equals(quota.quotaCode())) {
+            value = messagesPerSecond(region);
+        }
         node.put("Value", value);
         node.put("Adjustable", true);
         if (quota.usageMetric() != null) {
@@ -288,6 +304,22 @@ public class ServiceQuotasService {
         }
         node.put("QuotaAppliedAtLevel", quota.appliedAtLevel());
         return node;
+    }
+
+    /**
+     * Messages to standard topics, by the Region of the quota: "Amazon SNS endpoints and quotas", "Amazon SNS API
+     * throttling".
+     */
+    private static double messagesPerSecond(String region) {
+        return switch (region) {
+            case "us-east-1" -> 30_000; // partition-literal: a quota AWS documents by Region
+            case "us-west-2", "eu-west-1" -> 9_000; // partition-literal: a quota AWS documents by Region
+            case "us-east-2", "us-west-1", "ap-south-1", // partition-literal: a quota AWS documents by Region
+                 "ap-northeast-2", "ap-southeast-1", // partition-literal: a quota AWS documents by Region
+                 "ap-southeast-2", "ap-northeast-1", // partition-literal: a quota AWS documents by Region
+                 "eu-central-1" -> 1_500; // partition-literal: a quota AWS documents by Region
+            default -> 300;
+        };
     }
 
     /**
