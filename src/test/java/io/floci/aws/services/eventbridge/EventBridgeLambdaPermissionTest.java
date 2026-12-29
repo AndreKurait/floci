@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -155,7 +156,8 @@ class EventBridgeLambdaPermissionTest {
                         new PassedRoleLookups(roleService, List.of())),
                 new ServiceRoleCallAuthorizer(config, roleService, new AssumeRolePolicyEvaluator(mapper, evaluator),
                         evaluator, providers, scpInstance, mock(IamConditionContextResolver.class)),
-                authorizer, allowQueueKeys(), allowing(SnsKeyAuthorizer.class), allowing(KinesisKeyAuthorizer.class));
+                authorizer, allowQueueKeys(), allowing(SnsKeyAuthorizer.class), allowing(KinesisKeyAuthorizer.class),
+                        allowing(FirehoseKeyAuthorizer.class));
         EventBridgeInvoker invoker = new EventBridgeInvoker(lambda, sqs, mock(SnsService.class), null, null, null,
                 null, null, null, null, mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class),
                 mock(ServiceRegistry.class),

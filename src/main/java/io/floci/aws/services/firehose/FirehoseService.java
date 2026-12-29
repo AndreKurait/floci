@@ -499,8 +499,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         }
 
         prepareDestination(s3Config, redshift, httpEndpoint);
-        String arn = AwsArnUtils.Arn.of("firehose", region, accountId,
-                STREAM_RESOURCE + name).toString();
+        String arn = streamArn(region, accountId, name);
         // CreateDeliveryStream's KinesisStreamSourceConfiguration carries only the ARN and
         // role -- DeliveryStartTimestamp exists only on the Description shape, which AWS
         // fills in at creation. Stamping it here, at creation time, is what makes the first
@@ -1231,6 +1230,29 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         return streamGet(scopedKey(parsed.accountId(), parsed.region(), parsed.resourceId()))
                 .filter(stream -> arn.equals(stream.getDeliveryStreamARN()))
                 .isPresent();
+    }
+
+    /**
+     * The customer managed KMS key the records of the stream {@code arn} names are encrypted with, as it was set; empty
+     * for a stream without one, for no stream and for a value that is no stream's ARN.
+     */
+    public Optional<String> findStreamKey(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "firehose", STREAM_RESOURCE_TYPE)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return streamGet(scopedKey(parsed.accountId(), parsed.region(), parsed.resourceId()))
+                .filter(StreamEncryption::encrypts)
+                .map(stream -> stream.getDeliveryStreamEncryptionConfiguration().getKeyArn());
+    }
+
+    /** The ARN of the calling account's stream {@code name} in {@code region}, one there is or is to be. */
+    public String streamArn(String region, String name) {
+        return streamArn(region, regionResolver.getAccountId(), name);
+    }
+
+    private static String streamArn(String region, String accountId, String name) {
+        return AwsArnUtils.Arn.of("firehose", region, accountId, STREAM_RESOURCE + name).toString();
     }
 
     public DeliveryStreamDescription describeDeliveryStream(String name) {

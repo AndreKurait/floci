@@ -531,7 +531,8 @@ accounts:
   cluster, and `iam:PassRole` for the task role and the task execution role of the task definition;
 - a Firehose target's request is `PutRecord`, which needs `firehose:PutRecord` on the stream. The role AWS
   suggests for a Firehose target also grants `firehose:PutRecordBatch`, but Floci delivers each event with
-  `PutRecord`, so a role allowed only that is enough.
+  `PutRecord`, so a role allowed only that is enough. A stream encrypted with a customer managed key needs the
+  permissions on [that key](firehose.md#kms-keys) of the role too.
 
 A job definition or task definition named by its family alone is resolved to its latest active revision once: that
 revision is the one checked, and the one submitted or run, even when another is registered in between.

@@ -21,6 +21,7 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -180,12 +181,13 @@ public class IotService {
     private final Provider<IotFleetIndexingService> fleetIndexing;
 
     /**
-     * The KMS key checks of a rule action's send: an {@code sqs}, {@code sns} or {@code kinesis} action sends as the
-     * role it names.
+     * The KMS key checks of a rule action's send: an {@code sqs}, {@code sns}, {@code kinesis} or {@code firehose}
+     * action sends as the role it names.
      */
     private final Provider<SqsKeyAuthorizer> queueKeys;
     private final Provider<SnsKeyAuthorizer> topicKeys;
     private final Provider<KinesisKeyAuthorizer> streamKeys;
+    private final Provider<FirehoseKeyAuthorizer> deliveryStreamKeys;
     private final IotRuleActionAccess ruleActions;
 
     @Inject
@@ -209,6 +211,7 @@ public class IotService {
                         Provider<SqsKeyAuthorizer> queueKeys,
                         Provider<SnsKeyAuthorizer> topicKeys,
                         Provider<KinesisKeyAuthorizer> streamKeys,
+                        Provider<FirehoseKeyAuthorizer> deliveryStreamKeys,
                         IotRuleActionAccess ruleActions) {
         this(storageFactory.create("iot", "iot-things.json", new TypeReference<Map<String, Thing>>() {}),
                 storageFactory.create("iot", "iot-certificates.json", new TypeReference<Map<String, IotCertificate>>() {}),
@@ -225,7 +228,8 @@ public class IotService {
                 storageFactory.create("iot", "iot-thing-group-memberships.json", new TypeReference<Map<String, Set<String>>>() {}),
                 config, regionResolver, objectMapper, publishEventRecorder, mqttBrokerService, sqsService, snsService,
                 s3Service, kinesisService, dynamoDb, lambdaService, firehoseService, cloudWatchLogsService, certificateAuthority,
-                policyEvaluator, fleetIndexing, queueKeys, topicKeys, streamKeys, ruleActions);
+                policyEvaluator, fleetIndexing, queueKeys, topicKeys, streamKeys, deliveryStreamKeys,
+                ruleActions);
     }
 
     IotService(StorageBackend<String, Thing> thingStore,
@@ -260,6 +264,7 @@ public class IotService {
                   Provider<SqsKeyAuthorizer> queueKeys,
                   Provider<SnsKeyAuthorizer> topicKeys,
                   Provider<KinesisKeyAuthorizer> streamKeys,
+                  Provider<FirehoseKeyAuthorizer> deliveryStreamKeys,
                   IotRuleActionAccess ruleActions) {
         this.thingStore = thingStore;
         this.certificateStore = certificateStore;
@@ -294,6 +299,7 @@ public class IotService {
         this.queueKeys = Objects.requireNonNull(queueKeys);
         this.topicKeys = Objects.requireNonNull(topicKeys);
         this.streamKeys = Objects.requireNonNull(streamKeys);
+        this.deliveryStreamKeys = Objects.requireNonNull(deliveryStreamKeys);
         this.ruleActions = Objects.requireNonNull(ruleActions);
     }
 
@@ -2532,8 +2538,10 @@ public class IotService {
         byte[] separator = JsonNodes.asText(action.path("separator"), "").getBytes(StandardCharsets.UTF_8);
         JsonNode batch = JsonNodes.asBoolean(action.path("batchMode"), false) ? jsonArrayOrNull(payload) : null;
         ObjectNode request = request().put("DeliveryStreamName", deliveryStreamName);
+        String streamArn = firehoseService.streamArn(region, deliveryStreamName);
         if (batch == null) {
             ruleActions.requireRole(rule, roleArn, "firehose:PutRecord", request, region);
+            deliveryStreamKeys.get().requirePut(Caller.role(roleArn), "PutRecord", streamArn);
             firehoseService.putRecord(deliveryStreamName, new Record(withSeparator(payload, separator)));
             return;
         }
@@ -2543,6 +2551,7 @@ public class IotService {
         }
         if (!records.isEmpty()) {
             ruleActions.requireRole(rule, roleArn, "firehose:PutRecordBatch", request, region);
+            deliveryStreamKeys.get().requirePut(Caller.role(roleArn), "PutRecordBatch", streamArn);
             firehoseService.putRecordBatch(deliveryStreamName, records);
         }
     }

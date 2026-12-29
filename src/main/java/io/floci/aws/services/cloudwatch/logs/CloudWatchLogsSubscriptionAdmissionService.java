@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -37,6 +38,7 @@ public class CloudWatchLogsSubscriptionAdmissionService {
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
     private final KinesisKeyAuthorizer streamKeys;
+    private final FirehoseKeyAuthorizer deliveryStreamKeys;
     private final RegionResolver regions;
 
     @Inject
@@ -47,7 +49,9 @@ public class CloudWatchLogsSubscriptionAdmissionService {
                                                       LambdaService lambda, ServiceCallAuthorizer serviceCalls,
                                                       ServiceRoleAuthorizer serviceRoles,
                                                       RoleResourceAccessAuthorizer roleAccess,
-                                                      KinesisKeyAuthorizer streamKeys, RegionResolver regions) {
+                                                      KinesisKeyAuthorizer streamKeys,
+                                                      FirehoseKeyAuthorizer deliveryStreamKeys,
+                                                      RegionResolver regions) {
         this.config = config;
         this.destinations = destinations;
         this.access = access;
@@ -57,6 +61,7 @@ public class CloudWatchLogsSubscriptionAdmissionService {
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
         this.streamKeys = streamKeys;
+        this.deliveryStreamKeys = deliveryStreamKeys;
         this.regions = regions;
     }
 
@@ -89,8 +94,8 @@ public class CloudWatchLogsSubscriptionAdmissionService {
 
     /**
      * Refuses a filter to a Kinesis or Firehose stream unless CloudWatch Logs may assume its role for the log group and
-     * the role may put into the stream, and may use the key of an encrypted Kinesis stream. {@code roleArn} is null
-     * where the filter has none, which it needs. Nothing is asked with enforcement off.
+     * the role may put into the stream, and may use the key of an encrypted one. {@code roleArn} is null where the
+     * filter has none, which it needs. Nothing is asked with enforcement off.
      */
     public void requireStreamRole(String destinationArn, String roleArn, String logGroup, String region,
                                   String account) {
@@ -119,6 +124,7 @@ public class CloudWatchLogsSubscriptionAdmissionService {
         roleAccess.serviceCallRefusal(roleArn, IamAuthorizedActions.actionFor(service, "PutRecord"), stream,
                         streamRegion, Map.of())
                 .or(() -> streamKeys.roleRefusal(roleArn, "PutRecord", stream))
+                .or(() -> deliveryStreamKeys.roleRefusal(roleArn, "PutRecord", stream))
                 .ifPresent(reason -> {
                     throw invalid(undelivered + reason);
                 });

@@ -15,6 +15,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.EventBridgeTargetAccess;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -127,7 +128,8 @@ class EventBridgeTargetRoleTest {
                 new ServiceRoleCallAuthorizer(config, iamService, trust, evaluator, policies, scps,
                         mock(IamConditionContextResolver.class), clock),
                 new ServiceCallAuthorizer(config, evaluator, policies), allowQueueKeys(),
-                allowing(SnsKeyAuthorizer.class), allowing(KinesisKeyAuthorizer.class));
+                allowing(SnsKeyAuthorizer.class), allowing(KinesisKeyAuthorizer.class),
+                        allowing(FirehoseKeyAuthorizer.class));
 
         eventBridgeV2Service = mock(EventBridgeV2Service.class);
         eventBridgeService = mock(EventBridgeService.class);

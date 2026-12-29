@@ -280,8 +280,10 @@ Supported subscription protocols:
   `SubscriptionRoleArn` attribute, which is returned by `GetSubscriptionAttributes`
   With IAM enforcement on, SNS puts the records as that role, as the
   [developer guide](https://docs.aws.amazon.com/sns/latest/dg/prereqs-kinesis-data-firehose.html) says: a role of
-  the subscriber's account that trusts `sns.amazonaws.com` and is allowed `firehose:PutRecord` on the stream. A
-  notification the role may not deliver goes to the subscription's dead-letter queue, or is dropped without one.
+  the subscriber's account that trusts `sns.amazonaws.com` and is allowed `firehose:PutRecord` on the stream.
+  Where the stream is encrypted with a customer managed key, the role needs the permissions on
+  [that key](firehose.md#kms-keys) too. A notification the role may not deliver goes to the subscription's
+  dead-letter queue, or is dropped without one.
   The guide gives no source for the trust; Floci sends the topic's ARN as `aws:SourceArn` and its account as
   `aws:SourceAccount`, as it does for a queue's or function's policy
 - `http` / `https`: posts to an HTTP endpoint

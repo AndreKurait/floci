@@ -1169,10 +1169,8 @@ the types AWS publishes no permissions of, `AWS::CloudFormation::CustomResource`
 `AWS::Redshift::ClusterSecurityGroup`, `AWS::Route53::RecordSetGroup` and `Custom::DynamoDBReplica`; the operations
 whose handler lists no action that changes something, such as the delete of an `AWS::EMR::Step` (`unasked` in the
 generated table names each); `iam:PassRole` for the `Ec2InstanceProfileArn` of Batch managed instances, which no AWS
-page or Service Reference entry says the caller must pass, and the roles in the task `Overrides` of a pipe; the key of a
-delivery stream's `DeliveryStreamEncryptionConfigurationInput`, which
-Floci's `StartDeliveryStreamEncryption` does not check either; and the reads of IAM itself, such as whether a role
-the template names exists. The reads, passwords and code under
+page or Service Reference entry says the caller must pass, and the roles in the task `Overrides` of a pipe; and the
+reads of IAM itself, such as whether a role the template names exists. The reads, passwords and code under
 [Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With
 enforcement off nothing is checked.
 

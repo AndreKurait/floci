@@ -175,6 +175,37 @@ Deviations from AWS: the buffered records are not encrypted; the status is `ENAB
 AWS](https://docs.aws.amazon.com/firehose/latest/APIReference/API_StartDeliveryStreamEncryption.html) only a stream that
 uses `DirectPut` can have one.
 
+### KMS keys {#kms-keys}
+
+A stream encrypted with a customer managed key needs an enabled symmetric encryption key, whether or not IAM is
+enforced. `CreateDeliveryStream`, `StartDeliveryStreamEncryption`, `PutRecord` and `PutRecordBatch` answer
+`InvalidKMSResourceException`, with AWS KMS's reason, for a key that is disabled, pending deletion or of another kind.
+Without enforcement a key AWS KMS holds nothing under is taken as it is.
+
+With [IAM enforcement](iam.md) on, the permissions the developer guide gives under [Server-side encryption with Direct
+PUT](https://docs.aws.amazon.com/firehose/latest/dev/encryption.html#sse-with-direct-put) are checked, in the caller's
+policies and the key's:
+
+| Request | Permissions on the key |
+|---|---|
+| `CreateDeliveryStream` and `StartDeliveryStreamEncryption` with `CUSTOMER_MANAGED_CMK` | `kms:CreateGrant` |
+| `PutRecord`, `PutRecordBatch` | `kms:GenerateDataKey` and `kms:Decrypt` |
+
+Each carries `kms:ViaService` `firehose.<region>.amazonaws.com`. The guide says not to assume anything of the encryption
+context Firehose sets, and nothing of what the grant holds, so a policy that limits either allows nothing here. A
+refusal is an `InvalidKMSResourceException` too. A refused `kms:CreateGrant` has the message AWS's emulator evaluation
+suite recorded: "AccessDenied by KMS while using the CMK. ...".
+
+A stack's delivery stream is checked as its service role, or as the caller of the operation without one. A service that
+puts records as a role is checked as that role: [EventBridge](eventbridge.md) rules and
+[Scheduler](scheduler.md), subscription filters of [CloudWatch Logs](cloudwatch.md), [SNS](sns.md) subscriptions,
+[SES](ses.md) event destinations and the `firehose` action of [AWS IoT](iot.md) rules. That the role needs the
+permissions is inferred from what the guide requires of who calls `PutRecord`. With enforcement off the first three ask
+nothing of the key.
+
+Deviations from AWS: Floci creates no grant on the key, so `kms:ListGrants` shows none, and buffered records are still
+delivered while the key cannot be used.
+
 ## Compression
 
 `CompressionFormat` is applied to the delivered object, adding the key extension and `Content-Encoding` AWS pairs with each format:

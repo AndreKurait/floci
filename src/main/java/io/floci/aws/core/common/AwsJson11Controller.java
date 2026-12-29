@@ -382,7 +382,7 @@ public class AwsJson11Controller {
                     Caller.signer(authorization));
             case "redshift-serverless" -> redshiftServerlessJsonHandler.handle(
                     action, request, region, authorization);
-            case "firehose" -> firehoseJsonHandler.handle(action, request, region);
+            case "firehose" -> firehoseJsonHandler.handle(action, request, region, Caller.signer(authorization));
             case "tagging" -> resourceGroupsTaggingJsonHandler.handle(action, request, region, authorization);
             case "codebuild" -> codeBuildJsonHandler.handle(action, request, region, regionResolver.getAccountId());
             case "codedeploy" -> codeDeployJsonHandler.handle(action, request, region);

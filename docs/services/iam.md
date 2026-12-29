@@ -3941,6 +3941,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   is `undocumented`: see [KMS keys](backup.md#kms-keys).
   S3 Vectors' come from the S3 user guide's list of required permissions, for the operations on vectors, and from AWS's
   create handlers of its two resource types: see [KMS keys](s3vectors.md#kms-keys).
+  Amazon Data Firehose's come from its developer guide, for the operations that turn a stream's encryption on and those
+  that put records. It says nothing of the encryption context or the grant, so the condition keys on them are
+  undecided: see [KMS keys](firehose.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

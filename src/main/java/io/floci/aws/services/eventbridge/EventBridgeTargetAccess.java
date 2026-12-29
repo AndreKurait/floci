@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -100,13 +101,14 @@ public class EventBridgeTargetAccess {
     public EventBridgeTargetAccess(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
                                    RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions,
                                    ServiceCallAuthorizer serviceCalls, SqsKeyAuthorizer queueKeys,
-                                   SnsKeyAuthorizer topicKeys, KinesisKeyAuthorizer streamKeys) {
+                                   SnsKeyAuthorizer topicKeys, KinesisKeyAuthorizer streamKeys,
+                                   FirehoseKeyAuthorizer deliveryStreamKeys) {
         this(config, roleTrust(Objects.requireNonNull(serviceRoles)),
                 iamDecision(Objects.requireNonNull(roleAccess), Objects.requireNonNull(roleSessions)),
                 iamActionDecision(roleAccess, roleSessions),
                 policyDecision(Objects.requireNonNull(serviceCalls)),
                 targetKeyDecision(Objects.requireNonNull(queueKeys), Objects.requireNonNull(topicKeys),
-                        Objects.requireNonNull(streamKeys)));
+                        Objects.requireNonNull(streamKeys), Objects.requireNonNull(deliveryStreamKeys)));
     }
 
     private EventBridgeTargetAccess(EmulatorConfig config, RoleTrust trust, RoleDecision decision,
@@ -176,19 +178,20 @@ public class EventBridgeTargetAccess {
      * not use: the SQS and Amazon SNS developer guides' "Key management" ask the key's policy to allow
      * {@code events.amazonaws.com} the actions a service that sends to an encrypted queue or topic needs. A Kinesis
      * stream's key is the role's to use: the Kinesis Data Streams developer guide has the producer's role allow
-     * {@code kms:GenerateDataKey} on it.
+     * {@code kms:GenerateDataKey} on it. So is a Firehose stream's: the Firehose developer guide asks it of who calls
+     * {@code PutRecord}, with {@code kms:Decrypt}.
      */
     private void requireTargetKey(String ruleArn, String ruleAccount, String targetArn, String roleArn) {
         if (AwsArnUtils.isArnFor(targetArn, "sqs") || AwsArnUtils.isArnFor(targetArn, "sns")
-                || AwsArnUtils.isArnFor(targetArn, "kinesis")) {
+                || AwsArnUtils.isArnFor(targetArn, "kinesis") || AwsArnUtils.isArnFor(targetArn, "firehose")) {
             targetKeyDecision.refusal(ruleArn, ruleAccount, targetArn, roleArn)
                     .ifPresent(reason -> refuse(ruleArn, targetArn, reason));
         }
     }
 
     /**
-     * Refuses, under IAM enforcement, a delivery to the Kinesis stream {@code streamArn} through {@code roleArn} when
-     * the stream is encrypted with a KMS key the role may not use for {@code kms:GenerateDataKey}.
+     * Refuses, under IAM enforcement, a delivery to the Kinesis or Firehose stream {@code streamArn} through
+     * {@code roleArn} when the stream is encrypted with a KMS key the role may not use to put a record.
      *
      * @throws AwsException {@code AccessDeniedException} when the role may not use the stream's key
      */
@@ -396,12 +399,14 @@ public class EventBridgeTargetAccess {
      * CloudWatch Events among the services that send {@code aws:SourceArn}.
      */
     private static TargetKeyDecision targetKeyDecision(SqsKeyAuthorizer queueKeys, SnsKeyAuthorizer topicKeys,
-                                                       KinesisKeyAuthorizer streamKeys) {
+                                                       KinesisKeyAuthorizer streamKeys,
+                                                       FirehoseKeyAuthorizer deliveryStreamKeys) {
         return (ruleArn, ruleAccount, targetArn, roleArn) -> {
-            if (AwsArnUtils.isArnFor(targetArn, "kinesis")) {
+            if (AwsArnUtils.isArnFor(targetArn, "kinesis") || AwsArnUtils.isArnFor(targetArn, "firehose")) {
                 return roleArn == null
                         ? Optional.of("The target " + targetArn + " has no RoleArn to use its key with.")
-                        : streamKeys.roleRefusal(roleArn, "PutRecord", targetArn);
+                        : streamKeys.roleRefusal(roleArn, "PutRecord", targetArn)
+                                .or(() -> deliveryStreamKeys.roleRefusal(roleArn, "PutRecord", targetArn));
             }
             if (AwsArnUtils.isArnFor(targetArn, "sns")) {
                 return roleArn == null

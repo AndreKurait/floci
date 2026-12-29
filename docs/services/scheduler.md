@@ -101,8 +101,9 @@ function its ARN names, qualified by the version or alias it names), `sns:Publis
 `states:StartExecution`, `kinesis:PutRecord`, `firehose:PutRecord`, `events:PutEvents` (each entry with its own
 `events:source` and `events:detail-type`) or `events:PutRawEvents` on the target. A `kinesis:PutRecord` to a stream
 encrypted under a customer managed key also needs the role's `kms:GenerateDataKey` on that key, as the direct request
-does, and a `PutEvents` or `PutRawEvents` to a V2 bus with one the role's `kms:Decrypt`. `tools/aws/fetch_scheduler_templated_targets.py` vendors
-those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
+does, a `firehose:PutRecord` to a stream with one the role's `kms:GenerateDataKey` and `kms:Decrypt`, and a `PutEvents`
+or `PutRawEvents` to a V2 bus with one the role's `kms:Decrypt`. `tools/aws/fetch_scheduler_templated_targets.py`
+vendors those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
 and a V2 bus's `PutEvents` or `PutRawEvents` among the templated targets of the `events` namespace. A universal target needs its `sns:Publish`,
 `sqs:SendMessage`, `lambda:InvokeFunction`, `states:StartExecution`, `cloudwatch:PutMetricData`,
 `sns:TagResource`, `batch:TagResource` or `fis:TagResource` (on the resource it tags, with the tags it sets),

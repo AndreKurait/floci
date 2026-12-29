@@ -8,6 +8,8 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
+import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
@@ -49,12 +51,15 @@ class EventBridgeKinesisKeyTest {
     private static final String ACCOUNT = "111122223333";
     private static final String RULE = "arn:aws:events:us-east-1:" + ACCOUNT + ":rule/orders";
     private static final String STREAM = "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/orders";
+    private static final String DELIVERY_STREAM =
+            "arn:aws:firehose:" + REGION + ":" + ACCOUNT + ":deliverystream/orders";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/delivery";
     private static final String EVENT = "{\"id\":\"evt-1\",\"detail\":{}}";
 
     private EmulatorConfig config;
     private EmulatorConfig.IamServiceConfig iam;
     private KinesisKeyAuthorizer streamKeys;
+    private FirehoseKeyAuthorizer deliveryStreamKeys;
 
     @BeforeEach
     void setUp() {
@@ -67,6 +72,7 @@ class EventBridgeKinesisKeyTest {
         when(services.iam()).thenReturn(iam);
         when(iam.enforcementEnabled()).thenReturn(true);
         streamKeys = mock(KinesisKeyAuthorizer.class);
+        deliveryStreamKeys = mock(FirehoseKeyAuthorizer.class);
     }
 
     @Test
@@ -89,13 +95,26 @@ class EventBridgeKinesisKeyTest {
         verify(streamKeys).roleRefusal(ROLE, "PutRecord", STREAM);
     }
 
+    // Catches: a record put into an encrypted Firehose stream as a role that may not use its key.
+    @Test
+    void requireStreamKey_aFirehoseStreamsKey_isAskedOfTheRoleToo() {
+        when(deliveryStreamKeys.roleRefusal(ROLE, "PutRecord", DELIVERY_STREAM))
+                .thenReturn(Optional.of("kms:Decrypt denied"));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> access().requireStreamKey(RULE, ACCOUNT, DELIVERY_STREAM, ROLE));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        access().requireStreamKey(RULE, ACCOUNT, DELIVERY_STREAM + "-2", ROLE);
+    }
+
     @Test
     void requireStreamKey_withoutIamEnforcement_checksNoKey() {
         when(iam.enforcementEnabled()).thenReturn(false);
 
         access().requireStreamKey(RULE, ACCOUNT, STREAM, ROLE);
 
-        verifyNoInteractions(streamKeys);
+        verifyNoInteractions(streamKeys, deliveryStreamKeys);
     }
 
     @Test
@@ -110,6 +129,23 @@ class EventBridgeKinesisKeyTest {
         assertThrows(AwsException.class, () -> invoker.invokeTarget(target(), EVENT, REGION, RULE));
 
         verifyNoInteractions(kinesis);
+    }
+
+    // Catches: a Firehose target whose key check is left out of the delivery.
+    @Test
+    void invokeTarget_aRoleThatMayNotUseAFirehoseStreamsKey_putsNoRecord() {
+        EventBridgeTargetAccess targetAccess = mock(EventBridgeTargetAccess.class);
+        doThrow(new AwsException("AccessDeniedException", "kms:Decrypt denied", 403))
+                .when(targetAccess).requireStreamKey(RULE, ACCOUNT, DELIVERY_STREAM, ROLE);
+        FirehoseService firehose = mock(FirehoseService.class);
+        Target target = target();
+        target.setArn(DELIVERY_STREAM);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> invoker(firehose, null, targetAccess).invokeTarget(target, EVENT, REGION, RULE));
+
+        assertEquals("kms:Decrypt denied", refused.getMessage());
+        verifyNoInteractions(firehose);
     }
 
     @Test
@@ -127,12 +163,17 @@ class EventBridgeKinesisKeyTest {
         return new EventBridgeTargetAccess(config, mock(ServiceRoleAuthorizer.class),
                 mock(RoleResourceAccessAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
                 mock(ServiceCallAuthorizer.class), mock(SqsKeyAuthorizer.class), mock(SnsKeyAuthorizer.class),
-                streamKeys);
+                streamKeys, deliveryStreamKeys);
     }
 
     private EventBridgeInvoker invoker(KinesisService kinesis, EventBridgeTargetAccess targetAccess) {
+        return invoker(null, kinesis, targetAccess);
+    }
+
+    private EventBridgeInvoker invoker(FirehoseService firehose, KinesisService kinesis,
+                                       EventBridgeTargetAccess targetAccess) {
         return new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
-                null, null, kinesis, null, null, null, null, mock(RedshiftDataService.class),
+                null, firehose, kinesis, null, null, null, null, mock(RedshiftDataService.class),
                 allowing(RedshiftTargetAuthorizer.class),
                 mock(ServiceRegistry.class), mock(RegionResolver.class), JacksonConfig.jsonMapper(), config, null, null,
                 targetAccess);
