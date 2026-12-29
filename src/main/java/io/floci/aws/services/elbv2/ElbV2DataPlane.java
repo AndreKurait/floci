@@ -3517,10 +3517,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         Object multiValueHeaders = lambdaResp.get("multiValueHeaders");
         if (multiValueHeaders instanceof Map<?, ?> mvh) {
             for (Map.Entry<?, ?> entry : mvh.entrySet()) {
-                if (entry.getValue() instanceof List<?> values) {
-                    for (Object v : values) {
-                        req.response().putHeader(String.valueOf(entry.getKey()), String.valueOf(v));
-                    }
+                if (entry.getValue() instanceof List<?> values && !values.isEmpty()) {
+                    req.response().putHeader(String.valueOf(entry.getKey()), values.stream().map(String::valueOf).toList());
                 }
             }
         }
