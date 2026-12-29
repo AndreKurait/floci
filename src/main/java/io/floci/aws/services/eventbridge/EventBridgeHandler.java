@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Archive;
 import io.floci.aws.services.eventbridge.model.ArchiveState;
@@ -1006,16 +1007,26 @@ public class EventBridgeHandler {
         };
     }
 
-    private Map<String, String> parseTagsArray(JsonNode tagsNode) {
+    /** The tags of a request. EventBridge's model requires the key and the value of each. */
+    private static Map<String, String> parseTagsArray(JsonNode tagsNode) {
         Map<String, String> tags = new HashMap<>();
-        if (tagsNode != null && tagsNode.isArray()) {
-            for (JsonNode tag : tagsNode) {
-                String key = JsonNodes.asText(tag.path("Key"), null);
-                String value = JsonNodes.asText(tag.path("Value"), null);
-                if (key != null) {
-                    tags.put(key, value);
-                }
+        List<String> violations = new ArrayList<>();
+        for (int i = 0; tagsNode.isArray() && i < tagsNode.size(); i++) {
+            JsonNode tag = tagsNode.get(i);
+            if (!tag.isObject()) {
+                continue;
             }
+            String member = "tags." + (i + 1) + ".member.";
+            if (!tag.hasNonNull("Key")) {
+                violations.add(SmithyValidationErrors.notNull(member + "key"));
+            }
+            if (!tag.hasNonNull("Value")) {
+                violations.add(SmithyValidationErrors.notNull(member + "value"));
+            }
+            tags.put(JsonNodes.asText(tag.path("Key"), null), JsonNodes.asText(tag.path("Value"), null));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
         }
         return tags;
     }
