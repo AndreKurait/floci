@@ -1331,6 +1331,11 @@ final class CognitoAuthFlowHandler {
             user = service.adminGetUser(pool.getId(), username);
         } catch (AwsException exception) {
             if (!CognitoErrors.hidesUnknownUser(client, exception)) {
+                if ("PASSWORD".equals(preferred) && params.containsKey("PASSWORD")
+                        && allowedFirstAuthFactors(pool).contains("PASSWORD")) {
+                    // The pool's UserMigration trigger may know the user, as in USER_PASSWORD_AUTH.
+                    return authenticateWithPassword(pool, client, params, clientMetadata, false);
+                }
                 throw exception;
             }
             return simulatedUserAuth(pool, client, username, preferred, params, clientMetadata);

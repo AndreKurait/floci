@@ -2026,7 +2026,7 @@ class CognitoLambdaTriggersTest {
 
     /** AWS invokes the trigger for "USER_AUTH (with a password)", whether it comes at once or in an answer. */
     @ParameterizedTest
-    @CsvSource({"ENABLED, true", "ENABLED, false"})
+    @CsvSource({"ENABLED, true", "ENABLED, false", "LEGACY, true", ", true"})
     void userMigrationSignsAMissingUserInWithTheChosenPassword(String prevention, boolean atOnce) {
         UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
         UserPoolClient client = createClient(pool);

@@ -38,6 +38,10 @@ A function without that is not invoked: the request fails with `UnexpectedLambda
 `<Trigger> invocation failed due to error AccessDeniedException.`, as on AWS, and what it stored before the trigger
 stays, such as a confirmed user or a changed email. A `UserMigration` that may not be invoked migrates no user.
 
+A sign-in with a password for a username the pool does not hold invokes the pool's `UserMigration` trigger with
+`UserMigration_Authentication`: `USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH`, and `USER_AUTH` with
+`PREFERRED_CHALLENGE` `PASSWORD` and the `PASSWORD` in the request.
+
 `ForgotPassword` for a username the pool does not hold invokes the pool's `UserMigration` trigger with
 `UserMigration_ForgotPassword`, as
 [AWS does](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-migrate-user.html). The function
