@@ -13,6 +13,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
@@ -21,9 +22,12 @@ import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.InterfacePermissionType;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
+import software.amazon.awssdk.services.ec2.model.Tag;
+import software.amazon.awssdk.services.ec2.model.TagDescription;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 import static org.awaitility.Awaitility.await;
@@ -36,7 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * DetachNetworkInterface of another account's interface, attached under an {@code INSTANCE-ATTACH} permission to an
  * instance of the caller's, is checked on that instance and interface as the caller's own attachment is: a Deny on
  * the instance's ARN refuses it, where the request was once checked on {@code instance/*} and
- * {@code network-interface/*} and the Deny never matched.
+ * {@code network-interface/*} and the Deny never matched. A request to tag such an
+ * interface is decided on the tags the caller's own account gave it.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -105,6 +110,97 @@ class Ec2ForeignInterfaceDetachIamIntegrationTest {
             assertEquals("UnauthorizedOperation", error.awsErrorDetails().errorCode());
             fixture.assertAttached();
         }
+    }
+
+    /**
+     * "For tag-based access control to shared resources, each AWS account must assign its own set of tags to control
+     * access to the resource" (Tag your Amazon EC2 resources, EC2 User Guide).
+     */
+    @Test
+    void anAllowByTagOfAForeignInterfaceReadsTheGranteesOwnTags() throws Exception {
+        try (Ec2Client admin = admin(); Ec2Client owner = interfaceOwner(); Attachment fixture = attach(admin, owner)) {
+            String policy = policy(tagStatement("Allow", fixture.interfaceId(), "team", "network"));
+            tag(owner, fixture, "team", "network");
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "tag-foreign-allow-", "tag", policy);
+                    Ec2Client caller = caller(user)) {
+                assertRefused(() -> tag(caller, fixture, "stage", "test"));
+                assertRefused(() -> untag(caller, fixture, "team"));
+
+                tag(admin, fixture, "team", "network");
+                tag(caller, fixture, "stage", "test");
+                untag(caller, fixture, "stage");
+            }
+            assertEquals(List.of("team"), tagKeys(admin, fixture));
+            assertEquals(List.of("team"), tagKeys(owner, fixture));
+        }
+    }
+
+    @Test
+    void aDenyByTagOfAForeignInterfaceReadsTheGranteesOwnTags() throws Exception {
+        try (Ec2Client admin = admin(); Ec2Client owner = interfaceOwner(); Attachment fixture = attach(admin, owner)) {
+            String policy = policy(tagStatement("Allow", fixture.interfaceId(), null, null) + ","
+                    + tagStatement("Deny", fixture.interfaceId(), "locked", "true"));
+            tag(owner, fixture, "locked", "true");
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "tag-foreign-deny-", "tag", policy);
+                    Ec2Client caller = caller(user)) {
+                tag(caller, fixture, "stage", "test");
+                assertEquals(List.of("stage"), tagKeys(admin, fixture));
+                assertEquals(List.of("locked"), tagKeys(owner, fixture));
+
+                tag(admin, fixture, "locked", "true");
+                assertRefused(() -> tag(caller, fixture, "stage", "changed"));
+                assertRefused(() -> untag(caller, fixture, "stage"));
+                assertRefused(() -> untag(caller, fixture, "locked"));
+            }
+            assertEquals(List.of("locked", "stage"), tagKeys(admin, fixture));
+        }
+    }
+
+    @Test
+    void aGranteeAllowedOnAnotherInterfaceOnlyCannotTagAForeignOne() throws Exception {
+        try (Ec2Client admin = admin(); Ec2Client owner = interfaceOwner(); Attachment fixture = attach(admin, owner)) {
+            String policy = policy(tagStatement("Allow", "eni-0123456789abcdef0", null, null));
+            tag(admin, fixture, "team", "network");
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "tag-foreign-other-", "tag", policy);
+                    Ec2Client caller = caller(user)) {
+                assertRefused(() -> tag(caller, fixture, "stage", "test"));
+                assertRefused(() -> untag(caller, fixture, "team"));
+            }
+            assertEquals(List.of("team"), tagKeys(admin, fixture));
+        }
+    }
+
+    private static void assertRefused(Executable request) {
+        Ec2Exception error = assertThrows(Ec2Exception.class, request);
+        assertEquals(403, error.statusCode());
+        assertEquals("UnauthorizedOperation", error.awsErrorDetails().errorCode());
+    }
+
+    private static String policy(String statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
+    }
+
+    /** On the interface's ARN in the grantee's account; with {@code tagKey} only where the interface has that tag. */
+    private static String tagStatement(String effect, String interfaceId, String tagKey, String tagValue) {
+        String interfaceArn = AwsArnUtils.Arn.of("ec2", "us-east-1", INSTANCE_OWNER,
+                "network-interface/" + interfaceId).toString();
+        String condition = tagKey == null ? "" : ",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/" + tagKey
+                + "\":\"" + tagValue + "\"}}";
+        return "{\"Effect\":\"" + effect + "\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\"],\"Resource\":\""
+                + interfaceArn + "\"" + condition + "}";
+    }
+
+    private static void untag(Ec2Client client, Attachment fixture, String key) {
+        client.deleteTags(r -> r.resources(fixture.interfaceId()).tags(Tag.builder().key(key).build()));
+    }
+
+    private static void tag(Ec2Client client, Attachment fixture, String key, String value) {
+        client.createTags(r -> r.resources(fixture.interfaceId()).tags(Tag.builder().key(key).value(value).build()));
+    }
+
+    private static List<String> tagKeys(Ec2Client client, Attachment fixture) {
+        return client.describeTags(r -> r.filters(Filter.builder().name("resource-id").values(fixture.interfaceId())
+                .build())).tags().stream().map(TagDescription::key).sorted().toList();
     }
 
     /**

@@ -136,6 +136,76 @@ class Ec2NetworkInterfaceCrossAccountAttachIntegrationTest {
         assertEquals(OWNER, device.getOwnerId());
     }
 
+    private static List<String> tagValues(String account, String eni) {
+        return values(call(account, "DescribeTags", "Filter.1.Name", "resource-id", "Filter.1.Value.1", eni),
+                "DescribeTagsResponse.tagSet.item.value");
+    }
+
+    private static ValidatableResponse tag(String account, String eni, String value) {
+        return call(account, "CreateTags", "ResourceId.1", eni, "Tag.1.Key", "team", "Tag.1.Value", value);
+    }
+
+    /**
+     * "When you tag public or shared resources, the tags you assign are available only to your AWS account; no other
+     * AWS account will have access to those tags" (Tag your Amazon EC2 resources, EC2 User Guide).
+     */
+    @Test
+    void theTagsOfAnAccountGrantedInstanceAttachAreItsOwn() {
+        String eni = ownersInterface();
+        tag(OWNER, eni, "owner").statusCode(200);
+        tag(GRANTEE, eni, "grantee").statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceID.NotFound"));
+
+        String permission = grantInstanceAttach(eni, GRANTEE);
+        tag(GRANTEE, eni, "grantee").statusCode(200);
+        tag(STRANGER, eni, "stranger").statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceID.NotFound"));
+
+        assertEquals(List.of("grantee"), tagValues(GRANTEE, eni));
+        assertEquals(List.of("owner"), tagValues(OWNER, eni));
+        assertEquals(List.of("owner"), values(call(OWNER, "DescribeNetworkInterfaces", "NetworkInterfaceId.1", eni),
+                "DescribeNetworkInterfacesResponse.networkInterfaceSet.item.tagSet.item.value"));
+
+        call(GRANTEE, "DeleteTags", "ResourceId.1", eni, "Tag.1.Key", "team").statusCode(200);
+        assertEquals(List.of(), tagValues(GRANTEE, eni));
+        assertEquals(List.of("owner"), tagValues(OWNER, eni));
+
+        call(GRANTEE, "CreateTags", "ResourceId.1", eni, "Tag.1.Key", "team", "Tag.1.Value", "again",
+                "Tag.2.Key", "stage", "Tag.2.Value", "test").statusCode(200);
+        call(OWNER, "DeleteNetworkInterfacePermission", "NetworkInterfacePermissionId", permission).statusCode(200);
+        tag(GRANTEE, eni, "late").statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceID.NotFound"));
+        call(GRANTEE, "DeleteTags", "ResourceId.1", eni, "Tag.1.Key", "stage").statusCode(200);
+        assertEquals(List.of("again"), tagValues(GRANTEE, eni));
+
+        call(OWNER, "DeleteNetworkInterface", "NetworkInterfaceId", eni).statusCode(200);
+        assertEquals(List.of(), tagValues(GRANTEE, eni));
+        assertEquals(List.of(), tagValues(OWNER, eni));
+    }
+
+    /** "If you delete a resource, any tags for the resource are also deleted", on the same page. */
+    @Test
+    void theTagsOfBothAccountsEndOnlyWithTheInterface() {
+        String eni = ownersInterface();
+        grantInstanceAttach(eni, GRANTEE);
+        tag(OWNER, eni, "owner").statusCode(200);
+        tag(GRANTEE, eni, "grantee").statusCode(200);
+        String first = runningInstance(GRANTEE);
+        attach(GRANTEE, eni, first);
+        call(GRANTEE, "TerminateInstances", "InstanceId.1", first).statusCode(200);
+        assertEquals(List.of("owner"), tagValues(OWNER, eni));
+        assertEquals(List.of("grantee"), tagValues(GRANTEE, eni));
+
+        String second = runningInstance(OWNER);
+        String attachment = attach(OWNER, eni, second);
+        call(OWNER, "ModifyNetworkInterfaceAttribute", "NetworkInterfaceId", eni,
+                "Attachment.AttachmentId", attachment, "Attachment.DeleteOnTermination", "true").statusCode(200);
+        call(OWNER, "TerminateInstances", "InstanceId.1", second).statusCode(200);
+        call(OWNER, "DescribeNetworkInterfaces", "NetworkInterfaceId.1", eni).statusCode(400);
+        assertEquals(List.of(), tagValues(OWNER, eni));
+        assertEquals(List.of(), tagValues(GRANTEE, eni));
+    }
+
     @Test
     void anAccountAttachesAnotherAccountsInterfaceOnlyOnceGrantedInstanceAttach() {
         String eni = ownersInterface();
@@ -353,6 +423,19 @@ class Ec2NetworkInterfaceCrossAccountAttachIntegrationTest {
                 () -> call(OWNER, "DescribeNetworkInterfaces", "NetworkInterfaceId.1", eni).statusCode(200)
                         .body("DescribeNetworkInterfacesResponse.networkInterfaceSet.item.status",
                                 equalTo("available")));
+    }
+
+    @Test
+    void theInstancesAccountCannotEndTheOwnersTags() {
+        String eni = ownersInterface();
+        tag(OWNER, eni, "owner").statusCode(200);
+        grantInstanceAttach(eni, GRANTEE);
+        String instanceId = runningInstance(GRANTEE);
+        keepAfterTermination(GRANTEE, eni, attach(GRANTEE, eni, instanceId));
+        call(GRANTEE, "TerminateInstances", "InstanceId.1", instanceId).statusCode(200);
+
+        assertInterfaceNotFound(GRANTEE, "DeleteNetworkInterface", "NetworkInterfaceId", eni);
+        assertEquals(List.of("owner"), tagValues(OWNER, eni));
     }
 
     /** Asks for it, whatever the answer is. */
