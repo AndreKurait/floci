@@ -2247,13 +2247,14 @@ class IamServiceTest {
                 EMPTY_POLICY_DOCUMENT)).getMessage());
         assertEquals(recorded, assertThrows(AwsException.class,
                 () -> iamService.deleteRolePermissionsBoundary(roleName)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.detachRolePolicy(roleName,
+                "arn:aws:iam::aws:policy/ReadOnlyAccess")).getMessage());
 
-        // Nothing recorded DetachRolePolicy's refusal, so it keeps this emulator's own sentence.
-        AwsException detach = assertThrows(AwsException.class,
-                () -> iamService.detachRolePolicy(roleName, "arn:aws:iam::aws:policy/ReadOnlyAccess"));
-        assertEquals("UnmodifiableEntity", detach.getErrorCode());
+        // Nothing recorded DeleteRolePolicy's refusal, so it keeps this emulator's own sentence.
+        AwsException inline = assertThrows(AwsException.class, () -> iamService.deleteRolePolicy(roleName, "inline"));
+        assertEquals("UnmodifiableEntity", inline.getErrorCode());
         assertEquals("Role " + roleName + " is a service-linked role for es.amazonaws.com; "
-                + "request the change through that service.", detach.getMessage());
+                + "request the change through that service.", inline.getMessage());
     }
 
     @Test

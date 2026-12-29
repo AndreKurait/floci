@@ -112,15 +112,13 @@ REQUIRED_BY_HAND = (
 #
 # A service-linked role's custom suffix answers `InvalidInput` rather than a validation error at
 # all, "Custom suffix is not allowed for <service>", which is a recorded refusal across roughly
-# eighty principals. `Encoding` on `GetSSHPublicKey` is answered
-# with the modelled `UnrecognizedPublicKeyEncoding` rather than as a constraint at all. The
-# simulators answer an empty `ActionNames`, `PolicyInputList` or `PolicySourceArn` with a sentence
-# of their own, "At least one ActionNames member is required.", which no capture here moves.
-# `PolicyInputList` keeps that only where the operation requires it, which is `SimulateCustomPolicy`:
-# on `SimulatePrincipalPolicy` the member is optional, so there is no sentence in front of the walk
-# to protect and the member is read here, a document held to the 131072 characters and the printable
-# set `policyDocumentType` declares. And
-# `TagKeys` on the untag operations is answered against the list as a whole, "Value at 'tagKeys'
+# eighty principals. The simulators answer an empty `ActionNames`, `PolicyInputList` or
+# `PolicySourceArn` with a sentence of their own, "At least one ActionNames member is required.",
+# which no capture here moves. `PolicyInputList` keeps that only where the operation requires it,
+# which is `SimulateCustomPolicy`: on `SimulatePrincipalPolicy` the member is optional, so there
+# is no sentence in front of the walk to protect and the member is read here, a document held to
+# the 131072 characters and the printable set `policyDocumentType` declares. And `TagKeys` on the
+# untag operations is answered against the list as a whole, "Value at 'tagKeys'
 # failed to satisfy constraint: Member must satisfy constraint: [...]", where the walk names the
 # member that broke it under its own index: both forms are readings, and this is the one those
 # operations merged.
@@ -142,7 +140,6 @@ REQUIRED_BY_HAND = (
 # member the model declares rather than as the sentence that was never AWS's.
 MEMBERS_BY_HAND = {
     "CreateServiceLinkedRole": ("CustomSuffix",),
-    "GetSSHPublicKey": ("Encoding",),
     "SimulateCustomPolicy": ("ActionNames", "PolicyInputList"),
     "SimulatePrincipalPolicy": ("ActionNames", "PolicySourceArn"),
     "UntagInstanceProfile": ("TagKeys",),

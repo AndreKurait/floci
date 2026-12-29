@@ -281,6 +281,9 @@
     "iam": {
       "code": "InvalidInput",
       "message": "Tag keys beginning with aws: are reserved for system use.",
+      "untag": {
+        "message": "The provided tag keys must not start with any case of \"aws:\", e.g. \"AWS:\", \"Aws:\", etc. since they are reserved AWS system tag keys."
+      },
       "checks": [
         "iam/check_tag_instance_profile_reserved_prefix_rejected.py",
         "iam/check_tag_mfa_device_reserved_prefix_rejected.py",

@@ -108,6 +108,9 @@ public class IamQueryHandler {
     private static final int MAX_TAG_LIST_MEMBERS = 50;
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
+    /** {@code role-template/{servicePrincipal}/{templateName}:{majorVersion}}, the version without leading zeros. */
+    private static final Pattern ROLE_TEMPLATE = Pattern.compile("role-template/[^/:]+/[^/:]+:[1-9][0-9]*");
+
     private static final Pattern TAG_KEY_PATTERN = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]+");
     private static final Pattern TAG_VALUE_PATTERN = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
 
@@ -595,18 +598,10 @@ public class IamQueryHandler {
     }
 
     /**
-     * {@code GetMFADevice} reads a FIDO security key, and no IAM operation creates one, so
-     * {@code NoSuchEntity} is the only answer it can give. The reference says of
-     * {@code SerialNumber} that "For this API, we only accept FIDO security key ARNs", and the
-     * page models that 404 and {@code ServiceFailure} and nothing else, so there is no other
-     * refusal to prefer for a serial naming nothing.
-     *
-     * <p>A virtual device's serial is refused the same way, deliberately.
-     * {@code CreateVirtualMFADevice} is the only operation here that mints a device and it mints
-     * one under {@code mfa/}, which is not a FIDO key, so answering with it would hand back a
-     * device AWS would not return for the same request. Reading one is still better than refusing
-     * the action outright, which is what this answered before: a 404 the SDK models beats an
-     * {@code UnsupportedOperation} it does not.
+     * {@code GetMFADevice} reads a FIDO security key, and no IAM operation creates one, so every serial is
+     * refused. The reference says of {@code SerialNumber} that "For this API, we only accept FIDO security key
+     * ARNs", and AWS is recorded answering the same {@code ValidationError} for a virtual device's serial and for
+     * the ARN of a security key that is not there.
      *
      * <p>The declared shapes are read first, as the validation ahead of the operation does. A
      * {@code UserName} the request carries is a value even when it is blank, the member being
@@ -624,8 +619,10 @@ public class IamQueryHandler {
                     USER_NAME_PATTERN);
             iamService.getUser(userName);
         }
-        throw new AwsException("NoSuchEntity",
-                "The MFA device with serial number " + serialNumber + " cannot be found.", 404);
+        throw new AwsException("ValidationError",
+                "The MFA device serial number sent in the request is invalid or not supported by this API. Currently, "
+                        + "only hardware FIDO security keys are supported. Please use the compatible device or API.",
+                400);
     }
 
     private Response handleCreateLoginProfile(MultivaluedMap<String, String> params, String authorization) {
@@ -1340,8 +1337,9 @@ public class IamQueryHandler {
         AccountPasswordPolicy policy = iamService.getAccountPasswordPolicy()
                 .orElse(null);
         if (policy == null) {
-            return AwsQueryResponse.error("NoSuchEntity",
-                    "The account policy with name PasswordPolicy cannot be found.", AwsNamespaces.IAM, 404);
+            // Another sentence than the delete's: AWS names the policy here by the account it would be of.
+            return AwsQueryResponse.error("NoSuchEntity", "The Password Policy with domain name "
+                    + regionResolver.getAccountId() + " cannot be found.", AwsNamespaces.IAM, 404);
         }
         return Response.ok(AwsQueryResponse.envelope(
                 "GetAccountPasswordPolicy", AwsNamespaces.IAM, passwordPolicyXml(policy))).build();
@@ -1637,12 +1635,29 @@ public class IamQueryHandler {
      *
      * <p>{@code TemplateArn} is held to its declared length first and {@code MinorVersion} is read
      * as the integer it is declared to be, so a request malformed in either is the 400 ahead of
-     * the lookup rather than this 404.
+     * the lookup rather than this 404. So is an ARN of another account than {@code aws} or of another form than
+     * a role template's.
      */
     private Response handleGetRoleTemplateVersion(MultivaluedMap<String, String> params) {
         String templateArn = requireParam(params, "TemplateArn");
         requireIntegerIfPresent(params, "MinorVersion");
-        throw noSuchRoleTemplate(templateArn);
+        requireRoleTemplateArn(templateArn);
+        throw new AwsException("NoSuchEntity", "Role Template " + templateArn + " cannot be found.", 404);
+    }
+
+    /** Refuses an ARN that is no role template's, which {@code AcquireRole} answers as a template that is not there. */
+    private static void requireRoleTemplateArn(String templateArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(templateArn);
+        String invalid = "The specified role template ARN is not valid. ";
+        if (!"aws".equals(arn.accountId())) { // partition-literal: the account field of what AWS publishes
+            throw new AwsException("ValidationError", invalid + "The ARN must use 'aws' as the account field (e.g., "
+                    + "arn:aws:iam::aws:role-template/...).", 400); // partition-literal: AWS's own example
+        }
+        if (!"iam".equals(arn.service()) || !ROLE_TEMPLATE.matcher(arn.resource()).matches()) {
+            throw new AwsException("ValidationError", invalid + "Expected format is: "
+                    + "arn:{partition}:iam::aws:role-template/{servicePrincipal}/{templateName}:{majorVersion} "
+                    + "(majorVersion must be a positive integer with no leading zeros).", 400);
+        }
     }
 
     /**
@@ -1661,12 +1676,7 @@ public class IamQueryHandler {
     private Response handleAcquireRole(MultivaluedMap<String, String> params) {
         String templateArn = requireParam(params, "TemplateArn");
         requireIntegerIfPresent(params, "TemplateMinorVersion");
-        throw noSuchRoleTemplate(templateArn);
-    }
-
-    private static AwsException noSuchRoleTemplate(String templateArn) {
-        return new AwsException("NoSuchEntity",
-                "The role template with ARN " + templateArn + " cannot be found.", 404);
+        throw new AwsException("NoSuchEntity", "Role template not found: " + templateArn, 404);
     }
 
     // =========================================================================
@@ -3725,8 +3735,7 @@ public class IamQueryHandler {
         IamArn parsed = requireIamArn(accountId, arn);
         return switch (ArnResourcePrefix.forStem(IamResourceType.values(), parsed.type())) {
             case USER -> {
-                IamUser user = requireMatchingArn(iamService.getUser(parsed.name()).getArn(), arn,
-                        iamService.getUser(parsed.name()));
+                IamUser user = reported(iamService.findUser(parsed.name()), IamUser::getArn, arn);
                 // The report lists "every AWS service that the resource could access using
                 // permissions policies", so a permission applied to a user without being attached
                 // counts: a user with no policies of their own still reaches IAM while the
@@ -3739,13 +3748,11 @@ public class IamQueryHandler {
                 yield new AccessAdvisorTarget(documents, List.of(entityOf(user)));
             }
             case ROLE -> {
-                IamRole role = requireMatchingArn(iamService.getRole(parsed.name()).getArn(), arn,
-                        iamService.getRole(parsed.name()));
+                IamRole role = reported(iamService.findRole(accountId, parsed.name()), IamRole::getArn, arn);
                 yield new AccessAdvisorTarget(identityPolicyDocuments(accountId, arn), List.of(entityOf(role)));
             }
             case GROUP -> {
-                IamGroup group = requireMatchingArn(iamService.getGroup(parsed.name()).getArn(), arn,
-                        iamService.getGroup(parsed.name()));
+                IamGroup group = reported(iamService.findGroup(accountId, parsed.name()), IamGroup::getArn, arn);
                 List<ServiceLastAccessedEntity> members = new ArrayList<>();
                 for (String member : group.getUserNames()) {
                     // A looked-up-by-name member can be gone by now, since the membership list is a
@@ -3756,7 +3763,7 @@ public class IamQueryHandler {
                 yield new AccessAdvisorTarget(identityPolicyDocuments(accountId, arn), members);
             }
             case POLICY -> {
-                IamPolicy policy = iamService.getPolicy(arn);
+                IamPolicy policy = reported(iamService.findPolicy(arn), IamPolicy::getArn, arn);
                 IamService.PolicyEntities holders = iamService.listEntitiesForPolicy(arn);
                 // A user reached through an attached group could have used the policy exactly as a
                 // directly attached one could, so AWS reports it too. Keyed by ARN because a user
@@ -3780,8 +3787,7 @@ public class IamQueryHandler {
                 yield new AccessAdvisorTarget(List.of(defaultPolicyDocument(policy)),
                         List.copyOf(byArn.values()));
             }
-            case null, default -> throw new AwsException("InvalidInput",
-                    "The ARN " + arn + " must identify an IAM user, group, role, or policy.", 400);
+            case null, default -> throw unsupportedEntity(arn);
         };
     }
 
@@ -3796,15 +3802,20 @@ public class IamQueryHandler {
     }
 
     /**
-     * Rejects an ARN whose path does not match the resolved entity's own. A name is unique within
-     * an account, so the lookup finds the right entity, but an ARN carrying the wrong path names
-     * nothing in AWS and must not resolve here either.
+     * The entity a report is asked for. A name is unique within an account, so the lookup finds the right entity,
+     * but an ARN carrying the wrong path names nothing in AWS and must not resolve here either.
      */
-    private <T> T requireMatchingArn(String resolvedArn, String requestedArn, T entity) {
-        if (!requestedArn.equals(resolvedArn)) {
-            throw new AwsException("NoSuchEntity", "The ARN " + requestedArn + " cannot be found.", 404);
-        }
-        return entity;
+    private static <T> T reported(Optional<T> found, Function<T, String> arnOf, String requestedArn) {
+        return found.filter(entity -> requestedArn.equals(arnOf.apply(entity)))
+                .orElseThrow(() -> noSuchArn(requestedArn));
+    }
+
+    private static AwsException noSuchArn(String arn) {
+        return new AwsException("NoSuchEntity", "ARN " + arn + " does not exist.", 404);
+    }
+
+    private static AwsException unsupportedEntity(String arn) {
+        return new AwsException("InvalidInput", "Invalid Entity Arn: " + arn + " is not supported.", 400);
     }
 
     /** An IAM ARN split into the parts needed to resolve it, with the account already checked. */
@@ -3831,7 +3842,7 @@ public class IamQueryHandler {
         boolean awsManaged = "aws".equals(parsed.accountId()); // partition-literal: managed-policy account
         if (!awsManaged && parsed.accountId() != null && !parsed.accountId().isEmpty()
                 && !parsed.accountId().equals(accountId)) {
-            throw new AwsException("NoSuchEntity", "The ARN " + arn + " cannot be found.", 404);
+            throw noSuchArn(arn);
         }
         String resource = parsed.resource();
         if (awsManaged && !resource.startsWith(IamResourceType.POLICY.prefix())) {
@@ -3839,8 +3850,7 @@ public class IamQueryHandler {
         }
         int slash = resource.indexOf('/');
         if (slash < 0) {
-            throw new AwsException("InvalidInput",
-                    "The ARN " + arn + " must identify an IAM user, group, role, or policy.", 400);
+            throw unsupportedEntity(arn);
         }
         return new IamArn(resource.substring(0, slash), resource.substring(resource.lastIndexOf('/') + 1));
     }
@@ -3854,8 +3864,7 @@ public class IamQueryHandler {
         IamArn parsed = requireIamArn(accountId, arn);
         return switch (ArnResourcePrefix.forStem(IamResourceType.values(), parsed.type())) {
             case USER -> {
-                IamUser user = iamService.getUser(parsed.name());
-                requireMatchingArn(user.getArn(), arn, user);
+                IamUser user = reported(iamService.findUser(parsed.name()), IamUser::getArn, arn);
                 List<GrantingPolicy> policies = new ArrayList<>();
                 collectUserPolicies(user.getUserName(), policies);
                 for (IamGroup group : iamService.listGroupsForUser(user.getUserName())) {
@@ -3864,15 +3873,13 @@ public class IamQueryHandler {
                 yield policies;
             }
             case GROUP -> {
-                IamGroup group = iamService.getGroup(parsed.name());
-                requireMatchingArn(group.getArn(), arn, group);
+                IamGroup group = reported(iamService.findGroup(accountId, parsed.name()), IamGroup::getArn, arn);
                 List<GrantingPolicy> policies = new ArrayList<>();
                 collectGroupPolicies(group.getGroupName(), policies);
                 yield policies;
             }
             case ROLE -> {
-                IamRole role = iamService.getRole(parsed.name());
-                requireMatchingArn(role.getArn(), arn, role);
+                IamRole role = reported(iamService.findRole(accountId, parsed.name()), IamRole::getArn, arn);
                 List<GrantingPolicy> policies = new ArrayList<>();
                 for (IamPolicy policy : iamService.listAttachedRolePolicies(role.getRoleName(), null)) {
                     policies.add(GrantingPolicy.managed(policy, defaultPolicyDocument(policy)));
@@ -3883,8 +3890,7 @@ public class IamQueryHandler {
                 }
                 yield policies;
             }
-            case null, default -> throw new AwsException("InvalidInput",
-                    "The ARN " + arn + " must identify an IAM user, group, or role.", 400);
+            case null, default -> throw unsupportedEntity(arn);
         };
     }
 

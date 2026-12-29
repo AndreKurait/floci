@@ -429,7 +429,7 @@ class AccountPropertiesIntegrationTest {
 
         iam("EnableOutboundWebIdentityFederation").when().post("/").then().statusCode(409)
             .body(containsString("FeatureEnabled"))
-            .body(containsString("cannot enable the feature multiple times"));
+            .body(containsString("already enabled for account"));
 
         iam("GetOutboundWebIdentityFederationInfo").when().post("/").then().statusCode(200)
             .body(info + "IssuerIdentifier", equalTo(issuer))
@@ -438,7 +438,7 @@ class AccountPropertiesIntegrationTest {
         iam("DisableOutboundWebIdentityFederation").when().post("/").then().statusCode(200);
         iam("DisableOutboundWebIdentityFederation").when().post("/").then().statusCode(404)
             .body(containsString("FeatureDisabled"))
-            .body(containsString("cannot disable the feature multiple times"));
+            .body(containsString("already disabled for account"));
 
         // Re-enabling returns the same issuer: a relying party has pinned it.
         String reissued = iam("EnableOutboundWebIdentityFederation")

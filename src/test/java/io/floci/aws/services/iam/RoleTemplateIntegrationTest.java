@@ -3,6 +3,8 @@ package io.floci.aws.services.iam;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -10,7 +12,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
 /**
- * The two role template operations over the wire. Both answer {@code NoSuchEntity} for every ARN,
+ * The two role template operations over the wire. Both answer {@code NoSuchEntity} for every template's ARN,
  * and that is the faithful answer rather than a stub: role templates are AWS's own, the user guide
  * having role manager use "AWS-managed role templates", and the model publishes no operation that
  * creates, lists, updates or deletes one, so no account holds a template to read or to acquire a
@@ -47,8 +49,39 @@ class RoleTemplateIntegrationTest {
             .statusCode(404)
             .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"))
             .body("ErrorResponse.Error.Message",
-                    equalTo("The role template with ARN " + TEMPLATE_ARN + " cannot be found."))
+                    equalTo("Role Template " + TEMPLATE_ARN + " cannot be found."))
             .body(not(containsString("UnsupportedOperation")));
+    }
+
+    /**
+     * The read holds the ARN to a template's own form and account, as AWS is recorded answering each of these, where
+     * the acquire looks for a template under whatever ARN it is given.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            arn:aws:iam::aws:role-template/absent-template | %s
+            arn:aws:iam::aws:role-template/ec2.amazonaws.com/Absent:01 | %s
+            arn:aws:iam::aws:role-template/ec2.amazonaws.com/Absent | %s
+            arn:aws:iam::000000000000:role-template/ec2.amazonaws.com/Absent:1 | The ARN must use 'aws' as the account \
+            field (e.g., arn:aws:iam::aws:role-template/...).
+            """, quoteCharacter = '"')
+    void theReadRefusesAnArnThatIsNoTemplates(String arn, String reason) {
+        iam("GetRoleTemplateVersion")
+            .formParam("TemplateArn", arn)
+        .when().post("/").then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("The specified role template ARN is not valid. "
+                    + reason.formatted("Expected format is: arn:{partition}:iam::aws:role-template/{servicePrincipal}/"
+                            + "{templateName}:{majorVersion} (majorVersion must be a positive integer with no leading "
+                            + "zeros).")));
+
+        iam("AcquireRole")
+            .formParam("TemplateArn", arn)
+        .when().post("/").then()
+            .statusCode(404)
+            .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"))
+            .body("ErrorResponse.Error.Message", equalTo("Role template not found: " + arn));
     }
 
     @Test
@@ -61,7 +94,7 @@ class RoleTemplateIntegrationTest {
             .statusCode(404)
             .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"))
             .body("ErrorResponse.Error.Message",
-                    equalTo("The role template with ARN " + TEMPLATE_ARN + " cannot be found."))
+                    equalTo("Role template not found: " + TEMPLATE_ARN))
             .body(not(containsString("UnsupportedOperation")));
     }
 

@@ -23,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.DelegationRequests.entityArn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -548,14 +549,9 @@ class DelegationRequestServiceTest {
     }
 
     @Test
-    void anArnNamingAnotherKindOfEntityIsNotSupported() {
-        DelegationRequestService.Summary summary =
-                service.summarize(PARTNER, "arn:aws:iam::" + PARTNER + ":user/admin", null);
-
-        // The one state the model has for an entity type AWS says it does not summarize.
-        assertEquals("NOT_SUPPORTED", summary.state());
-        assertNull(summary.content());
-        assertEquals("en", summary.locale());
+    void anArnNamingAnotherKindOfEntityIsRefused() {
+        assertRefused("ValidationError", "Invalid resource type in ARN",
+                () -> service.summarize(PARTNER, "arn:aws:iam::" + PARTNER + ":user/admin", null));
     }
 
     @Test
@@ -565,11 +561,8 @@ class DelegationRequestServiceTest {
         // Only IAM registers a delegation request, so another service's ARN names another kind of
         // entity however its resource reads. Reading the id out of it regardless would also let a
         // caller denied on the request reach its summary through an ARN no deny names.
-        DelegationRequestService.Summary summary =
-                service.summarize(PARTNER, "arn:aws:s3:::delegation-request/" + id, null);
-
-        assertEquals("NOT_SUPPORTED", summary.state());
-        assertNull(summary.content());
+        assertRefused("ValidationError", "Invalid resource type in ARN",
+                () -> service.summarize(PARTNER, "arn:aws:s3:::delegation-request/" + id, null));
     }
 
     @Test

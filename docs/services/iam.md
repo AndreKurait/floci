@@ -206,8 +206,8 @@ resource-policy principal strings and general policy grammar behavior are unchan
 
 | Action | Description |
 |--------|-------------|
-| AcquireRole | Creates a role from a role template. Answers `NoSuchEntity` for every template ARN, since no account holds a template. |
-| GetRoleTemplateVersion | Reads one version of a role template. Answers `NoSuchEntity` for the same reason. |
+| AcquireRole | Creates a role from a role template. Answers `NoSuchEntity` for every ARN, since no account holds a template. |
+| GetRoleTemplateVersion | Reads one version of a role template. Answers `NoSuchEntity` for every template's ARN, for the same reason. |
 
 Role templates are AWS's own rather than an account's. The IAM User Guide has role manager using
 "AWS-managed role templates", publishes a directory of template ARNs with the parameters each one
@@ -217,9 +217,15 @@ names a template, and there is no create, list, update or delete, so nothing a c
 puts a template into an account.
 
 Floci therefore holds no templates, and both operations answer `NoSuchEntity` 404 naming the ARN
-they were given. They are dispatched rather than left out because the alternative is worse: an
-action Floci does not dispatch answers `UnsupportedOperation` 400, which neither operation models,
-so a client receives an error its SDK cannot map, where the 404 is modeled by both.
+they were given, `Role template not found: <arn>` from `AcquireRole` and `Role Template <arn> cannot be
+found.` from `GetRoleTemplateVersion`. The read refuses an ARN that is no template's before that with
+`ValidationError`, `The specified role template ARN is not valid.` and what is wrong: an account field other
+than `aws`, or a resource other than `role-template/{servicePrincipal}/{templateName}:{majorVersion}`. All of
+these are recorded in AWS's evaluation suite, `AcquireRole`'s 404 for such an ARN too.
+
+Both are dispatched rather than left out because the alternative is worse: an action Floci does not
+dispatch answers `UnsupportedOperation` 400, which neither operation models, so a client receives an
+error its SDK cannot map, where the 404 is modeled by both.
 
 This is Floci's reading of an API whose data AWS has not published, and these are the parts that
 would change if it did. The guide names the template ARNs but not their bodies, so there is
@@ -445,8 +451,7 @@ vendored shapes so the walk cannot reword them. A service-linked role's custom s
 `ServiceNamespaces` on `ListPoliciesGrantingServiceAccess`. The principal beside that suffix is
 read off the model, which the section below sets out. An
 account alias carries AWS's own sentence about its own bounds, which is why neither alias operation
-is read at all. `Encoding` on `GetSSHPublicKey` answers the modelled
-`UnrecognizedPublicKeyEncoding` rather than a constraint violation.
+is read at all.
 
 A list with a value that breaks its shape is one violation of the whole list, with every rule its
 values are held to and "Member must not be null" behind them, `Value at 'filter' failed to satisfy
@@ -626,6 +631,34 @@ attachable.` (`GetPolicyVersion`, `DeletePolicyVersion`, `SetDefaultPolicyVersio
 by the AWS-verified evaluation suite. A duplicate `CreatePolicy` is `A policy called <name> already
 exists. Duplicate names are not allowed.`; inline policies read `The user|group|role policy with
 name <name> cannot be found.`; instance profiles are `Instance Profile <name> ...`.
+
+Other resources that are missing or taken have sentences of their own, each recorded in AWS's evaluation suite:
+
+- A user: `The user with name <name> cannot be found.`, and `User <name> was not found.` from
+  `PutUserPermissionsBoundary` and `DeleteUserPermissionsBoundary`. A request that names a user and something of the
+  user's, an access key or a group's member, is told of the missing user first.
+- A credential: `The Access Key with id <id> cannot be found.`, `The Certificate with id <id> cannot be found.` and
+  `The Public Key with id <id> cannot be found.`, for one of another user's as well, and `Login Profile for user
+  <name> already exists.`
+- `MFA Device with serial number <serial> does not exist.`, `Job <id> does not exist.`, `Cannot find deletion status
+  for given id.`, and `Manifest not found for arn <arn>` for a SAML provider, a second one of a name being `Provider
+  with name <name> already exists.`
+- An OpenID Connect provider: `OpenId connect Provider <arn> cannot be found.` from the operations that delete one
+  or take a tag off it, `OpenIDConnect Provider not found for arn <arn>` from the others.
+- A delegation request: `DelegationRequest not found: <id>` from `GetDelegationRequest`,
+  `GetHumanReadableSummary` and `AcceptDelegationRequest`, `Delegation request not found: <id>` from the others.
+- The account's password policy: `The Password Policy with domain name <account> cannot be found.` from the read,
+  `The account policy with name PasswordPolicy cannot be found.` from the delete.
+- The entity of a report: `ARN <arn> does not exist.` from `GenerateServiceLastAccessedDetails` and
+  `ListPoliciesGrantingServiceAccess`. The second takes no policy, `Invalid Entity Arn: <arn> is not supported.`
+
+An ARN of another kind of resource is `ValidationError`, `Invalid resource type in ARN`, from `DeleteSAMLProvider`
+and `GetHumanReadableSummary`.
+
+A request that takes tags off and names none, `TagKeys` sent empty, is `InvalidInput`, `The provided tag keys must
+not be null/empty.`, on `UntagPolicy`, `UntagMFADevice` and `UntagOpenIDConnectProvider`. `UntagPolicy` of an AWS
+managed policy is `InvalidInput`, `Tags not supported for policies in this domain`, and `UntagMFADevice` of a serial
+number that is no ARN is `NoSuchEntity`, `Invalid ARN: <serial>.`
 
 The operations no recording covers answer with their own family, which is this emulator's reading
 rather than a measurement. `UntagPolicy` and `ListPolicyTags` read with `TagPolicy`, and
@@ -1938,7 +1971,7 @@ service published after the vendored index is a regeneration away, not a runtime
 | DeactivateMFADevice | Detaches a device from its user, leaving the device itself in place. |
 | ResyncMFADevice | Re-synchronizes an assigned device, again against two consecutive codes. |
 | ListMFADevices | Lists the devices assigned to a user. |
-| GetMFADevice | Reads one device by serial number. Answers `NoSuchEntity` for every serial, since the API accepts FIDO security key ARNs only and Floci mints virtual devices. |
+| GetMFADevice | Reads one device by serial number. Refuses every serial, since the API accepts FIDO security key ARNs only and Floci mints virtual devices. |
 | TagMFADevice / UntagMFADevice / ListMFADeviceTags | Manage a device's tags. |
 
 The seed is real. `CreateVirtualMFADevice` generates a 160-bit secret from `SecureRandom` and
@@ -1979,16 +2012,15 @@ encoder dependency for a field whose content is derivable: it encodes
 `Base32StringSeed` that *is* returned. `aws iam create-virtual-mfa-device` works against Floci with
 `--bootstrap-method Base32StringSeed`, and fails only when asked for the QR code specifically.
 
-`GetMFADevice` is dispatched and answers `NoSuchEntity` for every serial number. AWS states "for
+`GetMFADevice` is dispatched and refuses every serial number. AWS states "for
 this API, we only accept FIDO security key ARNs", and nothing in the IAM API creates a FIDO key:
 `CreateVirtualMFADevice` is the only operation that mints a device here and it mints an `mfa/`
-one, so there is never a device for this reader to find. A virtual device's serial is refused the
-same way, deliberately, because answering with it would hand back a device AWS would not return
-for the same request. That 404 is also the only refusal the operation models, together with
-`ServiceFailure`, which is why it is dispatched at all: an action Floci does not dispatch answers
-`UnsupportedOperation` 400, and no SDK models that for this operation, so a client gets an error
-it cannot map. The declared shapes are read first, so a `SerialNumber` outside 9 to 256 characters
-or outside its pattern is a `ValidationError`, and a request naming a user the account does not
+one, so there is never a device for this reader to find. The answer is the one AWS's evaluation suite
+records for a virtual device's serial and for the ARN of a security key that is not there,
+`ValidationError`, `The MFA device serial number sent in the request is invalid or not supported by
+this API. Currently, only hardware FIDO security keys are supported. Please use the compatible
+device or API.` The declared shapes are read first, so a `SerialNumber` outside 9 to 256 characters
+or outside its pattern is told that, and a request naming a user the account does not
 hold reports that user instead.
 
 Hardware TOTP tokens and FIDO security keys are not modeled, so `ListMFADevices` returns only
@@ -2158,11 +2190,11 @@ section above gives.
 
 **Enabling federation twice is an error, and so is disabling it twice**, which is the asymmetry
 worth noticing: `EnableOutboundWebIdentityFederation` answers `FeatureEnabled` with status 409,
-while `DisableOutboundWebIdentityFederation` answers `FeatureDisabled` with status **404**. AWS
-documents both, including the message wording. `GetOutboundWebIdentityFederationInfo` answers
-`FeatureDisabled` too when the feature is off, reusing the disable operation's own text, so a getter
-reports that the feature cannot be disabled twice. That reads oddly and is matched rather than
-improved.
+while `DisableOutboundWebIdentityFederation` answers `FeatureDisabled` with status **404**.
+`GetOutboundWebIdentityFederationInfo` answers `FeatureDisabled` too when the feature is off. The
+sentences are the ones AWS's evaluation suite records: `Outbound identity federation is already
+enabled for account <account>`, `... is already disabled for account <account>` and, from the read,
+`... is disabled for account <account>`.
 
 The issuer URL is `https://<uuid>.tokens.sts.global.<dual-stack suffix>`, which the API Reference
 shows as `https://a1d2b0fd-1177-4468-9351-2fEXAMPLE723.tokens.sts.global.api.aws`. The suffix comes
@@ -2305,7 +2337,9 @@ is known either way.
 The uploaded material is really parsed, because two of this operation's modeled errors cannot be
 answered otherwise. `CertificateBody` (and `CertificateChain`, when given) must be readable PEM or
 the upload is `MalformedCertificate`, and the private key must actually match the certificate's
-public key or it is `KeyPairMismatch`. The match is a sign-then-verify check, so it holds for RSA
+public key or it is `KeyPairMismatch`, `The private key did not match the public key provided. Please
+verify the key material and try again.` A body that is no certificate is told `Unable to parse
+certificate. Please ensure the certificate is in PEM format.` The match is a sign-then-verify check, so it holds for RSA
 and EC alike. `Expiration` is read from the certificate's own `notAfter` rather than stored
 separately, so it cannot drift from the certificate it describes.
 
@@ -2406,11 +2440,13 @@ adjustable. A sixth upload is `LimitExceeded`, counted inside the same lock as t
 concurrent uploads cannot both see room for the last slot. The minimum bit-length is 2048, as the
 model documents.
 
-The two rejection errors are kept apart the way the model separates them. A body in neither accepted
-encoding is `UnrecognizedPublicKeyEncoding`; a body in a recognised encoding that will not parse, or
-that carries a key type other than `ssh-rsa`, is `InvalidPublicKey`. An OpenSSH line is recognised by
-its key-type token rather than by whether part of it happens to base64-decode, since short words
-often do.
+A body no key can be read from is `UnrecognizedPublicKeyEncoding`, `Invalid public key uploaded.`,
+whether it begins as neither accepted encoding or as one of them. A key that is read and can't be used,
+an `ssh-rsa` one below 2048 bits or one of another type, is `InvalidPublicKey`, `Invalid body for
+public key`. AWS's evaluation suite records the first for text and for an `ssh-rsa` line that holds
+no key, and the second for a 1024 bit key; a PEM body that holds none and a key of another type follow
+them. An OpenSSH line is recognised by its key-type token rather than by whether part of it happens to
+base64-decode, since short words often do.
 
 `DuplicateSSHPublicKey` is per user, not account-wide: AWS describes it as a key "already associated
 with the specified IAM user", so two users may hold the same key. The comparison is on the
@@ -2446,8 +2482,8 @@ stand-in and a session credential having no user record to name.
 
 A signing certificate is not a server certificate: it belongs to a user rather than the account, it
 carries no private key, no name and no path, and the generated `CertificateId` is the only handle
-to it. The body is parsed on upload, because `MalformedCertificate` cannot be answered without
-reading the material, and the status starts as `Active`.
+to it. The body is parsed on upload, because `MalformedCertificate`, `Certificate <body> is
+malformed.`, cannot be answered without reading the material, and the status starts as `Active`.
 
 `UserName` is optional on all four operations. Left out, it resolves to the user owning the access
 key that signed the request, which is what the model documents.
@@ -2498,10 +2534,9 @@ One for `logs.amazonaws.com` is a CloudWatch Logs API key, `ACWL` and a token, f
 tokens (see [CloudWatch Logs API keys](#cloudwatch-logs-api-keys)). A service that does not support them is `NoSuchEntity` with status 404 and the message "No such service `<name>` is
 supported for Service Specific Credentials".
 
-A request wrong in both halves answers for the user. Recordings validated against AWS answer a
-`UserName` that names no user with "The user with name `<name>` cannot be found." whether the
-`ServiceName` beside it is supported or not, so the user is looked up before the service name is
-read, on `CreateServiceSpecificCredential` and on `ListServiceSpecificCredentials` alike. Under
+A `CreateServiceSpecificCredential` wrong in both halves answers for the service, as AWS's evaluation suite records
+it: a `UserName` that names no user is "The user with name `<name>` cannot be found." only beside a supported
+`ServiceName`. `ListServiceSpecificCredentials` looks the user up first. Under
 `AllUsers` there is no user to look up and the filter is the only thing left to be wrong about. What
 the bounds of `CredentialAgeDays` say is settled ahead of both, by the constraints every request is
 held to; whether the service takes the member at all cannot be asked before the service is known,
@@ -2810,9 +2845,10 @@ actions resolve to: a policy naming one request covers that request alone, and a
 however the caller respells the ARN around the same id. The default permission AWS grants a
 request's owner is not implemented here, the same gap `GetDelegationRequest` has.
 
-Four answers on it are chosen rather than read. An `EntityArn` naming any other type of entity is
-`NOT_SUPPORTED`, which is the state the model publishes and the only thing it can mean for a type
-AWS says it does not summarize. A `Locale` Floci does not write answers `NOT_AVAILABLE` with no
+An `EntityArn` naming any other type of entity is refused with `ValidationError`, `Invalid resource type
+in ARN`, as AWS's evaluation suite records it for a role and a policy, so the `NOT_SUPPORTED` state the
+model publishes is never answered. Three answers are chosen rather than
+read. A `Locale` Floci does not write answers `NOT_AVAILABLE` with no
 content, because "summary content is non-empty only if the `SummaryState` is `AVAILABLE`" and
 English text under another locale would contradict the response carrying it; the language decides
 and the region inside `en-GB` does not. A value that is not an ARN at all is the modeled
@@ -7991,22 +8027,24 @@ Four deviations to be aware of:
 
 ## Service-linked role refusals
 
-A service-linked role is immutable, and this package refuses eleven actions on one. Six of those
+A service-linked role is immutable, and this package refuses eleven actions on one. Eight of those
 refusals are recorded. `UpdateRole` changing `MaxSessionDuration` answers `UnmodifiableEntity` 400
-with `<roleName> is an AWS service linked role, max session duration cannot be changed.`, recorded
-2026-10-29, where the clause names the change refused. `DeleteRole`, `AttachRolePolicy`,
-`PutRolePolicy`, `UpdateAssumeRolePolicy` and `DeleteRolePermissionsBoundary` answer
+with `<roleName> is an AWS service linked role, max session duration cannot be changed.`, where the
+clause names the change refused. `DeleteRole`, `AttachRolePolicy`, `DetachRolePolicy`,
+`PutRolePolicy`, `UpdateAssumeRolePolicy`, `PutRolePermissionsBoundary` and
+`DeleteRolePermissionsBoundary` answer
 `UnmodifiableEntity` 400 with `Cannot perform the operation on the protected role '<roleName>' -
-this role is only modifiable by AWS`, as AWS's emulator evaluation suite asserts against real AWS,
+this role is only modifiable by AWS`. AWS's emulator evaluation suite holds all eight from real AWS,
 vendored in `src/main/resources/iam/service-linked-role-refusals.json` by
 `tools/aws/fetch_iam_slr_refusals.py`.
 
-The other five, `DetachRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
-`AddRoleToInstanceProfile` and `RemoveRoleFromInstanceProfile`, keep this package's own sentence,
+The other three, `DeleteRolePolicy`, `AddRoleToInstanceProfile` and
+`RemoveRoleFromInstanceProfile`, keep this package's own sentence,
 `Role <name> is a service-linked role for <principal>; request the change through that service.`
 Nothing records them, and AWS may not refuse all of them this way at all, so giving them a recorded
 sentence would put words in AWS's mouth. A recording for any of them moves that action alone, once
-the fetcher reads the check that holds it. The same guard stands on one path no IAM action reaches, the policy
+the fetcher reads the check or the recording that holds it.
+The same guard stands on one path no IAM action reaches, the policy
 replacement an IAM Identity Center permission set provisions a role through, which is no IAM action,
 so the guard the ten share stands at eleven call sites.
 
