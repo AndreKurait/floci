@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.SendMessageBatchRequestEntry;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.LinkedHashMap;
@@ -40,13 +41,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class SqsSendMessageChecksIntegrationTest {
 
-    private static final String MISSING_PARAMETER = "com.amazon.coral.service#MissingRequiredParameterException";
     private static final String INVALID_MESSAGE_CONTENTS = "com.amazonaws.sqs#InvalidMessageContents";
     private static final String UNSUPPORTED_OPERATION = "com.amazonaws.sqs#UnsupportedOperation";
 
     private static final String FORM = "application/x-www-form-urlencoded; charset=utf-8";
     private static final String ROOT = "Root=1-5759e988-bd862e3fe1be46a994272793";
     private static final String TOO_LONG_ID = "d".repeat(129);
+    private static final String MISSING_PARAMETER_TYPE = "com.amazon.coral.service#MissingRequiredParameterException";
     private static final String MISSING_BODY = "The request must contain the parameter MessageBody.";
     private static final String LIST_SEND = "Message attribute list values in SendMessage operation are not supported.";
     private static final String LIST_BATCH =
@@ -121,7 +122,7 @@ class SqsSendMessageChecksIntegrationTest {
         for (String body : new String[] {"{\"QueueUrl\":\"" + url + "\"}",
                 "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":null}",
                 "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"\"}"}) {
-            jsonError(json("SendMessage", body), MISSING_PARAMETER, "MissingParameter", MISSING_BODY);
+            jsonError(json("SendMessage", body), MISSING_PARAMETER_TYPE, "MissingParameter", MISSING_BODY);
         }
         json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\" \"}").statusCode(200);
     }
@@ -417,7 +418,9 @@ class SqsSendMessageChecksIntegrationTest {
         String url = fifoQueue("checks-json-ids.fifo");
         String send = "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"x\"";
         String group = ",\"MessageGroupId\":\"g\"";
-        jsonError(json("SendMessage", send + "}"), MISSING_PARAMETER, "MissingParameter", MISSING_GROUP_ID);
+        jsonError(json("SendMessage", send + "}"), MISSING_PARAMETER_TYPE, "MissingParameter", MISSING_GROUP_ID);
+        jsonError(json("SendMessage", send + ",\"MessageGroupId\":\"\"}"),
+                MISSING_PARAMETER_TYPE, "MissingParameter", MISSING_GROUP_ID);
         jsonError(json("SendMessage", send + group + "}"),
                 INVALID_PARAMETER_TYPE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
         jsonError(json("SendMessage", send + group + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}"),
@@ -437,10 +440,15 @@ class SqsSendMessageChecksIntegrationTest {
     }
 
     @Test
-    void sdkKeepsTheQueryCodeForAnOverlongDeduplicationId() {
+    void sdkKeepsTheQueryCodesForFifoSendRefusals() {
         try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
             String url = fifoQueue("checks-sdk-" + UUID.randomUUID() + ".fifo");
             try {
+                assertAwsError("MissingParameter", 400, MISSING_GROUP_ID,
+                        () -> sqs.sendMessage(b -> b.queueUrl(url).messageBody("x")));
+                assertAwsError("InvalidParameterValue", 400, MISSING_DEDUPLICATION_ID,
+                        () -> sqs.sendMessageBatch(b -> b.queueUrl(url).entries(SendMessageBatchRequestEntry.builder()
+                                .id("a").messageBody("x").messageGroupId("g").build())));
                 AwsServiceException error = assertAwsError("InvalidParameterValue", 400,
                         invalid("MessageDeduplicationId", TOO_LONG_ID),
                         () -> sqs.sendMessage(b -> b.queueUrl(url).messageBody("x").messageGroupId("g")
@@ -600,8 +608,8 @@ class SqsSendMessageChecksIntegrationTest {
         String url = jsonQueue("checks-tags");
         String none = "The request must contain the parameter Tags.";
 
-        jsonError(json("TagQueue", "{\"QueueUrl\":\"" + url + "\",\"Tags\":{}}"), MISSING_PARAMETER, "MissingParameter",
-                none);
+        jsonError(json("TagQueue", "{\"QueueUrl\":\"" + url + "\",\"Tags\":{}}"), MISSING_PARAMETER_TYPE,
+                "MissingParameter", none);
         queryError(query("TagQueue", url, params()), "MissingParameter", none);
         jsonError(json("UntagQueue", "{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"\"]}"), INVALID_PARAMETER_TYPE,
                 "InvalidParameterValue", "Tag keys must be between 1 and 128 characters in length.");
