@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -19,6 +20,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -168,6 +170,29 @@ class Route53PublicAliasAnswerTest {
                 .thenReturn(Optional.empty());
         assertEquals(5, answer(1, beside(NAME, "A", "ZOTHER", "address.example.test.", false),
                 address("address.example.test.", "A", 60, "192.0.2.9")).responseCode());
+    }
+
+    /** The names of a service with a zone for each cell: the service's zone has an alias of the cell's record. */
+    @ParameterizedTest
+    @CsvSource({"true,ZCELL,0", "false,ZCELL,5", "true,ZTHIRD,5"})
+    void anAliasLeadsToAnotherZoneOnlyWhereThatIsAllowedAndOnlyToTheZoneItNames(boolean allowed, String named, int code) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().route53().aliasesAcrossZones()).thenReturn(allowed);
+        when(dns.resolvePublicAliasTarget(NAME, "api.cell-1.example.test.", named, 1, "192.0.2.20", null))
+                .thenReturn(Optional.empty());
+        when(dns.resolvePublicAliasTarget(NAME, "balancer.example.net.", "ZBALANCER", 1, "192.0.2.20", null))
+                .thenReturn(Optional.of(DnsAnswer.records(List.of("198.51.100.4"), 60)));
+        Route53Service zones = mock(Route53Service.class);
+        List<ResourceRecordSet> own = List.of(beside(NAME, "A", named, "api.cell-1.example.test.", true), soa());
+        List<ResourceRecordSet> cell = List.of(beside("api.cell-1.example.test.", "A", "ZBALANCER", "balancer.example.net.", true));
+        when(zones.publicDnsZones(NAME)).thenReturn(List.of(new Route53Service.PublicDnsZone(ZONE, "example.test.",
+                Route53Service.findRecordsForName(NAME, List.of(own)), own)));
+        when(zones.publicDnsZones("api.cell-1.example.test.")).thenReturn(
+                List.of(new Route53Service.PublicDnsZone("ZCELL", "cell-1.example.test.", cell, cell)));
+        DnsAnswer answer = new Route53DnsRecordSource(zones, config, lookup, dns)
+                .resolveAuthoritative(NAME, 1, "192.0.2.20").orElseThrow();
+        assertEquals(code, answer.responseCode());
+        assertEquals(code == 0 ? List.of("198.51.100.4") : List.of(), answer.addresses());
     }
 
     /** What the zone {@link #ZONE} with these records answers for {@link #NAME}. */

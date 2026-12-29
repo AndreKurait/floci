@@ -59,6 +59,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
     private final EmbeddedDnsServer embeddedDnsServer;
     private final LongUnaryOperator weightedDraw;
     private final Function<String, Optional<String>> availabilityZoneOf;
+    private final boolean aliasesAcrossZones;
     private final Set<String> flociSuffixes = new LinkedHashSet<>();
 
     public Route53DnsRecordSource(Route53Service route53Service) {
@@ -103,6 +104,8 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         this.embeddedDnsServer = embeddedDnsServer;
         this.weightedDraw = weightedDraw;
         this.availabilityZoneOf = availabilityZoneOf;
+        this.aliasesAcrossZones = config != null && config.services() != null && config.services().route53() != null
+                && config.services().route53().aliasesAcrossZones();
         this.flociSuffixes.addAll(BUILTIN_SUFFIXES);
         if (config != null) {
             config.hostname().ifPresent(this.flociSuffixes::add);
@@ -255,9 +258,10 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                         || record.getRecords() != null && !record.getRecords().isEmpty()) {
                     return DnsAnswer.refused();
                 }
-                Optional<String> beside = zone.recordNamedBy(alias);
+                Route53Service.PublicDnsZone holder = zoneNamedBy(alias, zone);
+                Optional<String> beside = holder.recordNamedBy(alias);
                 DnsAnswer target = beside.isPresent()
-                        ? aliasInZone(zone, beside.get(), asked, type, listenerAddress, origin, clientAddress, visited)
+                        ? aliasInZone(holder, beside.get(), asked, type, listenerAddress, origin, clientAddress, visited)
                         : embeddedDnsServer.resolvePublicAliasTarget(asked, alias.getDnsName(), alias.getHostedZoneId(),
                                 type, listenerAddress, origin).orElseGet(DnsAnswer::refused);
                 if (target.responseCode() != 0 || target.records().stream().anyMatch(value -> value.type() != type)) {
@@ -294,7 +298,21 @@ public class Route53DnsRecordSource implements DnsRecordSource {
     }
 
     /**
-     * The answer of the record of {@code zone} that an alias of the zone leads to, which has the alias's own type: "the
+     * The public zone whose record {@code alias} leads to: its own, {@code zone}, or with
+     * {@code aliases-across-zones} the other one that its hosted zone ID names, whichever account has it. That has to
+     * be the one zone that answers a query for the target's name, which none does where several have the same name.
+     */
+    private Route53Service.PublicDnsZone zoneNamedBy(AliasTarget alias, Route53Service.PublicDnsZone zone) {
+        if (!aliasesAcrossZones || alias.getDnsName() == null || zone.recordNamedBy(alias).isPresent()) {
+            return zone;
+        }
+        List<Route53Service.PublicDnsZone> answering = route53Service.publicDnsZones(alias.getDnsName());
+        return answering.size() == 1 && answering.getFirst().recordNamedBy(alias).isPresent()
+                ? answering.getFirst() : zone;
+    }
+
+    /**
+     * The answer of the record of {@code zone} that an alias leads to, which has the alias's own type: "the
      * alias record must have the same type as the record that you're routing traffic to"
      * (https://docs.aws.amazon.com/Route53/latest/APIReference/API_AliasTarget.html). It is without data when that
      * record is not there. An alias that leads back to itself has no answer.
