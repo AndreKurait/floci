@@ -202,12 +202,13 @@ public class CognitoIdentityCredentials {
         return issue(role, verified, sessionName, duration, policy, minimumSessionTokenSize);
     }
 
-    /** Whether the token is of a developer user and the identity has none any more, only logins of other providers. */
+    /** Whether the token is of the developer provider, but of no developer user the identity has now. */
     private static boolean isOfUnlinkedDeveloper(CognitoIdentityTokens.Verified verified, IdentityPool pool,
                                                  CognitoIdentity identity) {
         String developer = pool.getDeveloperProviderName();
         return developer != null && verified.methods().contains(developer)
-                && identity.developerUserIdentifiers().isEmpty();
+                && identity.developerUserIdentifiers().stream().noneMatch(user -> verified.methods()
+                        .contains(CognitoIdentityService.developerUserMethod(pool, user)));
     }
 
     private IamRole role(String roleArn) {

@@ -151,8 +151,9 @@ Developer token signing finishes before the identity or its new login links are 
 Both retained developer APIs resolve the same identity. Deleting an identity removes its login
 links; unlinking its last login leaves an authenticated, disabled identity rather than
 turning it into a guest or letting the old link recreate it. An identity that loses its last
-developer user and still has a login of another provider stays in use with that login. AWS does
-not say whether the developer tokens made for it before still work then; Floci refuses them.
+developer user and still has a login of another provider stays in use with that login. A developer
+token names its user in `amr` and gets credentials only while the identity has that user. AWS does
+not say whether a token made before the user was unlinked still works; Floci refuses it.
 
 The discovery endpoint publishes public signing keys for both guest and developer token
 formats. Developer `PrincipalTags` remain signed claims and become session tags only after

@@ -105,10 +105,14 @@ class CognitoIdentityDataPlaneSdkIntegrationTest {
                 admin.unlinkDeveloperIdentity(r -> r.identityPoolId(pool).identityId(guest)
                         .developerProviderName(PROVIDER).developerUserIdentifier("alice"));
                 assertEquals(List.of(PROVIDER), admin.describeIdentity(r -> r.identityId(guest)).logins());
+                String issuer = decode(developer.token(), 1).path("iss").asString();
+                CognitoIdentityException unlinked = assertThrows(CognitoIdentityException.class,
+                        () -> publicClient.getCredentialsForIdentity(r -> r.identityId(guest)
+                                .logins(Map.of(issuer, developer.token()))));
+                assertEquals("NotAuthorizedException", unlinked.awsErrorDetails().errorCode());
                 admin.unlinkDeveloperIdentity(r -> r.identityPoolId(pool).identityId(guest)
                         .developerProviderName(PROVIDER).developerUserIdentifier("bob"));
                 assertThrows(CognitoIdentityException.class, () -> publicClient.getOpenIdToken(r -> r.identityId(guest)));
-                String issuer = decode(developer.token(), 1).path("iss").asString();
                 assertThrows(CognitoIdentityException.class, () -> publicClient.getCredentialsForIdentity(r ->
                         r.identityId(guest).logins(Map.of(issuer, developer.token()))));
                 assertFalse(admin.listIdentities(r -> r.identityPoolId(pool).maxResults(60).hideDisabled(true))

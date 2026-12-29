@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
+import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.WebIdentityTrustPolicyEvaluator;
@@ -45,6 +46,7 @@ class CognitoIdentitySigningInteropTest {
     private static final String ACCOUNT = "123456789012";
     private static final String REGION = "us-east-1";
     private static final String DEVELOPER = "login.example.test";
+    private static final String USER_POOL = "cognito-idp.us-east-1.amazonaws.com/us-east-1_members";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AccountAwareStorageBackend<IdentityPool> pools = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final InMemoryStorageFactory factory = new InMemoryStorageFactory(ACCOUNT)
@@ -199,6 +201,43 @@ class CognitoIdentitySigningInteropTest {
         assertTrue(disabled.authenticated());
         assertFalse(pool.getDeveloperIdentities().containsValue(issued.identityId()));
         assertNotEquals(issued.identityId(), issue(pool, REGION).identityId());
+    }
+
+    // Catches: a developer user that is unlinked and still gets credentials by a token of before, as the identity stays
+    // active with another developer user or with a login of another provider.
+    @Test
+    void aDeveloperTokenGetsCredentialsOnlyWhileItsOwnUserIsLinked() {
+        IdentityPool pool = pool(REGION);
+        CognitoIdentityProvider userPool = new CognitoIdentityProvider();
+        userPool.setProviderName(USER_POOL);
+        pool.setCognitoIdentityProviders(new ArrayList<>(List.of(userPool)));
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/member";
+        pool.setRoles(Map.of("authenticated", roleArn));
+        IamService iam = mock(IamService.class);
+        when(iam.findRole(ACCOUNT, "member")).thenReturn(Optional.of(new IamRole("AROAMEMBER", "member", "/", roleArn,
+                "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"cognito-identity.amazonaws.com\"},"
+                        + "\"Action\":\"sts:AssumeRoleWithWebIdentity\"}}")));
+        CognitoIdentityCredentials credentials = new CognitoIdentityCredentials(service, tokens, iam,
+                new WebIdentityTrustPolicyEvaluator(mapper), mapper);
+        CognitoIdentityService.DeveloperOpenIdToken alice = service.getOpenIdTokenForDeveloperIdentity(
+                pool.getIdentityPoolId(), null, Map.of(DEVELOPER, "alice", USER_POOL, "alice-login"),
+                Map.of(), 900L, REGION);
+        CognitoIdentityService.DeveloperOpenIdToken bob = linked(pool, alice.identityId(), "bob");
+        requireCredentials(credentials, alice, roleArn);
+
+        service.unlinkDeveloper(pool.getIdentityPoolId(), alice.identityId(), DEVELOPER, "alice", REGION);
+        requireNoCredentials(credentials, alice, roleArn);
+        requireCredentials(credentials, bob, roleArn);
+
+        service.unlinkDeveloper(pool.getIdentityPoolId(), alice.identityId(), DEVELOPER, "bob", REGION);
+        assertTrue(service.publicIdentity(alice.identityId(), REGION).active());
+        requireNoCredentials(credentials, alice, roleArn);
+        requireNoCredentials(credentials, bob, roleArn);
+
+        CognitoIdentityService.DeveloperOpenIdToken carol = linked(pool, alice.identityId(), "carol");
+        requireNoCredentials(credentials, alice, roleArn);
+        requireNoCredentials(credentials, bob, roleArn);
+        requireCredentials(credentials, carol, roleArn);
     }
 
     @Test
@@ -364,6 +403,29 @@ class CognitoIdentitySigningInteropTest {
             }
             assertTrue(keyIds.containsAll(List.of(guestKey, developerKey)));
         }
+    }
+
+    private CognitoIdentityService.DeveloperOpenIdToken linked(IdentityPool pool, String identityId, String user) {
+        CognitoIdentityService.DeveloperOpenIdToken token = service.getOpenIdTokenForDeveloperIdentity(
+                pool.getIdentityPoolId(), identityId, Map.of(DEVELOPER, user), Map.of(), 900L, REGION);
+        assertEquals(identityId, token.identityId());
+        return token;
+    }
+
+    /** Exchanges the token in the enhanced and in the basic flow. */
+    private static void requireCredentials(CognitoIdentityCredentials credentials,
+                                           CognitoIdentityService.DeveloperOpenIdToken token, String roleArn) {
+        credentials.enhanced(token.identityId(), Map.of("cognito-identity.amazonaws.com", token.token()), null, REGION);
+        credentials.assumeRole(token.token(), roleArn, "basic", 900, null, 0, Map.of());
+    }
+
+    private static void requireNoCredentials(CognitoIdentityCredentials credentials,
+                                             CognitoIdentityService.DeveloperOpenIdToken token, String roleArn) {
+        assertEquals("NotAuthorizedException", assertThrows(AwsException.class, () -> credentials.enhanced(
+                token.identityId(), Map.of("cognito-identity.amazonaws.com", token.token()), null, REGION))
+                .getErrorCode());
+        assertEquals("AccessDenied", assertThrows(AwsException.class,
+                () -> credentials.assumeRole(token.token(), roleArn, "basic", 900, null, 0, Map.of())).getErrorCode());
     }
 
     private CognitoIdentityJsonHandler handler() {
