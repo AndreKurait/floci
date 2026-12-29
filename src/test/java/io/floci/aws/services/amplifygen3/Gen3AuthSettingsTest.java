@@ -128,17 +128,40 @@ class Gen3AuthSettingsTest {
     }
 
     @Test
-    void onlyABranchWithSettingsIsStoredWithAMemberForThem() {
+    void onlyWhatABranchHasOfASignInIsStoredWithAMember() {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1", "dev", 0,
-                Gen3Branch.READY, null, List.of(), null);
+                Gen3Branch.READY, null, List.of(), null, null);
         JsonNode stored = mapper.valueToTree(branch);
         // An earlier version cannot read a member it does not know.
         assertFalse(stored.has("auth"));
+        assertFalse(stored.has("emailTemplates"));
         assertNull(mapper.treeToValue(stored, Gen3Branch.class).auth());
 
-        JsonNode withSettings = mapper.valueToTree(branch.withAuth("{}"));
+        Map<String, String> templates = Map.of("emailOtp", "{{otp}}");
+        JsonNode withSettings = mapper.valueToTree(branch.withAuth("{}").withEmailTemplates(templates));
         assertEquals("{}", mapper.treeToValue(withSettings, Gen3Branch.class).auth());
+        assertEquals(templates, mapper.treeToValue(withSettings, Gen3Branch.class).emailTemplates());
+    }
+
+    @Test
+    void thePasswordNeedsAnEmailOnlyWhenTheSettingsSaySo() {
+        JsonNode required = Gen3AuthSettings.of("{\"emailAndPassword\":{\"enabled\":true,"
+                + "\"requireEmailVerification\":true},\"plugins\":{\"magicLink\":{\"enabled\":true,\"expiresIn\":600},"
+                + "\"emailOtp\":{\"enabled\":false}}}");
+        JsonNode options = Gen3AuthSettings.options(required, "http://b.test");
+        assertTrue(options.at("/emailVerification/sendOnSignIn").booleanValue());
+        assertTrue(options.at("/emailAndPassword/revokeSessionsOnPasswordReset").booleanValue());
+        assertEquals("{\"magicLink\":{\"enabled\":true,\"expiresIn\":600}}",
+                Gen3AuthSettings.plugins(required).toString());
+        JsonNode methods = Gen3AuthSettings.methods(required);
+        assertTrue(methods.at("/emailAndPassword/verificationEmailOnSignUp").booleanValue());
+        assertTrue(methods.path("magicLink").booleanValue());
+        assertFalse(methods.path("emailOtp").booleanValue());
+        assertEquals(22, methods.path("locales").size());
+
+        assertFalse(Gen3AuthSettings.options(Gen3AuthSettings.of("{}"), "http://b.test")
+                .at("/emailVerification/sendOnSignIn").booleanValue());
     }
 
     private static JsonNode cookies(String document, String url) {
