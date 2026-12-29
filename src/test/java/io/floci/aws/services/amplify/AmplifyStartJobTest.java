@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -44,13 +45,11 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +63,7 @@ class AmplifyStartJobTest {
 
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);
+    private final AmplifySourceAccess sourceAccess = allowing(AmplifySourceAccess.class);
     private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
     private final PreSignedUrlGenerator urls = mock(PreSignedUrlGenerator.class);
     private AmplifyService amplify;
@@ -80,8 +80,8 @@ class AmplifyStartJobTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
                 mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class), mock(WafV2Service.class));
-        deployments = new AmplifyDeploymentService(amplify, jobs, new AmplifySiteFiles(s3, new ZipExtractor()), builder,
-                urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
+        deployments = new AmplifyDeploymentService(amplify, jobs,
+                new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess), builder, urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
         when(s3.ownsBucket(anyString())).thenReturn(true);
         when(s3.headObject(anyString(), endsWith("/cache.tar"))).thenThrow(new AwsException("NoSuchKey", "none", 404));
         appId = app("{\"name\":\"site\",\"repository\":\"" + REPOSITORY + "\",\"oauthToken\":\"t\","

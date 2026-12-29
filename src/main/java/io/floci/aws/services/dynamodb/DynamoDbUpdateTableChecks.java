@@ -142,7 +142,11 @@ final class DynamoDbUpdateTableChecks {
             if (besideReplicas) {
                 throw invalidParameter("Requests that modify replicas or witnesses must not also modify other fields");
             }
-            if (!"STRONG".equals(JsonNodes.asText(request.path("MultiRegionConsistency"), null))) {
+            String consistency = JsonNodes.asText(request.path("MultiRegionConsistency"), null);
+            boolean creates = request.path("GlobalTableWitnessUpdates").valueStream()
+                    .anyMatch(update -> update.hasNonNull("Create"));
+            // The developer guide deletes a witness with its replica in a request that names no consistency.
+            if (consistency == null ? creates : !"STRONG".equals(consistency)) {
                 throw invalidParameter("MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates "
                         + "parameter is present.");
             }
@@ -173,7 +177,8 @@ final class DynamoDbUpdateTableChecks {
         boolean consistency = request.hasNonNull("MultiRegionConsistency");
         boolean create = actions.contains("Create");
         boolean disassociate = actions.contains("Disassociate");
-        if (actions.isEmpty() || updateWithoutSetting || disassociate && consistency) {
+        if (actions.isEmpty() || updateWithoutSetting
+                || disassociate && (consistency || request.hasNonNull("GlobalTableWitnessUpdates"))) {
             throw invalidReplicaUpdate("There are no actions specified in the Replica Update Action of the request.");
         }
         if (actions.size() > 1) {
@@ -186,7 +191,8 @@ final class DynamoDbUpdateTableChecks {
         }
         List<String> witnesses = new ArrayList<>();
         for (JsonNode update : request.path("GlobalTableWitnessUpdates")) {
-            if (update.hasNonNull("Delete")) {
+            // Without a consistency, it goes with the replica of its table.
+            if (consistency && update.hasNonNull("Delete")) {
                 throw invalidReplicaUpdate(
                         "Only Witness Create actions are supported when MultiRegionConsistency parameter is provided.");
             }

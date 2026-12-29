@@ -134,8 +134,11 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 - The sample for an S3 bucket, which has a rate of its own, is delivered once a minute and when Floci stops, as gzip
   files of the same lines, one for each hour of visits:
   `AWSLogs/<account>/amplifygen3/<region>/<yyyy>/<MM>/<dd>/<HH>/<app>_<environment>_<time>_<random>.log.gz`. AWS does not
-  document the names of the files, so they are Floci's own. Floci does not check that the bucket's policy lets
-  `delivery.logs.amazonaws.com` write to it.
+  document the names of the files, so they are Floci's own. With IAM enforcement on, each file is written only where the
+  bucket's policy lets `delivery.logs.amazonaws.com` `s3:PutObject` with the `bucket-owner-full-control` ACL, for
+  `aws:SourceAccount` the environment's account and `aws:SourceArn` `arn:aws:logs:<region>:<account>:delivery-source:*`,
+  and where the policy of the KMS key the bucket encrypts with lets it use the key. A file that is refused is dropped
+  with a warning in Floci's log.
 - With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
   certificate.
 
@@ -156,4 +159,4 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the service |
-| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f` | Docker image the builds and servers run in |

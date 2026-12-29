@@ -149,7 +149,7 @@ public class AmplifyDeploymentService implements Resettable {
     public Job startDeployment(String appId, String branchName, JsonNode body, String region) {
         AmplifyRequestShapes.check("StartDeployment", AmplifyService.identified(body).put("appId", appId)
                 .put("branchName", branchName));
-        amplify.requireBranch(appId, branchName, region);
+        Branch branch = amplify.requireBranch(appId, branchName, region);
         String jobId = body.path("jobId").stringValue("");
         String sourceUrl = body.path("sourceUrl").stringValue("");
         if (jobId.isEmpty() && sourceUrl.isEmpty()) {
@@ -160,7 +160,7 @@ public class AmplifyDeploymentService implements Resettable {
             return start(region, () -> startable(requireJob(appId, branchName, jobId, region)));
         }
         String type = body.path("sourceUrlType").stringValue(ZIP);
-        requireSource(sourceUrl, type);
+        requireSource(sourceUrl, type, branch.getBranchArn());
         return start(region, () -> reserve(appId, branchName, region, null, sourceUrl, type));
     }
 
@@ -417,7 +417,7 @@ public class AmplifyDeploymentService implements Resettable {
         }
     }
 
-    private void requireSource(String sourceUrl, String type) {
+    private void requireSource(String sourceUrl, String type, String branchArn) {
         if (!AmplifySiteFiles.isS3(sourceUrl)) {
             if (BUCKET_PREFIX.equals(type)) {
                 throw invalidS3Source();
@@ -426,7 +426,7 @@ public class AmplifyDeploymentService implements Resettable {
         }
         S3Location source = S3Location.of(sourceUrl);
         if (ZIP.equals(type)) {
-            if (!siteFiles.sourceExists(source.bucket(), source.key())) {
+            if (!siteFiles.sourceExists(source.bucket(), source.key(), branchArn)) {
                 throw invalidS3Source();
             }
             return;
@@ -434,7 +434,7 @@ public class AmplifyDeploymentService implements Resettable {
         if (!sourceUrl.endsWith("/")) {
             throw badRequest("The s3 sourceUrl must end with '/'");
         }
-        if (!siteFiles.sourceExists(source.bucket(), source.key() + INDEX)) {
+        if (!siteFiles.sourceExists(source.bucket(), source.key() + INDEX, branchArn)) {
             throw badRequest("The bucket must have an index.html file at the path provided in the sourceUrl");
         }
     }
