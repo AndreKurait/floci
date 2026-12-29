@@ -136,16 +136,26 @@ public class ForwardedRequestAuthorizer {
     private final ServiceCallAuthorizer serviceCalls;
     private final IamConditionContextResolver conditions;
     private final ResourceArnBuilder resourceArns;
+    private final ForwardedEncryptionContexts contexts;
 
     @Inject
     public ForwardedRequestAuthorizer(IamEnforcementFilter iamEnforcementFilter,
                                       RoleResourceAccessAuthorizer roleAccess, ServiceCallAuthorizer serviceCalls,
-                                      IamConditionContextResolver conditions, ResourceArnBuilder resourceArns) {
+                                      IamConditionContextResolver conditions, ResourceArnBuilder resourceArns,
+                                      ForwardedEncryptionContexts contexts) {
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.roleAccess = roleAccess;
         this.serviceCalls = serviceCalls;
         this.conditions = conditions;
         this.resourceArns = resourceArns;
+        this.contexts = contexts;
+    }
+
+    public ForwardedRequestAuthorizer(IamEnforcementFilter iamEnforcementFilter,
+                                      RoleResourceAccessAuthorizer roleAccess, ServiceCallAuthorizer serviceCalls,
+                                      IamConditionContextResolver conditions, ResourceArnBuilder resourceArns) {
+        this(iamEnforcementFilter, roleAccess, serviceCalls, conditions, resourceArns,
+                ForwardedEncryptionContexts.none());
     }
 
     /** Whether requests are decided: with IAM enforcement off each one is allowed. */
@@ -165,6 +175,9 @@ public class ForwardedRequestAuthorizer {
      * resource holding it, whoever the caller is: another account's secret names that account's alias. An AWS managed
      * key is decided as any other, by its key policy, which lets the principals of its own account use it through its
      * service and no one else.
+     *
+     * <p>The encryption context the request being served gives, or the one the resource was encrypted with, goes with
+     * them beside the pairs of the table ({@link ForwardedEncryptionContexts}).
      *
      * @param contextValues the encryption context's pairs whose value the table leaves to the service, by key, and the
      *                      parts of the request it does ({@link Forwarded#given}), and no others
@@ -189,13 +202,28 @@ public class ForwardedRequestAuthorizer {
             throw new IllegalStateException("The requests " + uses.stream().map(Forwarded::action).toList()
                     + " take the values " + given + " from their service, not " + contextValues.keySet());
         }
+        Map<String, String> added = contexts.of(uses, holderArn);
         if (!iamEnforcementFilter.enforces()) {
+            contexts.keep(uses, holderArn, added);
             return ALLOWED;
         }
         if (caller == null || caller.namesNobody()) {
             LOG.warnv("IAM enforcement DENY: a request for {0} names no caller", holderArn);
             return new Decision.Refused("The request names no caller.");
         }
+        Map<String, String> values = new HashMap<>(added);
+        values.putAll(contextValues);
+        Decision decision = decided(caller, uses.stream().map(use -> use.adding(added.keySet())).toList(), name,
+                holderArn, holderRegion, values);
+        if (decision instanceof Decision.Allowed) {
+            contexts.keep(uses, holderArn, added);
+        }
+        return decision;
+    }
+
+    /** What is decided of {@code uses}, whose service gives {@code values}, up to the first refused. */
+    private Decision decided(Caller caller, List<Forwarded> uses, String name, String holderArn, String holderRegion,
+                             Map<String, String> values) {
         AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
         String region = holderRegion == null ? holder.region() : holderRegion;
         for (Forwarded use : uses) {
@@ -203,7 +231,7 @@ public class ForwardedRequestAuthorizer {
             if (target.isEmpty()) {
                 return new Decision.NoSuchKey(name);
             }
-            JsonNode request = use.request(holderArn, contextValues);
+            JsonNode request = use.request(holderArn, values);
             Optional<String> refusal = switch (caller) {
                 case Caller.Signer signer -> iamEnforcementFilter.forwardedRefusal(signer.authorization(), use,
                         target.get(), region, request);

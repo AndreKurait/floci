@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.ForwardedEncryptionContexts;
 import jakarta.enterprise.context.RequestScoped;
 
 import java.util.HashMap;
@@ -34,6 +35,19 @@ public class RequestContext {
     private PresentedApiKey apiKey;
     private String forwardedVia;
     private Set<String> servedScopes;
+    private ForwardedEncryptionContexts.Given givenEncryptionContext;
+
+    /**
+     * The encryption context the request gives for its service's requests to AWS KMS, null without the setting, outside
+     * a request and once it is answered.
+     */
+    public ForwardedEncryptionContexts.Given getGivenEncryptionContext() {
+        return givenEncryptionContext;
+    }
+
+    void setGivenEncryptionContext(ForwardedEncryptionContexts.Given given) {
+        givenEncryptionContext = given;
+    }
 
     public String getVerifiedAccountId() {
         return verifiedAccountId;

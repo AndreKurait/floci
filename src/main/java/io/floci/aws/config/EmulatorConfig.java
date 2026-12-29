@@ -3909,6 +3909,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<List<String>> listedGranteeServicePrincipals();
 
         /**
+         * {@code <service>:<Operation>=<member>[.<member>...]} entries: where a JSON request for the operation gives an
+         * encryption context, a map of strings, for the requests its service makes to KMS. Its pairs are compared with
+         * key policies and grant constraints beside those the service sends itself. Empty by default.
+         * Env: FLOCI_SERVICES_KMS_FORWARDED_ENCRYPTION_CONTEXTS
+         */
+        Optional<List<String>> forwardedEncryptionContexts();
+
+        /**
          * Refuse direct CreateGrant on AWS-managed keys, matching AWS. Set false only for an explicit emulator
          * compatibility exception. IAM authorization and other managed-key restrictions still apply.
          * Env: {@code FLOCI_SERVICES_KMS_BLOCK_AWS_MANAGED_KEY_GRANTS}.
