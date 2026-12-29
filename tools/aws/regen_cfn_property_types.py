@@ -50,6 +50,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import http_fetch
+import json_rows
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/cfn-property-types.json"
@@ -774,7 +775,8 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         return 1
     for output, document in documents.items():
-        output.write_text(render(document), encoding="utf-8")
+        text = json_rows.render(document) if output == args.request_output else render(document)
+        output.write_text(text, encoding="utf-8")
         print(f"wrote {_shown(output)} ({len(document['shapes'])} shapes, from {provenance})")
     return 0
 
