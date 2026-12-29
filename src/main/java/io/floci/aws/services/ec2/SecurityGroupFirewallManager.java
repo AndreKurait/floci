@@ -4,9 +4,9 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecResponse;
-import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -121,6 +121,8 @@ public class SecurityGroupFirewallManager
     private final PolicyWriterJournal policyWriters;
     /** Never reuse a namespace whose remote policy writer has no proven terminal result. */
     private final Set<String> uncertainPolicyWriters = ConcurrentHashMap.newKeySet();
+    /** The helpers in which the last failed write of the pass that runs now failed. Used with the monitor held. */
+    private Set<String> failedWrites = Set.of();
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
@@ -2449,40 +2451,69 @@ public class SecurityGroupFirewallManager
             return;
         }
         while (true) {
+            failedWrites = Set.of();
             try {
                 convergePolicies(force);
                 return;
             } catch (RuntimeException failure) {
+                boolean retired = !shuttingDown && retiredAny(failure);
                 if (shuttingDown) {
                     // A pass the shutdown interrupts fails on every helper it has left; all of them are going.
                     peerPoliciesNeedRefresh = true;
                     throw failure;
                 }
+                if (retired) {
+                    continue;
+                }
+                LOG.warnv(failure, "Closing all {0} security-group namespaces until their policies can be written",
+                        endpoints.size());
                 quarantineAll(endpoints.values().stream().map(ProtectedEndpoint::helperId).toList());
-                // Docker answers 404 for a removed helper and 409 for a stopped one that still exists;
-                // either way retiring the helpers that no longer run may let the pass complete.
-                if (!causedByUnavailableHelper(failure)) {
-                    throw failure;
-                }
-                int previousCount = endpoints.size();
-                retireStoppedHelpers();
-                if (endpoints.size() >= previousCount) {
-                    throw failure;
-                }
-                LOG.debugv("Retrying security-group policies after retiring {0} stopped or missing helpers",
-                        previousCount - endpoints.size());
+                throw failure;
             }
         }
     }
 
-    private static boolean causedByUnavailableHelper(Throwable failure) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
-            if (cause instanceof NotFoundException || cause instanceof ConflictException) {
-                return true;
+    /**
+     * Retires the helpers that no longer run, after a pass failed. True when there was one: its namespace took no more
+     * policy because it left, which says nothing about the others. Each of those enforces the complete policy it had or
+     * the one just written, as nftables takes a policy whole or not at all, and one that failed counts as unknown. So they
+     * stay open and the next pass writes what is missing. It fails again for a helper that runs and takes no policy.
+     *
+     * <p>Docker breaks off a write in a helper that dies before it lists the helper as stopped. So a helper that took no
+     * policy and runs no command either is closed by itself first, which stops it if it cannot be written, and has that
+     * confirmed. One that runs commands has refused its policy, and one that leaves the question open may have.
+     */
+    private boolean retiredAny(RuntimeException failure) {
+        int before = endpoints.size();
+        try {
+            if (!undisturbed() || !HelperProcess.mayHaveEnded(dockerClient, failedWrites)) {
+                return false;
             }
+            for (String helper : failedWrites) {
+                if (!undisturbed()) {
+                    return false;
+                }
+                quarantine(helper, true);
+            }
+            retireStoppedHelpers();
+            if (endpoints.values().stream().anyMatch(endpoint -> failedWrites.contains(endpoint.helperId()))) {
+                // It took the policy that closes it, so it runs.
+                return false;
+            }
+        } catch (RuntimeException incomplete) {
+            failure.addSuppressed(incomplete);
+            return false;
         }
-        return false;
+        int retired = before - endpoints.size();
+        if (retired > 0) {
+            LOG.debugv("Retrying security-group policies after retiring {0} stopped or missing helpers", retired);
+        }
+        return retired > 0;
+    }
+
+    /** Whether a command that fails says something about its helper: in a shutdown or an interrupted thread all fail. */
+    private boolean undisturbed() {
+        return !shuttingDown && !Thread.currentThread().isInterrupted();
     }
 
     private void convergePolicies(boolean force) {
@@ -2603,6 +2634,7 @@ public class SecurityGroupFirewallManager
             }
         }
         Set<String> begun = ConcurrentHashMap.newKeySet();
+        Set<String> finished = ConcurrentHashMap.newKeySet();
         try {
             // The monitor keeps identities fixed, and every worker finishes before publication or quarantine can write
             // to any helper again.
@@ -2612,10 +2644,20 @@ public class SecurityGroupFirewallManager
                 for (Installation plan : batch.getValue()) {
                     apply(batch.getKey(), plan.state().rules());
                 }
+                finished.add(batch.getKey());
             }).toList(), policyWriteConcurrency(), () -> givesWay && !waitingRules.isEmpty());
         } catch (RuntimeException failure) {
-            // What these enforce now is not known.
-            begun.forEach(helper -> byHelper.get(helper).forEach(plan -> applied.remove(plan.eniId())));
+            // What the others that began enforce now is not known. One that finished stays known to its peers: else the
+            // next pass would refuse its new connections until all have learned it again.
+            begun.forEach(helper -> byHelper.get(helper).forEach(plan -> {
+                if (finished.contains(helper)) {
+                    applied.put(plan.eniId(), plan.state());
+                } else {
+                    applied.remove(plan.eniId());
+                }
+            }));
+            begun.removeAll(finished);
+            failedWrites = begun;
             throw failure;
         }
         return begun;
@@ -3180,6 +3222,14 @@ public class SecurityGroupFirewallManager
     }
 
     private void quarantine(String helperId) {
+        quarantine(helperId, false);
+    }
+
+    /**
+     * As {@link #quarantine(String)}. With {@code ended} the helper has probably ended, so it is no fault that it takes
+     * no policy, and it is not stopped once the pass is disturbed.
+     */
+    private void quarantine(String helperId, boolean ended) {
         applied.values().removeIf(state -> state.helperId().equals(helperId));
         boolean helperUnavailable = false;
         try {
@@ -3202,7 +3252,14 @@ public class SecurityGroupFirewallManager
         try {
             apply(helperId, SecurityGroupNftCompiler.quarantineRuleset());
         } catch (Exception e) {
-            LOG.errorv(e, "Failed to quarantine security-group helper {0}", helperId);
+            if (ended && !undisturbed()) {
+                throw new IllegalStateException("Could not close security-group helper " + helperId, e);
+            }
+            if (ended) {
+                LOG.warnv("Security-group helper {0} takes no policy; stopping it", helperId);
+            } else {
+                LOG.errorv(e, "Failed to quarantine security-group helper {0}", helperId);
+            }
             RuntimeException failure = null;
             try {
                 stopNamespaceWorkloads(helperId);
@@ -3257,7 +3314,11 @@ public class SecurityGroupFirewallManager
             if (before.getState() != null && Boolean.FALSE.equals(before.getState().getRunning())) {
                 return;
             }
-            dockerClient.stopContainerCmd(containerId).withTimeout(0).exec();
+            try {
+                dockerClient.stopContainerCmd(containerId).withTimeout(0).exec();
+            } catch (NotModifiedException ended) {
+                // It ended by itself meanwhile, which the inspection confirms.
+            }
             InspectContainerResponse after = dockerClient.inspectContainerCmd(containerId).exec();
             if (!containerId.equals(after.getId()) || after.getState() == null
                     || !Boolean.FALSE.equals(after.getState().getRunning())) {
