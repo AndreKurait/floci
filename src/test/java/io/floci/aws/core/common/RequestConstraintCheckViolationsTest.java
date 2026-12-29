@@ -46,8 +46,8 @@ class RequestConstraintCheckViolationsTest {
                "BoundedInput": {"type": "structure", "members": {"Longs": "Longs"}},
                "BlobbyInput": {"type": "structure", "members": {"Data": "Stamp"}},
                "Stamp": {"type": "timestamp"},
-               "Data": {"type": "blob"},
-               "Secrets": {"type": "blob", "sensitive": true},
+               "Data": {"type": "blob", "max": 4},
+               "Secrets": {"type": "blob", "min": 1, "sensitive": true},
                "RawInput": {"type": "structure", "required": ["Data", "Key", "Secret"],
                             "members": {"Data": "Data", "Key": "Secrets", "Secret": "Secret"}},
                "ListyInput": {"type": "structure", "members": {"Items": "Items"}},
@@ -460,6 +460,19 @@ class RequestConstraintCheckViolationsTest {
         request.put("Data", "AQI=");
         AwsException error = assertThrows(AwsException.class, () -> CHECK.violations("Raw", request));
         assertEquals("InvalidInputException", error.getErrorCode());
+    }
+
+    @Test
+    void blobIsMeasuredByItsBytes() {
+        ObjectNode request = (ObjectNode) json("{\"Secret\": \"abcdef\"}");
+        request.put("Data", new byte[5]);
+        request.put("Key", new byte[0]);
+
+        assertEquals(List.of(
+                "Value 'java.nio.HeapByteBuffer[pos=0 lim=5 cap=5]' at 'data' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 4",
+                "Value at 'key' failed to satisfy constraint: Member must have length greater than or equal to 1"),
+                CHECK.violations("Raw", request));
     }
 
     @Test

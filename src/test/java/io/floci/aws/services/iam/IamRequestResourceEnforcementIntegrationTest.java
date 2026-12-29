@@ -977,13 +977,14 @@ class IamRequestResourceEnforcementIntegrationTest {
                             .body("repositories", hasSize(1))
                             .body("repositories[0].repositoryName", equalTo(name))
                             .body("repositories[0].registryId", equalTo(other));
-                    describeRepositoriesWith(user, numericRequest).statusCode(200)
-                            .body("repositories[0].registryId", equalTo(other));
+                    // A registry ID is a string: a number needs the same grants, and is refused with them.
+                    describeRepositoriesWith(user, numericRequest).statusCode(400)
+                            .body("__type", containsString("InvalidParameterException"));
                     // The list is of the named registry's repositories, so the caller's own are not what it needs.
                     user.policy(allowOn("ecr:DescribeRepositories",
                             "arn:aws:ecr:" + REGION + ":" + other + ":repository/*"));
                     describeRepositoriesWith(user, request).statusCode(200).body("repositories", hasSize(1));
-                    describeRepositoriesWith(user, numericRequest).statusCode(200).body("repositories", hasSize(1));
+                    describeRepositoriesWith(user, numericRequest).statusCode(400);
                     user.policy(allowOn("ecr:DescribeRepositories",
                             "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/*"));
                     refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");

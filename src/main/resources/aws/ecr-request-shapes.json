@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_ecr_shapes.py",
-    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
     "StartLifecyclePolicyPreview": "StartLifecyclePolicyPreviewRequest",
@@ -42,7 +42,14 @@
     "GetDownloadUrlForLayer": "GetDownloadUrlForLayerRequest",
     "InitiateLayerUpload": "InitiateLayerUploadRequest",
     "UploadLayerPart": "UploadLayerPartRequest",
-    "CompleteLayerUpload": "CompleteLayerUploadRequest"
+    "CompleteLayerUpload": "CompleteLayerUploadRequest",
+    "CreatePullThroughCacheRule": "CreatePullThroughCacheRuleRequest",
+    "DescribePullThroughCacheRules": "DescribePullThroughCacheRulesRequest",
+    "UpdatePullThroughCacheRule": "UpdatePullThroughCacheRuleRequest",
+    "ValidatePullThroughCacheRule": "ValidatePullThroughCacheRuleRequest",
+    "DeletePullThroughCacheRule": "DeletePullThroughCacheRuleRequest",
+    "DescribeRepositories": "DescribeRepositoriesRequest",
+    "GetAuthorizationToken": "GetAuthorizationTokenRequest"
   },
   "shapes": {
     "AccountSettingName": {
@@ -124,6 +131,23 @@
         "layerDigests": "LayerDigestList"
       }
     },
+    "CreatePullThroughCacheRuleRequest": {
+      "type": "structure",
+      "required": [
+        "ecrRepositoryPrefix",
+        "upstreamRegistryUrl"
+      ],
+      "members": {
+        "ecrRepositoryPrefix": "PullThroughCacheRuleRepositoryPrefix",
+        "upstreamRegistryUrl": "Url",
+        "registryId": "RegistryId",
+        "upstreamRegistry": "UpstreamRegistry",
+        "credentialArn": "CredentialArn",
+        "customRoleArn": "CustomRoleArn",
+        "upstreamRoleArn": "CustomRoleArn",
+        "upstreamRepositoryPrefix": "PullThroughCacheRuleRepositoryPrefix"
+      }
+    },
     "CreateRepositoryCreationTemplateRequest": {
       "type": "structure",
       "required": [
@@ -158,6 +182,12 @@
         "encryptionConfiguration": "EncryptionConfiguration"
       }
     },
+    "CredentialArn": {
+      "type": "string",
+      "min": 50,
+      "max": 612,
+      "pattern": "^arn:aws(-\\w+)*:secretsmanager:[a-zA-Z0-9-:]+:secret:ecr\\-pullthroughcache\\/[a-zA-Z0-9\\/_+=.@-]+$"
+    },
     "CustomRoleArn": {
       "type": "string",
       "max": 2048
@@ -170,6 +200,16 @@
       "members": {
         "registryId": "RegistryId",
         "repositoryName": "RepositoryName"
+      }
+    },
+    "DeletePullThroughCacheRuleRequest": {
+      "type": "structure",
+      "required": [
+        "ecrRepositoryPrefix"
+      ],
+      "members": {
+        "ecrRepositoryPrefix": "PullThroughCacheRuleRepositoryPrefix",
+        "registryId": "RegistryId"
       }
     },
     "DeleteRegistryPolicyRequest": {
@@ -248,9 +288,27 @@
         "filter": "DescribeImagesFilter"
       }
     },
+    "DescribePullThroughCacheRulesRequest": {
+      "type": "structure",
+      "members": {
+        "registryId": "RegistryId",
+        "ecrRepositoryPrefixes": "PullThroughCacheRuleRepositoryPrefixList",
+        "nextToken": "NextToken",
+        "maxResults": "MaxResults"
+      }
+    },
     "DescribeRegistryRequest": {
       "type": "structure",
       "members": {}
+    },
+    "DescribeRepositoriesRequest": {
+      "type": "structure",
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryNames": "RepositoryNameList",
+        "nextToken": "NextToken",
+        "maxResults": "MaxResults"
+      }
     },
     "DescribeRepositoryCreationTemplatesRequest": {
       "type": "structure",
@@ -298,6 +356,18 @@
       ],
       "members": {
         "name": "AccountSettingName"
+      }
+    },
+    "GetAuthorizationTokenRegistryIdList": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "RegistryId"
+    },
+    "GetAuthorizationTokenRequest": {
+      "type": "structure",
+      "members": {
+        "registryIds": "GetAuthorizationTokenRegistryIdList"
       }
     },
     "GetDownloadUrlForLayerRequest": {
@@ -553,6 +623,18 @@
       "max": 200,
       "pattern": "^arn:aws(-[a-z]+)*:iam::[0-9]{12}:(role|user)/[\\w+=,.@-]+(/[\\w+=,.@-]+)*$"
     },
+    "PullThroughCacheRuleRepositoryPrefix": {
+      "type": "string",
+      "min": 2,
+      "max": 30,
+      "pattern": "^([a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*(\\/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)*\\/?|ROOT)$"
+    },
+    "PullThroughCacheRuleRepositoryPrefixList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "PullThroughCacheRuleRepositoryPrefix"
+    },
     "PutAccountSettingRequest": {
       "type": "structure",
       "required": [
@@ -772,6 +854,12 @@
       "max": 256,
       "pattern": "[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*(\\/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)*"
     },
+    "RepositoryNameList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "RepositoryName"
+    },
     "RepositoryPolicyText": {
       "type": "string",
       "min": 0,
@@ -887,6 +975,19 @@
     "TagValue": {
       "type": "string"
     },
+    "UpdatePullThroughCacheRuleRequest": {
+      "type": "structure",
+      "required": [
+        "ecrRepositoryPrefix"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "ecrRepositoryPrefix": "PullThroughCacheRuleRepositoryPrefix",
+        "credentialArn": "CredentialArn",
+        "customRoleArn": "CustomRoleArn",
+        "upstreamRoleArn": "CustomRoleArn"
+      }
+    },
     "UpdateRepositoryCreationTemplateRequest": {
       "type": "structure",
       "required": [
@@ -925,6 +1026,34 @@
         "partFirstByte": "PartSize",
         "partLastByte": "PartSize",
         "layerPartBlob": "LayerPartBlob"
+      }
+    },
+    "UpstreamRegistry": {
+      "type": "string",
+      "enum": [
+        "ecr",
+        "ecr-public",
+        "ecr-public-premium",
+        "quay",
+        "k8s",
+        "docker-hub",
+        "github-container-registry",
+        "azure-container-registry",
+        "gitlab-container-registry",
+        "chainguard"
+      ]
+    },
+    "Url": {
+      "type": "string"
+    },
+    "ValidatePullThroughCacheRuleRequest": {
+      "type": "structure",
+      "required": [
+        "ecrRepositoryPrefix"
+      ],
+      "members": {
+        "ecrRepositoryPrefix": "PullThroughCacheRuleRepositoryPrefix",
+        "registryId": "RegistryId"
       }
     }
   }

@@ -90,8 +90,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     private static final String REPOSITORY_RESOURCE = EcrResourceType.REPOSITORY.prefix();
     private static final Pattern LAYER_DIGEST = Pattern.compile("[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    /** ECR's imageTag rule, which the service model bounds at 300 characters. */
-    private static final Pattern ECR_IMAGE_TAG = Pattern.compile("[a-zA-Z0-9_.-]+");
+    private static final Pattern ECR_IMAGE_TAG = Pattern.compile("[a-zA-Z0-9_.-]{1,300}");
     /** The OCI distribution spec's tag grammar, which the backing registry's manifest URL takes. */
     private static final Pattern REGISTRY_IMAGE_TAG = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9._-]{0,127}");
     private static final Pattern CREDENTIAL_ARN = Pattern.compile(
@@ -1583,13 +1582,8 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
      * cannot hold: one starting with '.' or '-', or longer than 128 characters.
      */
     private static void requireImageTag(String imageTag) {
-        if (imageTag.length() > 300) {
-            throw new AwsException("InvalidParameterException", "Invalid parameter at 'imageTag' failed to satisfy"
-                    + " constraint: 'Member must have length less than or equal to 300'", 400);
-        }
         if (!ECR_IMAGE_TAG.matcher(imageTag).matches()) {
-            throw new AwsException("InvalidParameterException", "Invalid parameter at 'imageTag' failed to satisfy"
-                    + " constraint: 'must satisfy regular expression '[a-zA-Z0-9-_.]+''", 400);
+            throw invalidParameter("imageTag", EcrRequestShapes.IMAGE_TAG_RULE);
         }
         if (!REGISTRY_IMAGE_TAG.matcher(imageTag).matches()) {
             throw new AwsException("InvalidParameterException", "Floci's backing registry cannot hold the tag '"

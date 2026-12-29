@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Vendor ECR request constraints from botocore's Apache-2.0 service model.
 
-`EcrRequestShapes` checks the registry setting, repository, template, image, layer and lifecycle preview actions against
-the vendored file through the shared `RequestConstraintCheck`: member types, required members, lengths and counts, patterns and
-enum values, as the model states them.
+`EcrRequestShapes` checks the registry setting, pull through cache rule, repository, template, image, layer, login and
+lifecycle preview actions against the vendored file through the shared `RequestConstraintCheck`: member types, required
+members, lengths and counts, patterns and enum values, as the model states them.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_ecr_shapes.py            # rewrite the vendored file in place
@@ -37,6 +37,9 @@ OPERATIONS = (
     "PutImage", "BatchGetImage", "BatchDeleteImage",
     "BatchCheckLayerAvailability", "GetDownloadUrlForLayer",
     "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
+    "CreatePullThroughCacheRule", "DescribePullThroughCacheRules", "UpdatePullThroughCacheRule",
+    "ValidatePullThroughCacheRule", "DeletePullThroughCacheRule",
+    "DescribeRepositories", "GetAuthorizationToken",
 )
 
 

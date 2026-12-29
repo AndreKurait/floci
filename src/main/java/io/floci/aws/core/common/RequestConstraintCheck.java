@@ -741,6 +741,12 @@ public final class RequestConstraintCheck {
                 if (!value.isBinary()) {
                     throw messages.type(errorPath, type, value);
                 }
+                int bytes = value.binaryValue().length;
+                String size = sizeViolation(shape, bytes);
+                if (size != null) {
+                    String quoted = "java.nio.HeapByteBuffer[pos=0 lim=" + bytes + " cap=" + bytes + "]";
+                    found.add(form.constraint(path, quoted, size));
+                }
             }
             case "list" -> collectList(name, shape, value, path, errorPath, collectionFormOf(shape), found);
             case "map" -> collectMap(shape, value, path, errorPath, collectionFormOf(shape), found);

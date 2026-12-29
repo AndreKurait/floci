@@ -109,10 +109,10 @@ class EcrImagePushApiIntegrationTest {
             putTag(tag).statusCode(400)
                     .body("__type", equalTo("InvalidParameterException"))
                     .body("message", equalTo("Invalid parameter at 'imageTag' failed to satisfy constraint: "
-                            + "'must satisfy regular expression '[a-zA-Z0-9-_.]+''"));
+                            + "'must satisfy regular expression '^[a-zA-Z0-9-_.]{1,300}$''"));
         }
         putTag("t".repeat(301)).statusCode(400)
-                .body("message", containsString("Member must have length less than or equal to 300"));
+                .body("message", containsString("must satisfy regular expression '^[a-zA-Z0-9-_.]{1,300}$'"));
     }
 
     @Test

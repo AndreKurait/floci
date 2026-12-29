@@ -56,7 +56,7 @@ class EcrRepositoryNameRequiredIntegrationTest {
         for (String body : new String[]{"{}", "{\"repositoryName\":null}"}) {
             call(action, body).statusCode(400).body("__type", equalTo("InvalidParameterException"))
                     .body("message", equalTo("Invalid parameter at 'repositoryName' failed to satisfy constraint: "
-                            + "'Member must not be null'"));
+                            + "'must not be null'"));
         }
         call("GetRepositoryPolicy", "{" + NAMED + "}").statusCode(200).body("repositoryName", equalTo("null"));
     }
