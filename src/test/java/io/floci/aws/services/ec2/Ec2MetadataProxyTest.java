@@ -57,6 +57,56 @@ class Ec2MetadataProxyTest {
     })
     void metadataRoutingAllowsDockerUnicastAndRejectsSpecialTargets(String address, boolean accepted, String targetRoute,
                                                                    @TempDir Path directory) throws Exception {
+        Path bin = writeRoutingTools(directory);
+        for (String[] command : List.of(Ec2MetadataProxy.ec2RoutingCommand(address, 9169, false),
+                namespaceFixture(Ec2MetadataProxy.ec2NamespaceStartCommand(address, 9169, false), directory))) {
+            Files.deleteIfExists(directory.resolve("route"));
+            Files.deleteIfExists(directory.resolve("nat"));
+            int result = HelperShellFixture.run(command, directory,
+                    Map.of("PATH", bin + ":/usr/bin:/bin", "TEST_ROUTE", directory.resolve("route").toString(),
+                            "TEST_NAT", directory.resolve("nat").toString(),
+                            "TEST_TARGET_ROUTE", targetRoute == null ? address + " dev eth0 src 10.0.0.2" : targetRoute));
+
+            assertEquals(accepted ? 0 : 1, result, HelperShellFixture.output(directory));
+            assertEquals(accepted, Files.exists(directory.resolve("route")));
+            assertEquals(accepted, Files.exists(directory.resolve("nat")));
+        }
+    }
+
+    /**
+     * Catches: a start that does not find Floci, where the launch did. After the launch the resolver file searches the
+     * VPC's domain, and the server refuses a name it completes: musl's resolver then does not try the name itself.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "floci, floci., 0",
+            "floci, floci, 0",
+            "host.docker.internal, host.docker.internal, 0",
+            "floci, another, 1"
+    })
+    void metadataRoutingFindsFlociByNameWhateverDomainTheResolverSearches(String host, String answered, int expected,
+                                                                          @TempDir Path directory) throws Exception {
+        Path bin = writeRoutingTools(directory);
+        HelperShellFixture.writeTool(bin, "getent", """
+                [ "$1" = ahostsv4 ] || exit 97
+                [ "$2" = "$TEST_ANSWERED" ] || exit 2
+                printf '10.0.0.3 STREAM %s\\n10.0.0.3 DGRAM\\n' "$2"
+                """);
+        for (String[] command : List.of(Ec2MetadataProxy.ec2RoutingCommand(host, 9169, false),
+                namespaceFixture(Ec2MetadataProxy.ec2NamespaceStartCommand(host, 9169, false), directory))) {
+            Files.deleteIfExists(directory.resolve("route"));
+            Files.deleteIfExists(directory.resolve("nat"));
+            int result = HelperShellFixture.run(command, directory,
+                    Map.of("PATH", bin + ":/usr/bin:/bin", "TEST_ROUTE", directory.resolve("route").toString(),
+                            "TEST_NAT", directory.resolve("nat").toString(), "TEST_ANSWERED", answered,
+                            "TEST_TARGET_ROUTE", "10.0.0.3 dev eth0 src 10.0.0.2"));
+
+            assertEquals(expected, result, HelperShellFixture.output(directory));
+            assertEquals(expected == 0, Files.exists(directory.resolve("nat")));
+        }
+    }
+
+    private static Path writeRoutingTools(Path directory) throws Exception {
         Path bin = Files.createDirectory(directory.resolve("bin"));
         HelperShellFixture.writeTool(bin, "ip", """
                 case "$*" in
@@ -82,19 +132,7 @@ class Ec2MetadataProxyTest {
                   *) exit 96 ;;
                 esac
                 """);
-        for (String[] command : List.of(Ec2MetadataProxy.ec2RoutingCommand(address, 9169, false),
-                namespaceFixture(Ec2MetadataProxy.ec2NamespaceStartCommand(address, 9169, false), directory))) {
-            Files.deleteIfExists(directory.resolve("route"));
-            Files.deleteIfExists(directory.resolve("nat"));
-            int result = HelperShellFixture.run(command, directory,
-                    Map.of("PATH", bin + ":/usr/bin:/bin", "TEST_ROUTE", directory.resolve("route").toString(),
-                            "TEST_NAT", directory.resolve("nat").toString(),
-                            "TEST_TARGET_ROUTE", targetRoute == null ? address + " dev eth0 src 10.0.0.2" : targetRoute));
-
-            assertEquals(accepted ? 0 : 1, result, HelperShellFixture.output(directory));
-            assertEquals(accepted, Files.exists(directory.resolve("route")));
-            assertEquals(accepted, Files.exists(directory.resolve("nat")));
-        }
+        return bin;
     }
 
     @ParameterizedTest

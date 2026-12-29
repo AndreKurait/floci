@@ -59,6 +59,18 @@ public final class Ec2MetadataProxy {
                     + " { mkdir -p /sys/fs/cgroup/floci && echo $$ >/sys/fs/cgroup/floci/cgroup.procs; } 2>/dev/null || true;"
                     + " fi";
 
+    /**
+     * Sets {@code target_ip} to the first IPv4 address of {@code host}, or to nothing. A name without a dot is asked for
+     * as it is first, with a dot at its end: a launch asks before the resolver file of the namespace searches the
+     * domain of the VPC, a start after it, and there some resolvers give up once the completed name is refused. The
+     * second try finds a name that only the hosts file has.
+     */
+    private static String lookUpTarget(String host) {
+        String lookup = "target_ip=$(getent ahostsv4 '%s' | awk 'NR == 1 {print $1; exit}')";
+        return host.contains(".") ? lookup.formatted(host)
+                : lookup.formatted(host + ".") + "\n[ -n \"$target_ip\" ] || " + lookup.formatted(host);
+    }
+
     public static String[] ec2RoutingCommand(String flociHost, int imdsPort) {
         return ec2RoutingCommand(flociHost, imdsPort, true);
     }
@@ -72,7 +84,7 @@ public final class Ec2MetadataProxy {
         // Resolve inside the namespace: host.docker.internal may exist only in its /etc/hosts.
         // DNS is exempt from security groups; a direct HTTP request to the backend is not.
         String resolveTarget = flociHost.matches("[0-9.]+") ? "target_ip='" + flociHost + "'"
-                : "target_ip=$(getent ahostsv4 '" + flociHost + "' | awk 'NR == 1 {print $1; exit}')";
+                : lookUpTarget(flociHost);
         String rule = "-d 169.254.169.254/32 -p tcp --dport 80 -m comment --comment floci-imds"
                 + " -j DNAT --to-destination \"$target_ip:" + imdsPort + "\"";
         return new String[]{"sh", "-c", String.join("\n",
