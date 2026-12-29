@@ -5166,13 +5166,29 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * accounts sharing one would have their tokens verified against the wrong account's keys.
      */
     private String mintIssuerIdentifier() {
-        String suffix = AwsPartitions.find(regionResolver.getPartition())
-                .map(AwsPartition::dualStackDnsSuffix)
-                .orElseGet(() -> AwsRegions.dnsSuffixFor(regionResolver.getDefaultRegion()));
         String issuerId = configuredIssuerApplies()
                 ? outboundFederationIssuerId
                 : UUID.randomUUID().toString();
-        return "https://" + issuerId + ".tokens.sts.global." + suffix;
+        return "https://" + issuerId + outboundIssuerDomain(regionResolver.getPartition());
+    }
+
+    /** What follows an account's UUID in the issuer URLs of {@code partition}. */
+    private String outboundIssuerDomain(String partition) {
+        return ".tokens.sts.global." + AwsPartitions.find(partition)
+                .map(AwsPartition::dualStackDnsSuffix)
+                .orElseGet(() -> AwsRegions.dnsSuffixFor(regionResolver.getDefaultRegion()));
+    }
+
+    /**
+     * Whether {@code url} is an issuer URL that outbound web identity federation gives an account of
+     * {@code partition}, this one's or any other's ({@link #mintIssuerIdentifier}). AWS takes such an issuer neither
+     * for an OIDC provider nor for a role's web identity within the partition.
+     */
+    boolean isOutboundWebIdentityIssuer(String url, String partition) {
+        String host = url.startsWith("https://") ? url.substring("https://".length()).split("/", 2)[0] : "";
+        String domain = outboundIssuerDomain(partition);
+        return host.endsWith(domain)
+                && ISSUER_ID.matcher(host.substring(0, host.length() - domain.length())).matches();
     }
 
     /**
@@ -6666,6 +6682,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         String normalizedUrl = url.substring("https://".length());
         if (normalizedUrl.isBlank()) {
             throw new AwsException("ValidationError", "The OpenID Connect provider URL is not valid.", 400);
+        }
+        if (isOutboundWebIdentityIssuer(url, regionResolver.getPartition())) {
+            throw new AwsException("InvalidInput", "Creating an OIDC provider with an STS issuer URL from the same"
+                    + " partition is not supported. Within a partition, use AssumeRole instead of web identity"
+                    + " federation.", 400);
         }
         if (thumbprintList != null && thumbprintList.size() > MAX_OIDC_THUMBPRINTS) {
             throw new AwsException("InvalidInput",

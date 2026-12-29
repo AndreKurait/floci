@@ -1219,6 +1219,11 @@ id: `https://oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLE` becomes
 the same URL twice returns `EntityAlreadyExists`. As on AWS, `GetOpenIDConnectProvider` reports
 the URL **without** its scheme.
 
+The issuer URL that outbound web identity federation gives an account of the same partition is no
+provider: `InvalidInput` (HTTP 400) with `Creating an OIDC provider with an STS issuer URL from the same
+partition is not supported. Within a partition, use AssumeRole instead of web identity federation.`, as
+AWS's evaluation suite records it.
+
 The URL must begin with `https://` and is at most 255 characters. It is not normalized, matching
 AWS: a trailing slash or a difference in case produces a separate provider rather than a
 duplicate.

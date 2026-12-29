@@ -1011,6 +1011,10 @@ public class StsQueryHandler {
                 return unreadable;
             }
         }
+        if (tokenIssuer != null
+                && iamService.isOutboundWebIdentityIssuer(tokenIssuer, AwsArnUtils.parse(roleArn).partition())) {
+            return invalidIdentityToken("AssumeRoleWithWebIdentity with STS-issued tokens is not yet supported.");
+        }
         if (cognitoToken) {
             if (params.keySet().stream().anyMatch(key -> key.startsWith("PolicyArns."))) {
                 return AwsQueryResponse.error("ValidationError",
@@ -1145,10 +1149,14 @@ public class StsQueryHandler {
                     + " parameter when submitting OpenIDConnect ID tokens", AwsNamespaces.STS, 403);
         }
         if (providerId == null && tokenVerifier.peekClaims(token).isEmpty()) {
-            return AwsQueryResponse.error("InvalidIdentityToken", "The ID Token provided is not a valid JWT."
-                    + " (You may see this error if you sent an Access Token)", AwsNamespaces.STS, 400);
+            return invalidIdentityToken("The ID Token provided is not a valid JWT."
+                    + " (You may see this error if you sent an Access Token)");
         }
         return null;
+    }
+
+    private static Response invalidIdentityToken(String message) {
+        return AwsQueryResponse.error("InvalidIdentityToken", message, AwsNamespaces.STS, 400);
     }
 
     /** Records a federated session's source identity under the generated carried-key name. */
@@ -1289,9 +1297,15 @@ public class StsQueryHandler {
         String issuer = tokenIssuer;
         if (issuer == null) {
             return config.services().iam().enforcementEnabled()
-                    ? WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                    "The web identity token does not identify a trusted issuer.", AwsNamespaces.STS, 400))
+                    ? WebIdentityOutcome.deny(invalidIdentityToken(
+                            "The web identity token does not identify a trusted issuer."))
                     : WebIdentityOutcome.unverifiable();
+        }
+        // Read before the issuer's provider is looked for: AWS answers the same whether there is one or not. Without
+        // IAM enforcement a token of an issuer Floci doesn't host is taken unverified, one without a signature too.
+        if ((localIssuerKey != null || config.services().iam().enforcementEnabled())
+                && tokenVerifier.isUnsigned(token)) {
+            return WebIdentityOutcome.deny(invalidIdentityToken("We don't accept unsigned JWTs"));
         }
         Optional<IamRole> role = iamService.findRole(roleAccountId, roleName);
         String issuerKeyPrefix = stripScheme(issuer);
@@ -1311,17 +1325,15 @@ public class StsQueryHandler {
             key = tokenVerifier.namesNoKey(token) ? registeredIssuerKey(issuer, null)
                     : tokenVerifier.peekKeyId(token).flatMap(keyId -> registeredIssuerKey(issuer, keyId));
             if (key.isEmpty()) {
-                return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
+                return WebIdentityOutcome.deny(invalidIdentityToken(
                         "Couldn't retrieve verification key from your identity provider, please reference "
-                                + "AssumeRoleWithWebIdentity documentation for requirements",
-                        AwsNamespaces.STS, 400));
+                                + "AssumeRoleWithWebIdentity documentation for requirements"));
             }
             acceptedAudiences = provider.get().getClientIdList();
         }
         if (key.isEmpty()) {
             return config.services().iam().enforcementEnabled()
-                    ? WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                    "The web identity token issuer is not trusted.", AwsNamespaces.STS, 400))
+                    ? WebIdentityOutcome.deny(invalidIdentityToken("The web identity token issuer is not trusted."))
                     : WebIdentityOutcome.unverifiable();
         }
 
@@ -1335,10 +1347,13 @@ public class StsQueryHandler {
                     "The web identity token that was passed is expired or is not valid. Get a new "
                             + "identity token from the identity provider and then retry the request.",
                     AwsNamespaces.STS, 400));
+        } catch (WebIdentityTokenVerifier.InvalidSignatureException e) {
+            LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
+            return WebIdentityOutcome.deny(invalidIdentityToken("The web identity token provided could not be"
+                    + " validated. See the AssumeRoleWithWebIdentity documentation for requirements."));
         } catch (WebIdentityTokenVerifier.InvalidTokenException e) {
             LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
-            return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                    e.getMessage(), AwsNamespaces.STS, 400));
+            return WebIdentityOutcome.deny(invalidIdentityToken(e.getMessage()));
         }
 
         // The token's claims name the session the trust policy reads as sts:RoleSessionName, limit it, and list the

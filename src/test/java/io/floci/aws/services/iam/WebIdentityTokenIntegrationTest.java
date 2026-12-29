@@ -1,6 +1,8 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.UniqueNames;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
@@ -12,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -245,6 +248,43 @@ class WebIdentityTokenIntegrationTest {
             .body(not(containsString("FeatureDisabled")));
 
         enabledIssuer();
+    }
+
+    /**
+     * Within a partition the token is no web identity for a role and its issuer no OIDC provider, as AWS's Emulator
+     * Evaluation Suite records it in {@code get-web-identity-token-rejected-by-assume-role-with-web-identity}. The
+     * issuer of another partition is a provider like any other.
+     */
+    @Test
+    void withinThePartitionTheTokenIsNoWebIdentityAndItsIssuerNoProvider() {
+        String issuer = enabledIssuer();
+        String jwt = token("RS256").when().post("/").then().statusCode(200).extract().path(TOKEN);
+        String roleName = UniqueNames.Hex8.unique("outbound-");
+        String roleArn = iam("CreateRole").formParam("RoleName", roleName)
+                .formParam("AssumeRolePolicyDocument", EnforcementFixtures.serviceTrust("ec2.amazonaws.com"))
+                .when().post("/").then().statusCode(200).extract().path("CreateRoleResponse.CreateRoleResult.Role.Arn");
+        try {
+            sts("AssumeRoleWithWebIdentity").formParam("RoleArn", roleArn).formParam("RoleSessionName", "session")
+                    .formParam("WebIdentityToken", jwt).when().post("/").then().statusCode(400)
+                    .body(CODE, equalTo("InvalidIdentityToken"))
+                    .body(MESSAGE, equalTo("AssumeRoleWithWebIdentity with STS-issued tokens is not yet supported."));
+        } finally {
+            iam("DeleteRole").formParam("RoleName", roleName).when().post("/").then().statusCode(200);
+        }
+
+        for (String own : List.of(issuer, "https://" + UUID.randomUUID() + ".tokens.sts.global.api.aws")) {
+            iam("CreateOpenIDConnectProvider").formParam("Url", own).when().post("/").then().statusCode(400)
+                    .body(CODE, equalTo("InvalidInput"))
+                    .body(MESSAGE, equalTo("Creating an OIDC provider with an STS issuer URL from the same partition"
+                            + " is not supported. Within a partition, use AssumeRole instead of web identity"
+                            + " federation."));
+        }
+        String provider = iam("CreateOpenIDConnectProvider")
+                .formParam("Url", "https://" + UUID.randomUUID() + ".tokens.sts.global.api.amazonwebservices.com.cn")
+                .when().post("/").then().statusCode(200).extract()
+                .path("CreateOpenIDConnectProviderResponse.CreateOpenIDConnectProviderResult.OpenIDConnectProviderArn");
+        iam("DeleteOpenIDConnectProvider").formParam("OpenIDConnectProviderArn", provider)
+                .when().post("/").then().statusCode(200);
     }
 
     /**
