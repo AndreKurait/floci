@@ -176,6 +176,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final Pattern FEEDBACK_TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9-_=.]+");
     private static final List<String> FEEDBACK_VALUES = List.of("Invalid", "Valid");
     private static final int MAX_DEVICES_PAGE = 60;
+    /** Word characters and {@code +} are the model's, and AWS's evaluation suite records that a hyphen is taken. */
+    private static final Pattern CUSTOM_CLIENT_SECRET = Pattern.compile("[\\w+-]{24,64}");
     private static final Pattern PAGINATION_TOKEN_PATTERN = Pattern.compile("[\\S]+");
     /**
      * No configured CloudFront suffix, for the test constructors: the suffix then follows the
@@ -1270,22 +1272,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         requireUserPoolInRegion(extractUserPoolIdFromArn(resourceArn), region);
     }
 
-    /**
-     * Refuses a domain whose user pool lives in another region, as the same not found an unknown
-     * domain gets: domains are stored by name alone, but a domain belongs to its pool's region.
-     */
-    public void requireUserPoolDomainInRegion(String domain, String region) {
-        if (domain == null || domain.isBlank()) {
-            return;
-        }
-        domainStore.get(domain).map(UserPoolDomain::getUserPoolId).flatMap(poolStore::get).ifPresent(pool -> {
-            String poolRegion = poolRegion(pool);
-            if (poolRegion != null && !poolRegion.equals(region)) {
-                throw new AwsException("ResourceNotFoundException", "Domain does not exist", 400);
-            }
-        });
-    }
-
     /** Pools are stored by id for every region; the region comes from the pool ARN, else the id prefix. */
     private static String poolRegion(UserPool pool) {
         if (pool.getArn() != null && AwsArnUtils.isArn(pool.getArn())) {
@@ -1676,7 +1662,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /** One ListUserPoolClients page, ordered by client id. */
     public PaginatedResult<UserPoolClient> listUserPoolClients(String userPoolId, Integer maxResults,
                                                                String nextToken) {
-        int pageSize = pageSize(maxResults, 1, MAX_QUERY_LIMIT, nextToken);
+        // The model's least is 1, and AWS takes 0.
+        int pageSize = pageSize(maxResults, 0, MAX_QUERY_LIMIT, nextToken);
         return Pagination.paginate(listUserPoolClients(userPoolId), UserPoolClient::getClientId, pageSize,
                 nextToken, poolPageScope("ListUserPoolClients", userPoolId), CognitoService::invalidNextToken);
     }
@@ -1934,7 +1921,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateUserPoolClientConfiguration(
                 allowedOAuthFlowsUserPoolClient,
                 normalizedAllowedOAuthFlows,
-                normalizedAllowedOAuthScopes,
                 normalizedCallbackUrls,
                 normalizedDefaultRedirectUri,
                 accessTokenValidity,
@@ -2038,7 +2024,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
             if (clientSecret == null) {
                 clientSecret = generateSecretValue();
-            } else if (!clientSecret.matches("\\w{24,64}")) {
+            } else if (!CUSTOM_CLIENT_SECRET.matcher(clientSecret).matches()) {
                 throw new AwsException("InvalidParameterException",
                         "Client secret format is invalid.", 400);
             }
@@ -2373,11 +2359,29 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public UserPoolDomain describeUserPoolDomain(String domain) {
+        requireDomainName(domain);
+        return domainStore.get(domain)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Domain does not exist", 400));
+    }
+
+    /**
+     * The domain that DescribeUserPoolDomain answers for {@code name}: AWS takes the host name of a prefix domain for
+     * its prefix, too. Domains are stored by name alone, but a domain belongs to its pool's region, so one of another
+     * region than {@code region} is none. A null region finds a domain in every one.
+     */
+    Optional<UserPoolDomain> findUserPoolDomain(String name, String region) {
+        requireDomainName(name);
+        return domainStore.get(name)
+                .or(() -> domainStore.scan(key -> true).stream().filter(domain -> region != null
+                        && !domain.isCustomDomain() && prefixDomainName(domain, region).equals(name)).findFirst())
+                .filter(domain -> region == null || poolStore.get(domain.getUserPoolId())
+                        .map(CognitoService::poolRegion).map(region::equals).orElse(true));
+    }
+
+    private static void requireDomainName(String domain) {
         if (domain == null || domain.isBlank()) {
             throw new AwsException("InvalidParameterException", "Domain is required", 400);
         }
-        return domainStore.get(domain)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Domain does not exist", 400));
     }
 
     /**
@@ -7026,8 +7030,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * sign-in through the API, holds none.
      */
     static void requireScopesStillAllowed(UserPoolClient client, List<String> scopes) {
-        List<String> allowed = client.getAllowedOAuthScopes() == null ? List.of() : client.getAllowedOAuthScopes();
-        if (scopes != null && !allowed.containsAll(scopes)) {
+        if (scopes != null && !allowedScopes(client).containsAll(scopes)) {
             throw new AwsException("NotAuthorizedException", "Client is not allowed to request these scopes", 400);
         }
     }
@@ -7123,14 +7126,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * the requested scopes the client allows, in the order requested and without duplicates.
      */
     static List<String> grantedScopes(UserPoolClient client, List<String> requestedScopes) {
-        List<String> allowed = client.getAllowedOAuthScopes();
-        if (allowed == null || allowed.isEmpty()) {
-            return List.of();
-        }
+        List<String> allowed = allowedScopes(client);
         if (requestedScopes == null || requestedScopes.isEmpty()) {
             return List.copyOf(new LinkedHashSet<>(allowed));
         }
         return scopesStillAllowed(client, requestedScopes);
+    }
+
+    /** The scopes a grant of the client may hold: none without {@code AllowedOAuthFlowsUserPoolClient}. */
+    private static List<String> allowedScopes(UserPoolClient client) {
+        return client.isAllowedOAuthFlowsUserPoolClient() && client.getAllowedOAuthScopes() != null
+                ? client.getAllowedOAuthScopes() : List.of();
     }
 
     /**
@@ -7140,10 +7146,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * claims or add scopes based on what it is told was granted, so it is told only these.
      */
     private static List<String> scopesStillAllowed(UserPoolClient client, List<String> grantedScopes) {
-        List<String> allowed = client.getAllowedOAuthScopes();
-        if (allowed == null || grantedScopes == null) {
+        if (grantedScopes == null) {
             return List.of();
         }
+        List<String> allowed = allowedScopes(client);
         List<String> kept = new ArrayList<>();
         for (String scope : grantedScopes) {
             if (allowed.contains(scope) && !kept.contains(scope)) {
@@ -7581,7 +7587,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private void validateUserPoolClientConfiguration(boolean allowedOAuthFlowsUserPoolClient,
                                                      List<String> allowedOAuthFlows,
-                                                     List<String> allowedOAuthScopes,
                                                      List<String> callbackURLs,
                                                      String defaultRedirectURI,
                                                      Integer accessTokenValidity,
@@ -7595,14 +7600,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateRefreshTokenValidityValue(refreshTokenValidity);
 
         List<String> effectiveFlows = allowedOAuthFlows != null ? allowedOAuthFlows : List.of();
-        List<String> effectiveScopes = allowedOAuthScopes != null ? allowedOAuthScopes : List.of();
         List<String> effectiveCallbackUrls = callbackURLs != null ? callbackURLs : List.of();
         List<String> effectiveLogoutUrls = logoutURLs != null ? logoutURLs : List.of();
 
         if (!allowedOAuthFlowsUserPoolClient) {
-            if (!effectiveFlows.isEmpty() || !effectiveScopes.isEmpty()
-                    || !effectiveCallbackUrls.isEmpty() || !effectiveLogoutUrls.isEmpty()
-                    || defaultRedirectURI != null) {
+            // AWS stores callback URLs and scopes without the flag. They have no effect until it is set.
+            if (!effectiveFlows.isEmpty() || !effectiveLogoutUrls.isEmpty() || defaultRedirectURI != null) {
                 throw new AwsException("InvalidParameterException",
                         "To use authorization server features, set AllowedOAuthFlowsUserPoolClient to true.",
                         400);

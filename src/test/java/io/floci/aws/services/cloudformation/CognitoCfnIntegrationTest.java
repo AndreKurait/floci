@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
@@ -870,8 +871,8 @@ class CognitoCfnIntegrationTest {
     private static void assertDomainIsGone(String domain) {
         cognitoAction("DescribeUserPoolDomain", "{\"Domain\": \"" + domain + "\"}")
             .then()
-            .statusCode(400)
-            .body("__type", equalTo("ResourceNotFoundException"));
+            .statusCode(200)
+            .body("DomainDescription", equalTo(Map.of()));
     }
 
     private static void assertCertificateStatus(String certificateArn, String status) {

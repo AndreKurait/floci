@@ -16,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
@@ -109,6 +111,16 @@ class CognitoUserPoolClientSecretTest {
         assertEquals(List.of(SECRET), stored(file).getUserPoolClientSecrets().stream()
                 .map(UserPoolClientSecret::getClientSecretValue).toList());
         assertNull(stored(file).getClientSecret());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"b2C3d4E5f6G7h8I9j0K1l2M3-x", "b2C3d4E5f6G7h8I9j0K1l2M3+x"})
+    void aSecretOfTheCallersOwnMayHaveAHyphenOrAPlus(String secret) {
+        createClient();
+
+        service.addUserPoolClientSecret(client, secret, pool);
+
+        assertEquals(secret, secrets().getLast());
     }
 
     @Test

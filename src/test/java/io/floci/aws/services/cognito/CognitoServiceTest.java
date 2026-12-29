@@ -2005,6 +2005,28 @@ class CognitoServiceTest {
         assertEquals(Map.of("AccessToken", "hours"), unitsOnly.getTokenValidityUnits());
     }
 
+    /** AWS's evaluation suite records both without AllowedOAuthFlowsUserPoolClient. A grant has none of the scopes. */
+    @Test
+    void aClientKeepsCallbackUrlsAndScopesItCannotUseYet() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+        UserPoolClient client = service.createUserPoolClient(pool.getId(), "app", false, false,
+                List.of(), List.of("openid"), null, List.of("https://example.com"),
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+
+        assertEquals(List.of("https://example.com"), client.getCallbackURLs());
+        assertEquals(List.of("openid"), client.getAllowedOAuthScopes());
+        assertEquals(List.of(), CognitoService.grantedScopes(client, List.of("openid")));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Client is not allowed to request these scopes",
+                () -> CognitoService.requireScopesStillAllowed(client, List.of("openid")));
+        assertThrows(AwsException.class, () -> service.updateUserPoolClient(pool.getId(), client.getClientId(), null,
+                false, List.of("code"), null));
+
+        UserPoolClient enabled = service.updateUserPoolClient(pool.getId(), client.getClientId(), null, true,
+                List.of("code"), List.of("openid"), null, List.of("https://example.com"), null, null, null, null,
+                null, null, null, null, null, null, null, null, null);
+        assertEquals(List.of("openid"), CognitoService.grantedScopes(enabled, List.of("openid")));
+    }
+
     /**
      * AWS: "If you don't provide a value for an attribute, Amazon Cognito sets it to its default value."
      * The API documents no default name, so the name stays; the id and the secret are not settings.
