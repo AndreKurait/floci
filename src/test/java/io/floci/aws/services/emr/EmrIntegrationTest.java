@@ -356,7 +356,7 @@ class EmrIntegrationTest {
                     .put("SecurityConfiguration", notAnObject).toString())
                     .then().statusCode(400)
                     .body("__type", equalTo("InvalidRequestException"))
-                    .body("message", equalTo("Invalid security configuration; Malformed Json string."))
+                    .body("Message", equalTo("Invalid security configuration; Malformed Json string."))
                     .body("ErrorCode", equalTo("INVALID_SECURITY_CONFIGURATION"));
         }
         // Its instance metadata settings within the bounds the Management Guide gives them.
@@ -371,14 +371,14 @@ class EmrIntegrationTest {
                     .body("ErrorCode", equalTo("INVALID_SECURITY_CONFIGURATION"));
             emr("DescribeSecurityConfiguration", "{\"Name\":\"floci-emr-sec-imds\"}")
                     .then().statusCode(400)
-                    .body("message", equalTo("Security configuration with name \"floci-emr-sec-imds\" does not exist."))
+                    .body("Message", equalTo("Security configuration with name \"floci-emr-sec-imds\" does not exist."))
                     .body("ErrorCode", equalTo("ResourceNotFound"));
         }
         // A Marker no call gave.
         emr("ListSecurityConfigurations", "{\"Marker\":\"unissued\"}")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("Marker 'unissued' is not valid."))
+                .body("Message", equalTo("Marker 'unissued' is not valid."))
                 .body("ErrorCode", equalTo("MalformedMarker"));
     }
 
@@ -574,7 +574,7 @@ class EmrIntegrationTest {
         emr("ModifyCluster", "{\"ClusterId\":\"" + ended + "\",\"StepConcurrencyLevel\":5}")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo(SHUT_DOWN))
+                .body("Message", equalTo(SHUT_DOWN))
                 .body("ErrorCode", equalTo("INVALID_JOB_SHUT_DOWN"));
         assertShutDown("SetTerminationProtection", "{" + both + ",\"TerminationProtected\":true}");
         assertShutDown("SetVisibleToAllUsers", "{" + both + ",\"VisibleToAllUsers\":false}");
@@ -606,7 +606,7 @@ class EmrIntegrationTest {
     private static void assertTagsRefused(String action, String body) {
         emr(action, body).then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("Tags cannot be modified on terminated clusters."));
+                .body("Message", equalTo("Tags cannot be modified on terminated clusters."));
     }
 
     private static void assertMissing(String action, String body, String member) {

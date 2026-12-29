@@ -127,7 +127,7 @@ class EmrTerminatedCapacityIntegrationTest {
                 + "\"InstanceTypeConfigs\":[{\"InstanceType\":\"m5.xlarge\"}]}}")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo(SHUT_DOWN))
+                .body("Message", equalTo(SHUT_DOWN))
                 .body("ErrorCode", equalTo("INVALID_JOB_SHUT_DOWN"));
         assertTerminatedFleet(id);
     }
@@ -214,7 +214,7 @@ class EmrTerminatedCapacityIntegrationTest {
                 + "\"InstanceFleetId\":\"" + fleetId + "\",\"TargetOnDemandCapacity\":4}}")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo(SHUT_DOWN))
+                .body("Message", equalTo(SHUT_DOWN))
                 .body("ErrorCode", equalTo("INVALID_JOB_SHUT_DOWN"));
         assertTerminatedFleet(id);
     }

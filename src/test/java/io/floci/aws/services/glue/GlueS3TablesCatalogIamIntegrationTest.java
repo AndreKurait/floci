@@ -165,14 +165,14 @@ class GlueS3TablesCatalogIamIntegrationTest {
             String body = catalog + read.getLast();
             userMay(GLUE);
             glue(read.getFirst(), body).statusCode(400).body("__type", containsString("AccessDeniedException"))
-                    .body("message", containsString("is not authorized to perform: " + action + " on resource: "));
+                    .body("Message", containsString("is not authorized to perform: " + action + " on resource: "));
             userMay(GLUE, statement("Allow", action, "s3tables:GetTable".equals(action) ? table.tableARN()
                     : bucketArn));
             glue(read.getFirst(), body).statusCode(200);
         });
         userMay(GLUE);
         glue("SearchTables", catalog + "}").statusCode(400)
-                .body("message", containsString("is not authorized to perform: s3tables:ListTables"));
+                .body("Message", containsString("is not authorized to perform: s3tables:ListTables"));
         glue("GetDatabases", "{}").statusCode(200);
         glue("GetCatalog", "{\"CatalogId\":\"s3tablescatalog\"}").statusCode(200);
     }
@@ -270,9 +270,9 @@ class GlueS3TablesCatalogIamIntegrationTest {
         assertNotGranted("DROP on the database sales", signed().delete(path("/namespaces/sales")).then());
         glue("GetTable", IN_CATALOG + bucket + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}").statusCode(400)
                 .body("__type", containsString("AccessDeniedException"))
-                .body("message", containsString("DESCRIBE on the table sales.orders"));
+                .body("Message", containsString("DESCRIBE on the table sales.orders"));
         glue("GetDatabase", IN_CATALOG + bucket + "\",\"Name\":\"sales\"}").statusCode(400)
-                .body("message", containsString("DESCRIBE on the database sales"));
+                .body("Message", containsString("DESCRIBE on the database sales"));
         assertListed(List.of(), List.of());
 
         grant(userArn(), ORDERS, "DESCRIBE");

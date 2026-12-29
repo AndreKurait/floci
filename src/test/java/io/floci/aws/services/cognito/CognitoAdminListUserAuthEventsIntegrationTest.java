@@ -218,7 +218,7 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
             listEvents(poolId, username, "\"MaxResults\":" + bad)
                     .then().statusCode(400)
                     .body("__type", equalTo("SerializationException"))
-                    .body("message", equalTo("MaxResults must be an integer."));
+                    .body("Message", equalTo("MaxResults must be an integer."));
         }
     }
 

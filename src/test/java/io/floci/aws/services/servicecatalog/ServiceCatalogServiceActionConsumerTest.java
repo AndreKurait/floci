@@ -73,7 +73,7 @@ class ServiceCatalogServiceActionConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", Matchers.startsWith("DefinitionType must be one of"));
+            .body("Message", Matchers.startsWith("DefinitionType must be one of"));
     }
 
     // ---------- DeleteServiceAction ----------
@@ -136,7 +136,7 @@ class ServiceCatalogServiceActionConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", equalTo("Id is required"));
+            .body("Message", equalTo("Id is required"));
     }
 
     // ---------- UpdateServiceAction ----------

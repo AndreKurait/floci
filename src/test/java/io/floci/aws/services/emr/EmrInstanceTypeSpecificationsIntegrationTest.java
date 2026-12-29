@@ -144,7 +144,7 @@ class EmrInstanceTypeSpecificationsIntegrationTest {
                   "InstanceTypeConfigs": [{"InstanceType": "r5.2xlarge"}]}}
                 """.formatted(id, coreId)).then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("The instance type configs must include every instance type of instance "
+                .body("Message", equalTo("The instance type configs must include every instance type of instance "
                         + "fleet " + coreId + "; missing m5.xlarge."));
     }
 

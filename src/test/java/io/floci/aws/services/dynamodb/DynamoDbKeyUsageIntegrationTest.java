@@ -211,7 +211,7 @@ class DynamoDbKeyUsageIntegrationTest {
         ddb("TransactWriteItems", ("{'TransactItems':[" + String.join(",", members) + "]}").replace('\'', '"'))
                 .statusCode(400)
                 .body("__type", endsWith("TransactionCanceledException"))
-                .body("message", endsWith(reasons))
+                .body("Message", endsWith(reasons))
                 .body("ConsumedCapacity", nullValue());
     }
 

@@ -61,7 +61,7 @@ class DynamoDbClientRequestTokenIntegrationTest {
         transactAdd(token, "tok-capacity", "1", "\"ReturnConsumedCapacity\":\"TOTAL\",", TABLE)
             .statusCode(400)
             .body("__type", equalTo("IdempotentParameterMismatchException"))
-            .body("message", equalTo(TOKEN_MISMATCH));
+            .body("Message", equalTo(TOKEN_MISMATCH));
         transactAdd(token, "tok-capacity", "1", "", TABLE).statusCode(200);
 
         assertCounter("tok-capacity", "1");
@@ -108,7 +108,7 @@ class DynamoDbClientRequestTokenIntegrationTest {
         transactStatement(token, "UPDATE \"" + TABLE + "\" SET n = n + 2 WHERE pk = 'tok-literal'")
             .statusCode(400)
             .body("__type", equalTo("IdempotentParameterMismatchException"))
-            .body("message", equalTo(TOKEN_MISMATCH));
+            .body("Message", equalTo(TOKEN_MISMATCH));
 
         assertCounter("tok-literal", "1");
     }
@@ -124,7 +124,7 @@ class DynamoDbClientRequestTokenIntegrationTest {
         transactPut(token, "2")
             .statusCode(400)
             .body("__type", equalTo("IdempotentParameterMismatchException"))
-            .body("message", equalTo(TOKEN_MISMATCH));
+            .body("Message", equalTo(TOKEN_MISMATCH));
     }
 
     @Test
@@ -138,7 +138,7 @@ class DynamoDbClientRequestTokenIntegrationTest {
         transactStatement(token, insert, "ALL_OLD")
             .statusCode(400)
             .body("__type", equalTo("IdempotentParameterMismatchException"))
-            .body("message", equalTo(TOKEN_MISMATCH));
+            .body("Message", equalTo(TOKEN_MISMATCH));
     }
 
     @Test
@@ -152,7 +152,7 @@ class DynamoDbClientRequestTokenIntegrationTest {
         transactPut(token, "tok-insert-all-old", "1", "")
             .statusCode(400)
             .body("__type", equalTo("IdempotentParameterMismatchException"))
-            .body("message", equalTo(TOKEN_MISMATCH));
+            .body("Message", equalTo(TOKEN_MISMATCH));
     }
 
     @Test

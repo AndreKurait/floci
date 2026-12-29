@@ -113,7 +113,7 @@ class StepFunctionsLogDeliveryRoleIamIntegrationTest {
     private static void assertRefused(String message, Response response) {
         assertEquals(400, response.statusCode(), response.asString());
         assertTrue(response.jsonPath().getString("__type").endsWith("AccessDeniedException"), response.asString());
-        assertEquals(message, response.jsonPath().getString("message"));
+        assertEquals(message, response.jsonPath().getString("Message"));
     }
 
     private Response create(String name, String role, String level) {

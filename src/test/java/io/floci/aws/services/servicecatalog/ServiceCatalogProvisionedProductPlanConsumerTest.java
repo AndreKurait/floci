@@ -86,7 +86,7 @@ class ServiceCatalogProvisionedProductPlanConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", Matchers.startsWith("PlanType must be one of"));
+            .body("Message", Matchers.startsWith("PlanType must be one of"));
     }
 
     @Test

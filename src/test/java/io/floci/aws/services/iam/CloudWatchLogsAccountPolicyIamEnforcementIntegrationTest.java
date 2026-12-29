@@ -68,7 +68,7 @@ class CloudWatchLogsAccountPolicyIamEnforcementIntegrationTest {
         putAccountPolicy(caller, REGION, policyName, policyType)
                 .statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("logs:" + typeAction));
+                .body("Message", containsString("logs:" + typeAction));
         describeAccountPolicy(REGION, policyName, policyType)
                 .statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"));
@@ -112,7 +112,7 @@ class CloudWatchLogsAccountPolicyIamEnforcementIntegrationTest {
         describeAccountPolicies(caller, policyType)
                 .statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("logs:" + typeAction));
+                .body("Message", containsString("logs:" + typeAction));
     }
 
     @ParameterizedTest
@@ -147,7 +147,7 @@ class CloudWatchLogsAccountPolicyIamEnforcementIntegrationTest {
         deleteAccountPolicy(user(allow("DeleteAccountPolicy")), policyName, policyType)
                 .statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("logs:" + typeAction));
+                .body("Message", containsString("logs:" + typeAction));
         describeAccountPolicy(DELETE_REGION, policyName, policyType).statusCode(200);
 
         deleteAccountPolicy(user(allow("DeleteAccountPolicy") + "," + allow(typeAction)), policyName, policyType)

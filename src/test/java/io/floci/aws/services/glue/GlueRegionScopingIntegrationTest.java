@@ -133,10 +133,10 @@ class GlueRegionScopingIntegrationTest {
 
         glue("eu-west-1", "TagResource", tagging(arn))
                 .statusCode(400).body("__type", equalTo("InvalidInputException"))
-                .body("message", equalTo("Arn passed doesn't belong to this region."));
+                .body("Message", equalTo("Arn passed doesn't belong to this region."));
         glue("eu-west-1", "GetTags", "{\"ResourceArn\":\"" + arn + "\"}")
                 .statusCode(400).body("__type", equalTo("EntityNotFoundException"))
-                .body("message", equalTo("Job not found."));
+                .body("Message", equalTo("Job not found."));
         glue("us-east-1", "TagResource", tagging(arn.replace(account, "111122223333")))
                 .statusCode(400).body("__type", equalTo("EntityNotFoundException"));
         glue("us-east-1", "TagResource", tagging(arn)).statusCode(200);
