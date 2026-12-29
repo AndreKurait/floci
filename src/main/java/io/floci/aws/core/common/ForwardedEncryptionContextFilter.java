@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
 import io.floci.aws.services.iam.ForwardedEncryptionContexts;
-import io.floci.aws.services.iam.ForwardedEncryptionContexts.Given;
 import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import jakarta.annotation.Priority;
@@ -61,7 +60,7 @@ public class ForwardedEncryptionContextFilter implements ContainerRequestFilter,
         if (contexts.isEmpty()) {
             return;
         }
-        request.setGivenEncryptionContext(Given.nothing());
+        request.setGivenEncryptionContext(GivenEncryptionContext.nothing());
         ResolvedOperation resolved = ReservedTagKeyFilter.served(ctx, operationResolver, catalog, resourceInfo);
         String operation = resolved == null ? null : resolved.operation();
         if (operation == null) {
@@ -82,7 +81,7 @@ public class ForwardedEncryptionContextFilter implements ContainerRequestFilter,
 
     @Override
     public void filter(ContainerRequestContext ctx, ContainerResponseContext response) {
-        Given given = contexts.isEmpty() ? null : request.getGivenEncryptionContext();
+        GivenEncryptionContext given = contexts.isEmpty() ? null : request.getGivenEncryptionContext();
         if (given == null) {
             return;
         }

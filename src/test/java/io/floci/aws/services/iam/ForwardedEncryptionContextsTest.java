@@ -1,8 +1,8 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.GivenEncryptionContext;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.iam.ForwardedEncryptionContexts.Given;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import org.junit.jupiter.api.Test;
 
@@ -26,7 +26,7 @@ class ForwardedEncryptionContextsTest {
 
     private final AccountAwareStorageBackend<Map<String, String>> store =
             AccountAwareStorageBackend.inMemory("000000000000");
-    private Given served;
+    private GivenEncryptionContext served;
     private final ForwardedEncryptionContexts contexts = contexts(CREATE + "=settings.workloadContext");
 
     private ForwardedEncryptionContexts contexts(String... entries) {
@@ -38,7 +38,7 @@ class ForwardedEncryptionContextsTest {
                 .map(action -> new Forwarded(action, "key", null, "example", false, null, null, null)).toList();
     }
 
-    private static Given read(ForwardedEncryptionContexts contexts, String operation, Object request) {
+    private static GivenEncryptionContext read(ForwardedEncryptionContexts contexts, String operation, Object request) {
         return contexts.read(operation, JacksonConfig.jsonMapper().valueToTree(request));
     }
 
@@ -50,7 +50,7 @@ class ForwardedEncryptionContextsTest {
     }
 
     private void encrypted(String arn, Map<String, String> pairs) {
-        served = new Given("example", pairs);
+        served = new GivenEncryptionContext("example", pairs);
         made(ENCRYPT, arn);
         contexts.answered(served);
         served = null;
@@ -60,10 +60,11 @@ class ForwardedEncryptionContextsTest {
     void theNamedMemberOfTheOperationsRequestGivesItsPairs() {
         Map<String, Object> request = Map.of("name", "one", "settings",
                 Map.of("workloadContext", Map.of("workload", "search-1", "blank", "", "number", 1)));
-        assertEquals(new Given("example", CONTEXT), read(contexts, CREATE, request));
+        assertEquals(new GivenEncryptionContext("example", CONTEXT), read(contexts, CREATE, request));
         for (Object without : List.of(Map.of(), Map.of("settings", "text"),
                 Map.of("settings", Map.of("workloadContext", "text")))) {
-            assertEquals(new Given("example", Map.of()), read(contexts, CREATE, without), without.toString());
+            assertEquals(new GivenEncryptionContext("example", Map.of()), read(contexts, CREATE, without),
+                    without.toString());
         }
         assertEquals(Map.of(), contexts.read(CREATE, null).pairs());
         assertEquals(Map.of(), read(contexts, "example:CopyThing", request).pairs());
@@ -75,7 +76,7 @@ class ForwardedEncryptionContextsTest {
     @Test
     void unsetNothingIsReadOrKept() {
         ForwardedEncryptionContexts unset = contexts();
-        served = new Given("example", CONTEXT);
+        served = new GivenEncryptionContext("example", CONTEXT);
         unset.keep(ENCRYPT, THING, CONTEXT);
         assertTrue(unset.isEmpty());
         assertEquals(Map.of(), unset.of(ENCRYPT, THING));
@@ -122,13 +123,13 @@ class ForwardedEncryptionContextsTest {
         encrypted(THING, CONTEXT);
         Map<String, String> other = Map.of("workload", "search-2");
         for (String arn : List.of(THING, PART)) {
-            served = new Given("example", other);
+            served = new GivenEncryptionContext("example", other);
             made(ENCRYPT, arn);
             assertEquals(other, contexts.of(DECRYPT, arn), arn);
-            served = Given.nothing();
+            served = GivenEncryptionContext.nothing();
             assertEquals(CONTEXT, contexts.of(DECRYPT, arn), arn);
         }
-        served = Given.nothing();
+        served = GivenEncryptionContext.nothing();
         assertEquals(Map.of(), made(ENCRYPT, THING));
         served = null;
         assertEquals(CONTEXT, contexts.of(DECRYPT, THING));
@@ -137,7 +138,7 @@ class ForwardedEncryptionContextsTest {
 
     @Test
     void aContextGivenToOneServiceIsNoOtherServices() {
-        served = new Given("other", CONTEXT);
+        served = new GivenEncryptionContext("other", CONTEXT);
         assertEquals(Map.of(), made(ENCRYPT, THING));
         assertEquals(Map.of(), made(DECRYPT, THING));
     }

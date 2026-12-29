@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.GivenEncryptionContext;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -18,7 +19,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -42,24 +42,8 @@ public class ForwardedEncryptionContexts {
     private static final String CREATES = ":Create";
     private static final String DELETES = ":Delete";
 
-    /**
-     * The pairs the request being served gives, the namespace of the service it is for, null where it gives none, and
-     * the context of each resource it encrypted something for, by ARN.
-     */
-    public record Given(String namespace, Map<String, String> pairs, Map<String, Map<String, String>> pending) {
-
-        public Given(String namespace, Map<String, String> pairs) {
-            this(namespace, pairs, new ConcurrentHashMap<>());
-        }
-
-        /** A request the setting names no member of. */
-        public static Given nothing() {
-            return new Given(null, Map.of());
-        }
-    }
-
     private final Map<String, List<String>> members;
-    private final Supplier<Given> served;
+    private final Supplier<GivenEncryptionContext> served;
     /** The context each resource was encrypted with, by its ARN in its account; null without a setting. */
     private final AccountAwareStorageBackend<Map<String, String>> kept;
 
@@ -70,7 +54,7 @@ public class ForwardedEncryptionContexts {
                 () -> storage.create("kms", "kms-forwarded-encryption-contexts.json", new TypeReference<>() {}));
     }
 
-    ForwardedEncryptionContexts(List<String> entries, Supplier<Given> served,
+    ForwardedEncryptionContexts(List<String> entries, Supplier<GivenEncryptionContext> served,
                                 Supplier<AccountAwareStorageBackend<Map<String, String>>> store) {
         Map<String, List<String>> parsed = new HashMap<>();
         for (String raw : entries) {
@@ -121,7 +105,7 @@ public class ForwardedEncryptionContexts {
      * What {@code request}, one for {@code operation}, gives: the pairs of the map of strings the setting names in it.
      * A blank value is no pair.
      */
-    public Given read(String operation, JsonNode request) {
+    public GivenEncryptionContext read(String operation, JsonNode request) {
         Map<String, String> pairs = new HashMap<>();
         JsonNode context = request;
         for (String member : members.getOrDefault(operation, List.of())) {
@@ -135,7 +119,7 @@ public class ForwardedEncryptionContexts {
                 }
             }
         }
-        return new Given(operation.substring(0, operation.indexOf(':')), Map.copyOf(pairs));
+        return new GivenEncryptionContext(operation.substring(0, operation.indexOf(':')), Map.copyOf(pairs));
     }
 
     /** The pairs that go with {@code uses} for the resource {@code holderArn}, beside those its service sends. */
@@ -146,7 +130,7 @@ public class ForwardedEncryptionContexts {
         if (!encrypt(uses)) {
             return keptFor(holderArn).orElse(Map.of());
         }
-        Given given = served.get();
+        GivenEncryptionContext given = served.get();
         return given == null || !AwsArnUtils.parse(holderArn).service().equals(given.namespace()) ? Map.of()
                 : given.pairs();
     }
@@ -158,7 +142,7 @@ public class ForwardedEncryptionContexts {
     void keep(List<Forwarded> uses, String holderArn, Map<String, String> pairs) {
         if (!isEmpty() && AwsArnUtils.isArn(holderArn) && encrypt(uses)
                 && !(pairs.isEmpty() && keptFor(holderArn).isEmpty())) {
-            Given given = served.get();
+            GivenEncryptionContext given = served.get();
             if (given == null) {
                 put(holderArn, pairs);
             } else {
@@ -168,7 +152,7 @@ public class ForwardedEncryptionContexts {
     }
 
     /** Keeps what the request that gave {@code given} encrypted with, now that it has succeeded. */
-    public void answered(Given given) {
+    public void answered(GivenEncryptionContext given) {
         given.pending().forEach(this::put);
     }
 
@@ -191,7 +175,7 @@ public class ForwardedEncryptionContexts {
      */
     public Optional<Map<String, String>> keptFor(String arn) {
         String account = AwsArnUtils.parse(arn).accountId();
-        Given given = served.get();
+        GivenEncryptionContext given = served.get();
         Map<String, Map<String, String>> pending = given == null ? Map.of() : given.pending();
         for (String at = arn; AwsArnUtils.isArn(at); at = at.substring(0, at.lastIndexOf('/'))) {
             String resource = at;
