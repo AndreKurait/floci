@@ -1543,6 +1543,9 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                   .elem("NetworkType", g.getNetworkType())
                   .elem("IpDiscovery", g.getIpDiscovery())
                   .elem("SnapshotRetentionLimit", (long) g.getSnapshotRetentionLimit());
+        if (authTokenEnabled && g.rotatesAuthToken()) {
+            xml.start("PendingModifiedValues").elem("AuthTokenStatus", "ROTATING").end("PendingModifiedValues");
+        }
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());
         }

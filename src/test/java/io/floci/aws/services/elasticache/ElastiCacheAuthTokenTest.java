@@ -236,6 +236,30 @@ class ElastiCacheAuthTokenTest {
         assertTrue(group.hasMembers());
     }
 
+    // Catches: a client that waits for the end of a rotation, or for its start, and reads neither.
+    @ParameterizedTest
+    @ValueSource(strings = {"AuthToken", "TransitEncryptionEnabled"})
+    void aRotationIsPendingUntilItsSet(String before) {
+        create(before, "AuthToken".equals(before) ? FIRST : "true");
+        assertFalse(described().contains("PendingModifiedValues"));
+
+        done(modify("AuthToken", SECOND, "AuthTokenUpdateStrategy", "ROTATE"));
+        assertTrue(described().contains("<PendingModifiedValues><AuthTokenStatus>ROTATING</AuthTokenStatus>"
+                + "</PendingModifiedValues>"));
+
+        done(modify("AuthToken", SECOND, "AuthTokenUpdateStrategy", "SET"));
+        assertFalse(described().contains("PendingModifiedValues"));
+    }
+
+    @Test
+    void anInvalidTokenIsAnsweredAsOnAws() {
+        create("AuthToken", FIRST);
+
+        String body = refused("InvalidParameterValue", modify("AuthToken", "Aa1@34567890ABCD"));
+
+        assertTrue(body.contains("<Message>Invalid AuthToken provided.</Message>"), body);
+    }
+
     @Test
     void bothTokensAreStored() {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -266,6 +290,10 @@ class ElastiCacheAuthTokenTest {
         return handler.handle("ModifyReplicationGroup", group(parameters), "us-east-1");
     }
 
+    private String described() {
+        return done(handler.handle("DescribeReplicationGroups", group(), "us-east-1"));
+    }
+
     /** The user group {@code app} with a {@code default} user of the password. */
     private void user(String password) {
         done(handler.handle("CreateUser", parameters("UserId", "app-default", "UserName", "default", "Engine", "redis",
@@ -294,10 +322,11 @@ class ElastiCacheAuthTokenTest {
         return body;
     }
 
-    private static void refused(String error, Response response) {
+    private static String refused(String error, Response response) {
         String body = (String) response.getEntity();
         assertEquals(400, response.getStatus(), body);
         assertTrue(body.contains("<Code>" + error + "</Code>"), body);
+        return body;
     }
 
     private static void requireTokens(ElastiCacheAuthProxy.PasswordValidator group, List<String> taken,
