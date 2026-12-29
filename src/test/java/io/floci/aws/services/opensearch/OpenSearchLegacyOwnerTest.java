@@ -28,7 +28,7 @@ class OpenSearchLegacyOwnerTest extends LegacyOwnerContract {
 
     @Override
     protected Set<String> createdWithAnAccount() {
-        return Set.of("opensearch-vpc-endpoints.json");
+        return Set.of("opensearch-connections.json", "opensearch-vpc-endpoints.json");
     }
 
     @Override
@@ -36,7 +36,8 @@ class OpenSearchLegacyOwnerTest extends LegacyOwnerContract {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().opensearch().mock()).thenReturn(true);
         OpenSearchService domains = new OpenSearchService(stores, config, regions, mock(OpenSearchDomainManager.class),
-                mock(OpenSearchSettingAccess.class), mock(OpenSearchDomainKeys.class));
+                mock(OpenSearchSettingAccess.class), mock(OpenSearchDomainKeys.class),
+                new OpenSearchConnectionStore(stores));
         domains.init();
         new OpenSearchVpcEndpointService(stores, domains, regions, mock(Ec2Service.class));
     }

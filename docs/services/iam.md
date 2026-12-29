@@ -3435,8 +3435,9 @@ JSON body or a form: a `GetCompatibleVersions` naming a domain in its body and n
 names no domain.
 The table reads both API versions' operations, `2015-01-01` and `2021-01-01`, the Service Reference
 listing the first's alone, each the action of its own name. A request of an operation whose resource
-the table does not find, an outbound connection's or an OpenSearch application's, is checked on `*`;
-Floci serves neither. Of Access Analyzer's, Floci serves the analyzer operations: `CreateAnalyzer`
+the table does not find is checked on `*`: an outbound connection's, as AWS does not say which of its
+two domains the permission is for, and an OpenSearch application's, which Floci does not serve. Of
+Access Analyzer's, Floci serves the analyzer operations: `CreateAnalyzer`
 is checked on the analyzer its body names, and so are its tags, which also need
 `access-analyzer:TagResource` (below), and `GetAnalyzer` and `DeleteAnalyzer` on the one their path
 names.
