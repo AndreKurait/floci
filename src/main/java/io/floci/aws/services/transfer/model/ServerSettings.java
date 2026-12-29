@@ -77,6 +77,19 @@ public record ServerSettings(String certificate,
                 requested.workflowDetails != null ? requested.workflowDetails : workflowDetails);
     }
 
+    /**
+     * These settings as the update of a stack leaves them. AWS's handler sends an empty banner, list or workflow for
+     * one that the template does not have, which takes it off the server, and nothing for the other settings, which
+     * stay: translateToFirstUpdateRequest in
+     * https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-transfer
+     */
+    public ServerSettings updatedByTemplate(ServerSettings template) {
+        ServerSettings merged = mergedWith(template);
+        return new ServerSettings(merged.certificate, merged.ipAddressType, template.preAuthenticationLoginBanner,
+                template.postAuthenticationLoginBanner, merged.protocolDetails, merged.s3StorageOptions,
+                template.structuredLogDestinations, template.workflowDetails);
+    }
+
     private static String text(JsonNode request, String member) {
         JsonNode node = request.path(member);
         if (node.isMissingNode() || node.isNull()) {
