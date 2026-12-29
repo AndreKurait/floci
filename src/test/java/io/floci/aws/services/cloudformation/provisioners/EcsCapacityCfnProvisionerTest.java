@@ -409,7 +409,7 @@ class EcsCapacityCfnProvisionerTest {
                 () -> SystemTags.during(STACK_KEYS, () -> provisioner.provision(r, props, ctx())));
 
         assertEquals("InvalidParameterException", refused.getErrorCode());
-        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        assertEquals("Tag key must not start with aws:", refused.getMessage());
         verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
     }
 
@@ -422,7 +422,7 @@ class EcsCapacityCfnProvisionerTest {
 
         AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
-        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        assertEquals("Tag key must not start with aws:", refused.getMessage());
         verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
     }
 
@@ -589,12 +589,32 @@ class EcsCapacityCfnProvisionerTest {
         verify(ecs, never()).tagResource(anyString(), any());
     }
 
+    /** A stack declares every tag in each update, also one a version before the character rule took. */
+    @Test
+    void aTagTheProviderHasKeepsItsCharacters() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
+                .thenReturn(stored("the-provider", ASG_ARN, Map.of("team", "a,b")));
+        ObjectNode props = mapper.createObjectNode();
+        props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
+        ObjectNode tag = props.putArray("Tags").addObject().put("Key", "team").put("Value", "a,b");
+        ProvisionContext ctx = update("the-provider", props.deepCopy());
+
+        provisioner.provision(r, props, ctx);
+        verify(ecs).updateCapacityProvider(eq("the-provider"), any(), any(), eq("us-east-1"));
+
+        tag.put("Value", "c,d");
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+        verify(ecs).updateCapacityProvider(anyString(), any(), any(), anyString());
+    }
+
     static Stream<Arguments> refusedTags() {
         return Stream.of(
                 Arguments.of(Map.of("aws:team", "core"),
-                        "Tag keys cannot start with aws:, which is reserved for AWS use."),
+                        "Tag key must not start with aws:"),
                 Arguments.of(Map.of("team", "aws:core"),
-                        "Tag values cannot start with aws:, which is reserved for AWS use."),
+                        "Tag value must not start with aws:"),
                 Arguments.of(Map.of("k".repeat(129), "core"), "Tag keys must be between 1 and 128 characters long."),
                 Arguments.of(Map.of("team", "v".repeat(257)), "Tag values can be up to 256 characters long."),
                 Arguments.of(IntStream.range(0, 51).boxed().collect(Collectors.toMap(i -> "key-" + i, i -> "v")),

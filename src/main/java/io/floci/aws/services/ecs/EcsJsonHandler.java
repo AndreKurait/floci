@@ -73,6 +73,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class EcsJsonHandler {
@@ -457,8 +458,42 @@ public class EcsJsonHandler {
         return Response.ok(resp).build();
     }
 
+    private static final Set<String> RUN_TASK_CONSUMED = Set.of("cluster", "taskDefinition", "count", "launchType",
+            "capacityProviderStrategy", "group", "startedBy", "overrides", "networkConfiguration", "platformVersion",
+            "enableExecuteCommand", "referenceId", "enableECSManagedTags", "propagateTags", "tags", "clientToken",
+            "containerInstances");
+    private static final int MAX_CLIENT_TOKEN_LENGTH = 64;
+    private static final int MAX_OVERRIDES_LENGTH = 8192;
+    /** How much shorter than its JSON Amazon ECS counts a list of overrides, from the length it stops at. */
+    private static final int UNCOUNTED_OVERRIDE_CHARACTERS = 15;
+
+    /** What only the request itself shows: its token's length, that of its overrides and what it propagates. */
+    private static void checkRunTaskMembers(JsonNode req) {
+        if (JsonNodes.asText(req.path("clientToken"), "").length() > MAX_CLIENT_TOKEN_LENGTH) {
+            throw ServiceRules.invalid("Client Token must have length less than or equal to "
+                    + MAX_CLIENT_TOKEN_LENGTH);
+        }
+        JsonNode overrides = req.path("overrides");
+        if (overrides.path("containerOverrides").toString().length() - UNCOUNTED_OVERRIDE_CHARACTERS
+                > MAX_OVERRIDES_LENGTH) {
+            throw ServiceRules.invalid("Container Overrides length must be at most " + MAX_OVERRIDES_LENGTH);
+        }
+        // No definition has an accelerator: RegisterTaskDefinition takes none.
+        JsonNode accelerator = overrides.path("inferenceAcceleratorOverrides").path(0);
+        if (accelerator.isObject()) {
+            throw ServiceRules.invalid("Override for inferenceAccelerator named "
+                    + JsonNodes.asText(accelerator.path("deviceName"), null)
+                    + " is not referenced in any containers");
+        }
+        if (req.hasNonNull("propagateTags")
+                && !PROPAGATE_TAGS.contains(JsonNodes.asText(req.path("propagateTags")))) {
+            throw ServiceRules.invalid("Invalid value for propagateTags");
+        }
+    }
+
     /** Parses a RunTask request. Reused by Step Functions' {@code ecs:runTask} tasks and Scheduler's ECS targets. */
     public RunTaskRequest parseRunTaskRequest(JsonNode req) {
+        checkRunTaskMembers(req);
         RunTaskRequest request = new RunTaskRequest();
         request.setCluster(JsonNodes.asText(req.path("cluster"), null));
         request.setTaskDefinition(JsonNodes.asText(req.path("taskDefinition")));
@@ -474,8 +509,9 @@ public class EcsJsonHandler {
         request.setEnableExecuteCommand(JsonNodes.asBoolean(req.path("enableExecuteCommand"), false));
         request.setReferenceId(JsonNodes.asText(req.path("referenceId"), null));
         request.setEnableECSManagedTags(JsonNodes.asBoolean(req.path("enableECSManagedTags"), false));
-        request.setPropagateTags(parseChoice(req, "propagateTags", PROPAGATE_TAGS));
+        request.setPropagateTags(JsonNodes.asText(req.path("propagateTags"), null));
         request.setTags(parseTagMap(req.path("tags")));
+        request.setUnparsed(EcsJsonPassthrough.capture(req, objectMapper, RUN_TASK_CONSUMED));
         return request;
     }
 
@@ -1780,16 +1816,21 @@ public class EcsJsonHandler {
         for (JsonNode item : node) {
             String key = JsonNodes.asText(item.path(keyMember));
             String value = JsonNodes.asText(item.path(valueMember));
-            requireTag(key, value);
+            requireTag(key, value, false);
             result.put(key, value);
         }
         return result;
     }
 
-    /** The tags a CloudFormation stack declares, refused as the ECS API refuses a request's own. */
-    public static Map<String, String> requireTags(Map<String, String> tags) {
+    /**
+     * The tags a CloudFormation stack declares, refused as the ECS API refuses a request's own. A stack declares all of
+     * them in each update, so one the resource has already may keep characters that a new one may not have.
+     *
+     * @param held the tags the resource has, null for a new one
+     */
+    public static Map<String, String> requireTags(Map<String, String> tags, Map<String, String> held) {
         requireTagCount(SystemTags.counted(tags));
-        tags.forEach(EcsJsonHandler::requireTag);
+        tags.forEach((key, value) -> requireTag(key, value, held != null && value.equals(held.get(key))));
         return tags;
     }
 
@@ -1797,7 +1838,7 @@ public class EcsJsonHandler {
     private static void refuseReservedPrefix(String part, String text) {
         if (text.toLowerCase(Locale.ROOT).startsWith("aws:")) {
             throw new AwsException("InvalidParameterException",
-                    "Tag " + part + " cannot start with aws:, which is reserved for AWS use.", 400);
+                    "Tag " + part + " must not start with aws:", 400);
         }
     }
 
@@ -1809,11 +1850,15 @@ public class EcsJsonHandler {
         }
     }
 
-    private static void requireTag(String key, String value) {
+    private static void requireTag(String key, String value, boolean held) {
         if (!SystemTags.given(key)) {
-            refuseReservedPrefix("keys", key);
+            refuseReservedPrefix("key", key);
         }
-        refuseReservedPrefix("values", value);
+        refuseReservedPrefix("value", value);
+        if (!held && !VALID_TAG_TEXT.matcher(key + value).matches()) {
+            throw ServiceRules.invalid("Some tags contain invalid characters. Valid characters: UTF-8 letters,"
+                    + " spaces, numbers and _ . / = + - : @.");
+        }
         if (key.isEmpty() || key.length() > MAX_TAG_KEY_LENGTH) {
             throw new AwsException("InvalidParameterException",
                     "Tag keys must be between 1 and " + MAX_TAG_KEY_LENGTH
@@ -1827,6 +1872,7 @@ public class EcsJsonHandler {
     }
 
     private static final int MAX_TAGS_PER_RESOURCE = EcsService.MAX_TAGS_PER_RESOURCE;
+    private static final Pattern VALID_TAG_TEXT = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_./=+\\-:@]*");
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
 

@@ -19,6 +19,7 @@ import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -325,9 +326,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
-        Map<String, String> tags = EcsJsonHandler.requireTags(declaredTags(props, ctx));
         // A new cluster takes its settings at creation; an existing one has them applied below.
-        boolean missing = ecsService.describeClusters(List.of(clusterName), ctx.region()).isEmpty();
+        List<EcsCluster> existing = ecsService.describeClusters(List.of(clusterName), ctx.region());
+        boolean missing = existing.isEmpty();
+        Map<String, String> tags = checkedTags(declaredTags(props, ctx),
+                inPlace && !missing ? existing.getFirst().getTags() : null, ctx);
         if (!inPlace || missing) {
             ctx.requireCreate(r, props);
         }
@@ -502,7 +505,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         ctx.requireCreate(r, template);
-        TaskDefinition td = ecsService.registerTaskDefinition(ecsJsonHandler.parseTaskDefinition(request), ctx.region());
+        request.remove("tags");
+        RegisterTaskDefinitionRequest definition = ecsJsonHandler.parseTaskDefinition(request);
+        definition.setTags(checkedTags(declaredTags(props, ctx),
+                ctx.isUpdate() ? ecsService.storedTags(ctx.priorPhysicalId()) : null, ctx));
+        TaskDefinition td = ecsService.registerTaskDefinition(definition, ctx.region());
 
         r.setPhysicalId(td.getTaskDefinitionArn());
         r.getAttributes().put("TaskDefinitionArn", td.getTaskDefinitionArn());
@@ -550,7 +557,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> serviceConnect = objectMember(props, "ServiceConnectConfiguration", ctx);
         Map<String, Object> storedMembers = storedMembers(props, ctx);
         boolean forceNewDeployment = forceNewDeployment(props, ctx);
-        Map<String, String> tags = EcsJsonHandler.requireTags(declaredTags(props, ctx));
+        Map<String, String> tags = checkedTags(declaredTags(props, ctx),
+                ctx.isUpdate() ? ecsService.storedTags(ctx.priorPhysicalId()) : null, ctx);
         PropertyChanges changes = ctx.changes(SERVICE, props);
         Set<String> dropped = changes.dropped();
         String priorName = r.getAttributes().get("Name");
@@ -1185,6 +1193,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
         return Boolean.TRUE.equals(parseFlag(JsonNodes.asText(member.path("enableForceNewDeployment"), null),
                 "ForceNewDeployment.EnableForceNewDeployment"));
+    }
+
+    /** {@code tags}, once ECS would take them; a rollback puts those of the earlier template back as they were. */
+    static Map<String, String> checkedTags(Map<String, String> tags, Map<String, String> held, ProvisionContext ctx) {
+        return ctx.restoresPrevious() ? tags : EcsJsonHandler.requireTags(tags, held);
     }
 
     /** The {@code Tags} the template declares, as the key and value pairs ECS stores. */

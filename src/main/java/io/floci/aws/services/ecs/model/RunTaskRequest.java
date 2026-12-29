@@ -30,6 +30,7 @@ public class RunTaskRequest {
     private String referenceId;
     private Map<String, String> tags;
     private List<String> containerInstances;
+    private Map<String, Object> unparsed;
 
     public String getCluster() { return cluster; }
     public void setCluster(String cluster) { this.cluster = cluster; }
@@ -92,4 +93,8 @@ public class RunTaskRequest {
     public void setContainerInstances(List<String> containerInstances) {
         this.containerInstances = containerInstances;
     }
+
+    /** The placement members and volume configurations, which are checked and move no task. */
+    public Map<String, Object> getUnparsed() { return unparsed; }
+    public void setUnparsed(Map<String, Object> unparsed) { this.unparsed = unparsed; }
 }

@@ -1114,8 +1114,50 @@ class EcsCfnProvisionerTest {
                 () -> provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx()));
 
         assertEquals("InvalidParameterException", refused.getErrorCode());
-        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        assertEquals("Tag key must not start with aws:", refused.getMessage());
         verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    /** A stack declares every tag in each update, also one a version before the character rule took. */
+    @Test
+    void aTagAResourceHasKeepsItsCharacters() {
+        EcsServiceModel prior = service("front");
+        prior.setTags(Map.of("team", "a,b"));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        when(ecs.storedTags(anyString())).thenReturn(Map.of("team", "a,b"));
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(prior);
+        EcsCluster cluster = cluster("web");
+        cluster.setTags(Map.of("team", "a,b"));
+        when(ecs.describeClusters(List.of("web"), REGION)).thenReturn(List.of(cluster));
+        when(ecs.createCluster(eq("web"), any(), any(), eq(REGION))).thenReturn(cluster);
+        TaskDefinition definition = new TaskDefinition();
+        definition.setTaskDefinitionArn(TASK_DEF_ARN);
+        when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(definition);
+
+        updateWithTag("AWS::ECS::Service", serviceProps(), SERVICE_ARN, "a,b");
+        updateWithTag("AWS::ECS::Cluster", clusterWithInsights("enabled"), "web", "a,b");
+        updateWithTag("AWS::ECS::TaskDefinition", mapper.createObjectNode().put("Family", "web"), TASK_DEF_ARN, "a,b");
+
+        verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        verify(ecs).createCluster(eq("web"), eq(Map.of("team", "a,b")), any(), eq(REGION));
+        ArgumentCaptor<RegisterTaskDefinitionRequest> registered =
+                ArgumentCaptor.forClass(RegisterTaskDefinitionRequest.class);
+        verify(ecs).registerTaskDefinition(registered.capture(), eq(REGION));
+        assertEquals(Map.of("team", "a,b"), registered.getValue().getTags());
+        assertThrows(AwsException.class,
+                () -> updateWithTag("AWS::ECS::Service", serviceProps(), SERVICE_ARN, "c,d"));
+        assertThrows(AwsException.class,
+                () -> updateWithTag("AWS::ECS::Cluster", clusterWithInsights("enabled"), "web", "c,d"));
+        assertThrows(AwsException.class, () -> updateWithTag("AWS::ECS::TaskDefinition",
+                mapper.createObjectNode().put("Family", "web"), TASK_DEF_ARN, "c,d"));
+    }
+
+    private void updateWithTag(String type, ObjectNode props, String physicalId, String value) {
+        StackResource r = resource(type, "Resource");
+        r.setPhysicalId(physicalId);
+        r.getAttributes().put("Name", "front");
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", value);
+        provisioner.provision(r, props, ctx(physicalId));
     }
 
     @Test
@@ -1253,7 +1295,7 @@ class EcsCfnProvisionerTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
 
-        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        assertEquals("Tag key must not start with aws:", refused.getMessage());
         verify(ecs, never()).registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString());
     }
 
@@ -1444,7 +1486,7 @@ class EcsCfnProvisionerTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> provisioner.provision(r, props, update ? ctx("web", clusterWithInsights("enabled")) : ctx()));
 
-        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        assertEquals("Tag key must not start with aws:", refused.getMessage());
         verify(ecs, never()).createCluster(anyString(), any(), any(), anyString());
         verify(ecs, never()).tagResource(anyString(), any());
     }

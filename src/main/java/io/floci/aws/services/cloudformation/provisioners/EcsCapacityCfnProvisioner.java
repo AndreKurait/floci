@@ -103,12 +103,13 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> asgProvider = apiShape(props, "AutoScalingGroupProvider", ctx);
         Map<String, Object> managedInstancesProvider = apiShape(props, "ManagedInstancesProvider", ctx);
         String clusterName = ctx.resolveOptional(props, "ClusterName");
-        Map<String, String> tags = EcsJsonHandler.requireTags(tags(props, ctx));
 
         // Reuse the live provider on an in-place update, or recreate it if it was deleted out of band.
         CapacityProvider existing = ctx.isUpdate() && !change.replaces()
                 ? ecsService.findActiveCapacityProvider(name, ctx.region())
                 : null;
+        Map<String, String> tags = EcsCfnProvisioner.checkedTags(tags(props, ctx),
+                existing == null ? null : existing.getTags(), ctx);
 
         if (existing == null) {
             ctx.requireCreate(r, props);

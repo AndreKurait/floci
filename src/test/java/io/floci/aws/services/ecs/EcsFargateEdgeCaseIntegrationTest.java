@@ -428,7 +428,7 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"count\":11,\"launchType\":\"FARGATE\"," + NETWORK + "}", 400)
-                .then().body("message", containsString("between 1 and 10"));
+                .then().body("message", equalTo("Task count can not be greater than 10"));
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"count\":0,\"launchType\":\"FARGATE\"," + NETWORK + "}", 400);
 
@@ -442,7 +442,7 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"launchType\":\"FARGATE\"," + NETWORK + ",\"propagateTags\":\"SERVICE\"}", 400)
-                .then().body("message", containsString("SERVICE"));
+                .then().body("message", equalTo("Invalid value for propagateTags"));
     }
 
     @Test
@@ -497,7 +497,7 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("TagResource", "{\"resourceArn\":\"" + cluster
                 + "\",\"tags\":[{\"key\":\"team\",\"value\":\"AWS:something\"}]}", 400)
-                .then().body("message", equalTo("Tag values cannot start with aws:, which is reserved for AWS use."));
+                .then().body("message", equalTo("Tag value must not start with aws:"));
 
         call("ListTagsForResource", "{\"resourceArn\":\"" + cluster + "\"}", 200)
                 .then().body("tags.key", not(hasItems("team")));

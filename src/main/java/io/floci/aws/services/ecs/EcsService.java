@@ -2107,17 +2107,22 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public List<EcsTask> runTask(RunTaskRequest request, String region) {
         // RunTask places at most 10 tasks per call, and propagating a service's tags is a service
         // concept: both are rejected rather than quietly ignored.
-        if (request.getCount() < 1 || request.getCount() > MAX_TASKS_PER_RUN) {
-            throw new AwsException("InvalidParameterException",
-                    "count must be between 1 and " + MAX_TASKS_PER_RUN + ".", 400);
+        if (request.getCount() > MAX_TASKS_PER_RUN) {
+            throw invalidParameter("Task count can not be greater than " + MAX_TASKS_PER_RUN);
+        }
+        if (request.getCount() < 1) {
+            throw invalidParameter("count must be between 1 and " + MAX_TASKS_PER_RUN + ".");
         }
         if (PROPAGATE_TAGS_SERVICE.equals(request.getPropagateTags())) {
-            throw new AwsException("InvalidParameterException",
-                    "The SERVICE option is not supported when running a task.", 400);
+            throw invalidParameter("Invalid value for propagateTags");
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskRules.check(request, taskDef);
         checkTaskTagCount(taskDef, request);
+        TaskRules.checkRun(request, resolvePlacements(cluster, request, request.getCount()).stream()
+                .map(Placement::launchType).filter(LaunchType.FARGATE::equals).findFirst().orElse(LaunchType.EC2),
+                taskDef);
         return launchTasks(cluster, taskDef, request, null, null, false, region);
     }
 
@@ -2150,6 +2155,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskRules.check(request, taskDef);
         checkTaskTagCount(taskDef, request);
         instanceRefs.forEach(ref -> checkStartTaskInstance(cluster, ref));
         List<EcsTask> started = new ArrayList<>();
@@ -2757,9 +2763,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private List<Placement> resolvePlacements(EcsCluster cluster, RunTaskRequest request, int count) {
         List<CapacityProviderStrategyItem> strategy = request.getCapacityProviderStrategy();
         if (strategy != null && !strategy.isEmpty() && request.getLaunchType() != null) {
-            throw new AwsException("InvalidParameterException",
-                    "You cannot specify both a launch type and a capacity provider strategy in the "
-                            + "same request. Specify only one.", 400);
+            throw invalidParameter("You may choose a capacity provider or a launch type but not both.");
         }
         if ((strategy == null || strategy.isEmpty()) && request.getLaunchType() == null) {
             strategy = clusterDefaultStrategy(cluster);

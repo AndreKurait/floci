@@ -54,7 +54,7 @@ final class ServiceRules {
             throw invalid("The daemon scheduling strategy does not support the FARGATE launch type. Change the launch"
                     + " type and try again");
         }
-        checkPlacement(request.getUnparsed(), launchType);
+        checkPlacement(request.getUnparsed(), 0, launchType);
         if (launchType == LaunchType.EC2 && !isBlank(request.getPlatformVersion())) {
             throw invalid("The platform version must be null when specifying an EC2 launch type.");
         }
@@ -87,7 +87,7 @@ final class ServiceRules {
         if (request.getTaskDefinition() != null) {
             unlessKept(true, () -> checkLaunchType(launchType, definition), () -> checkLaunchType(heldType, held));
         }
-        checkPlacement(changed(request.getUnparsed(), service.getUnparsed()), launchType);
+        checkPlacement(changed(request.getUnparsed(), service.getUnparsed()), 0, launchType);
         unlessKept(Objects.equals(request.getPlatformVersion(), service.getPlatformVersion()),
                 () -> checkPlatform(request.getPlatformVersion(), launchType, definition),
                 () -> checkPlatform(service.getPlatformVersion(), heldType, held));
@@ -183,14 +183,15 @@ final class ServiceRules {
      * A definition registered for other launch types alone is not for Fargate. One that names none is launched there,
      * where Amazon ECS asks whether it could have named Fargate.
      */
-    private static void checkLaunchType(LaunchType launchType, TaskDefinition definition) {
+    static void checkLaunchType(LaunchType launchType, TaskDefinition definition) {
         if (launchType == LaunchType.FARGATE && definition != null && !definition.isFargateCompatible()
                 && !orEmpty(definition.getRequiresCompatibilities()).isEmpty()) {
             throw invalid("Task definition does not support launch_type " + launchType + ".");
         }
     }
 
-    private static void checkPlacement(Map<String, Object> members, LaunchType launchType) {
+    /** @param declared how many constraints the task definition adds to the request's */
+    static void checkPlacement(Map<String, Object> members, int declared, LaunchType launchType) {
         List<?> strategies = entries(members, "placementStrategy");
         List<?> constraints = entries(members, "placementConstraints");
         if (launchType == LaunchType.FARGATE && !strategies.isEmpty()) {
@@ -202,7 +203,7 @@ final class ServiceRules {
         if (strategies.size() > MAX_STRATEGIES) {
             throw invalid("Maximum number of strategies is " + MAX_STRATEGIES + ".");
         }
-        if (constraints.size() > MAX_CONSTRAINTS) {
+        if (!constraints.isEmpty() && declared + constraints.size() > MAX_CONSTRAINTS) {
             throw invalid("Maximum number of constraints is " + MAX_CONSTRAINTS + ".");
         }
         for (Object entry : strategies) {
@@ -214,7 +215,7 @@ final class ServiceRules {
         }
     }
 
-    private static void checkPlatform(String version, LaunchType launchType, TaskDefinition definition) {
+    static void checkPlatform(String version, LaunchType launchType, TaskDefinition definition) {
         if (launchType != LaunchType.FARGATE || isBlank(version)
                 || EcsService.PLATFORM_VERSION_LATEST.equalsIgnoreCase(version)) {
             return;
@@ -225,7 +226,7 @@ final class ServiceRules {
         }
     }
 
-    private static void checkNetwork(NetworkConfiguration network, LaunchType launchType, TaskDefinition definition) {
+    static void checkNetwork(NetworkConfiguration network, LaunchType launchType, TaskDefinition definition) {
         AwsVpcConfiguration vpc = network == null ? null : network.getAwsvpcConfiguration();
         if (definition != null && definition.getNetworkMode() != NetworkMode.awsvpc) {
             if (vpc != null) {
@@ -389,7 +390,7 @@ final class ServiceRules {
         }
     }
 
-    private static List<?> entries(Map<String, Object> members, String name) {
+    static List<?> entries(Map<String, Object> members, String name) {
         return members != null && members.get(name) instanceof List<?> values ? values : List.of();
     }
 
@@ -401,7 +402,7 @@ final class ServiceRules {
         return value == null || value.isBlank();
     }
 
-    private static AwsException invalid(String message) {
+    static AwsException invalid(String message) {
         return new AwsException("InvalidParameterException", message, 400);
     }
 }

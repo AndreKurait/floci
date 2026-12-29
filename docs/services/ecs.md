@@ -458,6 +458,12 @@ trying, at once when an instance registers; any other one still converging repor
 `launchType` or `capacityProviderStrategy`, `platformVersion`, `platformFamily` and
 `networkConfiguration`, not only its id and counts.
 
+`RunTask` and `StartTask` refuse what Amazon ECS refuses, with its `InvalidParameterException`, before a task starts:
+an inactive task definition, `overrides` whose containers no longer fit in the task or whose `memory` is under the
+`memoryReservation`, more than 8,192 characters of them, a `clientToken` of more than 64, and a `volumeConfigurations`
+entry for a volume the definition does not have as `configuredAtLaunch`. `RunTask` also refuses what `CreateService`
+does of a launch type, placement, network configuration and platform version.
+
 `RunTask` places at most 10 tasks per call and rejects `propagateTags: SERVICE`, which is a
 service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task beside the
 request's own `tags`, the request's value winning on a key in both; a request whose tasks would carry more than
@@ -1397,7 +1403,9 @@ recorded. Both describes report an ARN that resolves to nothing as a `MISSING` f
 
 Every operation that takes `tags` holds it to the limits ECS documents: at most 50 tags, a key of
 1 to 128 characters and a value of up to 256. The count is taken from the request rather than the
-parsed map, so 51 entries that collapse to fewer distinct keys are still rejected.
+parsed map, so 51 entries that collapse to fewer distinct keys are still rejected. Keys and values take letters,
+numbers, spaces and `_ . / = + - : @`. A tag stored with other characters stays, also through the updates of a
+stack that declares it unchanged.
 
 ### Account Settings & Attributes
 
