@@ -1171,6 +1171,12 @@ signatures must still return 403. Verify those cases through the proxy after con
   from a function with `cf.kvs()`
 - Running Lambda@Edge functions: a `LambdaFunctionAssociations` entry is validated and stored, and a
   request is served without invoking it
+- Viewer mutual TLS: a viewer is not asked for a certificate, and there are no trust stores and no connection
+  functions. A distribution whose `ViewerMtlsConfig` names a trust store, or whose
+  `ConnectionFunctionAssociation` names a function, is `EntityNotFound` 404 on create and on update, and fails
+  in a stack. A stored distribution goes on as it was made, and a stack update that leaves the two as they were
+  is not refused for them. A `ViewerMtlsConfig` that names no trust store is accepted and not applied, whatever
+  its `Mode`
 - Publishing the additional metrics a monitoring subscription turns on
 - CloudFormation provisioning of custom `AWS::CloudFront::ResponseHeadersPolicy` resources
   (literal custom or managed policy IDs are supported on distributions)

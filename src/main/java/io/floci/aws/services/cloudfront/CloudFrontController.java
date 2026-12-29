@@ -3328,6 +3328,9 @@ public class CloudFrontController {
                 values.getOrDefault("IsIPV6Enabled", "true")));
         CloudFrontService.refuseIpv6OnAMultiTenantDistribution(
                 values.get("ConnectionMode"), values.get("IsIPV6Enabled"));
+        CloudFrontService.refuseMissingViewerChecks(XmlParser.extractFirst(body, "TrustStoreId", null),
+                XmlParser.extractGroups(body, "ConnectionFunctionAssociation").stream()
+                        .map(function -> function.getOrDefault("Id", "")).findFirst().orElse(null));
         cfg.setWebAclId(values.containsKey("WebACLId")
                 ? values.get("WebACLId") : values.get("WebAclId"));
         cfg.setContinuousDeploymentPolicyId(

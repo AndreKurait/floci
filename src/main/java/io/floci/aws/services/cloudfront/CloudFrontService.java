@@ -686,6 +686,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
     }
 
+    /**
+     * Refuses a distribution that names a trust store or a connection function to check its viewers' certificates
+     * with. Floci has neither, so whatever is named does not exist, and a distribution kept without it would serve
+     * viewers nothing had checked. It is checked where the values are read, as nothing of them is stored.
+     *
+     * @param trustStoreId the {@code ViewerMtlsConfig}'s trust store, or null when none was given
+     * @param connectionFunctionId the {@code ConnectionFunctionAssociation}'s function, or null when none was given
+     */
+    public static void refuseMissingViewerChecks(String trustStoreId, String connectionFunctionId) {
+        if (trustStoreId != null) {
+            throw new AwsException("EntityNotFound", "The specified trust store does not exist.", 404);
+        }
+        if (connectionFunctionId != null) {
+            throw new AwsException("EntityNotFound", "The specified connection function does not exist.", 404);
+        }
+    }
+
     /** AWS's refusal of a direct-distribution field on a multi-tenant one, naming the field. */
     private static AwsException fieldNotForMultiTenantDistribution(String field) {
         return new AwsException("InvalidArgument",
