@@ -41,6 +41,13 @@ class DynamoDbKeyConditionParserTest {
     }
 
     @Test
+    void resolvesPartitionKeyEqualityOfOperandsInParentheses() {
+        assertEquals(json("{\"S\":\"USER_alice\"}"), DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
+                "((#p) = (:v)) AND (sk) > :s", json("{\"#p\":\"pk\"}"),
+                json("{\":v\":{\"S\":\"USER_alice\"},\":s\":{\"S\":\"2020\"}}"), "pk"));
+    }
+
+    @Test
     void resolvesAnAliasedPartitionKeyThroughExpressionAttributeNames() {
         assertEquals(json("{\"S\":\"USER_alice\"}"), DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "#p = :v", json("{\"#p\":\"pk\"}"),

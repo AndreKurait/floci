@@ -100,6 +100,8 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         n BETWEEN n2 AND 9 | p/r1 p/r2
         a IN [b] | p/r1
         a IN ['q', b] | p/r1
+        a IN ('q', b) | p/r1
+        a IN (b) | p/r1
         a IN [nope] | -
         begins_with(a, b) | p/r1
         contains(l, a) | p/r1
@@ -140,6 +142,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         pk = 'p' AND sk IN [samesk] | p/r1 | 2
         pk = 'p' AND sk IN ['r9', samesk] AND sk <> 'z' | p/r1 | 2
         pk = 'p' AND sk IN [samesk, 'r2', 'r3'] | p/r2 p/r3 | 1
+        pk = 'p' AND sk IN (samesk, 'r2', 'r3') | p/r2 p/r3 | 1
         """)
     void readsTheTableByTheLiteralsOfAKeyCondition(String where, String rows, String units) {
         assertEquals(page(rows, units), answer(select(where), 0));

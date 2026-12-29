@@ -258,8 +258,8 @@ final class ExpressionEvaluator {
         private Expr parsePrimary() {
             Token current = peek();
 
-            // Parenthesized expression
-            if (current.type() == TokenType.LPAREN) {
+            // Parenthesized expression, unless the parentheses hold the left operand alone
+            if (current.type() == TokenType.LPAREN && !takesOperand(tokenAfterGroup())) {
                 advance(); // consume (
                 Expr inner = parseOrExpr();
                 expect(TokenType.RPAREN);
@@ -270,7 +270,7 @@ final class ExpressionEvaluator {
             if (atCall()) {
                 FunctionOperand call = parseCall();
                 TokenType following = peek().type();
-                if (!isComparator(following) && following != TokenType.IN && following != TokenType.BETWEEN) {
+                if (!takesOperand(following)) {
                     return new FunctionCallExpr(call.functionName(), call.args());
                 }
                 left = call;
@@ -309,6 +309,14 @@ final class ExpressionEvaluator {
                 return parseCall();
             }
 
+            // An operand may stand in parentheses of its own
+            if (current.type() == TokenType.LPAREN) {
+                advance(); // consume (
+                Operand inner = parseOperand();
+                expect(TokenType.RPAREN);
+                return inner;
+            }
+
             // Placeholder :value
             if (current.type() == TokenType.VALUE_REF) {
                 return new PlaceholderOperand(advance().value());
@@ -339,6 +347,16 @@ final class ExpressionEvaluator {
             }
 
             throw syntaxError();
+        }
+
+        /** The type of the token behind the parenthesis that closes the one read next, EOF where none closes it. */
+        private TokenType tokenAfterGroup() {
+            int close = matchingParen(tokens, pos);
+            return close < 0 ? TokenType.EOF : tokens.get(close + 1).type();
+        }
+
+        private static boolean takesOperand(TokenType type) {
+            return isComparator(type) || type == TokenType.IN || type == TokenType.BETWEEN;
         }
 
         private boolean atCall() {
@@ -500,11 +518,13 @@ final class ExpressionEvaluator {
 
     // A pair of parentheses is redundant when its entire content is itself a single
     // parenthesised group — i.e. "( ( ... ) )". Single wraps "(x)" and full wraps
-    // "(a AND b)" are legal; only the doubled form is rejected.
+    // "(a AND b)" are legal; only the doubled form is rejected. The parentheses of a call
+    // or of IN's list are not a pair around their content: "attribute_exists((x))" is legal.
     private static void checkRedundantParentheses(List<Token> tokens, String exprType) {
         for (int i = 0; i + 1 < tokens.size(); i++) {
             if (tokens.get(i).type() == TokenType.LPAREN
-                    && tokens.get(i + 1).type() == TokenType.LPAREN) {
+                    && tokens.get(i + 1).type() == TokenType.LPAREN
+                    && !opensList(tokens, i)) {
                 int innerClose = matchingParen(tokens, i + 1);
                 if (innerClose >= 0 && innerClose + 1 < tokens.size()
                         && tokens.get(innerClose + 1).type() == TokenType.RPAREN) {
@@ -513,6 +533,11 @@ final class ExpressionEvaluator {
                 }
             }
         }
+    }
+
+    private static boolean opensList(List<Token> tokens, int openIdx) {
+        return openIdx > 0 && (tokens.get(openIdx - 1).type() == TokenType.IDENTIFIER
+                || tokens.get(openIdx - 1).type() == TokenType.IN);
     }
 
     // Index of the RPAREN that matches the LPAREN at openIdx (function-call parens included).
