@@ -118,6 +118,9 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     @Inject
     EcrRepositoryKeys repositoryKeys;
 
+    @Inject
+    EcrPolicies policies;
+
     private final StorageBackend<String, Repository> repoStore;
     private final StorageBackend<String, ImageMetadata> imageMetaStore;
     // Keep the first timestamp across write failures. Access is guarded by imageMetaStore.
@@ -1905,15 +1908,14 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     // Registry settings (policy, replication, scanning)
     // ============================================================
 
-    /**
-     * Stores the registry policy. Its length is checked against the model before this is reached;
-     * text that is not a JSON object is refused here, as the model cannot say so.
-     */
+    /** Stores the registry policy. Its length is checked against the model before this is reached. */
     public String putRegistryPolicy(String policyText, String region) {
-        if (policyText == null || !isJsonObject(policyText)) {
-            throw new AwsException("InvalidParameterException", "Invalid parameter at 'PolicyText' failed to satisfy "
-                    + "constraint: 'Invalid registry policy provided'", 400);
-        }
+        EcrPolicies.requireOfRegistry(policyText);
+        return restoreRegistryPolicy(policyText, region);
+    }
+
+    /** Puts back a policy the registry had, which PutRegistryPolicy may no longer take. */
+    public String restoreRegistryPolicy(String policyText, String region) {
         updateRegistrySettings(region, settings -> {
             settings.setPolicyText(policyText);
             return null;
@@ -2780,6 +2782,13 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
 
     public Repository setRepositoryPolicy(String repoName, String registryId, String policyText, String region) {
         Repository repo = requireRepo(repoName, registryId, region);
+        policies.requireOfRepository(policyText);
+        return modifyRepository(repo, region, next -> next.setRepositoryPolicyText(policyText));
+    }
+
+    /** Puts back a policy the repository had, which SetRepositoryPolicy may no longer take. */
+    public Repository restoreRepositoryPolicy(String repoName, String policyText, String region) {
+        Repository repo = requireRepo(repoName, null, region);
         return modifyRepository(repo, region, next -> next.setRepositoryPolicyText(policyText));
     }
 

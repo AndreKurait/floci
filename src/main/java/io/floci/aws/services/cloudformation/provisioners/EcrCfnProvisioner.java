@@ -151,7 +151,12 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
             ecrService.putImageScanningConfiguration(name, null, scanOnPush, region);
         }
         putOrDeleteLifecyclePolicy(name, CfnRollback.snapshotText(snapshot, "lifecyclePolicy"), true, region);
-        putOrDeleteRepositoryPolicy(name, CfnRollback.snapshotText(snapshot, "repositoryPolicy"), true, region);
+        String repositoryPolicy = CfnRollback.snapshotText(snapshot, "repositoryPolicy");
+        if (repositoryPolicy != null) {
+            ecrService.restoreRepositoryPolicy(name, repositoryPolicy, region);
+        } else {
+            deleteRepositoryPolicy(name, region);
+        }
         MovedTags.restore(resource, this::tagCalls);
         String mutability = snapshot.path("mutability").asText();
         // An update taken before the filters were snapshotted under "filters" kept them under "exclusionFilters".
@@ -260,10 +265,13 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         if (text != null) {
             ecrService.setRepositoryPolicy(repoName, null, text, region);
         } else if (deleteWhenAbsent) {
-            CfnDeletes.safeDelete("ECR repository policy", repoName,
-                    () -> ecrService.deleteRepositoryPolicy(repoName, null, region),
-                    "RepositoryPolicyNotFoundException");
+            deleteRepositoryPolicy(repoName, region);
         }
+    }
+
+    private void deleteRepositoryPolicy(String repoName, String region) {
+        CfnDeletes.safeDelete("ECR repository policy", repoName,
+                () -> ecrService.deleteRepositoryPolicy(repoName, null, region), "RepositoryPolicyNotFoundException");
     }
 
     /**

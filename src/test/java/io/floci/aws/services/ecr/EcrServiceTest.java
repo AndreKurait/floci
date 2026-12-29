@@ -20,6 +20,7 @@ import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
 import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.StartGate;
@@ -1979,7 +1980,9 @@ class EcrServiceTest {
 
     @Test
     void repositoryPolicy_roundTrip() {
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
+                + "\"Action\":\"ecr:BatchGetImage\"}]}";
+        service.policies = new EcrPolicies(Mockito.mock(IamService.class));
         service.createRepository(REPO, null, null, null, null, null, null, REGION);
         service.setRepositoryPolicy(REPO, null, policy, REGION);
         Repository fetched = service.getRepositoryPolicy(REPO, null, REGION);
@@ -2621,7 +2624,8 @@ class EcrServiceTest {
     // Registry settings
     // ------------------------------------------------------------
 
-    private static final String REGISTRY_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String REGISTRY_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"AWS\":\"111111111111\"},\"Action\":\"ecr:ReplicateImage\",\"Resource\":\"*\"}]}";
 
     private static RegistrySettings.ReplicationRule replicateTo(String region, String registryId, String prefix) {
         return new RegistrySettings.ReplicationRule(

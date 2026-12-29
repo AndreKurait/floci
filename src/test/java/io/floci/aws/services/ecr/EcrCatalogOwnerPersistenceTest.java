@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +31,7 @@ class EcrCatalogOwnerPersistenceTest {
     private static final String REGION = "us-east-1";
     private static final String NAME = "catalog-owner";
     private static final String KEY = REGION + "::" + OWNER + "::" + NAME;
+    private static final String POLICY = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"ecr:*\"}}";
     private static final String LIFECYCLE = "{\"rules\":[{\"rulePriority\":1,\"description\":\"keep the newest images\","
             + "\"selection\":{\"tagStatus\":\"any\",\"countType\":\"imageCountMoreThan\",\"countNumber\":10},"
             + "\"action\":{\"type\":\"expire\"}}]}";
@@ -117,6 +119,7 @@ class EcrCatalogOwnerPersistenceTest {
         disk(file).put(OWNER + "/" + KEY, original);
         AccountAwareStorageBackend<Repository> store = new AccountAwareStorageBackend<>(disk(file), null, CALLER);
         EcrService service = service(store);
+        service.policies = new EcrPolicies(mock(IamService.class));
         switch (operation) {
             case "scan" -> service.putImageScanningConfiguration(NAME, OWNER, true, REGION);
             case "mutability" -> service.putImageTagMutability(NAME, OWNER, "IMMUTABLE", REGION);
@@ -124,7 +127,7 @@ class EcrCatalogOwnerPersistenceTest {
             case "untag" -> service.untagResource(NAME, OWNER, List.of("remove"), REGION);
             case "lifecycle" -> service.putLifecyclePolicy(NAME, OWNER, LIFECYCLE, REGION);
             case "deleteLifecycle" -> service.deleteLifecyclePolicy(NAME, OWNER, REGION);
-            case "policy" -> service.setRepositoryPolicy(NAME, OWNER, "{\"Statement\":[]}", REGION);
+            case "policy" -> service.setRepositoryPolicy(NAME, OWNER, POLICY, REGION);
             case "deletePolicy" -> service.deleteRepositoryPolicy(NAME, OWNER, REGION);
             default -> throw new AssertionError(operation);
         }
@@ -139,7 +142,7 @@ class EcrCatalogOwnerPersistenceTest {
             case "untag" -> assertTrue(actual.getTags().isEmpty());
             case "lifecycle" -> assertEquals(LIFECYCLE, actual.getLifecyclePolicyText());
             case "deleteLifecycle" -> assertNull(actual.getLifecyclePolicyText());
-            case "policy" -> assertEquals("{\"Statement\":[]}", actual.getRepositoryPolicyText());
+            case "policy" -> assertEquals(POLICY, actual.getRepositoryPolicyText());
             case "deletePolicy" -> assertNull(actual.getRepositoryPolicyText());
             default -> throw new AssertionError(operation);
         }

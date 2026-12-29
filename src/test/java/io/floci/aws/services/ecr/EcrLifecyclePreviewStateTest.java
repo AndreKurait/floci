@@ -52,7 +52,7 @@ class EcrLifecyclePreviewStateTest {
             fixture.service.putImageTagMutability(NAME, null, "IMMUTABLE", REGION);
             fixture.service.putImageScanningConfiguration(NAME, null, true, REGION);
             fixture.service.putLifecyclePolicy(NAME, null, policy, REGION);
-            fixture.service.setRepositoryPolicy(NAME, null, "{\"Statement\":[]}", REGION);
+            fixture.service.restoreRepositoryPolicy(NAME, "{\"Statement\":[]}", REGION);
             fixture.service.describeRepositories(List.of(NAME), null, REGION);
             fixture.service.deleteLifecyclePolicy(NAME, null, REGION);
             fixture.service.deleteRepositoryPolicy(NAME, null, REGION);

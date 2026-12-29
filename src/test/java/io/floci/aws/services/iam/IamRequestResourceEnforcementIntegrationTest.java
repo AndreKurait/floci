@@ -919,8 +919,8 @@ class IamRequestResourceEnforcementIntegrationTest {
                 String policy = """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                           "Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
-                          "Action":"ecr:DescribeRepositories","Resource":"%s"}]}
-                        """.formatted(ACCOUNT, user.name(), arn);
+                          "Action":"ecr:DescribeRepositories"}]}
+                        """.formatted(ACCOUNT, user.name());
                 owner.setRepositoryPolicy(r -> r.repositoryName(name).policyText(policy));
                 describeRepositoriesWith(user, request).statusCode(200)
                         .body("repositories[0].registryId", equalTo(other))

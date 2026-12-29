@@ -1,10 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EcrRegistryWarmup;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -28,6 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationEcrRepositoryRollbackIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    @Inject
+    EcrService ecrService;
 
     @Test
     void malformedFilterListCannotClearProtection() {
@@ -201,6 +207,34 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
                         MAPPER.readTree(ecr.getLifecyclePolicy(r -> r.repositoryName(stack)).lifecyclePolicyText()));
                 assertThrows(RepositoryPolicyNotFoundException.class,
                         () -> ecr.getRepositoryPolicy(r -> r.repositoryName(stack)));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void aFailedUpdatePutsBackAPolicyThatIsNoLongerTaken() {
+        EcrRegistryWarmup.warm();
+        String stack = "ecr-rollback-old-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources": {"Repo": {"Type": "AWS::ECR::Repository", "Properties": {"RepositoryName": "%s"%s}}%s}}
+                """;
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"ecr:ListImages"%s}]}""";
+        String old = policy.formatted(",\"Resource\":\"*\"");
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             EcrClient ecr = AwsTestClients.create(EcrClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stack, template.formatted(stack, "", ""), "CREATE_COMPLETE");
+            try {
+                RequestScopes.runAs(ecr.describeRegistry(r -> { }).registryId(), "us-east-1",
+                        () -> ecrService.restoreRepositoryPolicy(stack, old, "us-east-1"));
+
+                CfnStackWaits.updateStack(cfn, stack, template.formatted(stack,
+                        ",\"RepositoryPolicyText\":" + policy.formatted(""), CfnStackWaits.failingResourceAfter("Repo")),
+                        "UPDATE_ROLLBACK_COMPLETE");
+
+                assertEquals(old, ecr.getRepositoryPolicy(r -> r.repositoryName(stack)).policyText());
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
