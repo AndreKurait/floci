@@ -128,7 +128,15 @@ public record Gen3Deployment(String accountId, String region, String appName, St
     public Gen3Deployment ended(String endStatus, String endReason, String endReasonCode, double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, endStatus, endReason, endReasonCode, createdAt, startedAt, now, null,
-                builtAt, git, backend);
+                builtAt, git, ended(backend, now));
+    }
+
+    /** Migrations that a restart interrupted end with their deployment. */
+    private static Backend ended(Backend backend, double now) {
+        Migration step = backend == null ? null : backend.migration();
+        return step == null || step.endedAt() != null ? backend : new Backend(backend.branchName(),
+                backend.migrationsDirectory(), backend.auth(), backend.database(),
+                new Migration(FAILED, step.startedAt(), now, step.applied(), step.skipped()));
     }
 
     public Gen3Deployment expired(double now) {

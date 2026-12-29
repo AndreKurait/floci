@@ -16,9 +16,13 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** The PostgreSQL containers behind the branches, one for each. */
+/**
+ * The PostgreSQL containers behind the branches, one for each. They are on a backend network of their own
+ * ({@link TrustingPostgres}), whatever network the builds and servers are on, since they trust their connections.
+ */
 @ApplicationScoped
 public class Gen3Databases {
 
@@ -115,7 +119,7 @@ public class Gen3Databases {
             running.remove(branch.id());
             EndpointInfo endpoint = postgres.start(new TrustingPostgres.Database(AmplifyGen3Service.SERVICE,
                     branch.id(), branch.accountId(), branch.region(), config.services().amplifygen3().databaseImage(),
-                    config.services().amplify().dockerNetwork(), SUPERUSER, DATABASE), Gen3Databases::setUp);
+                    Optional.empty(), Optional.empty(), Optional.empty(), SUPERUSER, DATABASE), Gen3Databases::setUp);
             running.put(branch.id(), endpoint);
             LOG.infov("The database of {0} serves from {1}", branch.arn(), endpoint);
             return endpoint;
@@ -133,9 +137,8 @@ public class Gen3Databases {
         }
     }
 
-    /** A connection to the database of the branch as the owner of the tables of the app. */
-    Connection connect(Gen3Branch branch) throws SQLException {
-        EndpointInfo endpoint = wake(branch);
+    /** A connection to a database as the owner of the tables of the app. */
+    static Connection connect(EndpointInfo endpoint) throws SQLException {
         return JdbcConnections.open(JdbcConnections.postgresUrl(endpoint.host(), endpoint.port(), DATABASE, null),
                 ADMIN, "");
     }
@@ -151,10 +154,20 @@ public class Gen3Databases {
     /** Stops the database of a branch and removes its data. Waits for one that is starting. */
     void remove(Gen3Branch branch) {
         synchronized (lock(branch.id())) {
-            running.remove(branch.id());
             postgres.stop(AmplifyGen3Service.SERVICE, branch.id(), true);
+            running.remove(branch.id());
         }
         locks.remove(branch.id());
+    }
+
+    /**
+     * As {@link #remove}, for a reset, which goes on without a database this process has not started while no Docker
+     * daemon answers.
+     */
+    void removeForReset(Gen3Branch branch) {
+        if (!postgres.givesUpForReset(AmplifyGen3Service.SERVICE, branch.id(), running.containsKey(branch.id()))) {
+            remove(branch);
+        }
     }
 
     private Object lock(String id) {
