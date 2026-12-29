@@ -169,9 +169,9 @@ String name, StackResource r, JsonNode props, ProvisionContext ctx) {
         if (held.isEmpty()) {
             ctx.requireCreate(r, props);
         }
-        // The rollback puts the alarm of the previous template.
-        CloudWatchAlarmPut former = held.isEmpty() ? null
-                : request(name, ctx.priorProperties(), ctx.priorEngine(), Map.of());
+        // The rollback puts the alarm of the previous template, also over one that this update makes again.
+        CloudWatchAlarmPut former = holdsName
+                ? request(name, ctx.priorProperties(), ctx.priorEngine(), Map.of()) : null;
         request(name, props, ctx.engine(), held.isEmpty() ? tags : Map.of()).require(r, ctx);
         cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), evaluation);
         if (former != null) {
