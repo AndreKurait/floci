@@ -1,9 +1,11 @@
 package io.floci.aws.services.elasticache;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
+import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -20,6 +22,7 @@ import java.util.List;
 import static io.floci.aws.testing.QueryRequests.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -41,7 +44,7 @@ class ElastiCacheAuthTokenTest {
     private final ElastiCacheServiceFixture fixture = new ElastiCacheServiceFixture();
     private final ElastiCacheQueryHandler handler = new ElastiCacheQueryHandler(mock(SigV4Validator.class),
             fixture.service, mock(ElastiCacheMemcachedService.class), new RegionResolver("us-east-1", "000000000000"),
-            mock(ElastiCacheServerlessQueryHandler.class));
+            mock(ElastiCacheServerlessQueryHandler.class), mock(ElastiCacheKeyAccess.class));
 
     // Catches: a ROTATE or SET that is answered like one done while the group still takes the former token alone.
     @Test
@@ -211,6 +214,61 @@ class ElastiCacheAuthTokenTest {
         refused("InvalidParameterCombination", modify("AuthToken", FIRST, "AuthTokenUpdateStrategy", "ROTATE"));
 
         requireTokens(group, List.of(), List.of(FIRST));
+    }
+
+    // Catches: a group with user groups or a token that lets its clients send their passwords unencrypted.
+    // "You can't associate a user group with a replication group whose transit encryption mode is preferred. If you try,
+    // modify-replication-group returns an InvalidParameterValue error, and create-replication-group returns an
+    // InvalidParameterCombination error."
+    @ParameterizedTest
+    @ValueSource(strings = {"UserGroupIds.member.1=app", "AuthToken=" + FIRST})
+    void aGroupIsNotCreatedWithAccessControlWhereEncryptionIsPreferred(String accessControl) {
+        user("DefaultPassword-0123456789");
+        String[] parameter = accessControl.split("=");
+        MultivaluedMap<String, String> request = group("ReplicationGroupDescription", "sessions",
+                "TransitEncryptionEnabled", "true", "TransitEncryptionMode", "preferred", parameter[0], parameter[1]);
+
+        refused("InvalidParameterCombination", handler.handle("CreateReplicationGroup", request, "us-east-1"));
+
+        request.putSingle("TransitEncryptionMode", "required");
+        done(handler.handle("CreateReplicationGroup", request, "us-east-1"));
+    }
+
+    @Test
+    void aUserGroupIsAddedOnceTheGroupRequiresEncryption() {
+        user("DefaultPassword-0123456789");
+        ElastiCacheAuthProxy.PasswordValidator group = create("TransitEncryptionEnabled", "true",
+                "TransitEncryptionMode", "preferred");
+
+        refused("InvalidParameterValue", modify("UserGroupIdsToAdd.member.1", "app"));
+        // "You can't change the mode and add the user group in the same call."
+        refused("InvalidParameterValue", modify("UserGroupIdsToAdd.member.1", "app",
+                "TransitEncryptionMode", "required"));
+        assertFalse(group.hasMembers());
+        assertEquals("preferred", fixture.service.getReplicationGroup("sessions").getTransitEncryptionMode());
+
+        done(modify("TransitEncryptionMode", "required"));
+        refused("InvalidParameterValue", modify("UserGroupIdsToAdd.member.1", "app",
+                "TransitEncryptionMode", "preferred"));
+        assertFalse(group.hasMembers());
+        done(modify("UserGroupIdsToAdd.member.1", "app"));
+        assertTrue(group.hasMembers());
+    }
+
+    @Test
+    void anUpdateOfAStackMayRequireEncryptionAndAddAUserGroupAtOnce() {
+        user("DefaultPassword-0123456789");
+        ElastiCacheAuthProxy.PasswordValidator group = create("TransitEncryptionEnabled", "true",
+                "TransitEncryptionMode", "preferred");
+
+        AwsException refused = assertThrows(AwsException.class, () -> fixture.service.modifyReplicationGroup(
+                "sessions", List.of("app"), null, ReplicationGroupSettings.unchanged()));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertFalse(group.hasMembers());
+
+        fixture.service.modifyReplicationGroup("sessions", List.of("app"), null,
+                new ReplicationGroupSettings(null, null, null, null, "required"));
+        assertTrue(group.hasMembers());
     }
 
     // Catches: a client that waits for the end of a rotation, or for its start, and reads neither.

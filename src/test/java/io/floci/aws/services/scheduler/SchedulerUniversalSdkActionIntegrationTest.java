@@ -1,9 +1,12 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.scheduler.model.Schedule;
+import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -12,7 +15,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -85,12 +94,76 @@ class SchedulerUniversalSdkActionIntegrationTest {
                 .statusCode(200).body("Item.n.N", equalTo("1"));
     }
 
+    /** No role of another account is passed to a schedule any more, but one stored before that was refused has it. */
+    @Test
+    void theCallRunsInTheSchedulesAccountWhicheverAccountTheRoleIsOf() {
+        String roleAccount = "111122223333";
+        String table = uniqueName("usdk");
+        Schedule schedule = storedPutItem(table, "000000000000", roleAccount);
+        schedule.setAccountId("000000000000");
+        try (DynamoDbClient own = dynamoDb("000000000000"); DynamoDbClient others = dynamoDb(roleAccount)) {
+            createTable(own, table);
+            createTable(others, table);
+            try {
+                scheduleInvoker.invoke(schedule, Instant.parse("2026-01-01T00:00:00Z"));
+
+                assertEquals(1, own.scan(r -> r.tableName(table)).count());
+                assertEquals(0, others.scan(r -> r.tableName(table)).count());
+            } finally {
+                own.deleteTable(r -> r.tableName(table));
+                others.deleteTable(r -> r.tableName(table));
+            }
+        }
+    }
+
+    /** A schedule stored before schedules had an account says only by its ARN which account it is of. */
+    @Test
+    void theCallOfAScheduleStoredWithoutAnAccountRunsInItsArnsAccount() {
+        String account = "111122223333";
+        String table = uniqueName("usdk");
+        Schedule schedule = storedPutItem(table, account, "000000000000");
+        try (DynamoDbClient own = dynamoDb(account)) {
+            createTable(own, table);
+            try {
+                scheduleInvoker.invoke(schedule, Instant.parse("2026-01-01T00:00:00Z"));
+
+                assertEquals(1, own.scan(r -> r.tableName(table)).count());
+            } finally {
+                own.deleteTable(r -> r.tableName(table));
+            }
+        }
+    }
+
+    /** A schedule as the store has it, without an account of its own, that puts one item into {@code table}. */
+    private static Schedule storedPutItem(String table, String account, String roleAccount) {
+        Target target = new Target();
+        target.setArn("arn:aws:scheduler:::aws-sdk:dynamodb:putItem");
+        target.setRoleArn("arn:aws:iam::" + roleAccount + ":role/scheduler");
+        target.setInput("{\"TableName\":\"" + table + "\",\"Item\":{\"id\":{\"S\":\"a\"}}}");
+        Schedule schedule = new Schedule();
+        schedule.setName(table);
+        schedule.setGroupName("default");
+        schedule.setArn("arn:aws:scheduler:" + REGION + ":" + account + ":schedule/default/" + table);
+        schedule.setTarget(target);
+        return schedule;
+    }
+
+    private static DynamoDbClient dynamoDb(String account) {
+        return AwsTestClients.create(DynamoDbClient.builder(), account, Region.of(REGION));
+    }
+
+    private static void createTable(DynamoDbClient client, String table) {
+        client.createTable(r -> r.tableName(table).billingMode(BillingMode.PAY_PER_REQUEST)
+                .attributeDefinitions(a -> a.attributeName("id").attributeType(ScalarAttributeType.S))
+                .keySchema(k -> k.attributeName("id").keyType(KeyType.HASH)));
+    }
+
     @Test
     void aRestJsonActionIsCalledThroughItsPathQueryAndBody() {
         String name = uniqueName("usdk-api");
         harness.fireOnce("arn:aws:scheduler:::aws-sdk:apigateway:createRestApi",
                 "{\"Name\":\"" + name + "\",\"Tags\":{\"team\":\"a b\",\"kept\":\"1\"}}", null);
-        String id = given().when().get("/restapis").then().statusCode(200)
+        String id = given().when().get("/restapis?limit=500").then().statusCode(200)
                 .extract().path("item.find { it.name == '" + name + "' }.id");
         apis.add(id);
         Map<String, String> tagsBefore = apiTags(id);
@@ -182,6 +255,10 @@ class SchedulerUniversalSdkActionIntegrationTest {
             "route53:changeTagsForResource | {\"ResourceType\":\"hostedzone\",\"ResourceId\":\"Z0123456789ABCDEFGHIJ\","
                     + "\"AddTags\":[{\"Key\":\"a\",\"Value\":\"b\"}]} | NoSuchHostedZone",
             "s3:deleteBucket | {\"Bucket\":\"usdk-missing\"} | NoSuchBucket",
+            // A bucket may have the name of a path another service shares with S3, here Amplify.
+            "s3:deleteObject | {\"Bucket\":\"webhooks\",\"Key\":\"item\"} | NoSuchBucket",
+            // The path of an API Gateway stage, which would get the request.
+            "s3:deleteObject | {\"Bucket\":\"execute-api\",\"Key\":\"api/stage/item\"} | InvalidBucketName",
             "s3control:deleteAccessPoint | {\"AccountId\":\"000000000000\",\"Name\":\"usdk-missing\"} | NoSuchAccessPoint",
             "iam:deleteUser | {\"UserName\":\"usdk-missing\"} | NoSuchEntity",
             "sns:setTopicAttributes | {\"TopicArn\":\"arn:aws:sns:us-east-1:000000000000:usdk-missing\","

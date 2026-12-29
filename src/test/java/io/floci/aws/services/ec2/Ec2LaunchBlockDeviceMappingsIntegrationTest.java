@@ -394,6 +394,33 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                 volume.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
     }
 
+    /** A launch refuses an Adaptive volume CreateVolume would refuse, rather than keep what was asked. */
+    @ParameterizedTest(name = "{0} {1} {2}")
+    @CsvSource(nullValues = "-", value = {
+        "io2a, -,     -,    InvalidParameterCombination",
+        "io2a, 10001, -,    InvalidParameterValue",
+        "gp3a, 5001,  -,    InvalidParameterValue",
+        "gp3a, 3000,  751,  InvalidParameterValue",
+    })
+    void aLaunchRefusesAnAdaptiveVolumeCreateVolumeRefuses(String volumeType, String iops, String throughput,
+                                                           String code) {
+        String account = account();
+        List<String> params = new ArrayList<>(List.of(
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "BlockDeviceMapping.1.Ebs.VolumeType", volumeType));
+        if (iops != null) {
+            params.addAll(List.of("BlockDeviceMapping.1.Ebs.Iops", iops));
+        }
+        if (throughput != null) {
+            params.addAll(List.of("BlockDeviceMapping.1.Ebs.Throughput", throughput));
+        }
+
+        refused(account, "ami-0abcdef1234567890", params.toArray(String[]::new))
+                .body("Response.Errors.Error.Code", equalTo(code));
+        assertNothingLaunched(account);
+    }
+
     /**
      * A launch gives gp3 and gp3a mappings asking under 3000 IOPS or 125 MiB/s, or naming neither, 3000 IOPS and
      * 125 MiB/s, as CreateVolume does (measured with a real RunInstances on 1 GiB mappings).
@@ -575,7 +602,11 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     /**
      * Rows measured with dry-run launches on AWS, each from the request's own mapping and from a launch template's:
      * the type must be one AWS knows, in lower case; io2 needs Iops, and gp2 refuses it, as does a mapping naming no
-     * type (measured from the request alone); the IOPS range is not checked at launch.
+     * type (measured from the request alone).
+     *
+     * <p>The last two rows are the edge of Floci's own check: a dry run on AWS doesn't check the IOPS range (measured
+     * with 5001), and what its launch then answers isn't measured. Floci's launch makes no volume that CreateVolume
+     * refuses, and its dry run answers as that launch does.
      */
     @ParameterizedTest(name = "{0} Iops {1}")
     @CsvSource(nullValues = "-", value = {
@@ -586,7 +617,8 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         "gp2,     300,  InvalidParameterCombination, The parameter iops is not supported for gp2 volumes.",
         "-,       300,  InvalidParameterCombination, The parameter iops is not supported for standard volumes.",
         "gp3a,    -,    DryRunOperation,             -",
-        "gp3,     5001, DryRunOperation,             -"
+        "gp3,     5000, DryRunOperation,             -",
+        "gp3,     5001, InvalidParameterValue,       Iops is outside the supported range for gp3"
     })
     void aLaunchRefusesTheMappingsAwsRefusesFromTheRequestAndFromATemplate(String volumeType, String iops,
                                                                           String code, String message) {
@@ -709,7 +741,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                                                                  String code, String message) {
         String account = account();
         String template = templateMapping(account,
-                mapping("/dev/sdf", "10", templateType, templateIops, templateThroughput));
+                mapping("/dev/sdf", "100", templateType, templateIops, templateThroughput));
         List<String> launch = new ArrayList<>(List.of("LaunchTemplate.LaunchTemplateId", template));
         launch.addAll(entry("BlockDeviceMapping.1.",
                 mapping("/dev/sdf", null, requestType, requestIops, requestThroughput)));
@@ -732,6 +764,78 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo(code))
                 .body("Response.Errors.Error.Message", equalTo(message));
         assertNothingLaunched(account);
+    }
+
+    /** The template's Iops stay under an entry naming a type that needs some, the template's own or another. */
+    @ParameterizedTest(name = "{0} over {2} Iops {3}")
+    @CsvSource(nullValues = "-", value = {
+        "io1,  /dev/sdh, io1, 100",
+        "io1,  sdh,      io1, 100",
+        "io2,  /dev/sdh, io2, 100",
+        "io2a, /dev/sdh, io2a, 100",
+        "io2,  /dev/sdh, io1, 100",
+        "io1,  /dev/sdh, gp3, 4000",
+        "io1,  /dev/sdh, io1, -"
+    })
+    void aRequestEntryNamingATypeThatNeedsIopsTakesTheTemplates(String type, String device, String templateType,
+                                                         String templateIops) {
+        String account = account();
+        List<String> templated = new ArrayList<>(List.of("LaunchTemplateName", "same-type-" + account,
+                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890",
+                "LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeType", templateType));
+        if (templateIops != null) {
+            templated.addAll(List.of("LaunchTemplateData.BlockDeviceMapping.1.Ebs.Iops", templateIops));
+        }
+        String template = ec2(account, "CreateLaunchTemplate", templated.toArray(String[]::new))
+                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        String[] launch = {"LaunchTemplate.LaunchTemplateId", template, "BlockDeviceMapping.1.DeviceName", device,
+            "BlockDeviceMapping.1.Ebs.VolumeSize", "100", "BlockDeviceMapping.1.Ebs.VolumeType", type};
+
+        boolean launches = templateIops != null;
+        launchRequest(account, null, launch).formParam("DryRun", "true").post("/").then()
+                .body("Response.Errors.Error.Code",
+                        equalTo(launches ? "DryRunOperation" : "InvalidParameterCombination"));
+        if (launches) {
+            volume(account, deviceVolume(account,
+                    launch(account, null, "LaunchTemplate.LaunchTemplateId", template), "/dev/sdh"))
+                    .body("DescribeVolumesResponse.volumeSet.item.size", equalTo("10"))
+                    .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo(templateIops));
+            volume(account, deviceVolume(account, launch(account, null, launch), "/dev/sdh"))
+                    .body("DescribeVolumesResponse.volumeSet.item.volumeType", equalTo(type))
+                    .body("DescribeVolumesResponse.volumeSet.item.size", equalTo("100"))
+                    .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo(templateIops));
+        } else {
+            refused(account, null, launch)
+                    .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+                    .body("Response.Errors.Error.Message",
+                            equalTo("The parameter iops must be specified for " + type + " volumes."));
+            assertNothingLaunched(account);
+        }
+    }
+
+    /** AWS reads a request entry's Iops without the image's own mapping (measured with one naming no type). */
+    @Test
+    void aRequestEntryNamingTheImagesTypeNeedsIopsOfItsOwn() {
+        String account = account();
+        String image = ec2(account, "RegisterImage", "Name", "io1-" + account,
+                "RootDeviceName", "/dev/xvda",
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "BlockDeviceMapping.1.Ebs.VolumeType", "io1",
+                "BlockDeviceMapping.1.Ebs.Iops", "100")
+                .getString("RegisterImageResponse.imageId");
+        String[] entry = {"BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+            "BlockDeviceMapping.1.Ebs.VolumeSize", "20", "BlockDeviceMapping.1.Ebs.VolumeType", "io1"};
+
+        refused(account, image, entry)
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+                .body("Response.Errors.Error.Message",
+                        equalTo("The parameter iops must be specified for io1 volumes."));
+        assertNothingLaunched(account);
+        volume(account, deviceVolume(account, launch(account, image), "/dev/sdh"))
+                .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo("100"));
     }
 
     @Test
@@ -843,6 +947,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         // fleet undoes the first.
         request(account, "CreateFleet", "Type", "instant",
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template,
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "$Default",
                 "TargetCapacitySpecification.TotalTargetCapacity", "2",
                 "TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .post("/").then().statusCode(400)

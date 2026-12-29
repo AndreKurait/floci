@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
@@ -26,6 +27,10 @@ import static org.hamcrest.Matchers.*;
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class IamIntegrationTest {
+
+    /** What AWS answers for a role name outside roleNameType's characters. */
+    private static final String MALFORMED_ROLE_NAME = "The specified value for roleName is invalid. It must contain"
+            + " only alphanumeric characters and/or the following: +=,.@_-";
 
     private static final String TRUST_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
@@ -112,7 +117,8 @@ class IamIntegrationTest {
                     startsWith("ASIA"))
             .body("AssumeRoleResponse.AssumeRoleResult.Credentials.SecretAccessKey", notNullValue())
             .body("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken", notNullValue())
-            .body("AssumeRoleResponse.AssumeRoleResult.Credentials.Expiration", notNullValue())
+            .body("AssumeRoleResponse.AssumeRoleResult.Credentials.Expiration",
+                    matchesPattern("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ"))
             .body("AssumeRoleResponse.AssumeRoleResult.AssumedRoleUser.Arn",
                     containsString("assumed-role/StsAssumeTestRole/test-session"));
     }
@@ -569,7 +575,7 @@ class IamIntegrationTest {
     @Test
     @Order(88)
     void aPolicySourceArnUnderItsDeclaredLengthIsAValidationError() {
-        String expected = "1 validation error detected: Value at 'policySourceArn' failed to "
+        String expected = "1 validation error detected: Value '%s' at 'policySourceArn' failed to "
                 + "satisfy constraint: Member must have length greater than or equal to 20";
 
         given()
@@ -583,7 +589,7 @@ class IamIntegrationTest {
         .then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-            .body("ErrorResponse.Error.Message", equalTo(expected));
+            .body("ErrorResponse.Error.Message", equalTo(expected.formatted(":user/bob")));
 
         given()
             .formParam("Action", "GetContextKeysForPrincipalPolicy")
@@ -595,7 +601,7 @@ class IamIntegrationTest {
         .then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-            .body("ErrorResponse.Error.Message", equalTo(expected));
+            .body("ErrorResponse.Error.Message", equalTo(expected.formatted(":role/admin")));
     }
 
     /**
@@ -852,8 +858,9 @@ class IamIntegrationTest {
     void listOpenIdConnectProvidersReturnsEmptyList() {
         given()
             .formParam("Action", "ListOpenIDConnectProviders")
+            // An account no test gives a provider.
             .header("Authorization",
-                    "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
+                    "AWS4-HMAC-SHA256 Credential=731000000207/20260227/us-east-1/iam/aws4_request")
         .when()
             .post("/")
         .then()
@@ -1720,12 +1727,12 @@ class IamIntegrationTest {
     @Test
     @Order(86)
     void createRoleRejectsANameOutsideTheRoleNamePattern() {
-        String pattern = "Member must satisfy regular expression pattern: [\\w+=,.@-]+";
-        Map<String, String> constraints = Map.of(
-                "aws:ec2-instance", pattern,
-                "bad/name", pattern,
-                "x".repeat(65), "Member must have length less than or equal to 64");
-        for (Map.Entry<String, String> entry : constraints.entrySet()) {
+        Map<String, String> refusals = Map.of(
+                "aws:ec2-instance", MALFORMED_ROLE_NAME,
+                "bad/name", MALFORMED_ROLE_NAME,
+                "x".repeat(65), "1 validation error detected: Value at 'roleName' failed to satisfy constraint:"
+                        + " Member must have length less than or equal to 64");
+        for (Map.Entry<String, String> entry : refusals.entrySet()) {
             String name = entry.getKey();
             given()
                 .formParam("Action", "CreateRole")
@@ -1735,8 +1742,7 @@ class IamIntegrationTest {
             .when().post("/").then()
                 .statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-                .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value at"
-                        + " 'roleName' failed to satisfy constraint: " + entry.getValue()));
+                .body("ErrorResponse.Error.Message", equalTo(entry.getValue()));
 
             given()
                 .formParam("Action", "GetRole")
@@ -1747,6 +1753,7 @@ class IamIntegrationTest {
 
             given()
                 .formParam("Action", "ListRoles")
+                .formParam("MaxItems", "1000")
                 .header("Authorization", IAM_AUTH)
             .when().post("/").then()
                 .statusCode(200)
@@ -1772,10 +1779,7 @@ class IamIntegrationTest {
         .when().post("/").then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-            .body("ErrorResponse.Error.Message", equalTo("2 validation errors detected: Value at"
-                    + " 'roleName' failed to satisfy constraint: Member must have length greater"
-                    + " than or equal to 1; Value at 'roleName' failed to satisfy constraint:"
-                    + " Member must satisfy regular expression pattern: [\\w+=,.@-]+"));
+            .body("ErrorResponse.Error.Message", equalTo(MALFORMED_ROLE_NAME));
 
         given()
             .formParam("Action", "CreateRole")
@@ -1790,8 +1794,6 @@ class IamIntegrationTest {
     @Order(87)
     void roleActionsRejectANameOutsideTheRoleNamePattern() {
         String name = "aws:ec2-instance";
-        String message = "1 validation error detected: Value at 'roleName' failed to satisfy"
-                + " constraint: Member must satisfy regular expression pattern: [\\w+=,.@-]+";
         Map<String, Map<String, String>> actions = new LinkedHashMap<>();
         actions.put("GetRole", Map.of());
         actions.put("DeleteRole", Map.of());
@@ -1824,7 +1826,7 @@ class IamIntegrationTest {
             .when().post("/").then()
                 .statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-                .body("ErrorResponse.Error.Message", equalTo(message));
+                .body("ErrorResponse.Error.Message", equalTo(MALFORMED_ROLE_NAME));
         }
     }
 }

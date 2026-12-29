@@ -24,9 +24,9 @@ import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 
 import java.net.URI;
 import java.util.List;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.isEmptyOrNullString;
@@ -186,7 +186,7 @@ class ResourceResolutionEnforcementIntegrationTest {
     void anUnmodelledResourceAfterAnInstanceStillRequiresPermission() {
         try (Ec2Client admin = ec2Admin()) {
             String first = instance(admin);
-            // Botocore gives no prefix for a transit gateway's id, so CreateTags checks it on "*".
+            // Botocore gives no prefix for a transit gateway's id: EC2, which made the gateway, tells its type.
             String gateway = transitGateway(admin);
             UserCredentials keys = user(policy(allow(instanceArn(first), null)));
             try (Ec2Client caller = ec2Caller(keys)) {
@@ -222,34 +222,40 @@ class ResourceResolutionEnforcementIntegrationTest {
         }
     }
 
+    /** Each target is checked on its own ARN with its own tags: one that is allowed does not carry the other. */
     @ParameterizedTest
     @CsvSource({"false,false", "false,true", "true,false", "true,true"})
-    void wildcardTagTargetsKeepEveryTargetContext(boolean explicitDeny, boolean wildcardFirst) {
+    void tagTargetsKeepEveryTargetContext(boolean explicitDeny, boolean vpcFirst) {
         try (Ec2Client admin = ec2Admin()) {
             String instance = instance(admin);
-            // Botocore gives no prefix for a transit gateway's id, so CreateTags checks it on "*".
-            String gateway = transitGateway(admin);
+            String vpc = admin.createVpc(r -> r.cidrBlock("10.97.0.0/16")).vpc().vpcId();
+            cleanup.register(() -> {
+                try (Ec2Client client = ec2Admin()) {
+                    client.deleteVpc(r -> r.vpcId(vpc));
+                }
+            });
             admin.createTags(r -> r.resources(instance).tags(tag("Owner", "instance")));
-            admin.createTags(r -> r.resources(gateway).tags(tag("Owner", "gateway")));
-            admin.createTags(r -> r.resources(instance, gateway).tags(tag("Extra", "original")));
+            admin.createTags(r -> r.resources(vpc).tags(tag("Owner", "instance")));
+            admin.createTags(r -> r.resources(instance, vpc).tags(tag("Extra", "original")));
             String statements = explicitDeny ? allow("*", null) + "," + """
                     {"Effect":"Deny","Action":["ec2:CreateTags","ec2:DeleteTags"],"NotResource":"%s",
                      "Condition":{"StringEquals":{"aws:ResourceTag/Owner":"instance"}}}
                     """.formatted(instanceArn(instance))
-                    : allow(instanceArn(instance), null) + "," + allow("*", "gateway");
-            List<String> targets = wildcardFirst ? List.of(gateway, instance) : List.of(instance, gateway);
+                    : allow(instanceArn(instance), null) + "," + allow("*", "vpc");
+            List<String> targets = vpcFirst ? List.of(vpc, instance) : List.of(instance, vpc);
             try (Ec2Client caller = ec2Caller(user(policy(statements)))) {
                 denied(() -> caller.createTags(r -> r.resources(targets).tags(tag("Extra", "changed"))));
                 denied(() -> caller.deleteTags(r -> r.resources(targets).tags(tag("Extra", null))));
                 assertTrue(admin.describeInstances(r -> r.instanceIds(instance)).reservations().getFirst()
                         .instances().getFirst().tags().contains(tag("Extra", "original")));
-                assertTrue(gatewayTags(admin, gateway).contains(tag("Extra", "original")));
-                // Once every context satisfies the wildcard policy, the same batch can proceed.
-                admin.createTags(r -> r.resources(instance).tags(tag("Owner", "gateway")));
+                assertTrue(admin.describeVpcs(r -> r.vpcIds(vpc)).vpcs().getFirst().tags()
+                        .contains(tag("Extra", "original")));
+                // Only the VPC's own tag decides about the VPC: the instance keeps the value refused there.
+                admin.createTags(r -> r.resources(vpc).tags(tag("Owner", "vpc")));
                 caller.createTags(r -> r.resources(targets).tags(tag("Extra", "changed")));
                 caller.deleteTags(r -> r.resources(targets).tags(tag("Extra", null)));
-                assertTags(admin, instance, List.of(tag("Owner", "gateway")));
-                assertEquals(List.of(tag("Owner", "gateway")), gatewayTags(admin, gateway));
+                assertTags(admin, instance, List.of(tag("Owner", "instance")));
+                assertEquals(List.of(tag("Owner", "vpc")), admin.describeVpcs(r -> r.vpcIds(vpc)).vpcs().getFirst().tags());
             }
         }
     }
@@ -508,9 +514,5 @@ class ResourceResolutionEnforcementIntegrationTest {
 
     private static Tag tag(String key, String value) {
         return Tag.builder().key(key).value(value).build();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.model.SAMLProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -177,7 +178,7 @@ class StsCloudTrailEventsTest {
         ObjectNode read = StsCloudTrailEvents.samlRequestParameters(
                 StsCloudTrailEvents.requestParameters("AssumeRoleWithSAML",
                         params("RoleArn", "arn:aws:iam::111122223333:role/saml", "SAMLAssertion", assertion), null),
-                params("SAMLAssertion", assertion), result);
+                params("SAMLAssertion", assertion), result, new SAMLProvider());
         assertThat(read.path("sAMLAssertionID").asString(), equalTo("_c0046cEXAMPLE"));
         assertThat(read.path("roleSessionName").asString(), equalTo("alice"));
         assertThat(read.has("sAMLAssertion"), equalTo(false));
