@@ -1,6 +1,8 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.opensearch.OpenSearchPackageService.NewPackage;
 import io.floci.aws.services.opensearch.OpenSearchPackageService.PackageUpdate;
@@ -51,7 +53,9 @@ class OpenSearchPackageServiceTest {
     @BeforeEach
     void setUp() {
         store = new OpenSearchPackageStore(storage);
-        service = new OpenSearchPackageService(store, domains, manager, s3, new RegionResolver(REGION, ACCOUNT),
+        OpenSearchPackageFiles files = new OpenSearchPackageFiles(mock(IamEnforcementFilter.class),
+                mock(IamConditionContextResolver.class), s3);
+        service = new OpenSearchPackageService(store, domains, manager, files, new RegionResolver(REGION, ACCOUNT),
                 new ManualClock(Instant.parse("2026-12-15T10:00:00Z")));
         domain.setDomainName("search");
         domain.setProcessing(false);
