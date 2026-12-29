@@ -81,11 +81,11 @@ class AwsQueryGetIamEnforcementIntegrationTest {
             answer.statusCode(400).body("Error.Code", equalTo("ValidationError"))
                     .body("Error.Message", containsString(stack));
         }
-        // The identity of an instance, which a tool without credentials signs with, names no caller here. By GET it is
-        // no Query request, so the bucket route, which has no JSON, refuses it.
+        // A tool without credentials sends the identity of its instance, which names no caller unless it is signed.
+        // The tools ask by GET, so only that has their format.
         List<ValidatableResponse> identity = tool(action, stack,
                 () -> given().header("Authorization", "CFN_V1 e30=:c2lnbmF0dXJl"));
-        identity.getFirst().statusCode(406);
+        identity.getFirst().statusCode(400).body("Error.Code", equalTo("IncompleteSignature"));
         identity.getLast().statusCode(400).body("ErrorResponse.Error.Code", equalTo("IncompleteSignature"));
     }
 
