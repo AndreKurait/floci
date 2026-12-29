@@ -308,12 +308,13 @@ class DynamoDbPartiQLIntegrationTest {
     @Order(18)
     void aBatchMemberCarriesTheShortErrorCode() {
         putItem("batch-dup", "\"val\":{\"S\":\"here\"}");
+        putItem("batch-condition", "\"val\":{\"S\":\"here\"}");
 
         request("DynamoDB_20120810.BatchExecuteStatement", """
                 {"Statements":[
                   {"Statement":"SLECT * FROM \\"%1$s\\" WHERE pk = 'batch-dup'"},
                   {"Statement":"INSERT INTO \\"%1$s\\" VALUE {'pk': 'batch-dup'}"},
-                  {"Statement":"UPDATE \\"%1$s\\" SET touched = 'yes' WHERE pk = 'batch-dup' AND val = 'wrong'"}]}
+                  {"Statement":"UPDATE \\"%1$s\\" SET touched = 'yes' WHERE pk = 'batch-condition' AND val = 'wrong'"}]}
                 """.formatted(TABLE))
             .statusCode(200)
             .body("Responses[0].Error.Code", equalTo("ValidationError"))

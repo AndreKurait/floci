@@ -1114,7 +1114,7 @@ public class DynamoDbPartiQLParser {
         return new PVal.Null();
     }
 
-    // UPDATE "Table" SET attr=val [, …] [REMOVE attr [, …]] WHERE …
+    // UPDATE "Table" SET attr=val [, …] [REMOVE attr] [REMOVE attr …] WHERE …
     private Stmt.Update parseUpdate() {
         consume(TType.UPDATE);
         requireSimplePathStart();
@@ -1128,7 +1128,8 @@ public class DynamoDbPartiQLParser {
         return new Stmt.Update(target.table(), target.index(), edits.sets(), edits.removes(), where, parseReturning());
     }
 
-    // FROM "Table" [WHERE …] SET attr=val [, …] [REMOVE attr [, …]], an UPDATE with the clauses in PartiQL's order
+    // FROM "Table" [WHERE …] SET attr=val [, …] [REMOVE attr] [REMOVE attr …], an UPDATE with the clauses in
+    // PartiQL's order
     private Stmt.Update parseFromFirstUpdate() {
         consume(TType.FROM);
         requireTermStart();
@@ -1159,7 +1160,9 @@ public class DynamoDbPartiQLParser {
             } else {
                 advance();
                 removes.add(parseSimplePath());
-                while (peek().type() == TType.COMMA) { advance(); removes.add(parseSimplePath()); }
+                if (peek().type() == TType.COMMA) {
+                    throw validationEx(UNEXPECTED_TOKEN);
+                }
             }
         }
         if (setOperators > MAX_SET_OPERATORS) {
@@ -2582,7 +2585,12 @@ public class DynamoDbPartiQLParser {
             OpenCollection parent = open.peek();
             PVal value = nestedStatement ? parseNestedValue(parent, path) : switch (t.type()) {
                 case STRING   -> new PVal.Str(t.value());
-                case NUMBER   -> checkedNumber(new PVal.Num(t.value()), nested);
+                case NUMBER   -> {
+                    if (t.value().startsWith("-")) {
+                        checkNegativeZero(t.value().substring(1), t.start() + 1, nested);
+                    }
+                    yield checkedNumber(new PVal.Num(t.value()), nested);
+                }
                 case BOOL     -> new PVal.Bool(Boolean.parseBoolean(t.value()));
                 case NULL     -> new PVal.Null();
                 case QUESTION -> {
@@ -2596,7 +2604,7 @@ public class DynamoDbPartiQLParser {
                     termDepth++;
                     yield null;
                 }
-                case PLUS, MINUS -> checkedNumber(parseSignedNumber(t), nested);
+                case PLUS, MINUS -> checkedNumber(parseSignedNumber(t, nested), nested);
                 default -> parseCallValue(t, parent, path);
             };
             if (parent != null && parent.close == TType.RBAG) {
@@ -2883,11 +2891,23 @@ public class DynamoDbPartiQLParser {
         return number;
     }
 
-    private PVal.Num parseSignedNumber(Token sign) {
+    // DynamoDB refuses a negative zero written with a point or an exponent, and takes -0 and a parameter's -0.0. It
+    // names the position of the number after the sign.
+    private void checkNegativeZero(String number, int start, String literalPath) {
+        if (isDecimalLiteral(number) && new BigDecimal(number).signum() == 0) {
+            defer("Negative zero decimal is not supported under key " + literalPath + " at "
+                    + position(start, number.length()));
+        }
+    }
+
+    private PVal.Num parseSignedNumber(Token sign, String literalPath) {
         Token operand = advance();
+        if (sign.type() == TType.MINUS && operand.type() == TType.NUMBER) {
+            checkNegativeZero(operand.value(), operand.start(), literalPath);
+        }
         PVal.Num number = switch (operand.type()) {
             case NUMBER -> new PVal.Num(operand.value());
-            case PLUS, MINUS -> parseSignedNumber(operand);
+            case PLUS, MINUS -> parseSignedNumber(operand, literalPath);
             default -> throw validationEx("Unsupported operator in Condition Expression. Operator: " + sign.value());
         };
         if (sign.type() == TType.PLUS) {

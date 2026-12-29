@@ -221,6 +221,20 @@ class DynamoDbPartiQLParserTest {
     }
 
     @Test
+    void takesOnePathForEachRemove() {
+        Stmt.Update update = assertInstanceOf(Stmt.Update.class,
+                DynamoDbPartiQLParser.parse("UPDATE \"t\" REMOVE a REMOVE b[0] WHERE pk = 'p'", List.of()));
+        assertEquals(List.of("a", "b"), update.removes().stream().map(DynamoDbPartiQLParser.Path::root).toList());
+
+        for (String statement : List.of("UPDATE \"t\" REMOVE a, b WHERE pk = 'p'",
+                "UPDATE \"t\" SET c = 1 REMOVE a, b WHERE pk = 'p'", "FROM \"t\" WHERE pk = 'p' REMOVE a, b")) {
+            AwsException e = assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, List.of()));
+            assertEquals("Statement wasn't well formed, can't be processed: Unexpected token after expression",
+                    e.getMessage());
+        }
+    }
+
+    @Test
     void parsesAFromFirstUpdateAsAnUpdate() {
         Stmt stmt = DynamoDbPartiQLParser.parse(
                 "FROM \"t\" WHERE pk = 'p' AND a = 1 SET c = 1, d = 2 REMOVE b RETURNING ALL NEW *", List.of());

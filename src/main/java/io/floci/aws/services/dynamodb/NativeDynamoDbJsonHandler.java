@@ -59,6 +59,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -5478,10 +5479,15 @@ public class NativeDynamoDbJsonHandler {
         addReturnConsumedCapacityError(request, validationErrors);
         addStatementListErrors(stmts, "statements", validationErrors);
         throwPartiQLValidationErrors(validationErrors);
+        List<BatchStatement> statements = new ArrayList<>();
+        for (JsonNode s : stmts) {
+            statements.add(batchStatement(s, region));
+        }
+        requireReadsOrWritesOfDistinctItems(statements, region);
         ArrayNode responses = objectMapper.createArrayNode();
         Map<String, DynamoDbWriteCapacity.Cost> capacity = new LinkedHashMap<>();
-        for (JsonNode s : stmts) {
-            responses.add(batchMemberResponse(s, region, capacity));
+        for (BatchStatement statement : statements) {
+            responses.add(batchMemberResponse(statement, region, capacity));
         }
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("Responses", responses);
@@ -5489,12 +5495,48 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(resp).build();
     }
 
-    private ObjectNode batchMemberResponse(JsonNode statement, String region,
+    // A statement of a batch: parsed, or with the refusal it gets in its own place of the answer.
+    private record BatchStatement(JsonNode request, DynamoDbPartiQLParser.Stmt parsed, AwsException refusal) {}
+
+    private BatchStatement batchStatement(JsonNode request, String region) {
+        try {
+            return new BatchStatement(request, parsePartiQLStatement(request, region), null);
+        } catch (AwsException e) {
+            return new BatchStatement(request, null, e);
+        }
+    }
+
+    // DynamoDB refuses such a batch as a whole, before any of its statements runs.
+    private void requireReadsOrWritesOfDistinctItems(List<BatchStatement> statements, String region) {
+        List<DynamoDbPartiQLParser.Stmt> parsed = statements.stream()
+                .map(BatchStatement::parsed)
+                .filter(Objects::nonNull)
+                .toList();
+        long reads = parsed.stream().filter(DynamoDbPartiQLParser.Stmt.Select.class::isInstance).count();
+        if (reads > 0 && reads < parsed.size()) {
+            throw new AwsException("ValidationException",
+                    "Read and write requests together in the same batch is not supported.", 400);
+        }
+        Set<DynamoDbPartiQLHandler.NamedItem> items = new HashSet<>();
+        for (DynamoDbPartiQLParser.Stmt statement : parsed) {
+            Optional<DynamoDbPartiQLHandler.NamedItem> item = partiQLHandler.itemNamed(statement, region);
+            if (item.isPresent() && !items.add(item.get())) {
+                throw new AwsException("ValidationException",
+                        "Provided list of item keys contains duplicates", 400);
+            }
+        }
+    }
+
+    private ObjectNode batchMemberResponse(BatchStatement member, String region,
                                            Map<String, DynamoDbWriteCapacity.Cost> capacity) {
+        JsonNode statement = member.request();
         ObjectNode slot = objectMapper.createObjectNode();
         String tableName = null;
         try {
-            DynamoDbPartiQLParser.Stmt stmt = parsePartiQLStatement(statement, region);
+            if (member.refusal() != null) {
+                throw member.refusal();
+            }
+            DynamoDbPartiQLParser.Stmt stmt = member.parsed();
             tableName = stmt.table();
             if (stmt instanceof DynamoDbPartiQLParser.Stmt.Select select) {
                 requireBatchSelectReadsByKey(select, region);
