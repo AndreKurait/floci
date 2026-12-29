@@ -11,6 +11,7 @@ import io.floci.aws.services.apigateway.model.IntegrationResponse;
 import io.floci.aws.services.apigateway.model.Stage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -142,6 +143,74 @@ class ApiGatewayServiceCascadeTest {
         service.deleteUsagePlan(REGION, planId);
 
         assertThat(service.getUsagePlanKeys(REGION, planId), empty());
+    }
+
+    /** A method without its authorizer answers no call, and one without its validator lets each through unchecked. */
+    @Test
+    void whatAMethodRefersToIsNotDeletedBeforeTheMethod() {
+        String authorizer = service.createAuthorizer(REGION, apiId, Map.of(
+                "name", "tokens", "type", "TOKEN", "identitySource", "method.request.header.Authorization",
+                "authorizerUri", "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+                        + "arn:aws:lambda:us-east-1:000000000000:function:auth/invocations")).getId();
+        String validator = service.createRequestValidator(REGION, apiId,
+                Map.of("name", "body", "validateRequestBody", true)).getId();
+        service.createModel(REGION, apiId, Map.of("name", "Order", "contentType", "application/json", "schema", "{}"));
+        String link = service.createVpcLink(REGION, Map.of("name", "link", "targetArns",
+                List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/net/link/0123456789abcdef")))
+                .getId();
+        String orders = service.createResource(REGION, apiId, rootId, Map.of("pathPart", "orders")).getId();
+        service.putMethod(REGION, apiId, orders, "POST", Map.of("authorizationType", "CUSTOM",
+                "authorizerId", authorizer, "requestValidatorId", validator,
+                "requestModels", Map.of("application/json", "Order")));
+        service.putIntegration(REGION, apiId, orders, "POST", Map.of("type", "HTTP_PROXY", "httpMethod", "POST",
+                "uri", "http://orders.example.com/", "connectionType", "VPC_LINK", "connectionId", link));
+
+        assertRefused("ConflictException", "Cannot delete authorizer 'tokens', is referenced in method: POST//orders",
+                () -> service.deleteAuthorizer(REGION, apiId, authorizer));
+        assertRefused("ConflictException",
+                "Cannot delete Request Validator 'body' referenced in method: POST//orders",
+                () -> service.deleteRequestValidator(REGION, apiId, validator));
+        assertRefused("ConflictException",
+                "Cannot delete model 'Order', is referenced in method request: /orders/POST",
+                () -> service.deleteModel(REGION, apiId, "Order"));
+        assertRefused("BadRequestException", "Cannot delete vpc link. Vpc link '" + link + "', is referenced in ["
+                + apiId + ":POST:" + orders + "] in format of [RESTApiId:Method:Resource].",
+                () -> service.deleteVpcLink(REGION, link));
+        assertEquals("tokens", service.getAuthorizer(REGION, apiId, authorizer).getName());
+        assertEquals("body", service.getRequestValidator(REGION, apiId, validator).getName());
+        assertEquals("Order", service.getModel(REGION, apiId, "Order").getName());
+        assertEquals("link", service.getVpcLink(REGION, link).getName());
+
+        service.deleteMethod(REGION, apiId, orders, "POST");
+        service.deleteAuthorizer(REGION, apiId, authorizer);
+        service.deleteRequestValidator(REGION, apiId, validator);
+        service.deleteModel(REGION, apiId, "Order");
+        service.deleteVpcLink(REGION, link);
+        assertNotFound(() -> service.getRequestValidator(REGION, apiId, validator));
+    }
+
+    @Test
+    void aDeploymentThatAStageServesIsNotDeleted() {
+        String deployment = service.createDeployment(REGION, apiId, new HashMap<>()).id();
+        String canary = service.createDeployment(REGION, apiId, new HashMap<>()).id();
+        service.createStage(REGION, apiId, new HashMap<>(Map.of("stageName", "dev", "deploymentId", deployment,
+                "canarySettings", Map.of("deploymentId", canary, "percentTraffic", 10.0))));
+
+        for (String served : List.of(deployment, canary)) {
+            assertRefused("BadRequestException", "Active stages pointing to this deployment must be moved or deleted",
+                    () -> service.deleteDeployment(REGION, apiId, served));
+            assertEquals(served, service.getDeployment(REGION, apiId, served).id());
+        }
+        service.deleteStage(REGION, apiId, "dev");
+        service.deleteDeployment(REGION, apiId, deployment);
+        assertNotFound(() -> service.getDeployment(REGION, apiId, deployment));
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals(message, refused.getMessage());
+        assertEquals(code, refused.getErrorCode());
+        assertEquals("ConflictException".equals(code) ? 409 : 400, refused.getHttpStatus());
     }
 
     private static void assertNotFound(Runnable call) {

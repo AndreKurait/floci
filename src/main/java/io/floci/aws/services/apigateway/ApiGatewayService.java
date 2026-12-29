@@ -694,6 +694,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return resourceStore.scan(k -> k.startsWith(prefix));
     }
 
+    /** A method and the resource it is on, for the refusal to delete what it refers to. */
+    private record MethodUse(String path, String resourceId, MethodConfig method) {}
+
+    private Optional<MethodUse> firstUse(String region, String apiId, Predicate<MethodConfig> uses) {
+        return getResources(region, apiId).stream()
+                .sorted(Comparator.comparing(ApiGatewayResource::getPath))
+                .flatMap(resource -> resource.getResourceMethods().values().stream().filter(uses)
+                        .map(method -> new MethodUse(resource.getPath(), resource.getId(), method)))
+                .findFirst();
+    }
+
     public PaginatedResult<ApiGatewayResource> getResourcePage(String region, String apiId, Integer limit,
                                                                String position) {
         return pageById(getResources(region, apiId), ApiGatewayResource::getId, limit, position);
@@ -1367,8 +1378,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 .orElseThrow(() -> ApiGatewayErrors.notFound("Deployment"));
     }
 
-    public void deleteDeployment(String region, String apiId, String deploymentId) {
+    /** A deployment that a stage or its canary release serves stays, as on AWS. */
+    public synchronized void deleteDeployment(String region, String apiId, String deploymentId) {
         getDeployment(region, apiId, deploymentId);
+        for (Stage stage : getStages(region, apiId)) {
+            Stage.CanarySettings canary = stage.getCanarySettings();
+            if (deploymentId.equals(stage.getDeploymentId())
+                    || canary != null && deploymentId.equals(canary.deploymentId())) {
+                throw new AwsException("BadRequestException",
+                        "Active stages pointing to this deployment must be moved or deleted", 400);
+            }
+        }
         deploymentStore.delete(deploymentKey(region, apiId, deploymentId));
         deploymentModelStore.delete(deploymentKey(region, apiId, deploymentId));
     }
@@ -2303,8 +2323,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return new PaginatedResult<>(List.copyOf(sorted.subList(start, end)), nextPosition);
     }
 
-    public void deleteAuthorizer(String region, String apiId, String authorizerId) {
-        getAuthorizer(region, apiId, authorizerId);
+    public synchronized void deleteAuthorizer(String region, String apiId, String authorizerId) {
+        Authorizer authorizer = getAuthorizer(region, apiId, authorizerId);
+        firstUse(region, apiId, method -> authorizerId.equals(method.getAuthorizerId())).ifPresent(use -> {
+            throw new AwsException("ConflictException", "Cannot delete authorizer '" + authorizer.getName()
+                    + "', is referenced in method: " + use.method().getHttpMethod() + "/" + use.path(), 409);
+        });
         authorizerStore.delete(authorizerKey(region, apiId, authorizerId));
     }
 
@@ -3561,8 +3585,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return pageById(getRequestValidators(region, apiId), RequestValidator::getId, limit, position);
     }
 
-    public void deleteRequestValidator(String region, String apiId, String validatorId) {
-        getRequestValidator(region, apiId, validatorId);
+    public synchronized void deleteRequestValidator(String region, String apiId, String validatorId) {
+        RequestValidator validator = getRequestValidator(region, apiId, validatorId);
+        firstUse(region, apiId, method -> validatorId.equals(method.getRequestValidatorId())).ifPresent(use -> {
+            throw new AwsException("ConflictException", "Cannot delete Request Validator '" + validator.getName()
+                    + "' referenced in method: " + use.method().getHttpMethod() + "/" + use.path(), 409);
+        });
         requestValidatorStore.delete(requestValidatorKey(region, apiId, validatorId));
     }
 
@@ -3737,8 +3765,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return pageById(getModels(region, apiId), Model::getId, limit, position);
     }
 
-    public void deleteModel(String region, String apiId, String modelName) {
+    public synchronized void deleteModel(String region, String apiId, String modelName) {
         getModel(region, apiId, modelName);
+        firstUse(region, apiId, method -> method.getRequestModels() != null
+                && method.getRequestModels().containsValue(modelName)).ifPresent(use -> {
+            throw new AwsException("ConflictException", "Cannot delete model '" + modelName
+                    + "', is referenced in method request: " + use.path() + "/" + use.method().getHttpMethod(), 409);
+        });
         modelStore.delete(modelKey(region, apiId, modelName));
     }
 
@@ -8010,8 +8043,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return link;
     }
 
-    public void deleteVpcLink(String region, String vpcLinkId) {
+    public synchronized void deleteVpcLink(String region, String vpcLinkId) {
         getVpcLink(region, vpcLinkId);
+        for (RestApi api : getRestApis(region)) {
+            firstUse(region, api.getId(), method -> method.getMethodIntegration() != null
+                    && vpcLinkId.equals(method.getMethodIntegration().getConnectionId())).ifPresent(use -> {
+                throw new AwsException("BadRequestException", "Cannot delete vpc link. Vpc link '" + vpcLinkId
+                        + "', is referenced in [" + api.getId() + ":" + use.method().getHttpMethod() + ":"
+                        + use.resourceId() + "] in format of [RESTApiId:Method:Resource].", 400);
+            });
+        }
         vpcLinkStore.delete(vpcLinkKey(region, vpcLinkId));
     }
 

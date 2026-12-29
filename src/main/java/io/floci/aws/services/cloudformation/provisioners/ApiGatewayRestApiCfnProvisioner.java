@@ -210,9 +210,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             CfnDeletes.safeDelete("API stage", physicalId, () -> apiGatewayService.deleteStage(
                     region, location.restApiId(), location.resourceId()), "NotFoundException");
         } else if (location.deployment()) {
-            CfnDeletes.safeDelete("API deployment", physicalId,
-                    () -> deleteUnusedDeployment(region, location.restApiId(), location.resourceId()),
-                    "NotFoundException");
+            // One a stage still serves is refused and stays owed to the next cleanup, once the stage has moved.
+            CfnDeletes.safeDelete("API deployment", physicalId, () -> apiGatewayService.deleteDeployment(
+                    region, location.restApiId(), location.resourceId()), "NotFoundException");
         } else if (location.model()) {
             CfnDeletes.safeDelete("API model", physicalId, () -> apiGatewayService.deleteModel(
                     region, location.restApiId(), location.resourceId()), "NotFoundException");
@@ -230,22 +230,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             CfnDeletes.safeDelete("API method", physicalId, () -> apiGatewayService.deleteMethod(
                     region, location.restApiId(), location.resourceId(), location.httpMethod()), "NotFoundException");
         }
-    }
-
-    /**
-     * Deletes the deployment unless a stage still serves it, which AWS refuses with a BadRequestException
-     * (recorded, DeleteDeployment on a deployment a stage points at). The refusal keeps the deployment
-     * owed to the next cleanup, once the stage has moved.
-     */
-    private void deleteUnusedDeployment(String region, String restApiId, String deploymentId) {
-        for (Stage stage : apiGatewayService.getStages(region, restApiId)) {
-            Stage.CanarySettings canary = stage.getCanarySettings();
-            if (deploymentId.equals(stage.getDeploymentId()) || canary != null && deploymentId.equals(canary.deploymentId())) {
-                throw new AwsException("BadRequestException",
-                        "Active stages pointing to this deployment must be moved or deleted", 400);
-            }
-        }
-        apiGatewayService.deleteDeployment(region, restApiId, deploymentId);
     }
 
     /**
