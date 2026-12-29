@@ -3026,6 +3026,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // A peering is in the store of the account that asked for it.
         correctOwners(transitGatewayPeeringAttachments, peering -> peering.getRequesterTgwInfo().getOwnerId(),
                 (peering, account) -> peering.getRequesterTgwInfo().setOwnerId(account));
+        // Its other gateway can be that account's as well, named as the gateway itself was.
+        for (AccountAwareStorageBackend.AccountEntry<TransitGatewayPeeringAttachment> entry
+                : entriesOfEveryAccount(transitGatewayPeeringAttachments)) {
+            TransitGatewayPeeringAttachment.TgwInfo accepter = entry.value().getAccepterTgwInfo();
+            if (isMisnamed(transitGateways, entry.accountId(), accepter.getOwnerId(),
+                    key(accepter.getRegion(), accepter.getTransitGatewayId()))) {
+                accepter.setOwnerId(entry.accountId());
+                putForOwner(transitGatewayPeeringAttachments, entry, entry.value());
+            }
+        }
         for (AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry
                 : entriesOfEveryAccount(transitGatewayVpcAttachments)) {
             TransitGatewayVpcAttachment attachment = entry.value();

@@ -237,6 +237,30 @@ class Ec2StoredOwnersTest {
     }
 
     @Test
+    void aPeeringOfTwoGatewaysOfOneAccountIsAcceptedByIt() {
+        String peerRegion = "eu-west-1";
+        context.setAccountId(ACCOUNT);
+        String defaultAccounts = service.createTransitGateway(peerRegion, "theirs", null, List.of())
+                .getTransitGatewayId();
+        context.setAccountId(OWNER);
+        String gateway = service.createTransitGateway(REGION, "own", null, List.of()).getTransitGatewayId();
+        String peer = service.createTransitGateway(peerRegion, "peer", null, List.of()).getTransitGatewayId();
+        String own = service.createTransitGatewayPeeringAttachment(REGION, gateway, peer, ACCOUNT, peerRegion, null,
+                List.of()).getTransitGatewayAttachmentId();
+        String withDefaultAccount = service.createTransitGatewayPeeringAttachment(REGION, gateway, defaultAccounts,
+                ACCOUNT, peerRegion, null, List.of()).getTransitGatewayAttachmentId();
+
+        service.correctOwners();
+
+        assertEquals("available", service.acceptTransitGatewayPeeringAttachment(peerRegion, own).getState());
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> service.acceptTransitGatewayPeeringAttachment(peerRegion, withDefaultAccount)).getErrorCode());
+        context.setAccountId(ACCOUNT);
+        assertEquals("available",
+                service.acceptTransitGatewayPeeringAttachment(peerRegion, withDefaultAccount).getState());
+    }
+
+    @Test
     void anInstanceWithoutAnOwnerIsItsAccounts() {
         AccountAwareStorageBackend<Instance> instances = store("ec2-instances.json");
         for (String account : List.of(ACCOUNT, OWNER)) {
