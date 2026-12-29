@@ -89,17 +89,21 @@ Every IAM operation whose request models `Marker` pages through one path, driven
 `ListServiceSpecificCredentials`, `ListDelegationRequests` and `ListPoliciesGrantingServiceAccess`).
 An operation AWS starts paging later needs `make aws-data-sync`, not new handler code.
 
-- `MaxItems` must be between 1 and 1000, as `maxItemsType` declares, and a `Marker` between 1 and
-  320 characters of `markerType`'s pattern. Both are read from the model rather than from the table:
-  every paged operation is in the `IamRequestShapes` wave (`tools/aws/regen_iam_shapes.py`), so a
-  value outside either is a `ValidationError` before the operation runs. An omitted `MaxItems` is the default the reference documents ("the number of
-  items defaults to 100"), and the whole list where it documents none
+- `MaxItems` must be between 1 and 1000, as `maxItemsType` declares, and is read from the model rather
+  than from the table: every paged operation is in the `IamRequestShapes` wave
+  (`tools/aws/regen_iam_shapes.py`), so a value outside is a `ValidationError` before the operation
+  runs, and so is an empty `Marker`. An omitted `MaxItems` is the default the reference documents
+  ("the number of items defaults to 100"), and the whole list where it documents none
   (`ListServiceSpecificCredentials`). `ListPoliciesGrantingServiceAccess` models no `MaxItems`, so it
   is never truncated.
 - A truncated page carries `IsTruncated=true` and a `Marker`; the last page carries no `Marker`.
 - A `Marker` is opaque and resumes only the listing that issued it. AWS documents it as "the value
   of the `Marker` element in the response that you received", so any value Floci did not issue, a
-  bare number included, is `InvalidInput`. The marker is signed over the account, the operation and
+  bare number and one longer than `markerType`'s 320 characters included, is refused in the words AWS's
+  evaluation suite records: `ValidationError`, "Invalid Marker.", on most lists, `InvalidInput` with the
+  same sentence on `ListAttachedGroupPolicies`, `ListAttachedRolePolicies` and
+  `ListAttachedUserPolicies`, and `ValidationError`, "Invalid pagination marker", on
+  `ListDelegationRequests`. The marker is signed over the account, the operation and
   every request member except `Marker` and `MaxItems`, so a marker from another operation, another
   principal or filter, or another account is refused, while the page size may change between calls.
   On the lists whose `UserName` defaults to the caller (`ListAccessKeys`, `ListMFADevices`,
@@ -377,8 +381,8 @@ list's member. That is what takes the last operations into the file: the maps on
 `PutAccountProperties`, the structure holding a list on `CreateDelegationRequest` and the context
 entries on both simulators. `GetAccountAuthorizationDetails` is
 the first operation read through the walk, and nothing of it was read before: a `Filter` member
-outside the model's enum, a `MaxItems` outside 1 to 1000 and a `Marker` breaking its length or its
-pattern were all answered with a 200. A number too large for a 64-bit integer is a number all the
+outside the model's enum, a `MaxItems` outside 1 to 1000 and a `Marker` of any value
+were all answered with a 200. A number too large for a 64-bit integer is a number all the
 same, so a `MaxItems` of `9223372036854775808` breaks the maximum rather than reading as no number
 at all.
 
@@ -412,12 +416,27 @@ matching [\w+=,.@-].` and the group, server certificate and instance profile nam
 path refusal that spelled out its own rule, `AuthenticationCode1 must be exactly 6 digits.`,
 `VirtualMFADeviceName must be at least 1 character matching [\w+=,.@-].` and `SerialNumber must be
 9-256 characters matching [\w+=/:,.@-].`. A member whose shape fixes one length is answered for
-that length rather than for a bound it sits under, `Member must have length equal to 6`, which is
-the wording a report's 36-character job id already answered and which now comes from one writer for
-every member of IAM's like it; [STS](sts.md#request-constraints) names the bound.
+the bound the value breaks, as every other member is and as [STS](sts.md#request-constraints) answers:
+a report's `JobId` of four characters reads `Member must have length greater than or equal to 36`.
 The two checks that stay, on a name and a path, are reached by a caller inside
 the emulator rather than by a request, a seeded configuration or a role template, and they answer
-in those same words.
+in the same words a request is answered.
+
+A name or a path with a character its shape doesn't allow is told what it may contain, in a sentence
+AWS's evaluation suite records in place of the pattern:
+
+- `UserName`, `GroupName`, `RoleName`, `PolicyName` and `ServerCertificateName`: "The specified value for
+  roleName is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-".
+- `Path` and `NewPath`: "The specified value for path is invalid. It must begin and end with / and
+  contain only alphanumeric characters and/or / characters."
+- `PathPrefix`: "The specified value for pathPrefix is invalid. It must begin with the / character and
+  contain only alphanumeric characters and/or / characters."
+
+It is answered alone and before every declared constraint, the length of the same value included, so an
+empty name, a role's ARN given for its name and a request that breaks something else besides all read it.
+A name that is only too long keeps `Member must have length less than or equal to 64`, and an
+`InstanceProfileName` keeps the pattern, both as recorded. `NewUserName`, `NewGroupName` and
+`NewServerCertificateName` have no recording and follow `NewPath`, which has one.
 
 Some refusals stay as this service answers them, and the members behind them are left out of the
 vendored shapes so the walk cannot reword them. A service-linked role's custom suffix answers
@@ -427,11 +446,14 @@ vendored shapes so the walk cannot reword them. A service-linked role's custom s
 read off the model, which the section below sets out. An
 account alias carries AWS's own sentence about its own bounds, which is why neither alias operation
 is read at all. `Encoding` on `GetSSHPublicKey` answers the modelled
-`UnrecognizedPublicKeyEncoding` rather than a constraint violation. And
-`TagKeys` on the eight untag operations is answered against the list as a whole, `Value at
-'tagKeys' failed to satisfy constraint: Member must satisfy constraint: [...]`, where the walk
-names the member that broke it under its own index: both forms are readings, nothing recorded
-settles which one AWS answers on this protocol, and these operations keep the one they merged.
+`UnrecognizedPublicKeyEncoding` rather than a constraint violation.
+
+A list with a value that breaks its shape is one violation of the whole list, with every rule its
+values are held to and "Member must not be null" behind them, `Value at 'filter' failed to satisfy
+constraint: Member must satisfy constraint: [Member must satisfy enum value set: [User, Role, Group,
+LocalManagedPolicy, AWSManagedPolicy], Member must not be null]`, as AWS's evaluation suite records it.
+`TagKeys` on the eight untag operations reads the same. A list of structures, `Tags` among them, names
+the field under its entry instead, `tags.1.member.key`.
 
 Every constraint violation IAM answers names the member and leaves the offending value out,
 `Value at 'roleName' failed to satisfy constraint: Member must have length greater than or equal to
@@ -441,8 +463,11 @@ messages in LocalStack's AWS-validated IAM snapshot, recorded 2025-03-06, a 2026
 `UserName` over 64 characters, and the messages the Identity Center guide lists as the ones that
 "commonly appear in CloudTrail events", which read `Value at 'name.familyName'`. With it: two older
 issue reports, from 2019 and 2024. So the reading is that IAM stopped carrying the value between
-them and the older captures are stale, and this service answers the newer form everywhere, from a
-check written by hand to a constraint read off the model. STS keeps the value, which its own 2024
+them and the older captures are stale, and this service answers the newer form, from a
+check written by hand to a constraint read off the model, on every operation but four. The policy
+simulators, `SimulateCustomPolicy`, `SimulatePrincipalPolicy`, `GetContextKeysForCustomPolicy` and
+`GetContextKeysForPrincipalPolicy`, quote it, `Value 'short' at 'policySourceArn'`, as AWS's evaluation
+suite records them. STS keeps the value, which its own 2024
 capture carries and which is the same split recorded here for pattern and enum messages.
 
 A list is named the same way, with its members left out: a tag list over its limit, or one holding a
@@ -533,8 +558,8 @@ generator's own test holds the entry to, the test that pins the comma, and this 
 
 `PolicyArn` is `arnType` on every operation that takes one, 20 to 2048 characters and no pattern,
 so the declared check refuses a shorter value and nothing holds the rest to parsing as an ARN. What
-AWS answers beyond that length is recorded rather than published, and it is two sentences rather
-than one, both `ValidationError` with a 400 and a sender fault.
+AWS answers beyond that length is recorded rather than published, and for a value that is no ARN it is
+two sentences rather than one, both `ValidationError` with a 400 and a sender fault.
 
 - Attaching names the value: `ARN <value> is not valid.` Recorded on `AttachRolePolicy` for a bare
   policy name on 2026-11-03, and on `AttachUserPolicy`, `AttachGroupPolicy` and `AttachRolePolicy`
@@ -547,8 +572,18 @@ than one, both `ValidationError` with a 400 and a sender fault.
 The remaining operations that take the member, the tag and version families among them, carry no
 recording and answer the parse sentence with those eight: one member read by one parser answers one
 way, and the attach side is the exception the recordings name. That is this emulator's reading
-under the standing decision rather than a measurement. A value that parses as an ARN and names no
-policy is unchanged by all of this, still the 404 `NoSuchEntity` each operation already answered.
+under the standing decision rather than a measurement. A policy's ARN that names no policy
+is unchanged by all of this, still the 404 `NoSuchEntity` each operation already answered.
+
+AWS's evaluation suite records two more answers for a value that is an ARN:
+
+- One of something that is no policy, a role's among them, is `ARN <value> is not valid.` on every
+  operation: `ValidationError` where a policy is attached, `InvalidInput` where one is read, tagged or
+  detached.
+- One whose name is longer than 128 characters or whose path is longer than 512 is `Invalid ARN:  Could
+  not be parsed!`, attaching included. The `TemplateArn` of `AcquireRole` and `GetRoleTemplateVersion`,
+  the `Arn` of `GenerateServiceLastAccessedDetails` and the `OwnerId` of `ListDelegationRequests` read
+  the same for a value like it and for one that is no ARN.
 
 An older recording disagrees about the attach side and is no longer followed. LocalStack's
 AWS-validated snapshots have `AttachUserPolicy` and `AttachRolePolicy` answering the parse sentence
@@ -566,6 +601,7 @@ is one character, so AWS's entity parse runs ahead of its length check for it. R
 through the same resolver and answers it the same way, which is a reading rather than a recording.
 A value that clears 20 characters and parses as no ARN keeps the sentence its own capture settled,
 `Invalid ARN provided in the request: <value>`, and a value under 20 keeps the declared length.
+
 ### What a policy ARN that names nothing answers
 
 IAM answers two sentences for a managed policy ARN it cannot resolve, both 404 `NoSuchEntity`, and
@@ -1747,10 +1783,10 @@ Declared constraints are read before any of those lookups, because the validatio
 an operation never reaches its store: a request that breaks one is a 400 whether or not the job or
 the entity exists, and checking it afterwards would answer `NoSuchEntity` 404 for a request AWS
 refuses with a `ValidationError`. So `JobId` is held to the fixed 36 characters `jobIDType`
-declares, `MaxItems` and `Marker` are read before the job they page is fetched, and `Granularity` is
-read before the ARN it is filed against is resolved. A fixed length reports as one constraint,
-"Member must have length equal to 36", which is the form Auto Scaling already uses for the same
-shape, and the offending value is left out, which is how the most recent IAM length and pattern
+declares, `MaxItems` is read before the job it pages is fetched, and `Granularity` is
+read before the ARN it is filed against is resolved. A fixed length reports the bound the value
+breaks, "Member must have length greater than or equal to 36", and the offending value is left out,
+which is how the most recent IAM length and pattern
 recordings render one. Whether an id that clears the shape names a job is still a 404.
 
 The report is produced when the job is created and stored with it, matching AWS, where

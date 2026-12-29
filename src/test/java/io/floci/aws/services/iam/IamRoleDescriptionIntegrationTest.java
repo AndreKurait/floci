@@ -168,7 +168,8 @@ class IamRoleDescriptionIntegrationTest {
         // otherwise decide, which is NoSuchEntity 404 for a role that cannot exist under that name.
         update(Map.of("RoleName", "role:with:colons", "Description", "whatever")).statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-                .body("ErrorResponse.Error.Message", containsString("at 'roleName'"));
+                .body("ErrorResponse.Error.Message", equalTo("The specified value for roleName is invalid. It must"
+                        + " contain only alphanumeric characters and/or the following: +=,.@_-"));
     }
 
     @Test

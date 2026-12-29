@@ -279,7 +279,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** roleNameType's character set. Excluding {@code :} is what reserves names such as {@code aws:ec2-instance} for AWS. */
     private static final Pattern ROLE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
     /** groupNameType / instanceProfileNameType: 1-128 characters of {@code [\w+=,.@-]}. */
-    private static final Pattern IAM_RESOURCE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]{1,128}");
+    private static final Pattern IAM_RESOURCE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
+    private static final int IAM_RESOURCE_NAME_MAX_LENGTH = 128;
     /**
      * serviceSpecificCredentialId, kept as the model spells it because the pattern is quoted
      * back in the error message. AWS checks the format before it looks for the credential.
@@ -1924,24 +1925,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 "Value at 'description' failed to satisfy constraint: " + constraint);
     }
 
-    /** roleNameType: 1-64 characters of {@code [\w+=,.@-]}, reported the way AWS reports a model constraint. */
+    /** roleNameType: 1-64 characters of {@code [\w+=,.@-]}, reported as {@link IamNameShapes} and a constraint are. */
     private static void validateRoleName(String roleName) {
-        String constraint;
-        if (roleName == null) {
-            constraint = "Member must not be null";
-        } else if (roleName.isEmpty()) {
-            constraint = "Member must have length greater than or equal to 1";
-        } else if (roleName.length() > ROLE_NAME_MAX_LENGTH) {
-            constraint = "Member must have length less than or equal to " + ROLE_NAME_MAX_LENGTH;
-        } else if (!ROLE_NAME_PATTERN.matcher(roleName).matches()) {
-            constraint = "Member must satisfy regular expression pattern: " + ROLE_NAME_PATTERN.pattern();
-        } else {
-            return;
-        }
         if (roleName == null) {
             throw IamValidationErrors.notNull("roleName");
         }
-        throw IamValidationErrors.validationError("roleName", roleName, constraint);
+        if (!ROLE_NAME_PATTERN.matcher(roleName).matches()) {
+            throw IamNameShapes.refusal("RoleName").orElseThrow();
+        }
+        if (roleName.length() > ROLE_NAME_MAX_LENGTH) {
+            throw IamValidationErrors.validationError("roleName", roleName,
+                    "Member must have length less than or equal to " + ROLE_NAME_MAX_LENGTH);
+        }
     }
 
     /**
@@ -4899,9 +4894,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw IamValidationErrors.notNull(memberPath(paramName));
         }
         if (!IAM_RESOURCE_NAME_PATTERN.matcher(value).matches()) {
+            throw IamNameShapes.refusal(paramName).orElseGet(() -> IamValidationErrors.validationError(
+                    memberPath(paramName), value, "Member must satisfy regular expression pattern: "
+                            + IAM_RESOURCE_NAME_PATTERN.pattern()));
+        }
+        if (value.length() > IAM_RESOURCE_NAME_MAX_LENGTH) {
             throw IamValidationErrors.validationError(memberPath(paramName), value,
-                    "Member must satisfy regular expression pattern: "
-                            + IAM_RESOURCE_NAME_PATTERN.pattern());
+                    "Member must have length less than or equal to " + IAM_RESOURCE_NAME_MAX_LENGTH);
         }
     }
 
@@ -4913,14 +4912,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** The same for a path, which the model holds to its own length and pattern. */
     private void validateIamPath(String value, String paramName) {
         if (value == null) return;
-        String path = memberPath(paramName);
-        if (value.codePointCount(0, value.length()) > IAM_PATH_MAX_LENGTH) {
-            throw IamValidationErrors.validationError(path, value,
-                    "Member must have length less than or equal to " + IAM_PATH_MAX_LENGTH);
-        }
         if (!IAM_PATH_PATTERN.matcher(value).matches()) {
-            throw IamValidationErrors.validationError(path, value,
-                    "Member must satisfy regular expression pattern: " + IAM_PATH_PATTERN.pattern());
+            throw IamNameShapes.refusal(paramName).orElseThrow();
+        }
+        if (value.codePointCount(0, value.length()) > IAM_PATH_MAX_LENGTH) {
+            throw IamValidationErrors.validationError(memberPath(paramName), value,
+                    "Member must have length less than or equal to " + IAM_PATH_MAX_LENGTH);
         }
     }
 

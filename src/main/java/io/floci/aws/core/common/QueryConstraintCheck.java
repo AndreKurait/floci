@@ -92,6 +92,13 @@ public final class QueryConstraintCheck {
         }
     }
 
+    private QueryConstraintCheck(QueryConstraintCheck other, SmithyValidationErrors.Violations messages) {
+        this.operations = other.operations;
+        this.shapes = other.shapes;
+        this.patterns = other.patterns;
+        this.messages = messages;
+    }
+
     /**
      * The vendored resource {@code name}, answering in the form most services do, with the
      * offending value quoted; {@code description} names it in a failure.
@@ -107,6 +114,11 @@ public final class QueryConstraintCheck {
                 input -> new QueryConstraintCheck(MAPPER.readTree(input), messages));
     }
 
+    /** This check answering in the form {@code messages} writes. */
+    public QueryConstraintCheck answering(SmithyValidationErrors.Violations messages) {
+        return new QueryConstraintCheck(this, messages);
+    }
+
     public static QueryConstraintCheck of(JsonNode model) {
         return of(model, SmithyValidationErrors.Violations.QUOTED);
     }
@@ -114,6 +126,13 @@ public final class QueryConstraintCheck {
     /** Whether the generated input shape declares this top-level member. Unknown operations declare none. */
     public boolean hasMember(String operation, String member) {
         return shapes.path(JsonNodes.asText(operations.path(operation), "")).path("members").has(member);
+    }
+
+    /** Whether {@code value} breaks the pattern the operation's input declares for {@code member}, if it does. */
+    public boolean breaksPattern(String operation, String member, String value) {
+        JsonNode shape = shapes.path(JsonNodes.asText(operations.path(operation), "")).path("members").path(member);
+        Pattern pattern = shape.isString() ? patterns.get(JsonNodes.asText(shape)) : null;
+        return pattern != null && !pattern.matcher(value).matches();
     }
 
     public static QueryConstraintCheck of(JsonNode model, SmithyValidationErrors.Violations messages) {
@@ -393,8 +412,7 @@ public final class QueryConstraintCheck {
             if (scalar) {
                 if (members.stream().anyMatch(member ->
                         !violations(elementShape, params.getFirst(member.prefix()), path).isEmpty())) {
-                    violations.add(messages.constraint(path, list, "Member must satisfy constraint: "
-                            + rules(shapes.path(elementShape))));
+                    violations.add(messages.listValues(path, list, rules(shapes.path(elementShape))));
                 }
                 return violations;
             }

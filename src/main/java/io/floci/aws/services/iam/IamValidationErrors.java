@@ -23,7 +23,14 @@ final class IamValidationErrors {
 
     /** IAM's form, for a check that builds its own violations rather than throwing one. */
     static final SmithyValidationErrors.Violations MESSAGES =
-            SmithyValidationErrors.Violations.WITHOUT_VALUES;
+            SmithyValidationErrors.Violations.WITHOUT_VALUES_WHOLE;
+
+    /**
+     * The form of the policy simulators and the context key reports, which quote the value: "Value 'String' at
+     * 'contextEntries.1.member.contextKeyType'" and "Value null at 'actionNames'" in AWS's evaluation suite.
+     */
+    static final SmithyValidationErrors.Violations SIMULATOR_MESSAGES =
+            SmithyValidationErrors.Violations.QUOTED_WHOLE_NOT_NULL;
 
     private IamValidationErrors() {
     }

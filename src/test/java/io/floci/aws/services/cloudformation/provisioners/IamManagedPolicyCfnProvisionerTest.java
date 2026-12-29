@@ -196,8 +196,8 @@ class IamManagedPolicyCfnProvisionerTest {
                 """), ctx(null)));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        assertEquals("1 validation error detected: Value at 'path' failed to satisfy constraint: "
-                + "Member must satisfy regular expression pattern: ((/[A-Za-z0-9\\.,\\+@=_-]+)*)/", failure.getMessage());
+        assertEquals("The specified value for path is invalid. It must begin and end with / and contain only"
+                + " alphanumeric characters and/or / characters.", failure.getMessage());
         verify(iam, never()).createPolicy(any(), any(), any(), any(), any());
     }
 

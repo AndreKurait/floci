@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -459,6 +460,25 @@ class QueryConstraintCheckTest {
                 check().violations("Take", params("Name", "a" + (char) 1 + "b")));
     }
 
+    /** The same model read in another form of answer, and whether one value breaks a member's pattern. */
+    @Test
+    void oneModelAnswersInSeveralFormsAndTellsAboutOnePattern() throws Exception {
+        QueryConstraintCheck quoted = check();
+        String pattern = "failed to satisfy constraint: Member must satisfy regular expression pattern: [\\w+=,.@-]+";
+
+        assertEquals(List.of("Value at 'name' " + pattern),
+                quoted.answering(SmithyValidationErrors.Violations.WITHOUT_VALUES)
+                        .violations("Take", params("Name", "a b")));
+        assertEquals(List.of("Value 'a b' at 'name' " + pattern),
+                quoted.violations("Take", params("Name", "a b")));
+
+        assertTrue(quoted.breaksPattern("Take", "Name", "a b"));
+        assertTrue(quoted.breaksPattern("Take", "Name", ""));
+        assertFalse(quoted.breaksPattern("Take", "Name", "ab"));
+        assertFalse(quoted.breaksPattern("Take", "Absent", "a b"));
+        assertFalse(quoted.breaksPattern("Absent", "Name", "a b"));
+    }
+
     /** A member of a list of structures carries its fields under its own prefix. */
     @Test
     void aListOfStructuresNamesEachFieldUnderItsMember() throws Exception {
@@ -508,7 +528,7 @@ class QueryConstraintCheckTest {
         // Loaded in IAM's own form, naming the member with no value beside it, which is what
         // IamRequestShapes passes and what DRIFT-13 settles.
         QueryConstraintCheck iam = QueryConstraintCheck.load("aws/iam-request-shapes.json",
-                "IAM request shapes", SmithyValidationErrors.Violations.WITHOUT_VALUES);
+                "IAM request shapes", SmithyValidationErrors.Violations.WITHOUT_VALUES_WHOLE);
 
         List<String> managedPolicyFamily = List.of("AttachGroupPolicy", "AttachRolePolicy",
                 "AttachUserPolicy", "DetachGroupPolicy", "DetachRolePolicy", "DetachUserPolicy",
@@ -528,9 +548,9 @@ class QueryConstraintCheckTest {
 
         assertEquals(List.of(), iam.violations("GetAccountAuthorizationDetails", params()),
                 "every member of it is optional, so a request naming none of them breaks nothing");
-        assertEquals(List.of("Value at 'filter.1.member' failed to satisfy constraint:"
-                        + " Member must satisfy enum value set:"
-                        + " [User, Role, Group, LocalManagedPolicy, AWSManagedPolicy]"),
+        assertEquals(List.of("Value at 'filter' failed to satisfy constraint: Member must satisfy constraint:"
+                        + " [Member must satisfy enum value set: [User, Role, Group, LocalManagedPolicy,"
+                        + " AWSManagedPolicy], Member must not be null]"),
                 iam.violations("GetAccountAuthorizationDetails", params("Filter.member.1", "Users")),
                 "the one list this wave opts in resolves to its member's enum");
     }

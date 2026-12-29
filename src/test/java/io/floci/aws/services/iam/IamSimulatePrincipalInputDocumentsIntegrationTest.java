@@ -377,7 +377,7 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                         .formParam("CallerArn", "")
                     .when().post("/").then().statusCode(400)
                         .body(CODE, equalTo("ValidationError"))
-                        .body(MESSAGE, equalTo("1 validation error detected: Value at 'callerArn' failed to satisfy"
+                        .body(MESSAGE, equalTo("1 validation error detected: Value '' at 'callerArn' failed to satisfy"
                                 + " constraint: Member must have length greater than or equal to 1")));
     }
 
@@ -484,8 +484,8 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
     /**
      * The constraints ahead of the operation hold either document to the shape the model declares
      * for a policy document, so one past the declared maximum is answered before the simulation
-     * runs rather than parsed into a document that matches nothing. Each is named under the index
-     * the request numbered it with.
+     * runs rather than parsed into a document that matches nothing. The sentence names the list and
+     * gives the constraints of its members.
      */
     @Test
     void eitherDocumentIsHeldToTheShapeTheModelDeclares() {
@@ -495,13 +495,17 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 .formParam(BOUNDARY + "1", "a".repeat(PAST_THE_MAXIMUM))
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, containsString("permissionsBoundaryPolicyInputList.1.member"));
+                .body(MESSAGE, containsString("at 'permissionsBoundaryPolicyInputList' failed to satisfy"
+                        + " constraint: Member must satisfy constraint: [Member must have length less than or equal to"
+                        + " " + (PAST_THE_MAXIMUM - 1)));
 
         simulate(user, "s3:GetObject")
                 .formParam(INPUT + "2", "a".repeat(PAST_THE_MAXIMUM))
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, containsString("policyInputList.2.member"));
+                .body(MESSAGE, containsString("at 'policyInputList' failed to satisfy"
+                        + " constraint: Member must satisfy constraint: [Member must have length less than or equal to"
+                        + " " + (PAST_THE_MAXIMUM - 1)));
     }
 
     /**

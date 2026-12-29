@@ -557,36 +557,37 @@ class IamTagValidationIntegrationTest {
         assertDuplicateTagKeys(request, true);
     }
 
-    private static void assertInvalidTagKeys(RequestSpecification request, String constraint) {
-        assertInvalidTag(request, "tagKeys", "Member must satisfy constraint: [" + constraint);
+    /** The whole rule set of a tag key, whichever of the rules a key breaks. */
+    private static void assertInvalidTagKeys(RequestSpecification request) {
+        assertInvalidTag(request, "tagKeys", "Member must satisfy constraint: [Member must have length less than or"
+                + " equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular"
+                + " expression pattern: [\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]+, Member must not be null]");
     }
 
     @Test
     void untagKeysAreHeldToTheTagKeyConstraintsOnEveryUntagAction() {
         String user = unique("untag-key-user");
         createUser(user);
-        assertInvalidTagKeys(iam("UntagUser").formParam("UserName", user).formParam("TagKeys.member.1", ""),
-                "Member must have length greater than or equal to 1");
+        assertInvalidTagKeys(iam("UntagUser").formParam("UserName", user).formParam("TagKeys.member.1", ""));
 
         String role = unique("untag-key-role");
         iam("CreateRole").formParam("RoleName", role).formParam("AssumeRolePolicyDocument", TRUST_POLICY)
             .when().post("/").then().statusCode(200);
-        assertInvalidTagKeys(iam("UntagRole").formParam("RoleName", role).formParam("TagKeys.member.1", "k".repeat(129)),
-                "Member must have length less than or equal to 128");
+        assertInvalidTagKeys(iam("UntagRole").formParam("RoleName", role)
+                .formParam("TagKeys.member.1", "k".repeat(129)));
 
         String policyArn = iam("CreatePolicy").formParam("PolicyName", unique("untag-key-policy"))
             .formParam("PolicyDocument", POLICY_DOCUMENT)
             .when().post("/").then().statusCode(200)
             .extract().xmlPath().getString("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
-        assertInvalidTagKeys(iam("UntagPolicy").formParam("PolicyArn", policyArn).formParam("TagKeys.member.1", "cost#center"),
-                "Member must satisfy regular expression pattern");
+        assertInvalidTagKeys(iam("UntagPolicy").formParam("PolicyArn", policyArn)
+                .formParam("TagKeys.member.1", "cost#center"));
 
         String profile = unique("untag-key-profile");
         iam("CreateInstanceProfile").formParam("InstanceProfileName", profile)
             .when().post("/").then().statusCode(200);
         assertInvalidTagKeys(iam("UntagInstanceProfile").formParam("InstanceProfileName", profile)
-                .formParam("TagKeys.member.1", "ok").formParam("TagKeys.member.2", "a,b"),
-                "Member must satisfy regular expression pattern");
+                .formParam("TagKeys.member.1", "ok").formParam("TagKeys.member.2", "a,b"));
 
         String oidcArn = iam("CreateOpenIDConnectProvider")
             .formParam("Url", "https://oidc.tag-max.example.com/" + unique("untag-key"))
@@ -595,8 +596,7 @@ class IamTagValidationIntegrationTest {
             .extract().xmlPath().getString(
                     "CreateOpenIDConnectProviderResponse.CreateOpenIDConnectProviderResult.OpenIDConnectProviderArn");
         assertInvalidTagKeys(iam("UntagOpenIDConnectProvider").formParam("OpenIDConnectProviderArn", oidcArn)
-                .formParam("TagKeys.member.1", ""),
-                "Member must have length greater than or equal to 1");
+                .formParam("TagKeys.member.1", ""));
 
         String samlArn = iam("CreateSAMLProvider")
             .formParam("Name", unique("untag-key-saml"))
@@ -604,8 +604,7 @@ class IamTagValidationIntegrationTest {
             .when().post("/").then().statusCode(200)
             .extract().xmlPath().getString("CreateSAMLProviderResponse.CreateSAMLProviderResult.SAMLProviderArn");
         assertInvalidTagKeys(iam("UntagSAMLProvider").formParam("SAMLProviderArn", samlArn)
-                .formParam("TagKeys.member.1", "k".repeat(129)),
-                "Member must have length less than or equal to 128");
+                .formParam("TagKeys.member.1", "k".repeat(129)));
     }
 
     @Test
@@ -616,8 +615,7 @@ class IamTagValidationIntegrationTest {
             .when().post("/").then().statusCode(200);
 
         assertInvalidTagKeys(iam("UntagUser").formParam("UserName", name)
-                .formParam("TagKeys.member.1", "team").formParam("TagKeys.member.2", "bad#key"),
-                "Member must satisfy regular expression pattern");
+                .formParam("TagKeys.member.1", "team").formParam("TagKeys.member.2", "bad#key"));
 
         iam("ListUserTags").formParam("UserName", name).when().post("/").then()
             .statusCode(200)

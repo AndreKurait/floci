@@ -33,8 +33,18 @@ class IamRequestConstraintsIntegrationTest {
     private static final String IAM_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261025/us-east-1/iam/aws4_request";
 
-    /** 20 characters, the shortest value `arnType` accepts, and no policy that exists. */
+    /** 20 characters, the shortest value `arnType` accepts, and no policy's ARN. */
     private static final String SHORTEST_ARN = "arn:aws:iam::1:p/abc";
+
+    /** A policy that doesn't exist. */
+    private static final String ABSENT_POLICY = "arn:aws:iam::1:policy/abc";
+
+    private static final String FILTER_REFUSAL = "1 validation error detected: Value at 'filter' failed to satisfy"
+            + " constraint: Member must satisfy constraint: [Member must satisfy enum value set: [User, Role, Group,"
+            + " LocalManagedPolicy, AWSManagedPolicy], Member must not be null]";
+
+    private static final String MALFORMED_NAME = "The specified value for %s is invalid. It must contain only"
+            + " alphanumeric characters and/or the following: +=,.@_-";
 
     private static final String TRUST_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
@@ -58,11 +68,12 @@ class IamRequestConstraintsIntegrationTest {
                     + " satisfy constraint: Member must have length greater than or equal to 20"))
             .body(not(containsString("NoSuchEntity")));
 
-        // The same ARN one character longer clears the constraint and reaches the lookup.
+        // The same ARN one character longer clears the constraint.
         iam("GetPolicy")
             .formParam("PolicyArn", SHORTEST_ARN)
-        .when().post("/").then().statusCode(404)
-            .body(CODE, equalTo("NoSuchEntity"));
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("InvalidInput"))
+            .body(MESSAGE, equalTo("ARN " + SHORTEST_ARN + " is not valid."));
     }
 
     /** A required member the request leaves out is the validation layer's answer, not the store's. */
@@ -86,7 +97,7 @@ class IamRequestConstraintsIntegrationTest {
                     + " v[1-9][0-9]*(\\.[A-Za-z0-9-]*)?"));
 
         iam("DeletePolicyVersion")
-            .formParam("PolicyArn", SHORTEST_ARN)
+            .formParam("PolicyArn", ABSENT_POLICY)
             .formParam("VersionId", "v1")
         .when().post("/").then().statusCode(404)
             .body(CODE, equalTo("NoSuchEntity"));
@@ -149,47 +160,24 @@ class IamRequestConstraintsIntegrationTest {
             .formParam("PolicyArn", SHORTEST_ARN)
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("1 validation error detected: Value at 'roleName' failed to"
-                    + " satisfy constraint: Member must satisfy regular expression pattern:"
-                    + " [\\w+=,.@-]+"));
+            .body(MESSAGE, equalTo(MALFORMED_NAME.formatted("roleName")));
     }
 
-    /**
-     * An empty name is the one input where reading the model changes what this service answers
-     * rather than only when it answers. {@code validateRoleName} stops at the first constraint an
-     * empty value breaks, so it reports the minimum length alone; the model reports the pattern it
-     * also breaks, which is how #6402 reports an id breaking two of its own, and how
-     * {@code GetMFADevice} already answers an empty {@code UserName}. The operations still on the
-     * hand-written check keep the single violation until a later wave takes them over, and
-     * {@code CreateRole} below is what holds that boundary still.
-     *
-     * <p>The order of the two is this package's, matching {@code GetMFADevice}, rather than a
-     * claim about AWS: the captured messages in the Identity Center guide show length before
-     * pattern in one and pattern before length in another, so an exact order is stricter than any
-     * source states.
-     */
+    /** An empty name breaks its length too, and is told only what a name may contain. */
     @Test
-    void anEmptyRoleNameBreaksTwoConstraintsWhereTheHandWrittenCheckStopsAtOne() {
+    void anEmptyRoleNameIsToldWhatANameMayContain() {
         iam("AttachRolePolicy")
             .formParam("RoleName", "")
             .formParam("PolicyArn", SHORTEST_ARN)
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("2 validation errors detected: Value at 'roleName' failed to"
-                    + " satisfy constraint: Member must have length greater than or equal to 1;"
-                    + " Value at 'roleName' failed to satisfy constraint: Member must satisfy"
-                    + " regular expression pattern: [\\w+=,.@-]+"));
+            .body(MESSAGE, equalTo(MALFORMED_NAME.formatted("roleName")));
 
-        // And the same empty name on `CreateRole`, which is read from the model as well now, so
-        // both constraints are reported there too where the hand-written check stopped at one.
         iam("CreateRole")
             .formParam("RoleName", "")
             .formParam("AssumeRolePolicyDocument", TRUST_POLICY)
         .when().post("/").then().statusCode(400)
-            .body(MESSAGE, equalTo("2 validation errors detected: Value at 'roleName' failed to"
-                    + " satisfy constraint: Member must have length greater than or equal to 1;"
-                    + " Value at 'roleName' failed to satisfy constraint: Member must satisfy"
-                    + " regular expression pattern: [\\w+=,.@-]+"));
+            .body(MESSAGE, equalTo(MALFORMED_NAME.formatted("roleName")));
     }
 
     /**
@@ -203,21 +191,88 @@ class IamRequestConstraintsIntegrationTest {
             .formParam("RoleName", " ")
             .formParam("PolicyArn", SHORTEST_ARN)
         .when().post("/").then().statusCode(400)
-            .body(MESSAGE, equalTo("1 validation error detected: Value at 'roleName' failed to"
-                    + " satisfy constraint: Member must satisfy regular expression pattern:"
-                    + " [\\w+=,.@-]+"));
+            .body(MESSAGE, equalTo(MALFORMED_NAME.formatted("roleName")));
     }
 
-    /** The other end of `arnType`: 2048 characters are accepted and 2049 are not. */
+    /**
+     * A name's own sentence comes before every declared constraint and alone: before its length, as recorded for a
+     * role's ARN given for its name, and before another member's.
+     */
     @Test
-    void anArnAtItsMaximumIsAcceptedAndOneCharacterLongerIsNot() {
+    void aMalformedNameIsToldAloneAndFirst() {
+        for (String[] call : new String[][] {
+                {"GetUser", "UserName"}, {"GetGroup", "GroupName"}, {"GetRole", "RoleName"},
+                {"GetServerCertificate", "ServerCertificateName"}, {"DeleteUser", "UserName"}}) {
+            String member = Character.toLowerCase(call[1].charAt(0)) + call[1].substring(1);
+            iam(call[0]).formParam(call[1], "arn:aws:iam::000000000000:" + "x".repeat(140) + "/name")
+            .when().post("/").then().statusCode(400)
+                .body(CODE, equalTo("ValidationError"))
+                .body(MESSAGE, equalTo(MALFORMED_NAME.formatted(member)));
+        }
+        iam("AttachRolePolicy").formParam("RoleName", "role!").formParam("PolicyArn", "short")
+        .when().post("/").then().statusCode(400)
+            .body(MESSAGE, equalTo(MALFORMED_NAME.formatted("roleName")));
+        iam("PutRolePolicy").formParam("RoleName", "role").formParam("PolicyName", "a%2Fb")
+            .formParam("PolicyDocument", IDENTITY_POLICY)
+        .when().post("/").then().statusCode(400)
+            .body(MESSAGE, equalTo(MALFORMED_NAME.formatted("policyName")));
+    }
+
+    /** A name that is only too long, and an instance profile's name, are answered with the constraint they break. */
+    @Test
+    void aLongNameAndAnInstanceProfilesNameKeepTheDeclaredConstraint() {
+        iam("GetRole").formParam("RoleName", "x".repeat(65))
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("1 validation error detected: Value at 'roleName' failed to satisfy constraint:"
+                    + " Member must have length less than or equal to 64"));
+        iam("GetInstanceProfile").formParam("InstanceProfileName", "arn:aws:iam::000000000000:instance-profile/web")
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("1 validation error detected: Value at 'instanceProfileName' failed to satisfy"
+                    + " constraint: Member must satisfy regular expression pattern: [\\w+=,.@-]+"));
+    }
+
+    @Test
+    void aMalformedPathIsToldWhatAPathIs() {
+        String path = "The specified value for %s is invalid. It must begin and end with / and contain only"
+                + " alphanumeric characters and/or / characters.";
+        iam("CreateGroup").formParam("GroupName", "path-shape").formParam("Path", "edge/probe/")
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo(path.formatted("path")));
+        iam("CreatePolicy").formParam("PolicyName", "path-shape").formParam("Path", "/open")
+            .formParam("PolicyDocument", IDENTITY_POLICY)
+        .when().post("/").then().statusCode(400)
+            .body(MESSAGE, equalTo(path.formatted("path")));
+        iam("UpdateGroup").formParam("GroupName", "path-shape").formParam("NewPath", "not-a-path")
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo(path.formatted("newPath")));
+
+        for (String action : new String[] {"ListUsers", "ListGroups", "ListRoles", "ListInstanceProfiles",
+                "ListPolicies"}) {
+            for (String prefix : new String[] {"badpath", ""}) {
+                iam(action).formParam("PathPrefix", prefix)
+                .when().post("/").then().statusCode(400)
+                    .body(CODE, equalTo("ValidationError"))
+                    .body(MESSAGE, equalTo("The specified value for pathPrefix is invalid. It must begin with the /"
+                            + " character and contain only alphanumeric characters and/or / characters."));
+            }
+        }
+    }
+
+    /** The other end of `arnType`: 2049 characters break it, and 2048 are more than a policy's path and name can be. */
+    @Test
+    void anArnAtItsMaximumClearsTheConstraintAndOneCharacterLongerDoesNot() {
         iam("GetPolicy")
-            .formParam("PolicyArn", "arn:aws:iam::1:p/" + "a".repeat(2031))
-        .when().post("/").then().statusCode(404)
-            .body(CODE, equalTo("NoSuchEntity"));
+            .formParam("PolicyArn", "arn:aws:iam::1:policy/" + "a".repeat(2026))
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("Invalid ARN:  Could not be parsed!"));
 
         iam("GetPolicy")
-            .formParam("PolicyArn", "arn:aws:iam::1:p/" + "a".repeat(2032))
+            .formParam("PolicyArn", "arn:aws:iam::1:policy/" + "a".repeat(2027))
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
             .body(MESSAGE, containsString("at 'policyArn' failed to satisfy constraint: Member must"
@@ -233,7 +288,7 @@ class IamRequestConstraintsIntegrationTest {
     @Test
     void aBooleanOutsideTrueAndFalseIsLeftToTheOperation() {
         iam("CreatePolicyVersion")
-            .formParam("PolicyArn", SHORTEST_ARN)
+            .formParam("PolicyArn", ABSENT_POLICY)
             .formParam("PolicyDocument", IDENTITY_POLICY)
             .formParam("SetAsDefault", "maybe")
         .when().post("/").then().statusCode(404)
@@ -252,9 +307,7 @@ class IamRequestConstraintsIntegrationTest {
             .formParam("Filter.member.1", "Users")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("1 validation error detected: Value at 'filter.1.member'"
-                    + " failed to satisfy constraint: Member must satisfy enum value set:"
-                    + " [User, Role, Group, LocalManagedPolicy, AWSManagedPolicy]"));
+            .body(MESSAGE, equalTo(FILTER_REFUSAL));
 
         iam("GetAccountAuthorizationDetails")
             .formParam("Filter.member.1", "User")
@@ -262,20 +315,15 @@ class IamRequestConstraintsIntegrationTest {
             .body(containsString("GetAccountAuthorizationDetailsResult"));
     }
 
-    /**
-     * Each member of a list is named under the index the request spelled rather than the position
-     * it sits at, and the two are reported together in one message.
-     */
+    /** A list with several values that break a rule is one violation, told for the list. */
     @Test
-    void twoBrokenListMembersAreReportedTogetherUnderTheIndexesTheRequestSpelled() {
+    void twoBrokenListMembersAreOneViolationOfTheList() {
         iam("GetAccountAuthorizationDetails")
             .formParam("Filter.member.2", "Users")
             .formParam("Filter.member.9", "Policies")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, containsString("2 validation errors detected: Value at"
-                    + " 'filter.2.member'"))
-            .body(MESSAGE, containsString("Value at 'filter.9.member'"));
+            .body(MESSAGE, equalTo(FILTER_REFUSAL));
     }
 
     /** {@code maxItemsType} is 1 to 1000, which this operation reads nothing of today. */
@@ -396,7 +444,7 @@ class IamRequestConstraintsIntegrationTest {
      */
     @Test
     void aBlankArnReadByHandBreaksItsLengthRatherThanReadingAsAbsent() {
-        String refusal = "1 validation error detected: Value at 'policySourceArn' failed to satisfy"
+        String refusal = "1 validation error detected: Value '' at 'policySourceArn' failed to satisfy"
                 + " constraint: Member must have length greater than or equal to 20";
 
         iam("SimulatePrincipalPolicy")

@@ -797,8 +797,8 @@ class VirtualMfaIntegrationTest {
 
     /**
      * A {@code UserName} the request carries is read as a value even when it is blank, because the
-     * member is present whatever it holds: an empty name breaks both of {@code userNameType}'s
-     * constraints and a whitespace one breaks its pattern. Reading a blank name as no name would
+     * member is present whatever it holds: an empty name and a whitespace one both break what
+     * {@code userNameType} allows. Reading a blank name as no name would
      * answer for the device under a name AWS would never accept, and would skip the user
      * resolution the request asked for.
      */
@@ -810,10 +810,8 @@ class VirtualMfaIntegrationTest {
         .when().post("/").then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-            .body("ErrorResponse.Error.Message", equalTo("2 validation errors detected: Value at "
-                    + "'userName' failed to satisfy constraint: Member must have length greater "
-                    + "than or equal to 1; Value at 'userName' failed to satisfy constraint: "
-                    + "Member must satisfy regular expression pattern: [\\w+=,.@-]+"));
+            .body("ErrorResponse.Error.Message", equalTo("The specified value for userName is invalid. It must "
+                    + "contain only alphanumeric characters and/or the following: +=,.@_-"));
 
         iam("GetMFADevice")
             .formParam("SerialNumber", "arn:aws:iam::000000000000:u2f/root/testFidoKey-R1234")
@@ -821,9 +819,8 @@ class VirtualMfaIntegrationTest {
         .when().post("/").then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-            .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value at "
-                    + "'userName' failed to satisfy constraint: Member must satisfy regular "
-                    + "expression pattern: [\\w+=,.@-]+"));
+            .body("ErrorResponse.Error.Message", equalTo("The specified value for userName is invalid. It must "
+                    + "contain only alphanumeric characters and/or the following: +=,.@_-"));
     }
 
     /**
