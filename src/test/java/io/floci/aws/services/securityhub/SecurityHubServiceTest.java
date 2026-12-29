@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.securityhub.model.SecurityHubState;
@@ -33,7 +34,7 @@ class SecurityHubServiceTest {
     @BeforeEach
     void setUp() {
         service = new SecurityHubService(AccountAwareStorageBackend.inMemory(ACCOUNT_ID),
-                new RegionResolver(REGION, ACCOUNT_ID),
+                mock(SecurityHubResources.class), new RegionResolver(REGION, ACCOUNT_ID),
                 mock(OrganizationsService.class));
     }
 
@@ -72,6 +73,21 @@ class SecurityHubServiceTest {
         assertEquals(Map.of("env", "test"), service.tagsForResource(REGION, service.hubArn(REGION)));
     }
 
+    /** The tags CloudFormation gave a hub are not those of a later request, which has to keep to its own. */
+    @Test
+    void aHubOfAStackTakesTheTagsOfARequestButNoneOfAws() {
+        String given = "aws:cloudformation:stack-name";
+        SystemTags.during(Set.of(given), () -> service.enableSecurityHub(REGION,
+                objectMapper.readTree("{\"Tags\": {\"" + given + "\": \"stack\"}}")));
+        String hub = service.hubArn(REGION);
+
+        service.tagResource(REGION, hub, Map.of("team", "data"));
+        assertEquals(Map.of(given, "stack", "team", "data"), service.tagsForResource(REGION, hub));
+        assertThrows(AwsException.class, () -> service.tagResource(REGION, hub, Map.of("aws:team", "ops")));
+        assertThrows(AwsException.class, () -> service.tagResource(REGION, hub, Map.of(given, "other")));
+        assertEquals(Map.of(given, "stack", "team", "data"), service.tagsForResource(REGION, hub));
+    }
+
     /**
      * IAM's lookup reads the tags of the hub or the configuration policy the ARN names, as the tag calls leave them,
      * and nothing for another account's, another Region's or an unknown policy, or an ARN of another service.
@@ -79,8 +95,8 @@ class SecurityHubServiceTest {
     @Test
     void storedTagsAreTheTagsOfTheHubOrThePolicyTheArnNames() throws Exception {
         AccountAwareStorageBackend<SecurityHubState> store = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
-        SecurityHubService administrator = new SecurityHubService(store, new RegionResolver(REGION, ACCOUNT_ID),
-                mock(OrganizationsService.class));
+        SecurityHubService administrator = new SecurityHubService(store, mock(SecurityHubResources.class),
+                new RegionResolver(REGION, ACCOUNT_ID), mock(OrganizationsService.class));
         administrator.enableSecurityHub(REGION, objectMapper.readTree("{\"Tags\": {\"team\": \"web\"}}"));
         SecurityHubState state = store.get(REGION).orElseThrow();
         state.setAdminAccountId(ACCOUNT_ID);
@@ -95,6 +111,7 @@ class SecurityHubServiceTest {
         administrator.tagResource(REGION, policy, Map.of("team", "ops"));
         administrator.untagResource(REGION, policy, List.of("env"));
 
+        assertEquals("securityhub", administrator.namespace());
         assertEquals(Map.of("team", "data"), administrator.storedTags(hub));
         assertEquals(Map.of("team", "ops"), administrator.storedTags(policy));
         assertTrue(administrator.storedTags(hub.replace(ACCOUNT_ID, "111122223333")).isEmpty());
@@ -108,7 +125,8 @@ class SecurityHubServiceTest {
     void storedTagsReadAPreAccountAwareHubInPlace() throws Exception {
         InMemoryStorage<String, SecurityHubState> raw = new InMemoryStorage<>();
         SecurityHubService legacyState = new SecurityHubService(new AccountAwareStorageBackend<>(raw, null, ACCOUNT_ID),
-                new RegionResolver(REGION, ACCOUNT_ID), mock(OrganizationsService.class));
+                mock(SecurityHubResources.class), new RegionResolver(REGION, ACCOUNT_ID),
+                mock(OrganizationsService.class));
         legacyState.enableSecurityHub(REGION, objectMapper.readTree("{\"Tags\": {\"team\": \"data\"}}"));
         raw.put(REGION, raw.get(ACCOUNT_ID + "/" + REGION).orElseThrow());
         raw.delete(ACCOUNT_ID + "/" + REGION);
@@ -208,7 +226,8 @@ class SecurityHubServiceTest {
     @Test
     void arnsTakeTheDeploymentPartitionForAnUnknownRegion() throws Exception {
         SecurityHubService china = new SecurityHubService(AccountAwareStorageBackend.inMemory(ACCOUNT_ID),
-                new RegionResolver("cn-north-1", ACCOUNT_ID), mock(OrganizationsService.class));
+                mock(SecurityHubResources.class), new RegionResolver("cn-north-1", ACCOUNT_ID),
+                mock(OrganizationsService.class));
         String region = "local-1";
         china.enableSecurityHub(region, objectMapper.readTree("{\"Tags\": {\"env\": \"test\"}}"));
 
@@ -244,6 +263,19 @@ class SecurityHubServiceTest {
                 objectMapper.readTree("{\"Tags\":{\"aws:owner\":\"test\"}}")));
 
         assertEquals("InvalidInputException", error.getErrorCode());
+    }
+
+    @Test
+    void aTagKeyMayHaveTheCharactersOfAwsOwnPattern() {
+        String hub = service.hubArn(REGION);
+        service.enableSecurityHub(REGION, objectMapper.readTree("{\"Tags\":{\"sim2real:managed\":\"true\"}}"));
+        service.tagResource(REGION, hub, Map.of("cost-center_1.2/a=b+c", "7"));
+        assertEquals(Map.of("sim2real:managed", "true", "cost-center_1.2/a=b+c", "7"),
+                service.tagsForResource(REGION, hub));
+        for (String key : List.of("with space", "caf\u00e9", "at@home")) {
+            assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                    () -> service.tagResource(REGION, hub, Map.of(key, "1"))).getErrorCode());
+        }
     }
 
     @Test

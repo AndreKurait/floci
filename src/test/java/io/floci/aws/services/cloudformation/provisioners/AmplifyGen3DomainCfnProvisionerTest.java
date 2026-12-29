@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 
@@ -36,8 +37,9 @@ class AmplifyGen3DomainCfnProvisionerTest {
              "Routing":{"Redirect":{"TargetUrl":"https://%s","StatusCode":"HTTP_302"}},
              "Tags":[{"Key":"%s","Value":"1"}]}""";
 
+    private final MutableClock clock = new MutableClock();
     private final AmplifyGen3TestService services = AmplifyGen3TestService.create(ACCOUNT, REGION,
-            mock(CloudWatchLogsService.class), new MutableClock(), 0);
+            mock(CloudWatchLogsService.class), clock, 0);
     private final AmplifyGen3DomainCfnProvisioner provisioner = new AmplifyGen3DomainCfnProvisioner(
             services.domains(), services.gen3(), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
     private final CloudFormationTemplateEngine engine =
@@ -78,6 +80,55 @@ class AmplifyGen3DomainCfnProvisionerTest {
     }
 
     @Test
+    void tagsGivenOutsideTheStackStay() {
+        provision(DOMAIN.formatted("site.test", "a"), null);
+        services.gen3().tagResource(REGION, ARN, Map.of("own", "1"));
+
+        provision(DOMAIN.formatted("new.test", "b"), ARN);
+        assertEquals(Map.of("b", "1", "own", "1"), domain().tags());
+
+        provisioner.rollbackUpdate(resource);
+        assertEquals(Map.of("a", "1", "own", "1"), domain().tags());
+    }
+
+    /** Who may only tag was not asked for the right to route, so what was routed outside the stack stays. */
+    @Test
+    void updateOfTheTagsAloneLeavesTheRouting() {
+        provision(DOMAIN.formatted("site.test", "a"), null);
+        route("https://outside.test");
+
+        provision(DOMAIN.formatted("site.test", "b"), ARN);
+        assertEquals("https://outside.test", domain().routing().targetUrl());
+        route("https://later.test");
+
+        provisioner.rollbackUpdate(resource);
+        assertEquals("https://later.test", domain().routing().targetUrl());
+        assertEquals(Map.of("a", "1"), domain().tags());
+    }
+
+    @Test
+    void rollbackLeavesAnotherDomainOfTheSameNameAlone() {
+        provision(DOMAIN.formatted("site.test", "a"), null);
+        provision(DOMAIN.formatted("new.test", "b"), ARN);
+        services.domains().delete("shop", "www.site.test", REGION);
+        clock.advance(Duration.ofSeconds(1));
+        services.domains().create("shop", MAPPER.readTree("""
+                {"DomainName":"www.site.test","DnsManagementType":"MANUAL",
+                 "Routing":{"redirect":{"TargetUrl":"https://other.test","StatusCode":"HTTP_301"}}}"""), REGION);
+        Gen3Domain other = domain();
+
+        assertEquals("ConflictException",
+                assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource)).getErrorCode());
+
+        assertEquals(other, domain());
+    }
+
+    private void route(String target) {
+        services.domains().update("shop", "www.site.test", MAPPER.readTree("""
+                {"Routing":{"redirect":{"TargetUrl":"%s","StatusCode":"HTTP_302"}}}""".formatted(target)), REGION);
+    }
+
+    @Test
     void refusalsAreThoseOfAResourceHandler() {
         provision(DOMAIN.formatted("site.test", "a"), null);
 
@@ -99,7 +150,7 @@ class AmplifyGen3DomainCfnProvisionerTest {
     private void provision(String properties, String priorPhysicalId) {
         JsonNode props = MAPPER.readTree(properties);
         provisioner.provision(resource, props, new ProvisionContext(engine, REGION, ACCOUNT, STACK, priorPhysicalId,
-                event -> { }, applied));
+                event -> { }, applied, PropertyChanges.between(TYPE, priorPhysicalId != null, applied, props)));
         applied = props;
     }
 }

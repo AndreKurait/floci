@@ -75,7 +75,7 @@ public class Gen3Domains {
                             "An app can have up to " + MAX_PER_APP + " domains.", 402,
                             Map.of("serviceCode", AmplifyGen3Service.SERVICE));
                 }
-                String arn = app.arn() + "/domain/" + name;
+                String arn = app.arn() + AmplifyGen3ResourceType.DOMAIN.resource(name);
                 String management = request.get("DnsManagementType").stringValue();
                 // Before the zone, which would be left behind when ACM refuses.
                 Validation validation = validation(name);
@@ -141,11 +141,15 @@ public class Gen3Domains {
         }
     }
 
-    /** Puts a domain back as {@code before} has it. */
+    /**
+     * Has a domain lead where {@code before} does, unless another was made under its name since. How far it has come
+     * and its records stay, as an update that failed may have written some that go with the domain.
+     */
     public void restore(Gen3Domain before) {
         synchronized (gen3.lock()) {
-            require(before.appName(), before.domainName(), before.region());
-            store.put(before);
+            Gen3Domain now = require(before.appName(), before.domainName(), before.region());
+            AmplifyGen3Service.requireSame(before.arn(), before.createdAt(), now.createdAt());
+            store.put(now.withRouting(before.routing(), before.updatedAt()));
         }
     }
 

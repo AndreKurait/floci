@@ -89,24 +89,37 @@ public class AmplifyGen3DomainCfnProvisioner implements CfnResourceProvisioner {
         request.set("Tags", MAPPER.valueToTree(tags));
         Gen3Domain created = AmplifyGen3CfnProvisioner.handled(TYPE, name, () -> domains.create(app, request, region));
         r.setPhysicalId(created.arn());
-        describe(r, created);
+        // Read again, since a domain's record says how far it has come only from its first read on.
+        describe(r, stored(created.arn()));
     }
 
+    /** Routes the domain anew and moves its tags. An update of the tags alone asks for no right to route it. */
     private void updateInPlace(StackResource r, ProvisionContext ctx, ObjectNode request, Map<String, String> tags) {
         String arn = ctx.priorPhysicalId();
-        Named named = named(arn);
-        Gen3Domain before = AmplifyGen3CfnProvisioner.handled(TYPE, arn,
-                () -> domains.get(named.app(), named.domain(), named.region()));
+        ObjectNode before = MAPPER.valueToTree(stored(arn));
+        CfnRollback.noteTagsAlone(before, r, ctx);
         r.setPhysicalId(arn);
-        r.getAttributes().put(SNAPSHOT, MAPPER.valueToTree(before).toString());
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r),
-                () -> AmplifyGen3CfnProvisioner.handled(TYPE, arn, () -> {
-                    describe(r, domains.update(named.app(), named.domain(), request, named.region()));
-                    CfnRollback.reconcileTags(gen3.listTags(named.region(), arn).keySet(), tags,
-                            dropped -> gen3.untagResource(named.region(), arn, dropped),
-                            wanted -> gen3.tagResource(named.region(), arn, wanted));
-                    return arn;
-                }));
+        r.getAttributes().put(SNAPSHOT, before.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
+            if (!ctx.changesTagsAlone(r)) {
+                Named named = named(arn);
+                AmplifyGen3CfnProvisioner.handled(TYPE, arn,
+                        () -> domains.update(named.app(), named.domain(), request, named.region()));
+            }
+            MovedTags.move(r, tags, ctx, arn, this::tagCalls);
+            describe(r, stored(arn));
+        });
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> gen3.listTags(region, arn), keys -> gen3.untagResource(region, arn, keys),
+                tags -> gen3.tagResource(region, arn, tags));
+    }
+
+    private Gen3Domain stored(String arn) {
+        Named named = named(arn);
+        return AmplifyGen3CfnProvisioner.handled(TYPE, arn,
+                () -> domains.get(named.app(), named.domain(), named.region()));
     }
 
     private static void describe(StackResource r, Gen3Domain domain) {
@@ -138,6 +151,11 @@ public class AmplifyGen3DomainCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> MAPPER.valueToTree(stored(resource.getPhysicalId())));
+    }
+
     /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -153,13 +171,20 @@ public class AmplifyGen3DomainCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return;
         }
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restoreRouting(resource, snapshot);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+        resource.getAttributes().remove(SNAPSHOT);
+    }
+
+    private void restoreRouting(StackResource resource, JsonNode snapshot) {
         try {
             domains.restore(MAPPER.treeToValue(snapshot, Gen3Domain.class));
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the Amplify Gen 3 domain update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        resource.getAttributes().remove(SNAPSHOT);
     }
 
     private static Named named(String arn) {

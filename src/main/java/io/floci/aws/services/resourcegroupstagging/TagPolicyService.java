@@ -44,7 +44,7 @@ import java.util.function.Supplier;
 public class TagPolicyService {
 
     private static final String TAG_POLICY = "TAG_POLICY";
-    private static final String PRINCIPAL = ServicePrincipals.of("tagpolicies.tag");
+    static final String PRINCIPAL = ServicePrincipals.of("tagpolicies.tag");
     private static final int MAX_REQUIRED_TAGS = 200;
     private static final int MAX_SUMMARIES = 1000;
     private static final int DEFAULT_SUMMARIES = 100;

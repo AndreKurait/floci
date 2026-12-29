@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendor the Security Hub request constraints of findings, insights, action targets and automation rules."""
+"""Vendor the Security Hub request constraints of findings, insights, custom actions and automation rules."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,11 +8,11 @@ import request_shapes
 
 MODEL = Path("securityhub/2018-10-26")
 OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/securityhub-request-shapes.json"
-OPERATIONS = ("BatchImportFindings", "GetFindings",
-              "CreateInsight", "GetInsights", "UpdateInsight",
-              "CreateActionTarget", "DescribeActionTargets", "UpdateActionTarget",
-              "CreateAutomationRule", "BatchGetAutomationRules", "BatchUpdateAutomationRules",
-              "BatchDeleteAutomationRules")
+OPERATIONS = ("BatchImportFindings", "BatchUpdateFindings", "GetFindings",
+              "CreateInsight", "GetInsights", "UpdateInsight", "DeleteInsight", "GetInsightResults",
+              "CreateActionTarget", "DescribeActionTargets", "UpdateActionTarget", "DeleteActionTarget",
+              "CreateAutomationRule", "ListAutomationRules", "BatchGetAutomationRules",
+              "BatchUpdateAutomationRules", "BatchDeleteAutomationRules")
 
 # Keep the model fields this service validates. Other ASFF fields have separate checks or are
 # preserved without interpretation; walking the entire model would reject unrelated content.
@@ -27,7 +27,6 @@ MEMBERS = {
     "Severity": ("Label",),
     "FindingProviderFields": ("Confidence", "Criticality", "Severity", "RelatedFindings", "Types"),
     "FindingProviderSeverity": ("Label",),
-    "GetFindingsRequest": ("Filters", "MaxResults"),
 }
 
 
@@ -36,7 +35,7 @@ def prepare(model: dict) -> dict:
         shape = model["shapes"][name]
         members = shape["members"]
         shape["members"] = {field: members[field] for field in included}
-    return request_shapes.body_members(OPERATIONS)(model)
+    return model
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,18 +1,23 @@
 {
   "_source": {
     "generator": "tools/aws/regen_securityhub_shapes.py",
-    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (installed package)"
   },
   "operations": {
     "BatchImportFindings": "BatchImportFindingsRequest",
+    "BatchUpdateFindings": "BatchUpdateFindingsRequest",
     "GetFindings": "GetFindingsRequest",
     "CreateInsight": "CreateInsightRequest",
     "GetInsights": "GetInsightsRequest",
     "UpdateInsight": "UpdateInsightRequest",
+    "DeleteInsight": "DeleteInsightRequest",
+    "GetInsightResults": "GetInsightResultsRequest",
     "CreateActionTarget": "CreateActionTargetRequest",
     "DescribeActionTargets": "DescribeActionTargetsRequest",
     "UpdateActionTarget": "UpdateActionTargetRequest",
+    "DeleteActionTarget": "DeleteActionTargetRequest",
     "CreateAutomationRule": "CreateAutomationRuleRequest",
+    "ListAutomationRules": "ListAutomationRulesRequest",
     "BatchGetAutomationRules": "BatchGetAutomationRulesRequest",
     "BatchUpdateAutomationRules": "BatchUpdateAutomationRulesRequest",
     "BatchDeleteAutomationRules": "BatchDeleteAutomationRulesRequest"
@@ -256,6 +261,21 @@
         "ResourceProvider": "StringFilterList"
       }
     },
+    "AwsSecurityFindingIdentifier": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "ProductArn"
+      ],
+      "members": {
+        "Id": "NonEmptyString",
+        "ProductArn": "NonEmptyString"
+      }
+    },
+    "AwsSecurityFindingIdentifierList": {
+      "type": "list",
+      "member": "AwsSecurityFindingIdentifier"
+    },
     "BatchDeleteAutomationRulesRequest": {
       "type": "structure",
       "required": [
@@ -296,6 +316,24 @@
       ],
       "members": {
         "UpdateAutomationRulesRequestItems": "UpdateAutomationRulesRequestItemsList"
+      }
+    },
+    "BatchUpdateFindingsRequest": {
+      "type": "structure",
+      "required": [
+        "FindingIdentifiers"
+      ],
+      "members": {
+        "FindingIdentifiers": "AwsSecurityFindingIdentifierList",
+        "Note": "NoteUpdate",
+        "Severity": "SeverityUpdate",
+        "VerificationState": "VerificationState",
+        "Confidence": "RatioScale",
+        "Criticality": "RatioScale",
+        "Types": "TypeList",
+        "UserDefinedFields": "FieldMap",
+        "Workflow": "WorkflowUpdate",
+        "RelatedFindings": "RelatedFindingList"
       }
     },
     "Boolean": {
@@ -405,9 +443,26 @@
         "DAYS"
       ]
     },
+    "DeleteActionTargetRequest": {
+      "type": "structure",
+      "required": [
+        "ActionTargetArn"
+      ],
+      "members": {
+        "ActionTargetArn": "NonEmptyString"
+      }
+    },
+    "DeleteInsightRequest": {
+      "type": "structure",
+      "required": [
+        "InsightArn"
+      ],
+      "members": {
+        "InsightArn": "NonEmptyString"
+      }
+    },
     "DescribeActionTargetsRequest": {
       "type": "structure",
-      "required": [],
       "members": {
         "ActionTargetArns": "ArnList",
         "NextToken": "NextToken",
@@ -440,15 +495,24 @@
     },
     "GetFindingsRequest": {
       "type": "structure",
-      "required": [],
       "members": {
         "Filters": "AwsSecurityFindingFilters",
+        "SortCriteria": "SortCriteria",
+        "NextToken": "NextToken",
         "MaxResults": "MaxResults"
+      }
+    },
+    "GetInsightResultsRequest": {
+      "type": "structure",
+      "required": [
+        "InsightArn"
+      ],
+      "members": {
+        "InsightArn": "NonEmptyString"
       }
     },
     "GetInsightsRequest": {
       "type": "structure",
-      "required": [],
       "members": {
         "InsightArns": "ArnList",
         "NextToken": "NextToken",
@@ -477,6 +541,13 @@
     "KeywordFilterList": {
       "type": "list",
       "member": "KeywordFilter"
+    },
+    "ListAutomationRulesRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
     },
     "MapFilter": {
       "type": "structure",
@@ -614,6 +685,24 @@
         "Label": "SeverityLabel"
       }
     },
+    "SortCriteria": {
+      "type": "list",
+      "member": "SortCriterion"
+    },
+    "SortCriterion": {
+      "type": "structure",
+      "members": {
+        "Field": "NonEmptyString",
+        "SortOrder": "SortOrder"
+      }
+    },
+    "SortOrder": {
+      "type": "string",
+      "enum": [
+        "asc",
+        "desc"
+      ]
+    },
     "StringFilter": {
       "type": "structure",
       "members": {
@@ -660,8 +749,11 @@
     },
     "UpdateActionTargetRequest": {
       "type": "structure",
-      "required": [],
+      "required": [
+        "ActionTargetArn"
+      ],
       "members": {
+        "ActionTargetArn": "NonEmptyString",
         "Name": "NonEmptyString",
         "Description": "NonEmptyString"
       }
@@ -690,8 +782,11 @@
     },
     "UpdateInsightRequest": {
       "type": "structure",
-      "required": [],
+      "required": [
+        "InsightArn"
+      ],
       "members": {
+        "InsightArn": "NonEmptyString",
         "Name": "NonEmptyString",
         "Filters": "AwsSecurityFindingFilters",
         "GroupByAttribute": "NonEmptyString"

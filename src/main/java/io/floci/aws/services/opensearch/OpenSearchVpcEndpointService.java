@@ -5,9 +5,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.Domain;
@@ -49,6 +51,8 @@ public class OpenSearchVpcEndpointService {
     static final String ENDPOINT_NOT_FOUND_MESSAGE = "Endpoint does not exist";
     private static final String ID_PATTERN = "^aos-[a-zA-Z0-9]*$";
     private static final Pattern ID = Pattern.compile(ID_PATTERN);
+    /** The port a domain takes requests on, which its security groups open, whichever of Floci's ports they come to. */
+    private static final int HTTPS_PORT = 443;
     private static final int ID_MIN = 5;
     private static final int ID_MAX = 256;
     /** "A single domain can have a maximum of 10 authorized principals" (Developer Guide). */
@@ -60,6 +64,10 @@ public class OpenSearchVpcEndpointService {
     private final OpenSearchService domains;
     private final RegionResolver regionResolver;
     private final Ec2Service ec2Service;
+
+    /** The VPCs of the domains and endpoints, for the domains' listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
 
     @Inject
     public OpenSearchVpcEndpointService(StorageFactory storageFactory, OpenSearchService domains,
@@ -202,6 +210,44 @@ public class OpenSearchVpcEndpointService {
                 .toList();
     }
 
+    /**
+     * The VPCs the domain is reached in, each behind the security groups that decide there: a VPC domain's own and that
+     * of each VPC endpoint to it. Null for a public domain, which any VPC reaches. An endpoint of another account leads
+     * to the domain only while that account is authorized: {@code RevokeVpcEndpointAccess} "revokes access to an Amazon
+     * OpenSearch Service domain that was provided through an interface VPC endpoint" (API Reference), and a domain
+     * created again under a deleted one's name has authorized nobody yet.
+     */
+    public VpcResource vpcOf(String domainArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domainArn);
+        // A connection has no request, and so no caller whose account the domain could be looked up in.
+        Domain domain = domains.findDomainForAccount(arn.accountId(), domainArn).orElse(null);
+        if (domain == null) {
+            return VpcResource.UNKNOWN;
+        }
+        if (domain.getVpcOptions() == null) {
+            return null;
+        }
+        VpcResource vpc = in(domainArn, arn.accountId(), arn.region(), domain.getVpcOptions());
+        for (AccountAwareStorageBackend.AccountEntry<OpenSearchVpcEndpoint> endpoint
+                : endpoints.scanAllAccountEntries(key -> key.startsWith(arn.region() + "::"))) {
+            if (domainArn.equals(endpoint.value().getDomainArn())
+                    && (arn.accountId().equals(endpoint.accountId()) || authorizes(domain, endpoint.accountId()))) {
+                vpc = vpc.and(in("VPC endpoint " + endpoint.value().getVpcEndpointId() + " to " + domainArn,
+                        endpoint.accountId(), arn.region(), endpoint.value().getVpcOptions()));
+            }
+        }
+        return vpc;
+    }
+
+    /**
+     * One without security groups of its own has its VPC's default one: "If you do not provide a security group ID,
+     * OpenSearch Service uses the default security group for the VPC" (API Reference, VPCOptions).
+     */
+    private VpcResource in(String resource, String accountId, String region, VpcOptions options) {
+        return vpcResources.in(accountId, region, options.getVpcId(), options.getSubnetIds()).behind(
+                new VpcResource.Ingress(resource, accountId, options.getSecurityGroupIds(), HTTPS_PORT));
+    }
+
     /** Lets a principal create endpoints for a domain in a VPC; authorizing it again replaces its Regions. */
     public AuthorizedPrincipal authorize(String domainName, JsonNode request, String region) {
         AuthorizedPrincipal principal = principal("AuthorizeVpcEndpointAccess", domainName, request);
@@ -261,10 +307,13 @@ public class OpenSearchVpcEndpointService {
 
     /** The domain of another account that the ARN names, when that account has authorized the caller's. */
     private Optional<Domain> authorizedDomain(String domainArn) {
-        AuthorizedPrincipal caller = new AuthorizedPrincipal(AuthorizedPrincipal.ACCOUNT,
-                regionResolver.getAccountId(), null);
         return domainOfAnyAccount(domainArn).filter(domain -> !domain.isDeleted()
-                && domain.getAuthorizedPrincipals().stream().anyMatch(principal -> principal.names(caller)));
+                && authorizes(domain, regionResolver.getAccountId()));
+    }
+
+    private static boolean authorizes(Domain domain, String accountId) {
+        AuthorizedPrincipal account = new AuthorizedPrincipal(AuthorizedPrincipal.ACCOUNT, accountId, null);
+        return domain.getAuthorizedPrincipals().stream().anyMatch(principal -> principal.names(account));
     }
 
     private Optional<Domain> domainOfAnyAccount(String domainArn) {

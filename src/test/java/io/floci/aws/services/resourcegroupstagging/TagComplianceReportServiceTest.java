@@ -1,6 +1,7 @@
 package io.floci.aws.services.resourcegroupstagging;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -25,11 +26,15 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,10 +43,12 @@ class TagComplianceReportServiceTest {
     private static final String ACCOUNT = "111122223333";
     private static final String REGION = "us-east-1";
     private static final String KEY = "AwsTagPolicies/o-example/2026-12-01T21:45:24Z/report.csv";
+    private static final List<String> VIA = List.of("tagpolicies.tag.amazonaws.com");
 
     private final OrganizationsService organizations = mock(OrganizationsService.class);
     private final TagPolicyService tagPolicies = mock(TagPolicyService.class);
     private final S3Service s3 = mock(S3Service.class);
+    private final IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
     private final Organization organization = new Organization();
     private final ManualClock clock = new ManualClock(Instant.parse("2026-12-01T21:45:24.900Z"));
     private final InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
@@ -112,8 +119,41 @@ class TagComplianceReportServiceTest {
         assertEquals("Access Denied", service.last(REGION).map(ComplianceReport::errorMessage).orElseThrow());
     }
 
+    @Test
+    void aCallerWhoMayNotReachTheBucketStartsNoReport() {
+        when(enforcement.enforces()).thenReturn(true);
+        when(s3.bucketPartition("reports")).thenReturn("aws");
+        for (String action : List.of("s3:GetBucketAcl", "s3:PutObject")) {
+            doThrow(new AwsException("AccessDenied", "not authorized to perform: " + action, 403)).when(enforcement)
+                    .authorizeDelegatedResource(eq(action), anyString(), any());
+            AwsException refused = assertThrows(AwsException.class, () -> start("reports"));
+            assertEquals("InvalidParameterException", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains(action), refused.getMessage());
+            reset(enforcement);
+            when(enforcement.enforces()).thenReturn(true);
+        }
+        doThrow(new AwsException("ExpiredToken", "expired", 400)).when(enforcement)
+                .authorizeDelegatedResource(anyString(), anyString(), any());
+        assertEquals("ExpiredToken", assertThrows(AwsException.class, () -> start("reports")).getErrorCode());
+        verify(s3, never()).putObject(anyString(), anyString(), any(), anyString(), any());
+        assertEquals(Optional.empty(), service.last(REGION));
+    }
+
+    @Test
+    void theCallerIsAskedForTheRightsOfTheGuidesPolicy() {
+        when(enforcement.enforces()).thenReturn(true);
+        when(s3.bucketPartition("reports")).thenReturn("aws");
+        start("reports");
+
+        verify(enforcement).authorizeDelegatedResource(eq("s3:GetBucketAcl"), eq("arn:aws:s3:::reports"),
+                argThat(keys -> VIA.equals(keys.get("aws:CalledViaLast"))));
+        verify(enforcement).authorizeDelegatedResource(eq("s3:PutObject"), eq("arn:aws:s3:::reports/" + KEY),
+                argThat(keys -> VIA.equals(keys.get("aws:CalledViaLast"))
+                        && keys.get("s3:x-amz-copy-source").getFirst().contains("/tag-policy-compliance-reports/")));
+    }
+
     private TagComplianceReportService service() {
-        return new TagComplianceReportService(storage, organizations, tagPolicies, s3,
+        return new TagComplianceReportService(storage, organizations, tagPolicies, s3, enforcement,
                 new RegionResolver(REGION, ACCOUNT), clock);
     }
 

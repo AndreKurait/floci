@@ -165,13 +165,19 @@ class S3CutOffXmlBodyIntegrationTest {
         assertEquals(2, accepted / 100, "the whole document is accepted, not " + accepted);
         String before = given().spec(request).when().get(path).asString();
 
-        assertMalformed(given().spec(request).body(cutOff(next)).when().put(path));
+        // An ACL that is not one whole document has an error code of its own.
+        String code = path.endsWith("?acl") ? "MalformedACLError" : "MalformedXML";
+        assertRefused(code, given().spec(request).body(cutOff(next)).when().put(path));
 
         assertEquals(before, given().spec(request).when().get(path).asString());
     }
 
     private static void assertMalformed(Response response) {
-        response.then().statusCode(400).body(containsString("<Code>MalformedXML</Code>"));
+        assertRefused("MalformedXML", response);
+    }
+
+    private static void assertRefused(String code, Response response) {
+        response.then().statusCode(400).body(containsString("<Code>" + code + "</Code>"));
     }
 
     private static String cutOff(String xml) {

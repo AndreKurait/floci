@@ -463,7 +463,7 @@ public class CloudFrontController {
             requireWellFormed(body);
             XmlParser.XmlElement request = XmlParser.extractElementTree(body, "VerifyDnsConfigurationRequest");
             List<DnsConfiguration> configurations = service.verifyDnsConfiguration(
-                    tenantText(request, "Identifier"), tenantText(request, "Domain"));
+                    XmlParser.extractFirst(body, "Identifier", null), tenantText(request, "Domain"));
             XmlBuilder xml = new XmlBuilder().start("VerifyDnsConfigurationResult", NS).start("DnsConfigurationList");
             for (DnsConfiguration configuration : configurations) {
                 xml.start("DnsConfiguration")
@@ -1641,7 +1641,7 @@ public class CloudFrontController {
     public Response createContinuousDeploymentPolicy(String body) {
         try {
             requireWellFormed(body);
-            ContinuousDeploymentPolicy policy = parseContinuousDeploymentPolicy(body);
+            ContinuousDeploymentPolicy policy = ContinuousDeploymentPolicyCodec.parse(body);
             policy = service.createContinuousDeploymentPolicy(policy);
             String xml = xmlContinuousDeploymentPolicyResponse(policy);
             return Response.created(URI.create("/2020-05-31/continuous-deployment-policy/" + policy.getId()))
@@ -1677,7 +1677,7 @@ public class CloudFrontController {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
             }
-            ContinuousDeploymentPolicy policy = parseContinuousDeploymentPolicy(body);
+            ContinuousDeploymentPolicy policy = ContinuousDeploymentPolicyCodec.parse(body);
             policy = service.updateContinuousDeploymentPolicy(id, ifMatch, policy);
             return Response.ok(xmlContinuousDeploymentPolicyResponse(policy), XML)
                     .header("ETag", policy.getEtag()).build();
@@ -1991,7 +1991,7 @@ public class CloudFrontController {
             cfg = service.createRealtimeLogConfig(cfg);
             String xml = new XmlBuilder()
                     .start("CreateRealtimeLogConfigResult", NS)
-                    .raw(xmlRealtimeLogConfigBody(cfg))
+                    .raw(xmlRealtimeLogConfigBody("RealtimeLogConfig", cfg))
                     .end("CreateRealtimeLogConfigResult")
                     .build();
             return Response.created(URI.create("/2020-05-31/realtime-log-config"))
@@ -2013,7 +2013,7 @@ public class CloudFrontController {
             RealtimeLogConfig cfg = service.getRealtimeLogConfig(name != null ? name : arn);
             String xml = new XmlBuilder()
                     .start("GetRealtimeLogConfigResult", NS)
-                    .raw(xmlRealtimeLogConfigBody(cfg))
+                    .raw(xmlRealtimeLogConfigBody("RealtimeLogConfig", cfg))
                     .end("GetRealtimeLogConfigResult")
                     .build();
             return Response.ok(xml, XML).build();
@@ -2033,7 +2033,7 @@ public class CloudFrontController {
                     XmlParser.extractFirst(body, "SamplingRate", null) == null);
             String xml = new XmlBuilder()
                     .start("UpdateRealtimeLogConfigResult", NS)
-                    .raw(xmlRealtimeLogConfigBody(cfg))
+                    .raw(xmlRealtimeLogConfigBody("RealtimeLogConfig", cfg))
                     .end("UpdateRealtimeLogConfigResult")
                     .build();
             return Response.ok(xml, XML).build();
@@ -2070,7 +2070,7 @@ public class CloudFrontController {
                     .elem("MaxItems", maxItems)
                     .start("Items");
             for (RealtimeLogConfig c : page.items()) {
-                xml.raw(xmlRealtimeLogConfigBody(c));
+                xml.raw(xmlRealtimeLogConfigBody("member", c));
             }
             xml.end("Items")
                     .elem("IsTruncated", page.truncated())
@@ -2668,7 +2668,7 @@ public class CloudFrontController {
             xml.start("S3OriginConfig")
                     .elem("OriginAccessIdentity", s3Config.getOrDefault("OriginAccessIdentity", ""))
                     .end("S3OriginConfig");
-        } else if (o.getCustomOriginConfig() == null) {
+        } else if (o.getCustomOriginConfig() == null && o.getVpcOriginConfig() == null) {
             xml.start("S3OriginConfig").elem("OriginAccessIdentity", "").end("S3OriginConfig");
         }
 
@@ -2687,6 +2687,19 @@ public class CloudFrontController {
                                     .toString())
                     .raw(xmlOriginSslProtocols(coc.get("OriginSslProtocols")))
                     .end("CustomOriginConfig");
+        }
+
+        Map<String, Object> vpcOrigin = o.getVpcOriginConfig();
+        if (vpcOrigin != null) {
+            xml.start("VpcOriginConfig")
+                    .elem("VpcOriginId", (String) vpcOrigin.get("VpcOriginId"))
+                    .elem("OwnerAccountId", (String) vpcOrigin.get("OwnerAccountId"))
+                    .elem("OriginReadTimeout", vpcOrigin.getOrDefault("OriginReadTimeout",
+                            CloudFrontOriginTimeouts.DEFAULT_ORIGIN_READ_TIMEOUT_SECONDS).toString())
+                    .elem("OriginKeepaliveTimeout", vpcOrigin.getOrDefault("OriginKeepaliveTimeout",
+                            CloudFrontOriginTimeouts.DEFAULT_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS).toString())
+                    .elem("OriginHttpVersion", (String) vpcOrigin.get("OriginHttpVersion"))
+                    .end("VpcOriginConfig");
         }
 
         List<Map<String, String>> customHeaders = o.getCustomHeaders();
@@ -3237,11 +3250,11 @@ public class CloudFrontController {
         return xml.end(wrapper).build();
     }
 
-    private static int paginationFetchLimit(int maxItems) {
+    static int paginationFetchLimit(int maxItems) {
         return maxItems > 0 && maxItems < Integer.MAX_VALUE ? maxItems + 1 : maxItems;
     }
 
-    private static <T> Page<T> page(List<T> candidates, int maxItems,
+    static <T> Page<T> page(List<T> candidates, int maxItems,
                                     Function<T, String> markerFunction) {
         boolean truncated = maxItems > 0 && candidates.size() > maxItems;
         List<T> items = truncated ? candidates.subList(0, maxItems) : candidates;
@@ -3250,9 +3263,9 @@ public class CloudFrontController {
         return new Page<>(items, truncated, nextMarker);
     }
 
-    private record Page<T>(List<T> items, boolean truncated, String nextMarker) {}
+    record Page<T>(List<T> items, boolean truncated, String nextMarker) {}
 
-    private Response xmlErrorResponse(AwsException e) {
+    public static Response xmlErrorResponse(AwsException e) {
         String xml = new XmlBuilder()
                 .start("ErrorResponse", NS)
                 .start("Error")
@@ -3398,7 +3411,12 @@ public class CloudFrontController {
                         String value = captureText.toString();
                         switch (captureField) {
                             case "Name" -> parameterDefinition.setName(value.trim());
-                            case "Required" -> stringSchema.setRequired(xmlBoolean(value.trim()));
+                            case "Required" -> stringSchema.setRequired(switch (value.trim()) {
+                                case "true", "1" -> true;
+                                case "false", "0" -> false;
+                                default -> throw invalidTenantConfig(
+                                        "The Required value in StringSchema must be a Boolean.");
+                            });
                             case "DefaultValue" -> stringSchema.setDefaultValue(value);
                             case "Comment" -> stringSchema.setComment(value);
                             default -> {
@@ -3611,6 +3629,7 @@ public class CloudFrontController {
             boolean inOrigin = false;
             boolean inS3OriginConfig = false;
             boolean inCustomOriginConfig = false;
+            Map<String, Object> vpcOriginConfig = null;
             boolean inOriginSslProtocols = false;
             Origin current = null;
             Map<String, String> s3Config = null;
@@ -3667,6 +3686,16 @@ public class CloudFrontController {
                             if (inOrigin) {
                                 inCustomOriginConfig = true;
                                 customConfig = new LinkedHashMap<>();
+                            }
+                        }
+                        case "VpcOriginConfig" -> {
+                            if (inOrigin) {
+                                vpcOriginConfig = new LinkedHashMap<>();
+                            }
+                        }
+                        case "VpcOriginId", "OwnerAccountId", "OriginHttpVersion" -> {
+                            if (vpcOriginConfig != null) {
+                                vpcOriginConfig.put(local, r.getElementText());
                             }
                         }
                         case "OriginSslProtocols" -> {
@@ -3739,18 +3768,20 @@ public class CloudFrontController {
                             }
                         }
                         case "OriginKeepaliveTimeout" -> {
-                            if (inCustomOriginConfig && customConfig != null) {
-                                customConfig.put("OriginKeepaliveTimeout", parseNonNegativeTimeout(
+                            Map<String, Object> connection = vpcOriginConfig != null ? vpcOriginConfig : customConfig;
+                            if (connection != null) {
+                                connection.put("OriginKeepaliveTimeout", parseNonNegativeTimeout(
                                         "InvalidOriginKeepaliveTimeout", "OriginKeepaliveTimeout",
                                         r.getElementText()));
                             }
                         }
                         case "OriginReadTimeout" -> {
-                            if (inCustomOriginConfig && customConfig != null) {
+                            Map<String, Object> connection = vpcOriginConfig != null ? vpcOriginConfig : customConfig;
+                            if (connection != null) {
                                 originReadTimeoutSeconds = parseNonNegativeTimeout(
                                         "InvalidOriginReadTimeout", "OriginReadTimeout",
                                         r.getElementText());
-                                customConfig.put("OriginReadTimeout", originReadTimeoutSeconds);
+                                connection.put("OriginReadTimeout", originReadTimeoutSeconds);
                             }
                         }
                         case "CustomHeaders" -> {
@@ -3827,6 +3858,12 @@ public class CloudFrontController {
                             }
                             inCustomOriginConfig = false;
                             customConfig = null;
+                        }
+                        case "VpcOriginConfig" -> {
+                            if (vpcOriginConfig != null && current != null) {
+                                current.setVpcOriginConfig(vpcOriginConfig);
+                            }
+                            vpcOriginConfig = null;
                         }
                         case "OriginCustomHeader" -> {
                             if (inCustomHeaders && currentHeader != null && customHeaders != null) {
@@ -4490,7 +4527,16 @@ public class CloudFrontController {
         fn.setComment(XmlParser.extractFirst(body, "Comment", null));
         fn.setRuntime(XmlParser.extractFirst(body, "Runtime", "cloudfront-js-2.0"));
         fn.setFunctionCode(XmlParser.extractFirst(body, "FunctionCode", null));
-        fn.setKeyValueStoreArns(new ArrayList<>(XmlParser.extractAll(body, "KeyValueStoreARN")));
+        List<String> storeArns = XmlParser.extractAll(body, "KeyValueStoreARN");
+        XmlParser.XmlElement associations = XmlParser.extractElementTree(body, "KeyValueStoreAssociations");
+        if (associations != null) {
+            XmlParser.XmlElement quantity = associations.child("Quantity");
+            if (quantity == null) {
+                throw new AwsException("InvalidArgument", "KeyValueStoreAssociations must include Quantity.", 400);
+            }
+            validateAssociationsQuantity(parseAssociationsQuantity(quantity.text()), storeArns.size());
+        }
+        fn.setKeyValueStoreArns(new ArrayList<>(storeArns));
         return fn;
     }
 
@@ -4502,20 +4548,9 @@ public class CloudFrontController {
                 .elem("Id", policy.getId())
                 .elem("LastModifiedTime",
                         policy.getLastModifiedTime() != null ? policy.getLastModifiedTime().toString() : "")
-                .start("ContinuousDeploymentPolicyConfig")
-                .elem("Enabled", policy.isEnabled());
-        List<String> dns = policy.getStagingDistributionDnsNames();
-        int dnsCount = dns != null ? dns.size() : 0;
-        xml.start("StagingDistributionDnsNames").elem("Quantity", dnsCount);
-        if (dnsCount > 0) {
-            xml.start("Items");
-            for (String d : dns) {
-                xml.elem("DnsName", d);
-            }
-            xml.end("Items");
-        }
-        xml.end("StagingDistributionDnsNames")
-                .end("ContinuousDeploymentPolicyConfig")
+                .start("ContinuousDeploymentPolicyConfig");
+        ContinuousDeploymentPolicyCodec.serialize(xml, policy);
+        xml.end("ContinuousDeploymentPolicyConfig")
                 .end("ContinuousDeploymentPolicy");
         return xml.build();
     }
@@ -4563,10 +4598,10 @@ public class CloudFrontController {
         return xml.build();
     }
 
-    private String xmlRealtimeLogConfigBody(RealtimeLogConfig cfg) {
+    private String xmlRealtimeLogConfigBody(String element, RealtimeLogConfig cfg) {
         List<String> fields = cfg.getFields() != null ? cfg.getFields() : List.of();
         XmlBuilder xml = new XmlBuilder()
-                .start("RealtimeLogConfig")
+                .start(element)
                 .elem("ARN", cfg.getArn() != null ? cfg.getArn() : "")
                 .elem("Name", cfg.getName() != null ? cfg.getName() : "")
                 .elem("SamplingRate", cfg.getSamplingRate())
@@ -4590,7 +4625,7 @@ public class CloudFrontController {
             }
         }
         xml.end("EndPoints");
-        xml.end("RealtimeLogConfig");
+        xml.end(element);
         return xml.build();
     }
 
@@ -4643,7 +4678,7 @@ public class CloudFrontController {
         return new XmlBuilder()
                 .start("FieldLevelEncryption", NS)
                 .elem("Id", cfg.getId())
-                .elem("LastModifiedTime", cfg.getLastModifiedTime().toString())
+                .elem("LastModifiedTime", cfg.getLastModifiedTime() != null ? cfg.getLastModifiedTime().toString() : "")
                 .raw(fleConfigXml(cfg))
                 .end("FieldLevelEncryption")
                 .build();
@@ -4653,7 +4688,7 @@ public class CloudFrontController {
         return new XmlBuilder()
                 .start("FieldLevelEncryptionProfile", NS)
                 .elem("Id", profile.getId())
-                .elem("LastModifiedTime", profile.getLastModifiedTime().toString())
+                .elem("LastModifiedTime", profile.getLastModifiedTime() != null ? profile.getLastModifiedTime().toString() : "")
                 .raw(fleProfileConfigXml(profile))
                 .end("FieldLevelEncryptionProfile")
                 .build();
@@ -4707,13 +4742,6 @@ public class CloudFrontController {
     }
 
     // ── Phase 2 request parsers ───────────────────────────────────────────────
-
-    private ContinuousDeploymentPolicy parseContinuousDeploymentPolicy(String body) {
-        ContinuousDeploymentPolicy policy = new ContinuousDeploymentPolicy();
-        policy.setEnabled("true".equalsIgnoreCase(XmlParser.extractFirst(body, "Enabled", "false")));
-        policy.setStagingDistributionDnsNames(XmlParser.extractAll(body, "DnsName"));
-        return policy;
-    }
 
     private PublicKey parsePublicKey(String body) {
         PublicKey key = new PublicKey();
@@ -4812,18 +4840,13 @@ public class CloudFrontController {
     }
 
     private FieldLevelEncryptionConfig parseFieldLevelEncryptionConfig(String body) {
-        FieldLevelEncryptionConfig cfg = new FieldLevelEncryptionConfig();
-        cfg.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
-        cfg.setComment(XmlParser.extractFirst(body, "Comment", null));
+        FieldLevelEncryptionConfig cfg = FieldLevelEncryptionConfigCodec.parse(body);
         cfg.setConfigXml(storedConfigXml(body, "FieldLevelEncryptionConfig"));
         return cfg;
     }
 
     private FieldLevelEncryptionProfile parseFieldLevelEncryptionProfile(String body) {
-        FieldLevelEncryptionProfile profile = new FieldLevelEncryptionProfile();
-        profile.setName(XmlParser.extractFirst(body, "Name", null));
-        profile.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
-        profile.setComment(XmlParser.extractFirst(body, "Comment", null));
+        FieldLevelEncryptionProfile profile = FieldLevelEncryptionConfigCodec.parseProfile(body);
         profile.setConfigXml(storedConfigXml(body, "FieldLevelEncryptionProfileConfig"));
         return profile;
     }
@@ -4838,6 +4861,11 @@ public class CloudFrontController {
         if (cfg.getConfigXml() != null) {
             return cfg.getConfigXml();
         }
+        if (cfg.getQueryArgProfileConfig() != null || cfg.getContentTypeProfileConfig() != null) {
+            XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionConfig");
+            FieldLevelEncryptionConfigCodec.serialize(xml, cfg);
+            return xml.end("FieldLevelEncryptionConfig").build();
+        }
         return new XmlBuilder().start("FieldLevelEncryptionConfig")
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
                 .elem("Comment", cfg.getComment() != null ? cfg.getComment() : "")
@@ -4847,6 +4875,11 @@ public class CloudFrontController {
     static String fleProfileConfigXml(FieldLevelEncryptionProfile profile) {
         if (profile.getConfigXml() != null) {
             return profile.getConfigXml();
+        }
+        if (profile.getEncryptionEntities() != null) {
+            XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionProfileConfig");
+            FieldLevelEncryptionConfigCodec.serializeProfile(xml, profile);
+            return xml.end("FieldLevelEncryptionProfileConfig").build();
         }
         return new XmlBuilder().start("FieldLevelEncryptionProfileConfig")
                 .elem("Name", profile.getName() != null ? profile.getName() : "")

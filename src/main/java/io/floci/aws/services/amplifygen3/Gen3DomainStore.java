@@ -72,6 +72,11 @@ public class Gen3DomainStore {
         return domains.get(key(region, appName, domainName));
     }
 
+    /** As above, in the account {@code accountId} instead of the caller's. */
+    Optional<Gen3Domain> find(String accountId, String region, String appName, String domainName) {
+        return domains.getForAccount(accountId, key(region, appName, domainName));
+    }
+
     /** The domains of every account with the name {@code host}, the newest first. */
     List<Gen3Domain> ofHost(String host) {
         return domains.isEmptyInAllAccounts() ? List.of() : domains.scanAllAccounts().stream()

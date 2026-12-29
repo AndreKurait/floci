@@ -4,11 +4,13 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -74,9 +76,9 @@ public class BedrockService implements ResourceProvider {
     private static final List<String> OUTPUT_MODALITIES = List.of("TEXT", "IMAGE", "EMBEDDING", "SPEECH", "VIDEO");
     private static final List<String> INFERENCE_TYPES = List.of("ON_DEMAND", "PROVISIONED");
     private static final List<String> CUSTOMIZATION_TYPES = List.of("FINE_TUNING", "CONTINUED_PRE_TRAINING", "DISTILLATION");
-    private static final String FOUNDATION_MODEL_PREFIX = "foundation-model/";
-    private static final String INFERENCE_PROFILE_PREFIX = "inference-profile/";
-    private static final String APPLICATION_INFERENCE_PROFILE_PREFIX = "application-inference-profile/";
+    private static final String FOUNDATION_MODEL_PREFIX = BedrockResourceType.FOUNDATION_MODEL.prefix();
+    private static final String INFERENCE_PROFILE_PREFIX = BedrockResourceType.INFERENCE_PROFILE.prefix();
+    private static final String APPLICATION_INFERENCE_PROFILE_PREFIX = BedrockResourceType.APPLICATION_INFERENCE_PROFILE.prefix();
     private static final List<String> INFERENCE_PROFILE_TYPES = List.of("SYSTEM_DEFINED", "APPLICATION");
     private static final Pattern APPLICATION_PROFILE_NAME_PATTERN =
             Pattern.compile("([0-9a-zA-Z][ _-]?)+");
@@ -118,8 +120,8 @@ public class BedrockService implements ResourceProvider {
     private static final Pattern GUARDRAIL_PROFILE_ID_PATTERN =
             Pattern.compile("[a-z0-9-]+[.]guardrail[.]v[0-9:]+");
 
-    private static final String GUARDRAIL_RESOURCE_PREFIX = "guardrail/";
-    private static final String GUARDRAIL_PROFILE_RESOURCE_PREFIX = "guardrail-profile/";
+    private static final String GUARDRAIL_RESOURCE_PREFIX = BedrockResourceType.GUARDRAIL.prefix();
+    private static final String GUARDRAIL_PROFILE_RESOURCE_PREFIX = BedrockResourceType.GUARDRAIL_PROFILE.prefix();
 
     /** What {@code GetResourcePolicy} answers for a guardrail profile holding no policy under the called Region. */
     private static final String EMPTY_POLICY = "{}";
@@ -194,9 +196,9 @@ public class BedrockService implements ResourceProvider {
         }
 
         String guardrailId = newGuardrailId();
-        String guardrailArn = regionResolver.buildArn("bedrock", region, "guardrail/" + guardrailId);
+        String guardrailArn = regionResolver.buildArn("bedrock", region, BedrockResourceType.GUARDRAIL.prefix() + guardrailId);
         Map<String, String> tags = parseTagList(request.get("tags"));
-        if (tags.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(tags) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(guardrailArn, tags.size());
         }
         Instant now = Instant.now();
@@ -249,6 +251,17 @@ public class BedrockService implements ResourceProvider {
 
         guardrails.put(storageKey(region, guardrail.getGuardrailId(), DRAFT_VERSION), guardrail);
         LOG.infov("Updated Bedrock guardrail: {0}", guardrail.getGuardrailId());
+        return guardrail;
+    }
+
+    /**
+     * Puts back what an UpdateGuardrail changed. The tags and the resource policy have requests of their own and stay
+     * as they are.
+     */
+    public synchronized Guardrail restoreGuardrail(Guardrail earlier, String region) {
+        Guardrail guardrail = getGuardrail(earlier.getGuardrailId(), DRAFT_VERSION, region);
+        copySettings(earlier, guardrail);
+        guardrails.put(storageKey(region, guardrail.getGuardrailId(), DRAFT_VERSION), guardrail);
         return guardrail;
     }
 
@@ -387,7 +400,7 @@ public class BedrockService implements ResourceProvider {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String arn = regionResolver.buildArn("bedrock", region, APPLICATION_INFERENCE_PROFILE_PREFIX + id);
         Map<String, String> initialTags = tags == null ? Map.of() : Map.copyOf(tags);
-        if (initialTags.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(initialTags) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(arn, initialTags.size());
         }
         Instant now = Instant.now();
@@ -657,6 +670,16 @@ public class BedrockService implements ResourceProvider {
                 && regionResolver.partitionForRegion(region).equals(arn.partition());
     }
 
+    /**
+     * Whether the guardrail ARN {@code arn} names one of the caller's guardrails in {@code region}: an ARN of the
+     * caller's account, of that Region and its partition. A guardrail of another account or Region is none Bedrock
+     * holds for the caller there, so a request naming it is refused before any guardrail is read.
+     */
+    public boolean namesCallersGuardrail(AwsArnUtils.Arn arn, String region) {
+        return isBedrockArnIn(arn, region) && arn.accountId().equals(regionResolver.getAccountId())
+                && arn.resource().startsWith(GUARDRAIL_RESOURCE_PREFIX);
+    }
+
     /** AWS's answer to a model identifier it cannot resolve, at the control plane and at the runtime alike. */
     public static AwsException invalidModelIdentifier() {
         return new AwsException("ValidationException", "The provided model identifier is invalid.", 400);
@@ -905,7 +928,7 @@ public class BedrockService implements ResourceProvider {
             ApplicationInferenceProfile profile = getApplicationInferenceProfile(resourceArn, region);
             Map<String, String> merged = new HashMap<>(profile.getTags() != null ? profile.getTags() : Map.of());
             merged.putAll(tags);
-            if (merged.size() > TAGS_PER_RESOURCE_MAX) {
+            if (SystemTags.counted(merged) > TAGS_PER_RESOURCE_MAX) {
                 throw tooManyTags(profile.getInferenceProfileArn(), merged.size());
             }
             applicationInferenceProfiles.put(applicationProfileKey(region, profile.getInferenceProfileId()),
@@ -917,7 +940,7 @@ public class BedrockService implements ResourceProvider {
                 ? new HashMap<>()
                 : new HashMap<>(guardrail.getTags());
         merged.putAll(tags);
-        if (merged.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(merged) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(guardrail.getGuardrailArn(), merged.size());
         }
         guardrail.setTags(merged);
@@ -1091,23 +1114,28 @@ public class BedrockService implements ResourceProvider {
         Guardrail copy = new Guardrail();
         copy.setGuardrailId(source.getGuardrailId());
         copy.setGuardrailArn(source.getGuardrailArn());
-        copy.setName(source.getName());
-        copy.setDescription(source.getDescription());
-        copy.setBlockedInputMessaging(source.getBlockedInputMessaging());
-        copy.setBlockedOutputsMessaging(source.getBlockedOutputsMessaging());
-        copy.setKmsKeyArn(source.getKmsKeyArn());
         copy.setCreatedAt(source.getCreatedAt());
-        copy.setUpdatedAt(source.getUpdatedAt());
         copy.setTags(source.getTags() != null ? new HashMap<>(source.getTags()) : new HashMap<>());
         copy.setAccountId(source.getAccountId());
-        copy.setTopicPolicy(source.getTopicPolicy());
-        copy.setContentPolicy(source.getContentPolicy());
-        copy.setWordPolicy(source.getWordPolicy());
-        copy.setSensitiveInformationPolicy(source.getSensitiveInformationPolicy());
-        copy.setContextualGroundingPolicy(source.getContextualGroundingPolicy());
-        copy.setAutomatedReasoningPolicy(source.getAutomatedReasoningPolicy());
-        copy.setCrossRegionDetails(source.getCrossRegionDetails());
+        copySettings(source, copy);
         return copy;
+    }
+
+    /** What an UpdateGuardrail sets. */
+    private static void copySettings(Guardrail source, Guardrail target) {
+        target.setName(source.getName());
+        target.setDescription(source.getDescription());
+        target.setBlockedInputMessaging(source.getBlockedInputMessaging());
+        target.setBlockedOutputsMessaging(source.getBlockedOutputsMessaging());
+        target.setKmsKeyArn(source.getKmsKeyArn());
+        target.setUpdatedAt(source.getUpdatedAt());
+        target.setTopicPolicy(source.getTopicPolicy());
+        target.setContentPolicy(source.getContentPolicy());
+        target.setWordPolicy(source.getWordPolicy());
+        target.setSensitiveInformationPolicy(source.getSensitiveInformationPolicy());
+        target.setContextualGroundingPolicy(source.getContextualGroundingPolicy());
+        target.setAutomatedReasoningPolicy(source.getAutomatedReasoningPolicy());
+        target.setCrossRegionDetails(source.getCrossRegionDetails());
     }
 
     private int nextVersionNumber(String guardrailId, String region) {
@@ -1226,7 +1254,7 @@ public class BedrockService implements ResourceProvider {
         if (statements.isEmpty()) {
             throw invalidResourcePolicy("resourcePolicy has no Statement.");
         }
-        String accountRoot = regionResolver.buildGlobalArn("iam", "root");
+        String accountRoot = regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix());
         for (JsonNode statement : statements) {
             if (!"Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
                 throw invalidResourcePolicy("Every statement must have Effect Allow.");
@@ -1424,7 +1452,7 @@ public class BedrockService implements ResourceProvider {
     }
 
     public static void validateTagListSize(JsonNode tagsNode, String errorCode, String propertyName) {
-        if (tagsNode.size() > TAG_LIST_MAX) {
+        if (SystemTags.counted(tagsNode) > TAG_LIST_MAX) {
             throw new AwsException(errorCode,
                     propertyName + " must have at most " + TAG_LIST_MAX + " items.", 400);
         }

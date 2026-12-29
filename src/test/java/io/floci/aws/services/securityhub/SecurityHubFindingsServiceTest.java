@@ -21,15 +21,24 @@ import java.time.Clock;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SecurityHubFindingsServiceTest {
@@ -46,7 +55,8 @@ class SecurityHubFindingsServiceTest {
     private AccountAwareStorageBackend<Map<String, ObjectNode>> storage;
     private SecurityHubFindingsService service;
     private SecurityHubService hub;
-    private AutomationRuleService rules;
+    private final SecurityHubEventPublisher events = mock(SecurityHubEventPublisher.class);
+    private final SecurityHubAutomationRulesService rules = mock(SecurityHubAutomationRulesService.class);
 
     @BeforeEach
     void setUp() {
@@ -55,9 +65,8 @@ class SecurityHubFindingsServiceTest {
         SecurityHubState state = new SecurityHubState();
         state.setEnabled(true);
         when(hub.state(anyString())).thenReturn(state);
-        rules = mock(AutomationRuleService.class);
-        when(rules.findingRules(anyString())).thenReturn(new FindingRules(List.of()));
-        service = service(ACCOUNT);
+        service = new SecurityHubFindingsService(storage, hub, new RegionResolver(REGION, ACCOUNT), events, rules,
+                Clock.systemUTC());
     }
 
     @Test
@@ -98,14 +107,14 @@ class SecurityHubFindingsServiceTest {
     void importedFindingSurvivesPersistentStoreRestart() {
         StorageFactory firstFactory = persistentFactory();
         SecurityHubFindingsService first = new SecurityHubFindingsService(firstFactory, hub,
-                rules, new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
+                new RegionResolver(REGION, ACCOUNT), events, rules, Clock.systemUTC());
         assertEquals(1, first.batchImportFindings(REGION, batch(finding("persisted", ACCOUNT, REGION)))
                 .successCount());
         firstFactory.shutdownAll();
 
         StorageFactory secondFactory = persistentFactory();
         SecurityHubFindingsService reopened = new SecurityHubFindingsService(secondFactory, hub,
-                rules, new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
+                new RegionResolver(REGION, ACCOUNT), events, rules, Clock.systemUTC());
         assertEquals("persisted", onlyFinding(reopened, REGION).path("Id").asString());
         secondFactory.shutdownAll();
     }
@@ -468,6 +477,174 @@ class SecurityHubFindingsServiceTest {
     }
 
     @Test
+    void anUpdateSetsWhatItGivesAndLeavesTheProvidersTime() {
+        service.batchImportFindings(REGION, batch(finding("one", ACCOUNT, REGION), finding("two", ACCOUNT, REGION)));
+        ObjectNode update = update("one", "one", "missing");
+        update.put("Confidence", 42);
+        update.putObject("Note").put("Text", "Looked at it").put("UpdatedBy", "analyst");
+        update.putObject("Severity").put("Label", "CRITICAL");
+        update.putObject("UserDefinedFields").put("ticket", "T-1");
+        update.putObject("Workflow").put("Status", "NOTIFIED");
+
+        SecurityHubFindingsService.UpdateResult result = service.batchUpdateFindings(REGION, update);
+
+        assertEquals(List.of("one"), result.processed().stream().map(id -> id.path("Id").asString()).toList());
+        assertEquals(List.of("DuplicatedFindingIdentifier: Finding Identifier is duplicated",
+                        "FindingNotFound: Finding Not Found"),
+                result.failures().stream().map(failure -> failure.errorCode() + ": " + failure.errorMessage()).toList());
+        ObjectNode updated = found("one");
+        assertEquals(42, updated.path("Confidence").asInt());
+        assertEquals("Looked at it", updated.path("Note").path("Text").asString());
+        assertTrue(updated.path("Note").has("UpdatedAt"));
+        assertEquals("CRITICAL", updated.path("Severity").path("Label").asString());
+        assertEquals(90, updated.path("Severity").path("Normalized").asInt());
+        assertEquals("MEDIUM", updated.path("FindingProviderFields").path("Severity").path("Label").asString());
+        assertEquals("T-1", updated.path("UserDefinedFields").path("ticket").asString());
+        assertEquals("NOTIFIED", updated.path("Workflow").path("Status").asString());
+        assertEquals(CREATED_AT, updated.path("UpdatedAt").asString());
+        assertTrue(updated.propertyNames().stream().noneMatch(name -> name.startsWith("Floci")), updated::toString);
+        assertEquals("NEW", found("two").path("Workflow").path("Status").asString());
+        verify(events, times(3)).imported(eq(ACCOUNT), eq(REGION), any());
+        verify(events).imported(ACCOUNT, REGION, updated);
+    }
+
+    @Test
+    void theAdministratorGetsTheEventsOfItsMembersFindings() {
+        when(hub.administratorOf(REGION, ACCOUNT)).thenReturn(Optional.of(OTHER_ACCOUNT));
+        service.batchImportFindings(REGION, batch(finding("one", ACCOUNT, REGION)));
+        for (String account : List.of(ACCOUNT, OTHER_ACCOUNT)) {
+            verify(events).imported(account, REGION, found("one"));
+        }
+    }
+
+    @Test
+    void whatAnUpdateSetIsNotTakenOverFromTheProviderAgain() {
+        service.batchImportFindings(REGION, batch(finding("one", ACCOUNT, REGION)));
+        ObjectNode update = update("one");
+        update.putObject("Severity").put("Normalized", 5);
+        update.putObject("Workflow").put("Status", "SUPPRESSED");
+        service.batchUpdateFindings(REGION, update);
+
+        ObjectNode again = finding("one", ACCOUNT, REGION);
+        again.put("UpdatedAt", "2026-11-06T11:00:00Z");
+        again.putObject("Severity").put("Label", "HIGH");
+        again.putArray("Types").add("TTPs/Other");
+        service.batchImportFindings(REGION, batch(again));
+
+        ObjectNode read = found("one");
+        assertEquals("LOW", read.path("Severity").path("Label").asString());
+        assertEquals("HIGH", read.path("FindingProviderFields").path("Severity").path("Label").asString());
+        // The update did not give the types.
+        assertEquals("TTPs/Other", read.path("Types").path(0).asString());
+        assertEquals("SUPPRESSED", read.path("Workflow").path("Status").asString());
+    }
+
+    @Test
+    void anUpdateLeavesTheAttributesItGivesNoValue() {
+        service.batchImportFindings(REGION, batch(finding("one", ACCOUNT, REGION)));
+        ObjectNode update = update("one");
+        update.putObject("UserDefinedFields").put("ticket", "T-1");
+        update.putObject("Workflow").put("Status", "SUPPRESSED");
+        service.batchUpdateFindings(REGION, update);
+        ObjectNode before = found("one");
+
+        ObjectNode empty = update("one");
+        for (String field : List.of("Severity", "UserDefinedFields", "Workflow")) {
+            empty.putObject(field);
+        }
+        empty.putArray("Types");
+        ObjectNode nulls = update("one");
+        nulls.putObject("Severity").putNull("Label").put("Other", "HIGH");
+        nulls.putObject("Workflow").putNull("Status").put("Other", "NEW");
+        for (ObjectNode each : List.of(empty, nulls)) {
+            assertEquals(1, service.batchUpdateFindings(REGION, each).processed().size());
+            assertEquals(before, found("one"));
+        }
+
+        // Nor do they keep the provider's next severity and types out.
+        ObjectNode again = finding("one", ACCOUNT, REGION).put("UpdatedAt", "2026-11-06T11:00:00Z");
+        again.putObject("Severity").put("Label", "HIGH");
+        again.putArray("Types").add("TTPs/Other");
+        service.batchImportFindings(REGION, batch(again));
+        assertEquals("HIGH", found("one").path("Severity").path("Label").asString());
+        assertEquals("TTPs/Other", found("one").path("Types").path(0).asString());
+    }
+
+    @Test
+    void aFindingFailingOrActiveAgainIsNewAgainOnceNotifiedOrResolved() {
+        ObjectNode passed = finding("failing", ACCOUNT, REGION);
+        ((ObjectNode) passed.path("Compliance")).put("Status", "PASSED");
+        ObjectNode archived = finding("active", ACCOUNT, REGION).put("RecordState", "ARCHIVED");
+        ObjectNode suppressed = finding("suppressed", ACCOUNT, REGION).put("RecordState", "ARCHIVED");
+        ObjectNode unchanged = finding("unchanged", ACCOUNT, REGION);
+        service.batchImportFindings(REGION, batch(passed, archived, suppressed, unchanged));
+        setWorkflow("RESOLVED", "failing", "unchanged");
+        setWorkflow("NOTIFIED", "active");
+        setWorkflow("SUPPRESSED", "suppressed");
+
+        ObjectNode[] again = Stream.of("failing", "active", "suppressed", "unchanged")
+                .map(id -> finding(id, ACCOUNT, REGION).put("UpdatedAt", "2026-11-06T11:00:00Z"))
+                .toArray(ObjectNode[]::new);
+        service.batchImportFindings(REGION, batch(again));
+
+        assertEquals(List.of("NEW", "NEW", "SUPPRESSED", "RESOLVED"), Stream.of("failing", "active", "suppressed",
+                "unchanged").map(id -> found(id).path("Workflow").path("Status").asString()).toList());
+    }
+
+    @Test
+    void anUpdateBeyondTheLimitsOfAFindingChangesNone() {
+        service.batchImportFindings(REGION, batch(finding("one", ACCOUNT, REGION)));
+        ObjectNode longNote = update("one");
+        longNote.putObject("Note").put("Text", "x".repeat(513)).put("UpdatedBy", "analyst");
+        ObjectNode manyRelated = update("one");
+        ArrayNode related = manyRelated.putArray("RelatedFindings");
+        for (int index = 0; index < 11; index++) {
+            related.addObject().put("Id", "related-" + index).put("ProductArn", productArn(ACCOUNT, REGION));
+        }
+        for (ObjectNode update : List.of(longNote, manyRelated)) {
+            assertEquals(List.of("InvalidInput"), service.batchUpdateFindings(REGION, update).failures().stream()
+                    .map(SecurityHubFindingsService.UpdateFailure::errorCode).toList());
+        }
+        ObjectNode large = finding("large", ACCOUNT, REGION);
+        large.putObject("ProductFields").put("payload", "x".repeat(239 * 1024));
+        service.batchImportFindings(REGION, batch(large));
+        ObjectNode fields = update("large");
+        for (int index = 0; index < 50; index++) {
+            fields.withObject("UserDefinedFields").put("field-" + index, "y".repeat(1024));
+        }
+        assertEquals(List.of("FindingSizeExceeded"), service.batchUpdateFindings(REGION, fields).failures().stream()
+                .map(SecurityHubFindingsService.UpdateFailure::errorCode).toList());
+        assertFalse(found("one").has("Note") || found("one").has("RelatedFindings")
+                || found("large").has("UserDefinedFields"));
+
+        ObjectNode unknownStatus = update("one");
+        unknownStatus.putObject("Workflow").put("Status", "DONE");
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.batchUpdateFindings(REGION, unknownStatus)).getErrorCode());
+        assertEquals("InvalidInputException", assertThrows(AwsException.class, () -> service.batchUpdateFindings(REGION,
+                update(IntStream.range(0, 101).mapToObj(Integer::toString).toArray(String[]::new)))).getErrorCode());
+    }
+
+    private void setWorkflow(String status, String... ids) {
+        ObjectNode update = update(ids);
+        update.putObject("Workflow").put("Status", status);
+        assertEquals(ids.length, service.batchUpdateFindings(REGION, update).processed().size());
+    }
+
+    private ObjectNode update(String... ids) {
+        ObjectNode request = objectMapper.createObjectNode();
+        ArrayNode identifiers = request.putArray("FindingIdentifiers");
+        for (String id : ids) {
+            identifiers.addObject().put("Id", id).put("ProductArn", productArn(ACCOUNT, REGION));
+        }
+        return request;
+    }
+
+    private ObjectNode found(String id) {
+        return findWithFilter("Id", id).getFirst();
+    }
+
+    @Test
     void firstImportAcceptsFindingUpdatedAfterItWasCreated() {
         ObjectNode updatedBeforeImport = finding("updated-before-import", ACCOUNT, REGION);
         updatedBeforeImport.put("UpdatedAt", "2026-11-06T11:00:00Z");
@@ -671,10 +848,29 @@ class SecurityHubFindingsServiceTest {
         differentFilter.set("RecordState", predicates("ACTIVE", "EQUALS"));
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, query(differentFilter, 1, first.nextToken()))).getErrorCode());
-        SecurityHubFindingsService other = service(OTHER_ACCOUNT);
+        SecurityHubFindingsService other = new SecurityHubFindingsService(storage, hub,
+                new RegionResolver(REGION, OTHER_ACCOUNT), events, rules, Clock.systemUTC());
         assertTrue(other.getFindings(REGION, objectMapper.createObjectNode()).items().isEmpty());
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> other.getFindings(REGION, query(null, 1, first.nextToken()))).getErrorCode());
+    }
+
+    @Test
+    void findingsComeInTheOrderAskedForPageByPage() {
+        for (String label : List.of("LOW", "CRITICAL", "HIGH", "MEDIUM")) {
+            ObjectNode finding = finding(label, ACCOUNT, REGION);
+            finding.putObject("Severity").put("Label", label);
+            service.batchImportFindings(REGION, batch(finding));
+        }
+        ObjectNode request = query(null, 3, null);
+        request.putArray("SortCriteria").addObject().put("Field", "SeverityLabel").put("SortOrder", "desc");
+        PaginatedResult<ObjectNode> page = service.getFindings(REGION, request);
+        assertEquals(List.of("CRITICAL", "HIGH", "MEDIUM"), page.items().stream()
+                .map(finding -> finding.path("Id").asString()).toList());
+        request.put("NextToken", page.nextToken());
+        PaginatedResult<ObjectNode> last = service.getFindings(REGION, request);
+        assertEquals("LOW", last.items().getFirst().path("Id").asString());
+        assertNull(last.nextToken());
     }
 
     @Test
@@ -684,11 +880,11 @@ class SecurityHubFindingsServiceTest {
                     () -> service.getFindings(REGION, query(null, size, null))).getErrorCode());
         }
         ObjectNode sort = objectMapper.createObjectNode();
-        sort.putArray("SortCriteria");
+        sort.putArray("SortCriteria").addObject().put("Field", "Nonsense");
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, sort)).getErrorCode());
         ObjectNode unsupported = objectMapper.createObjectNode();
-        unsupported.set("Keyword", predicates("title", "EQUALS"));
+        unsupported.set("Nonsense", predicates("title", "EQUALS"));
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, query(unsupported, null, null))).getErrorCode());
 
@@ -696,11 +892,6 @@ class SecurityHubFindingsServiceTest {
         when(hub.state(anyString())).thenReturn(disabled);
         assertEquals("InvalidAccessException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, objectMapper.createObjectNode())).getErrorCode());
-    }
-
-    private SecurityHubFindingsService service(String account) {
-        return new SecurityHubFindingsService(storage, hub, rules, new RegionResolver(REGION, account),
-                Clock.systemUTC());
     }
 
     private List<ObjectNode> findWithFilter(String field, String value) {

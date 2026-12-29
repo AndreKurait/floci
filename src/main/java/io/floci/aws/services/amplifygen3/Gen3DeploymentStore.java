@@ -69,6 +69,11 @@ public class Gen3DeploymentStore {
         return deployments.get(key(region, appName, environmentName, id));
     }
 
+    /** As above, in the account {@code accountId} instead of the caller's. */
+    Optional<Gen3Deployment> find(String accountId, String region, String appName, String environmentName, String id) {
+        return deployments.getForAccount(accountId, key(region, appName, environmentName, id));
+    }
+
     /** The deployment of a host name, which has the name of its app in any case. */
     Optional<Gen3Deployment> inAnyAccount(String appName, String id) {
         return deployments.scanAllAccountEntries(key -> key.endsWith("/" + id)).stream()
