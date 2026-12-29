@@ -2930,6 +2930,17 @@ Launch templates store versioned launch data. New template versions can be creat
 Deleting versions updates `$Latest` to the highest surviving version. New versions receive numbers
 above every previously issued version, including deleted versions, and the counter survives restart.
 
+Every call that names a template or a version which isn't there is refused with AWS's code and names it:
+`InvalidLaunchTemplateId.NotFound`, `InvalidLaunchTemplateName.NotFoundException` and, for a version of a template that
+is there, `InvalidLaunchTemplateId.VersionNotFound`. A template name that cannot exist is
+`InvalidLaunchTemplateName.MalformedException`, and a version that is neither a number nor `$Default` or `$Latest`
+is `InvalidParameterValue`. `DeleteLaunchTemplateVersions` answers what isn't there for each version instead, and
+refuses a version that is no number, like `MinVersion` and `MaxVersion` of `DescribeLaunchTemplateVersions`, with
+`InvalidLaunchTemplateVersion.Malformed`.
+`DescribeLaunchTemplateVersions` takes version numbers only with a template, without one `$Default` and `$Latest`
+alone. `RunInstances` uses the default version where none is given; `CreateFleet` refuses that
+with `MissingParameter`, though not on a dry run.
+
 `ModifyLaunchTemplate` honors `DryRun` for requests by template ID or name. A valid
 dry run returns `DryRunOperation` with HTTP 412 and leaves the default version,
 latest version, and stored launch data unchanged.

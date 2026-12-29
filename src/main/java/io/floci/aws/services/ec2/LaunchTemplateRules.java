@@ -27,6 +27,7 @@ final class LaunchTemplateRules {
             "Operator", "Placement", "PrivateDnsNameOptions", "RamDiskId", "SecondaryInterface", "SecurityGroup",
             "SecurityGroupId", "TagSpecification", "UserData");
     private static final Pattern NAME = Pattern.compile("[a-zA-Z0-9().\\-/_]{3,128}");
+    private static final Pattern VERSION_NUMBER = Pattern.compile("[-+]?[0-9]{1,18}");
     private static final int DESCRIPTION_LENGTH = 255;
     private static final int LISTED_INSTANCE_TYPES = 400;
     private static final Pattern LISTED_INSTANCE_TYPE = Pattern.compile("[a-zA-Z0-9.*-]{1,30}");
@@ -82,6 +83,45 @@ final class LaunchTemplateRules {
                     + "between 3 and 128 characters, and may contain letters, numbers, and the following characters: "
                     + "- ( ) . / _.", 400);
         }
+    }
+
+    /** What AWS answers to an id no template has. */
+    static AwsException idNotFound(String id) {
+        return new AwsException("InvalidLaunchTemplateId.NotFound",
+                "The specified launch template, with template ID " + id + ", does not exist.", 400);
+    }
+
+    /** What AWS answers to a name no template has: one that none can have is malformed. */
+    static AwsException nameNotFound(String name) {
+        requireName(name);
+        return new AwsException("InvalidLaunchTemplateName.NotFoundException",
+                "The specified launch template, with template name " + name + ", does not exist.", 400);
+    }
+
+    /** Refuses version numbers where no template is named: what AWS then lists is that of all templates. */
+    static void requireTemplateOfVersions(String id, String name, List<String> versions) {
+        boolean named = (id != null && !id.isBlank()) || (name != null && !name.isBlank());
+        if (!named && !Set.of("$Latest", "$Default").containsAll(versions)) {
+            throw invalidValue("To describe the launch template data for all your launch templates, for ‘--versions’ "
+                    + "specify ‘$Latest’, ‘$Default’, or both, and omit ‘--launch-template-id’, "
+                    + "‘--launch-template-name’, and version numbers. To describe the launch template data for a "
+                    + "specific launch template, specify ‘--launch-template-id’ or ‘--launch-template-name’, and for "
+                    + "‘--versions’ specify one or more of the following values: ‘$Latest’, ‘$Default’, or one or more "
+                    + "version numbers.");
+        }
+    }
+
+    static AwsException versionNotFound(String message) {
+        return new AwsException("InvalidLaunchTemplateId.VersionNotFound", message, 400);
+    }
+
+    /** The number {@code version} is, once {@code $Default} and {@code $Latest} are read as theirs; else refused. */
+    static String versionNumber(String version) {
+        if (!VERSION_NUMBER.matcher(version).matches()) {
+            throw invalidValue("Invalid launch template version: either '$Default', '$Latest', or a numeric version "
+                    + "are allowed.");
+        }
+        return Long.toString(Long.parseLong(version));
     }
 
     static void requireDescription(String description) {

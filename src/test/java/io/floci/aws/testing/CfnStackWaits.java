@@ -241,6 +241,10 @@ public final class CfnStackWaits {
         return stacks.getFirst();
     }
 
+    /** What the resource of {@link #failingResourceAfter} fails with. */
+    public static final String FAILING_RESOURCE_REASON =
+            "The specified launch template, with template ID lt-0123456789abcdef0, does not exist.";
+
     /**
      * A resource to append to a template's {@code Resources}, after the one named {@code logicalId}:
      * an instance that names a launch template that does not exist, so it fails once that resource

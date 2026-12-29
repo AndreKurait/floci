@@ -6915,6 +6915,10 @@ public class Ec2QueryHandler {
         if (versions.isEmpty()) {
             versions = getList(p, "Versions");
         }
+        if (versions.stream().anyMatch(String::isBlank)) {
+            throw new AwsException("MissingParameter", "The launch template version number cannot be empty.", 400);
+        }
+        LaunchTemplateRules.requireTemplateOfVersions(id, name, versions);
         service.requireLaunchTemplate(region, id, name);
         PaginatedResult<LaunchTemplate> launchTemplates = page.of(service.describeLaunchTemplateVersions(
                 region,

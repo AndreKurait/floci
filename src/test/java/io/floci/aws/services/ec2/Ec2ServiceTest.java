@@ -17941,7 +17941,7 @@ class Ec2ServiceTest {
         service.deleteLaunchTemplateVersions("us-east-1", template.getLaunchTemplateId(), null, List.of("2"), false);
         AwsException error = assertThrows(AwsException.class, () -> service.resolveLaunchTemplateData(
                 "us-east-1", template.getLaunchTemplateId(), null, "2"));
-        assertEquals("InvalidLaunchTemplateVersion.NotFound", error.getErrorCode());
+        assertEquals("InvalidLaunchTemplateId.VersionNotFound", error.getErrorCode());
         assertNotNull(service.resolveLaunchTemplateData("us-east-1", template.getLaunchTemplateId(), null, "1"));
     }
 
