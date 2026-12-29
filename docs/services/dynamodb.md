@@ -1217,7 +1217,7 @@ DynamoDB cannot use. Reports are written once, when the operation ends, instead 
 [multi-Region strong consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrsc.html),
 and `GlobalTableWitnessUpdates` gives it a witness. `DescribeTable` returns both. Floci serves every
 replica from one table, so what the mode changes here is which requests are refused, each with a
-`ValidationException` in Floci's own words:
+`ValidationException`, in Floci's own words where AWS's are not known:
 
 - **Three Regions.** The request adds two replicas, or one replica and a witness, all in the Regions
   AWS supports for this mode.
@@ -1229,6 +1229,8 @@ replica from one table, so what the mode changes here is which requests are refu
   table that has it.
 
 `ReplicatedWriteConflictException` is never returned.
+
+With eventual consistency, the default, one `UpdateTable` adds one replica.
 
 ## Replica auto scaling
 

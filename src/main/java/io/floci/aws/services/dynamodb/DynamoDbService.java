@@ -119,8 +119,8 @@ public class DynamoDbService implements AccountPurgeable {
 
     static final String RESOURCE_IN_USE = "Attempt to change a resource which is still in use: ";
 
-    private static final String LOCAL_REPLICA_UPDATE_ERROR =
-            "Cannot add, delete, or update the local region through ReplicaUpdates. "
+    static final String LOCAL_REPLICA_UPDATE_ERROR =
+            "Cannot add or delete the local region through ReplicaUpdates. "
                     + "Use CreateTable, DeleteTable, or UpdateTable as required.";
 
     private static final Logger LOG = Logger.getLogger(DynamoDbService.class);
@@ -296,6 +296,10 @@ public class DynamoDbService implements AccountPurgeable {
 
     void allowUnknownRegions(boolean allowed) {
         this.unknownRegionsAllowed = allowed;
+    }
+
+    boolean unknownRegionsAllowed() {
+        return unknownRegionsAllowed;
     }
 
     private static DynamoDbNativeEngine engine(EmulatorConfig config) {
@@ -4129,7 +4133,6 @@ public class DynamoDbService implements AccountPurgeable {
         // The checks that come before the table is looked for keep coming first.
         validateReplicaRegions(addRegions, region);
         validateReplicaRegions(removeRegions, region);
-        validateReplicaRegions(updateRegions, region);
         synchronized (tableControlLock(tableName, region)) {
             return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, consistency, false,
                     region);
@@ -4372,24 +4375,6 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     /**
-     * UpdateTable names a replica Region no partition publishes: AWS refuses it before it reads the table, in the words
-     * measured on 2026-12-17, whatever the label (a Region AWS publishes that the current global tables do not serve is
-     * a separate refusal, not made here). A deployment that opted into unknown Regions keeps them.
-     */
-    private void requireKnownReplicaRegions(List<String> addRegions) {
-        if (addRegions == null) {
-            return;
-        }
-        for (String replicaRegion : addRegions) {
-            if (replicaRegion != null && !replicaRegion.isBlank() && refusesRegion(replicaRegion)) {
-                throw new AwsException("ValidationException", "Region " + replicaRegion + " is not supported. The latest"
-                        + " version of global tables are only supported in the following regions: ["
-                        + String.join(", ", DynamoDbGlobalTableRegions.CURRENT) + "].", 400);
-            }
-        }
-    }
-
-    /**
      * CreateGlobalTable's ReplicationGroup member that no partition publishes is a validation error on the member's
      * enum, numbered from one, as measured on AWS on 2026-12-17. Checked before the table is read.
      */
@@ -4433,9 +4418,8 @@ public class DynamoDbService implements AccountPurgeable {
     public void validateReplicaUpdates(String tableName, List<String> addRegions,
                                        List<String> removeRegions, List<String> updateRegions,
                                        DynamoDbConsistencyChange consistency, String region) {
-        requireKnownReplicaRegions(addRegions);
-        requireKnownReplicaRegions(removeRegions);
-        validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, consistency, region);
+        requireReplicas(removeRegions, validateReplicaUpdatesAndGetTable(
+                tableName, addRegions, removeRegions, updateRegions, consistency, region));
     }
 
     private TableDefinition validateReplicaUpdatesAndGetTable(
@@ -4443,22 +4427,25 @@ public class DynamoDbService implements AccountPurgeable {
             List<String> updateRegions, DynamoDbConsistencyChange consistency, String region) {
         validateReplicaRegions(addRegions, region);
         validateReplicaRegions(removeRegions, region);
-        validateReplicaRegions(updateRegions, region);
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-        if (updateRegions != null) {
-            for (String replicaRegion : updateRegions) {
-                if (!table.getReplicaRegions().contains(replicaRegion)) {
-                    throw new AwsException("ValidationException",
-                            "Replica " + replicaRegion + " does not exist", 400);
-                }
-            }
-        }
+        requireReplicas(updateRegions, table);
         consistency.requireAllowed(table, addRegions != null ? addRegions : List.of(),
                 removeRegions != null ? removeRegions : List.of(), region);
         return table;
+    }
+
+    private static void requireReplicas(List<String> regions, TableDefinition table) {
+        if (regions != null && !currentReplicaRegions(table).containsAll(regions)) {
+            throw replicaNotFound();
+        }
+    }
+
+    static AwsException replicaNotFound() {
+        return new AwsException("ValidationException", "Replica specified in the Replica Update or Replica Delete "
+                + "action of the request was not found.", 400);
     }
 
     private static void validateReplicaRegions(List<String> replicaRegions, String localRegion) {
