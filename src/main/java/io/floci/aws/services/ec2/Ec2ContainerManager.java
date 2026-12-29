@@ -480,6 +480,7 @@ public class Ec2ContainerManager {
         }
         String helperId = namespace.helperId();
         String address = namespace.transportAddress();
+        boolean ipv6 = restoreGuestIpv6(instance, region, namespace);
         InstanceNetworkInterface eni = instance.getNetworkInterfaces().getFirst();
         String logical = instance.getLogicalPrivateIpAddress() != null
                 ? instance.getLogicalPrivateIpAddress() : eni.getPrivateIpAddress();
@@ -490,7 +491,8 @@ public class Ec2ContainerManager {
                                 .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), held,
                         nativePeerDependencies.connections(), true,
                         address.equals(namespace.privateAddress()) ? Set.of() : Set.of(namespace.privateAddress()),
-                        CallerRelay.listeners(address), nativePeerDependencies.dependencies()), helperId, lists));
+                        CallerRelay.listeners(address), nativePeerDependencies.dependencies(), false, ipv6),
+                        helperId, lists));
     }
 
     /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
@@ -1586,7 +1588,8 @@ public class Ec2ContainerManager {
                                             .collect(Collectors.toSet()), held, nativePeerDependencies.connections(),
                                     true, vpcAddress == null ? Set.of() : Set.of(vpcAddress),
                                     CallerRelay.listeners(guarded.transportAddress()),
-                                    nativePeerDependencies.dependencies()), guarded.helperId(), lists, false));
+                                    nativePeerDependencies.dependencies(), false, ipv6 && vpcAddress != null),
+                                    guarded.helperId(), lists, false));
                 }
                 if (vpcAddress != null) {
                     configureGuestIpv6(helperId, instance, region, vpcNetwork.get(), vpcAddress);
@@ -6345,6 +6348,35 @@ public class Ec2ContainerManager {
         LOG.infov("Configured IPv6 {0} for EC2 instance {1}", eni.getIpv6Addresses().get(0), instance.getInstanceId());
     }
 
+    /** Lets guests with IPv6 reach a load balancer's node; see {@link Ec2Ipv6VpcRouter#serve}. */
+    boolean serveIpv6Frontend(String region, String subnetId, String network, String helper, String privateAddress,
+                              String ipv6Address) {
+        return ipv6Router.serve(region, subnetId, network, helper, privateAddress, ipv6Address);
+    }
+
+    void withdrawIpv6Frontend(String helper) {
+        ipv6Router.withdraw(helper);
+    }
+
+    /**
+     * Gives a guest that starts again its IPv6 and its router back: a new Floci starts a router of its own, and a
+     * helper that was stopped has lost the address. False when it has none then, as for one launched without IPv6.
+     */
+    private boolean restoreGuestIpv6(Instance instance, String region, ProtectedNamespace namespace) {
+        if (guestIpv6(instance) == null) {
+            return false;
+        }
+        try {
+            String network = vpcNetworkManager.networkNameFor(instanceAccount(instance), region, instance.getVpcId())
+                    .orElseThrow(() -> new IllegalStateException("No network of " + instance.getVpcId()));
+            configureGuestIpv6(namespace.helperId(), instance, region, network, namespace.privateAddress());
+            return true;
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "EC2 instance {0} goes on without IPv6", instance.getInstanceId());
+            return false;
+        }
+    }
+
     static String[] guestIpv6Command(String vpcAddress, String ipv6Address, String vpcIpv6Block) {
         String script = String.join("\n",
                 "set -eu",
@@ -6352,6 +6384,9 @@ public class Ec2ContainerManager {
                 "[ -n \"$vpc\" ] || { echo \"no interface holds $1\" >&2; exit 3; }",
                 "[ \"$(sysctl -n \"net.ipv6.conf.$vpc.disable_ipv6\")\" = 0 ]"
                         + " || { echo \"IPv6 is not enabled on attached interface $vpc\" >&2; exit 4; }",
+                // Set up already: nothing to do, and interfaces attached since then keep their addresses.
+                "if [ -n \"$(ip -6 -o addr show dev \"$vpc\" to \"$2/128\")\" ]"
+                        + " && ip -6 route show default dev \"$vpc\" | grep -q 'via fe80:ec2::1 '; then exit 0; fi",
                 "for dev in $(ls /sys/class/net); do",
                 "  [ \"$dev\" = lo ] && continue",
                 "  [ \"$dev\" = \"$vpc\" ] && continue",

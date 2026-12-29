@@ -78,12 +78,29 @@ the resolver does not synthesize an IPv6 address.
 With VPC networks, an internet-facing `dualstack` load balancer whose node has an
 IPv6 address on Floci's Docker network answers AAAA with it, to a client in a VPC
 as to one outside. [As on AWS](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html#ip-address-type),
-the client's own routes decide whether it can use that address. Floci routes no
-IPv6 from a VPC to that address, also for a client that has IPv6 in its VPC. So a
-client there can reach the load balancer over IPv4 only, and has to fall back to
-it if it tries IPv6 first. With security groups enforced, a TCP connection to that
-address is refused at once, also where the client's groups allow it, so the
-fallback takes no time.
+the client's own routes decide whether it can use that address. An EC2 instance
+with [guest IPv6](ec2.md#guest-ipv6) can, with security groups and VPC routes enforced:
+
+- In the load balancer's own VPC it needs no gateway, as the VPC's local route covers IPv6.
+- From another VPC its subnet must route the address to an internet gateway or an
+  egress-only one, and the load balancer's subnet must route the instance's IPv6
+  address to an internet gateway. Without these routes the connection gets no answer.
+
+As on AWS, the node's network interface has an IPv6 address of its subnet while the type
+is `dualstack`; in a subnet without an IPv6 block the instance is treated like the clients
+below. The security groups on both sides decide as usual, and the load balancer's see the
+instance's own IPv6 address. Network ACLs are not enforced. When Floci cannot set up
+the path, it logs a warning and the instance is treated like the clients below.
+
+A process with raw network rights on an instance in the load balancer's own VPC can
+send single packets with a false IPv6 sender to the node. The answer goes to the real
+owner of that address, so it gets no connection. The source/destination check of AWS
+would drop such packets.
+
+Every other client in a VPC, such as a task or a function, has no IPv6 there and can
+reach the load balancer over IPv4 only. With security groups enforced, its TCP
+connection to the IPv6 address is refused at once, also where its groups allow it,
+so a client that tries IPv6 first falls back without a delay.
 
 ## Supported Actions
 

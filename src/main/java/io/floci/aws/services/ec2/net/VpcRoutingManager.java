@@ -2111,8 +2111,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             if (own.externalTransport != null) {
                 VpcFrontendIngress.Ipv6 ipv6 = own.externalIpv6 == null ? null : VpcFrontendIngress.Ipv6.fromRoutes(
                         own.externalIpv6, vpc, VpcRouteSelection.subnetRoutes(vpc, endpoint.subnet, topology.tables),
-                        topology.gateways, prefix -> ec2.getManagedPrefixListEntries(region, prefix, null)
-                                .stream().map(PrefixListEntry::getCidr).toList());
+                        topology.gateways, prefix -> prefixList(region, prefix),
+                        identity.ipv6InVpc() ? endpoint.privateDevice : null);
                 frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions, ipv6));
             }
         }
@@ -2143,10 +2143,43 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
                 identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
                 identity.controlListeners(), directApi, frontends, instanceIngress,
-                reads.localIpv6Routes(account, region, vpc), attachedInterfaces(endpoint, reads),
+                ipv6Destinations(endpoint, topology, reads), attachedInterfaces(endpoint, reads),
                 closedDevices.getOrDefault(endpoint.helper, ClosedDevices.NONE), translatedRoutes,
                 translations.toString());
         return script.equals(endpoint.applied) ? null : new EndpointPolicy(endpoint, script);
+    }
+
+    /**
+     * What the namespace may send IPv6 to: its VPC's blocks, and from a guest with IPv6 the nodes of dual-stack load
+     * balancers. On AWS such a node has an address of its subnet's block. A guest in the same VPC needs no gateway to
+     * it: "If the VPC has both IPv4 and IPV6 addresses, there is a local route for IPv4 and a local route for IPv6"
+     * (https://docs.aws.amazon.com/vpc/latest/userguide/RouteTables.html). One in another VPC needs its subnet's route
+     * to an internet gateway.
+     */
+    private List<String> ipv6Destinations(Endpoint endpoint, Topology topology, PassReads reads) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        String region = identity.region();
+        String vpc = identity.vpcId();
+        List<String> local = reads.localIpv6Routes(identity.accountId(), region, vpc);
+        if (!identity.ipv6InVpc()) {
+            return local;
+        }
+        List<Route> routes = VpcRouteSelection.subnetRoutes(vpc, endpoint.subnet, topology.tables);
+        List<String> nodes = new ArrayList<>();
+        publicAddresses.forEach((key, node) -> {
+            String address = node.externalIpv6;
+            Endpoint owner = endpoints.get(key);
+            if (address != null && owner != null && identity.hasIpv6PathTo(owner.identity) && !unavailableNamespaces.contains(node.namespace.id())
+                    && (identity.sameVpc(owner.identity) || VpcFrontendIngress.Ipv6.reaches(address, vpc, routes,
+                            topology.gateways, prefix -> prefixList(region, prefix)))) {
+                nodes.add(address + "/128");
+            }
+        });
+        return Stream.concat(local.stream(), nodes.stream().sorted()).toList();
+    }
+
+    private List<String> prefixList(String region, String id) {
+        return ec2.getManagedPrefixListEntries(region, id, null).stream().map(PrefixListEntry::getCidr).toList();
     }
 
     /** The routes in the order given, each allowed only where it keeps its destination in the VPC. */
@@ -2386,7 +2419,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     private List<VpcRouteSelection.Entry> routes(String region, String vpc, String subnet, Topology topology) {
         return VpcRouteSelection.entries(vpc, subnet, topology.tables, prefix ->
-                ec2.getManagedPrefixListEntries(region, prefix, null).stream().map(PrefixListEntry::getCidr).toList());
+                prefixList(region, prefix));
     }
 
     private boolean internet(String destination, List<VpcRouteSelection.Entry> routes, String vpc, Topology topology) {
