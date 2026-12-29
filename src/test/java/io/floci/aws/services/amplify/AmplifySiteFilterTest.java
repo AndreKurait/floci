@@ -44,6 +44,8 @@ class AmplifySiteFilterTest {
         EmulatorConfig settings = mock(EmulatorConfig.class);
         when(settings.hostname()).thenReturn(Optional.empty());
         when(settings.baseUrl()).thenReturn("http://floci:4566");
+        EmulatorConfig.DnsConfig dns = mock(EmulatorConfig.DnsConfig.class);
+        when(settings.dns()).thenReturn(dns);
         Instance<EmulatorConfig> config = mock(Instance.class);
         when(config.get()).thenReturn(settings);
         ContainerRequestContext request = mock(ContainerRequestContext.class);
