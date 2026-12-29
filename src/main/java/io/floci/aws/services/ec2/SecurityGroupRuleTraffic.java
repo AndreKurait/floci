@@ -111,10 +111,17 @@ final class SecurityGroupRuleTraffic {
                     + " protocols explicitly.", 400);
         }
         String protocol = SecurityGroupPolicy.normalizeProtocol(requested);
-        if ("-1".equals(protocol) || SecurityGroupPolicy.hasPorts(protocol)
-                || NUMBER.matcher(protocol).matches() && Integer.parseInt(protocol) <= 255) {
+        if ("-1".equals(protocol) || SecurityGroupPolicy.hasPorts(protocol) || isProtocolNumber(protocol)) {
             return protocol;
         }
-        throw new AwsException(INVALID, "Invalid value '" + requested + "' for IP protocol. Unknown protocol.", 400);
+        throw unknownProtocol(requested);
+    }
+
+    static boolean isProtocolNumber(String protocol) {
+        return protocol != null && NUMBER.matcher(protocol).matches() && Integer.parseInt(protocol) <= 255;
+    }
+
+    static AwsException unknownProtocol(String requested) {
+        return new AwsException(INVALID, "Invalid value '" + requested + "' for IP protocol. Unknown protocol.", 400);
     }
 }

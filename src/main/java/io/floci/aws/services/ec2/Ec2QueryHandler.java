@@ -125,6 +125,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -6007,6 +6008,8 @@ public class Ec2QueryHandler {
         Integer to = intOrNull(p, "PortRange.To");
         checkDryRun(p, "NetworkAclId", "RuleNumber", "Protocol", "RuleAction");
         requiredParam(p, "RuleNumber");
+        requiredParam(p, "Protocol");
+        requiredParam(p, "RuleAction");
         service.createNetworkAclEntry(region,
                 p.getFirst("NetworkAclId"),
                 ruleNumber,
@@ -7871,6 +7874,10 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
+    /** Outbound entries first, each direction by its rule numbers, as AWS lists them. */
+    private static final Comparator<NetworkAclEntry> NETWORK_ACL_ENTRY_ORDER = Comparator
+            .comparing(NetworkAclEntry::isEgress).reversed().thenComparingInt(NetworkAclEntry::getRuleNumber);
+
     private String networkAclXml(NetworkAcl acl) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("networkAclId", acl.getNetworkAclId())
@@ -7878,7 +7885,7 @@ public class Ec2QueryHandler {
                 .elem("default", String.valueOf(acl.isDefault()))
                 .elem("ownerId", acl.getOwnerId())
                 .start("entrySet");
-        for (NetworkAclEntry e : acl.getEntries()) {
+        for (NetworkAclEntry e : acl.getEntries().stream().sorted(NETWORK_ACL_ENTRY_ORDER).toList()) {
             xml.start("item")
                     .elem("ruleNumber", String.valueOf(e.getRuleNumber()))
                     .elem("protocol", e.getProtocol())

@@ -167,6 +167,26 @@ class CloudFormationNetworkAclEntryKeyChangeIntegrationTest {
         assertEntry(found.get("100/ingress"), "deny", 22);
     }
 
+    /** An update replaces the entry, which AWS refuses where there is none. The stack's deletion has nothing to do. */
+    @Test
+    void anEntryDeletedOutsideTheStackIsNotUpdated() {
+        stack.create(template(entry("Entry", "Acl", 100, false, "deny", 22, null)));
+        CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
+        String aclId = cfn.describeStackResource(request -> request
+                .stackName(stack.name()).logicalResourceId("Acl")).stackResourceDetail().physicalResourceId();
+        stack.client(Ec2Client.builder()).deleteNetworkAclEntry(request -> request.networkAclId(aclId).ruleNumber(100)
+                .egress(false));
+
+        stack.update(template(entry("Entry", "Acl", 100, false, "allow", 443, null)), "UPDATE_ROLLBACK_FAILED");
+
+        assertEquals("[]", entries("Acl").keySet().toString());
+        String refusal = cfn.describeStackEvents(request -> request.stackName(stack.name())).stackEvents().stream()
+                .filter(event -> "Entry".equals(event.logicalResourceId())
+                        && "UPDATE_FAILED".equals(event.resourceStatusAsString()))
+                .map(StackEvent::resourceStatusReason).findFirst().orElse("no UPDATE_FAILED event");
+        assertTrue(refusal.contains("no ingress entry with number 100 in network ACL " + aclId), refusal);
+    }
+
     /** The stack failed {@code logicalId} with the number already taken, as CreateNetworkAclEntry answers. */
     private void assertRefused(String logicalId, String status) {
         String refusal = stack.client(CloudFormationClient.builder())

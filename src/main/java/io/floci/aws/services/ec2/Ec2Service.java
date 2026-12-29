@@ -3918,6 +3918,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return routeTableId;
     }
 
+    /** The number of the rule that ends every network ACL and denies what no other entry matches. */
+    private static final int LAST_NETWORK_ACL_RULE = 32767;
+
     private NetworkAclEntry naclEntry(int ruleNumber, String protocol, String action, boolean egress, String cidr) {
         NetworkAclEntry entry = new NetworkAclEntry();
         entry.setRuleNumber(ruleNumber);
@@ -3939,9 +3942,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         acl.setRegion(region);
         acl.setDefault(true);
         acl.getEntries().add(naclEntry(100, "-1", "allow", false, "0.0.0.0/0"));
-        acl.getEntries().add(naclEntry(32767, "-1", "deny", false, "0.0.0.0/0"));
+        acl.getEntries().add(naclEntry(LAST_NETWORK_ACL_RULE, "-1", "deny", false, "0.0.0.0/0"));
         acl.getEntries().add(naclEntry(100, "-1", "allow", true, "0.0.0.0/0"));
-        acl.getEntries().add(naclEntry(32767, "-1", "deny", true, "0.0.0.0/0"));
+        acl.getEntries().add(naclEntry(LAST_NETWORK_ACL_RULE, "-1", "deny", true, "0.0.0.0/0"));
         acl.getAssociations().addAll(associations);
         networkAcls.put(key(region, networkAclId), acl);
         return networkAclId;
@@ -3970,8 +3973,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         acl.setOwnerId(callerAccountId());
         acl.setRegion(region);
         acl.setDefault(false);
-        acl.getEntries().add(naclEntry(32767, "-1", "deny", false, "0.0.0.0/0"));
-        acl.getEntries().add(naclEntry(32767, "-1", "deny", true, "0.0.0.0/0"));
+        acl.getEntries().add(naclEntry(LAST_NETWORK_ACL_RULE, "-1", "deny", false, "0.0.0.0/0"));
+        acl.getEntries().add(naclEntry(LAST_NETWORK_ACL_RULE, "-1", "deny", true, "0.0.0.0/0"));
         synchronized (attachmentTopologyLock(region)) {
             getRequiredVpc(region, vpcId);
             networkAcls.put(key(region, networkAclId), acl);
@@ -4028,17 +4031,53 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                       String ruleAction, boolean egress, String cidrBlock, String ipv6CidrBlock,
                                       Integer icmpType, Integer icmpCode, Integer from, Integer to,
                                       boolean replace) {
+        NetworkAclEntryCheck.requireWritable(ruleNumber, protocol, ruleAction, cidrBlock, ipv6CidrBlock, from, to);
         synchronized (lockFor(key(region, networkAclId))) {
-            NetworkAcl acl = getRequiredNetworkAcl(region, networkAclId);
-            boolean exists = acl.getEntries().stream()
-                    .anyMatch(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
+            boolean exists = hasNetworkAclEntry(region, networkAclId, ruleNumber, egress);
+            if (replace && !exists) {
+                throw NetworkAclEntryCheck.notFound(networkAclId, ruleNumber, egress);
+            }
             if (!replace && exists) {
                 throw new AwsException("NetworkAclEntryAlreadyExists",
                         "The network acl entry identified by " + ruleNumber + " already exists.", 400);
             }
+            writeNetworkAclEntry(region, networkAclId, ruleNumber, protocol, ruleAction, egress, cidrBlock,
+                    ipv6CidrBlock, icmpType, icmpCode, from, to);
+        }
+    }
+
+    /**
+     * Replaces the entry with this number and direction, as ReplaceNetworkAclEntry does, but does not check the new
+     * values. The rollback of a stack puts back what the stack had with it, also an entry of an earlier version that
+     * AWS would refuse. An entry that is gone is not made again.
+     */
+    public void restoreNetworkAclEntry(String region, String networkAclId, int ruleNumber, String protocol,
+                                       String ruleAction, boolean egress, String cidrBlock, String ipv6CidrBlock,
+                                       Integer icmpType, Integer icmpCode, Integer from, Integer to) {
+        synchronized (lockFor(key(region, networkAclId))) {
+            if (!hasNetworkAclEntry(region, networkAclId, ruleNumber, egress)) {
+                throw NetworkAclEntryCheck.notFound(networkAclId, ruleNumber, egress);
+            }
+            writeNetworkAclEntry(region, networkAclId, ruleNumber, protocol, ruleAction, egress, cidrBlock,
+                    ipv6CidrBlock, icmpType, icmpCode, from, to);
+        }
+    }
+
+    private boolean hasNetworkAclEntry(String region, String networkAclId, int ruleNumber, boolean egress) {
+        return getRequiredNetworkAcl(region, networkAclId).getEntries().stream()
+                .anyMatch(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
+    }
+
+    private void writeNetworkAclEntry(String region, String networkAclId, int ruleNumber, String protocol,
+                                      String ruleAction, boolean egress, String cidrBlock, String ipv6CidrBlock,
+                                      Integer icmpType, Integer icmpCode, Integer from, Integer to) {
+        synchronized (lockFor(key(region, networkAclId))) {
+            NetworkAcl acl = getRequiredNetworkAcl(region, networkAclId);
             List<NetworkAclEntry> next = new ArrayList<>(acl.getEntries());
             next.removeIf(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
-            NetworkAclEntry entry = naclEntry(ruleNumber, protocol, ruleAction, egress, canonicalizeIpv4Cidr(cidrBlock));
+            NetworkAclEntry entry = naclEntry(ruleNumber, protocol,
+                    ruleAction == null ? null : ruleAction.toLowerCase(Locale.ROOT), egress,
+                    canonicalizeIpv4Cidr(cidrBlock));
             entry.setIpv6CidrBlock(ipv6CidrBlock);
             // The model documents an ICMP type and code as having no effect on any other protocol,
             // so only ICMP and ICMPv6 entries keep one for DescribeNetworkAcls to return.
@@ -4067,7 +4106,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * As above; with {@code dryRun}, answers {@code DryRunOperation} once the network ACL is found and deletes
-     * nothing, as AWS looks the ACL up before it answers a dry run (measured in us-east-1).
+     * nothing, as AWS looks the ACL up before it answers a dry run (measured in us-east-1). An entry that an earlier
+     * version stored under a number AWS does not take can still be deleted, but not the rule that ends the ACL.
      */
     public void deleteNetworkAclEntry(String region, String networkAclId, int ruleNumber, boolean egress,
                                       boolean dryRun) {
@@ -4077,7 +4117,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw dryRunOperation();
             }
             List<NetworkAclEntry> next = new ArrayList<>(acl.getEntries());
-            next.removeIf(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
+            boolean removed = next.removeIf(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
+            if (!removed || ruleNumber == LAST_NETWORK_ACL_RULE) {
+                NetworkAclEntryCheck.requireNumber(ruleNumber);
+                throw NetworkAclEntryCheck.notFound(networkAclId, ruleNumber, egress);
+            }
             acl.setEntries(next);
             networkAcls.put(key(region, networkAclId), acl);
         }

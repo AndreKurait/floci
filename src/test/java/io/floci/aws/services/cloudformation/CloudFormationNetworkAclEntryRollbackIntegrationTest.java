@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -28,6 +30,14 @@ class CloudFormationNetworkAclEntryRollbackIntegrationTest {
               }}%4$s
             }}""";
 
+    private static final String REGION = "us-east-1";
+
+    @Inject
+    CloudFormationService cloudFormation;
+
+    @Inject
+    Ec2Service networkAcls;
+
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-acl-entry-rollback");
 
@@ -36,8 +46,7 @@ class CloudFormationNetworkAclEntryRollbackIntegrationTest {
         stack.create(TEMPLATE.formatted("deny", "10.82.1.0/24", 22, ""));
         CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
         Ec2Client ec2 = stack.client(Ec2Client.builder());
-        String aclId = cfn.describeStackResource(request -> request
-                .stackName(stack.name()).logicalResourceId("Acl")).stackResourceDetail().physicalResourceId();
+        String aclId = aclId(cfn);
 
         stack.update(TEMPLATE.formatted("allow", "0.0.0.0/0", 443, CfnStackWaits.failingResourceAfter("Entry")),
                 "UPDATE_ROLLBACK_COMPLETE");
@@ -47,14 +56,43 @@ class CloudFormationNetworkAclEntryRollbackIntegrationTest {
         StackResourceDetail resource = cfn.describeStackResource(request -> request
                 .stackName(stack.name()).logicalResourceId("Entry")).stackResourceDetail();
         assertEquals("UPDATE_COMPLETE", resource.resourceStatusAsString(), resource.resourceStatusReason());
+        NetworkAclEntry entry = entry(ec2, aclId);
+        assertEquals("deny", entry.ruleActionAsString());
+        assertEquals("10.82.1.0/24", entry.cidrBlock());
+        assertEquals(22, entry.portRange().from());
+        assertEquals(22, entry.portRange().to());
+    }
+
+    /** An earlier version took a protocol by its name, which is refused now. */
+    @Test
+    void failedUpdateRestoresAnEntryThatIsNoLongerTaken() {
+        String template = TEMPLATE.formatted("deny", "10.82.1.0/24", 22, "");
+        stack.create(template);
+        String aclId = aclId(stack.client(CloudFormationClient.builder()));
+        cloudFormation.describeStacks(stack.name(), REGION).getFirst()
+                .setTemplateBody(template.replace("\"Protocol\": 6", "\"Protocol\": \"tcp\""));
+        networkAcls.restoreNetworkAclEntry(REGION, aclId, 100, "tcp", "deny", false, "10.82.1.0/24", null, null, null,
+                22, 22);
+
+        stack.update(TEMPLATE.formatted("allow", "0.0.0.0/0", 443, CfnStackWaits.failingResourceAfter("Entry")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        NetworkAclEntry entry = entry(stack.client(Ec2Client.builder()), aclId);
+        assertEquals("tcp deny 10.82.1.0/24 22", String.join(" ", entry.protocol(), entry.ruleActionAsString(),
+                entry.cidrBlock(), entry.portRange().from().toString()));
+    }
+
+    private String aclId(CloudFormationClient cfn) {
+        return cfn.describeStackResource(request -> request.stackName(stack.name()).logicalResourceId("Acl"))
+                .stackResourceDetail().physicalResourceId();
+    }
+
+    private static NetworkAclEntry entry(Ec2Client ec2, String aclId) {
         NetworkAcl acl = ec2.describeNetworkAcls(request -> request.networkAclIds(aclId)).networkAcls().getFirst();
         NetworkAclEntry entry = acl.entries().stream()
                 .filter(candidate -> !candidate.egress() && candidate.ruleNumber() == 100)
                 .findFirst().orElse(null);
         assertNotNull(entry, "the entry the stack created is gone: " + acl.entries());
-        assertEquals("deny", entry.ruleActionAsString());
-        assertEquals("10.82.1.0/24", entry.cidrBlock());
-        assertEquals(22, entry.portRange().from());
-        assertEquals(22, entry.portRange().to());
+        return entry;
     }
 }
