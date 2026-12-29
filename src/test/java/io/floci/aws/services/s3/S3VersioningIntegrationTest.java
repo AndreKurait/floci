@@ -898,4 +898,54 @@ class S3VersioningIntegrationTest {
         given().when().get("/" + bucket + "?versioning").then().statusCode(200)
                 .body(containsString("<Status>Enabled</Status>"));
     }
+
+    /** S3 refuses a request to enable MFA delete that no MFA code authenticates, rather than drop the setting. */
+    @Test
+    @Order(32)
+    void mfaDeleteIsNotEnabledWithoutAnMfaCode() {
+        String bucket = "versioning-mfa-delete";
+        given().when().put("/" + bucket).then().statusCode(200);
+        String enable = "<VersioningConfiguration><Status>Enabled</Status><MfaDelete>Enabled</MfaDelete>"
+                + "</VersioningConfiguration>";
+
+        given().body(enable).when().put("/" + bucket + "?versioning").then().statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.Message", equalTo("Mfa Authentication must be used for this request"));
+        // The root user, whose device the code has to come from, has no MFA device.
+        given().header("x-amz-mfa", "arn:aws:iam::000000000000:mfa/root 123456").body(enable)
+                .when().put("/" + bucket + "?versioning").then().statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+
+        given().when().get("/" + bucket + "?versioning").then().statusCode(200)
+                .body(not(containsString("<Status>")))
+                .body(not(containsString("<MfaDelete>")));
+    }
+
+    @Test
+    @Order(33)
+    void mfaDeleteDisabledIsKeptAndAnyOtherValueIsMalformed() {
+        String bucket = "versioning-mfa-delete-off";
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().body("<VersioningConfiguration><MfaDelete>Off</MfaDelete><Status>Enabled</Status>"
+                        + "</VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(400)
+                .body("Error.Code", equalTo("MalformedXML"))
+                .body("Error.Message", equalTo("The XML you provided was not well-formed or did not validate against "
+                        + "our published schema"));
+        given().when().get("/" + bucket + "?versioning").then().statusCode(200)
+                .body(not(containsString("<Status>")));
+
+        given().body("<VersioningConfiguration><MfaDelete>Disabled</MfaDelete><Status>Enabled</Status>"
+                        + "</VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+        given().when().get("/" + bucket + "?versioning").then().statusCode(200)
+                .body("VersioningConfiguration.Status", equalTo("Enabled"))
+                .body("VersioningConfiguration.MfaDelete", equalTo("Disabled"));
+
+        given().body("<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+        given().when().get("/" + bucket + "?versioning").then().statusCode(200)
+                .body("VersioningConfiguration.Status", equalTo("Suspended"))
+                .body("VersioningConfiguration.MfaDelete", equalTo("Disabled"));
+    }
 }

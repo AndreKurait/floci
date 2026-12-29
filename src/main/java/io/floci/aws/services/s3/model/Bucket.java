@@ -16,6 +16,7 @@ public class Bucket {
     private String name;
     private Instant creationDate;
     private String versioningStatus; // null (never enabled), "Enabled", "Suspended"
+    private String mfaDelete; // "Disabled"; null until a PutBucketVersioning names it
     private String loggingConfiguration;
     private volatile Map<String, String> tags;
     private NotificationConfiguration notificationConfiguration;
@@ -81,6 +82,9 @@ public class Bucket {
 
     public String getVersioningStatus() { return versioningStatus; }
     public void setVersioningStatus(String versioningStatus) { this.versioningStatus = versioningStatus; }
+
+    public String getMfaDelete() { return mfaDelete; }
+    public void setMfaDelete(String mfaDelete) { this.mfaDelete = mfaDelete; }
 
     public String getLoggingConfiguration() {
         return loggingConfiguration;

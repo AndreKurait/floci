@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.*;
 
 class S3VersioningServiceTest {
@@ -46,6 +47,22 @@ class S3VersioningServiceTest {
         s3Service.putBucketVersioning("versioned-bucket", "Enabled");
         s3Service.putBucketVersioning("versioned-bucket", "Suspended");
         assertEquals("Suspended", s3Service.getBucketVersioning("versioned-bucket"));
+    }
+
+    @Test
+    void mfaDeleteIsRefusedOrKeptNeverDropped() {
+        assertRefused("AccessDenied", 403, "Mfa Authentication must be used for this request",
+                () -> s3Service.putBucketVersioning("versioned-bucket", "Enabled", "Enabled"));
+        assertRefused("MalformedXML", 400,
+                "The XML you provided was not well-formed or did not validate against our published schema",
+                () -> s3Service.putBucketVersioning("versioned-bucket", "Enabled", "Off"));
+        assertNull(s3Service.getBucketVersioning("versioned-bucket"));
+        assertNull(s3Service.getBucketMfaDelete("versioned-bucket"));
+
+        s3Service.putBucketVersioning("versioned-bucket", "Enabled", "Disabled");
+        s3Service.putBucketVersioning("versioned-bucket", "Suspended");
+        assertEquals("Suspended", s3Service.getBucketVersioning("versioned-bucket"));
+        assertEquals("Disabled", s3Service.getBucketMfaDelete("versioned-bucket"));
     }
 
     @Test

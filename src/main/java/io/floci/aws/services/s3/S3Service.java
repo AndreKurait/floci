@@ -5274,10 +5274,24 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * {@link #putBucketReplication} take, so a concurrent suspend and lock cannot both pass.
      */
     public void putBucketVersioning(String bucketName, String status) {
+        putBucketVersioning(bucketName, status, null);
+    }
+
+    /**
+     * Sets the versioning status as {@link #putBucketVersioning(String, String)} does, and MFA delete where
+     * {@code mfaDelete} is not null. S3 lets only the root user enable MFA delete, with a code of the root user's MFA
+     * device, and was recorded answering a request without one {@code 403 AccessDenied}. The root user has no MFA
+     * device here, so no request can carry such a code: enabling it is always refused, and no bucket reads as
+     * protected while its versions can be deleted without a code.
+     */
+    public void putBucketVersioning(String bucketName, String status, String mfaDelete) {
         Bucket bucket = requireBucket(bucketName);
-        if (!"Enabled".equals(status) && !"Suspended".equals(status)) {
-            throw new AwsException("MalformedXML",
-                    "Versioning status must be 'Enabled' or 'Suspended'.", 400);
+        if (!"Enabled".equals(status) && !"Suspended".equals(status)
+                || mfaDelete != null && !"Enabled".equals(mfaDelete) && !"Disabled".equals(mfaDelete)) {
+            throw S3Controller.malformedXml();
+        }
+        if ("Enabled".equals(mfaDelete)) {
+            throw new AwsException("AccessDenied", "Mfa Authentication must be used for this request", 403);
         }
         synchronized (bucket) {
             requireSameRecord(bucketName, bucket);
@@ -5292,6 +5306,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                 + "cannot be changed.", 409);
             }
             bucket.setVersioningStatus(status);
+            if (mfaDelete != null) {
+                bucket.setMfaDelete(mfaDelete);
+            }
             bucketStore.put(bucketName, bucket);
         }
         LOG.infov("Set versioning for bucket {0}: {1}", bucketName, status);
@@ -5301,6 +5318,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
         return bucket.getVersioningStatus();
+    }
+
+    /** {@code Disabled} once a PutBucketVersioning has named MFA delete, null before that. */
+    public String getBucketMfaDelete(String bucketName) {
+        return requireBucket(bucketName).getMfaDelete();
     }
 
     /** Whether the bucket carries Object Lock, without the 404 GetObjectLockConfiguration answers when it has not. */

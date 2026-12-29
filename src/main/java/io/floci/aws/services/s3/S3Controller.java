@@ -2627,7 +2627,7 @@ public class S3Controller {
         if (status == null) {
             throw malformedXml();
         }
-        s3Service.putBucketVersioning(bucket, status);
+        s3Service.putBucketVersioning(bucket, status, XmlParser.extractFirst(xml, "MfaDelete", null));
         return Response.ok().build();
     }
 
@@ -2694,6 +2694,10 @@ public class S3Controller {
                 .start("VersioningConfiguration", AwsNamespaces.S3);
         if (status != null) {
             xml.elem("Status", status);
+        }
+        String mfaDelete = s3Service.getBucketMfaDelete(bucket);
+        if (mfaDelete != null) {
+            xml.elem("MfaDelete", mfaDelete);
         }
         xml.end("VersioningConfiguration");
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
