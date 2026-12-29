@@ -3092,7 +3092,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 Instance instance = entry.value();
                 if (instance != null) {
                     RequestScopes.runAs(entry.accountId(), instance.getRegion(),
-                            () -> containerManager.terminateForShutdown(instance));
+                            () -> {
+                                containerManager.terminateForShutdown(instance);
+                                deleteLocalDisk(instance);
+                            });
                 }
             }
         }
@@ -3214,6 +3217,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             RequestScopes.runAs(accountId, instance.getRegion(), () -> {
                 containerManager.terminateForShutdown(instance);
+                deleteLocalDisk(instance);
                 if (guestVm(instance) && guestVmVolumes() != null) {
                     guestVmVolumes().removeAll(instance);
                 }
@@ -7653,6 +7657,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     // same AMI on EC2 boots whether or not a launch maps that volume; the image's own
                     // startup then keeps its root filesystem.
                     if (matches.isEmpty() && !root) {
+                        if (onLocalDisk(mapping, instanceType)) {
+                            launchMounts.add(mapping.onLocalDisk());
+                        }
                         continue;
                     }
                     if (root || matches.size() != 1 || matches.getFirst().snapshotId() != null) {
@@ -7662,7 +7669,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                     launchMounts.add(mapping);
                 }
-                if (launchMounts.size() != dockerImage.volumeMounts().size()) {
+                if (!launchMounts.equals(dockerImage.volumeMounts())) {
                     dockerImage = dockerImage.withVolumeMounts(launchMounts);
                 }
                 String swapDevice = dockerImage.swapDevice();
@@ -8097,6 +8104,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         List<Ec2VolumeBlockDeviceManager.PreparedMount> prepared = new ArrayList<>();
         for (Ec2ImageCatalog.VolumeMount mapping : mappings) {
+            if (mapping.isOnLocalDisk()) {
+                prepared.add(prepareLocalDisk(region, instance, mapping));
+                continue;
+            }
             List<Volume> matches = volumes.scan(k -> k.startsWith(region + "::")).stream()
                     .filter(volume -> hasLaunchAttachment(volume, instance, mapping.device())).toList();
             if (matches.size() != 1) {
@@ -8123,6 +8134,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }));
         }
         return List.copyOf(prepared);
+    }
+
+    /** Whether the image has this mount, for which there is no volume, on a local disk that the type brings along. */
+    private boolean onLocalDisk(Ec2ImageCatalog.VolumeMount mapping, String instanceType) {
+        return mapping.instanceStore() && instanceTypeCatalog.find(instanceType)
+                .filter(type -> type.nvmeInstanceStorageGib() > 0).isPresent();
+    }
+
+    private Ec2VolumeBlockDeviceManager.PreparedMount prepareLocalDisk(String region, Instance instance,
+                                                                       Ec2ImageCatalog.VolumeMount mapping) {
+        if (instance.getLocalDiskGib() == 0) {
+            // Stored before the disk is made, so that a termination finds it whatever happens to the launch.
+            instance.setLocalDiskGib(instanceTypeCatalog.find(instance.getInstanceType()).orElseThrow()
+                    .nvmeInstanceStorageGib());
+            instances.put(key(region, instance.getInstanceId()), instance);
+        }
+        return volumeBlockDeviceManager.prepareLocalDisk(instance, mapping);
+    }
+
+    /** Deletes the local disk of an instance whose container is gone, if it had one. */
+    private void deleteLocalDisk(Instance instance) {
+        if (instance.getLocalDiskGib() > 0) {
+            volumeBlockDeviceManager.deleteLocalDisk(instance);
+            instance.setLocalDiskGib(0);
+            String storeKey = key(instance.getRegion(), instance.getInstanceId());
+            if (instances.get(storeKey).isPresent()) {
+                instances.put(storeKey, instance);
+            }
+        }
     }
 
     private boolean isCurrentLaunchInstance(String region, Instance instance) {
@@ -10691,7 +10731,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         volumeBlockDeviceManager.attachedAtShutdown(volumeContainers);
         if (ephemeral) {
             volumeBlockDeviceManager.forgottenAtShutdown(
-                    entriesOfEveryAccount(volumes).stream().map(entry -> entry.value().getVolumeId()).toList(),
+                    Stream.concat(entriesOfEveryAccount(volumes).stream().map(entry -> entry.value().getVolumeId()),
+                            entriesOfEveryAccount(instances).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                                    .filter(instance -> instance.getLocalDiskGib() > 0)
+                                    .map(Ec2VolumeBlockDeviceManager::localDiskId)).toList(),
                     entriesOfEveryAccount(snapshots).stream().map(entry -> entry.value().getSnapshotId()).toList());
         }
     }
@@ -10930,7 +10973,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (startable) {
                     String accountId = callerAccountId();
                     containerManager.start(inst, () ->
-                            RequestScopes.runAs(accountId, region, () -> verifyInstanceMounts(region, inst)), () ->
+                            RequestScopes.runAs(accountId, region, () -> {
+                                verifyInstanceMounts(region, inst);
+                                if (inst.getLocalDiskGib() > 0) {
+                                    volumeBlockDeviceManager.eraseLocalDisk(inst);
+                                }
+                            }), () ->
                             RequestScopes.runAs(accountId, region, () -> completeContainerStart(region, inst)));
                 }
             }
@@ -11220,6 +11268,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             boolean root = isSameDevice(mapping.device(), instance.getRootDeviceName());
             // As at launch: a declared device with no volume gets no managed mount.
             if (matches.isEmpty() && !root) {
+                if (onLocalDisk(mapping, instance.getInstanceType())) {
+                    declared.add(mapping.onLocalDisk());
+                }
                 continue;
             }
             if (root || matches.size() != 1 || matches.getFirst().getSnapshotId() != null
@@ -34567,6 +34618,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             withVolumeLock(vol.getVolumeId(), () -> endAttachments(region, k, inst));
         }
+        deleteLocalDisk(inst);
         if (guestVm(inst) && guestVmVolumes() != null) {
             // Every NBD helper of the instance, by its label: one whose attachment the model no longer holds too.
             try {

@@ -64,8 +64,13 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     private static final Logger LOG = Logger.getLogger(Ec2VolumeBlockDeviceManager.class);
     private static final String HELPER_NETWORK_MODE = "none";
     private static final int DEFAULT_TIMEOUT_SECONDS = 30;
+    /** A file system of 100 TiB, as large as the local disks of some types, takes 20 to 30 seconds to make. */
+    private static final int LOCAL_DISK_TIMEOUT_SECONDS = 180;
     /** How long one answer of the Docker daemon to a ping is reused. */
     private static final long DOCKER_AVAILABILITY_TTL_NANOS = TimeUnit.SECONDS.toNanos(5);
+
+    /** Where an instance finds its local disk. */
+    static final String LOCAL_DISK_DEVICE = "/dev/nvme1n1";
 
     /** The helper image Floci builds itself, from {@link #HELPER_DOCKERFILE}, when it is the one configured. */
     static final String LOCAL_HELPER_IMAGE = "floci/ec2-volume-helper:local";
@@ -282,6 +287,11 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
      * the volume in the caller's account before passing it here; Docker labels retain that owner.
      */
     public PreparedMount prepareMount(Volume volume, Instance instance, Ec2ImageCatalog.VolumeMount mapping) {
+        return prepareMount(volume, instance, mapping, PREPARE_MOUNT_SCRIPT);
+    }
+
+    private PreparedMount prepareMount(Volume volume, Instance instance, Ec2ImageCatalog.VolumeMount mapping,
+                                       String script) {
         validateManagedAttachment(volume, instance, mapping.device());
         requireAvailable(volume.getVolumeId());
         return withVolumeLock(volume.getVolumeId(), () -> {
@@ -292,7 +302,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             String helperId = requireHelper(volume.getVolumeId());
             String loop;
             synchronized (loopAllocationLock) {
-                loop = runManagedScript(helperId, PREPARE_MOUNT_SCRIPT, volume.getVolumeId(),
+                loop = runManagedScript(helperId, script, volume.getVolumeId(),
                         rawFile(volume.getVolumeId()), String.valueOf(volume.getSize()), expectedLoop);
             }
             if (!loop.matches("/dev/loop[0-9]+")) {
@@ -308,6 +318,54 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             }
             return new PreparedMount(volume.getVolumeId(), mapping.device(), loop, name, mapping.target());
         });
+    }
+
+    /**
+     * Prepares a mount of the instance's local disk, which is made with the first one: a file system of the instance's
+     * {@code localDiskGib} that every such mount shows whole. EC2 has no volume for it, so none is ever stored.
+     */
+    PreparedMount prepareLocalDisk(Instance instance, Ec2ImageCatalog.VolumeMount mapping) {
+        return prepareMount(localDisk(instance), instance, mapping, PREPARE_LOCAL_DISK_SCRIPT);
+    }
+
+    /** Erases the local disk of a stopped instance, as EC2 does when it stops. */
+    void eraseLocalDisk(Instance instance) {
+        Volume disk = localDisk(instance);
+        requireAvailable(disk.getVolumeId());
+        withVolumeLock(disk.getVolumeId(), () -> {
+            InspectVolumeResponse existing = inspectManagedVolume(managedVolumeName(disk.getVolumeId()),
+                    managedLabels(disk, instance.getOwnerId()));
+            if (existing == null) {
+                throw storageFailure(disk.getVolumeId(), "the instance's local disk is missing");
+            }
+            return runManagedScript(requireHelper(disk.getVolumeId()), ERASE_SCRIPT, disk.getVolumeId(),
+                    rawFile(disk.getVolumeId()), String.valueOf(disk.getSize()), managedLoop(existing));
+        });
+    }
+
+    /** Deletes the local disk of an instance whose container is gone, whatever it holds: its data ends with the instance. */
+    void deleteLocalDisk(Instance instance) {
+        releaseManagedVolume(localDisk(instance), instance.getOwnerId(), true, false);
+    }
+
+    /** The name that the storage of the instance's local disk has among the volumes'. */
+    static String localDiskId(Instance instance) {
+        return "vol-" + instance.getInstanceId().substring("i-".length());
+    }
+
+    private static Volume localDisk(Instance instance) {
+        Volume disk = new Volume();
+        disk.setVolumeId(localDiskId(instance));
+        disk.setRegion(instance.getRegion());
+        disk.setSize(instance.getLocalDiskGib());
+        disk.setManagedFilesystem("ext4");
+        VolumeAttachment attachment = new VolumeAttachment();
+        attachment.setVolumeId(disk.getVolumeId());
+        attachment.setInstanceId(instance.getInstanceId());
+        attachment.setDevice(LOCAL_DISK_DEVICE);
+        attachment.setState("attached");
+        disk.setAttachments(new ArrayList<>(List.of(attachment)));
+        return disk;
     }
 
     public void verifyMount(Volume volume, Instance instance, PreparedMount mount) {
@@ -513,8 +571,10 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     private String runManagedScript(String helperId, String script, String volumeId,
                                     String file, String size, String loop) {
+        int timeout = PREPARE_LOCAL_DISK_SCRIPT.equals(script) || ERASE_SCRIPT.equals(script)
+                ? LOCAL_DISK_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS;
         ContainerExec.Result result = execInContainer(helperId,
-                new String[]{"sh", "-ec", script, "volume", file, size, loop}, DEFAULT_TIMEOUT_SECONDS);
+                new String[]{"sh", "-ec", script, "volume", file, size, loop}, timeout);
         if (result.exitCode() != 0) {
             throw storageFailure(volumeId, result.summary());
         }
@@ -537,12 +597,15 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             """;
 
     // util-linux losetup -j matches the backing device and inode, including across helper restarts.
-    private static final String VERIFY_LOOP_SCRIPT = """
+    private static final String VERIFY_BINDING_SCRIPT = """
             [ -n "$expected" ] || fail "missing retained loop"
             loops=$(losetup -j "$raw" | cut -d: -f1)
             [ "$loops" = "$expected" ] || fail "loop backing identity changed"
             [ "$(losetup -ln -O BACK-INO "$expected" | tr -d ' ')" = "$(stat -c %i "$raw")" ] \\
                 || fail "loop backing inode changed"
+            """;
+
+    private static final String VERIFY_LOOP_SCRIPT = VERIFY_BINDING_SCRIPT + """
             [ "$(blkid -p -s TYPE -o value "$raw")" = ext4 ] || fail "filesystem changed"
             """;
 
@@ -588,11 +651,23 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             echo "$expected"
             """;
 
+    private static final String MKFS = "mkfs.ext4 -q -F -O ^metadata_csum,^metadata_csum_seed,^orphan_file";
+
+    // The new file reads as zeros, so the journal, of 1 GiB on a large disk, need not be written.
+    private static final String PREPARE_LOCAL_DISK_SCRIPT =
+            PREPARE_MOUNT_SCRIPT.replace(MKFS, MKFS + " -E lazy_journal_init=1");
+
+    // blkdiscard refuses a device that is still mounted, and empties the file behind it. mkfs then works on that file: on the
+    // device it would write every inode table, 8 GiB on a disk of 442. The disk may hold no file system, as after an erasure
+    // that was cut short.
+    private static final String ERASE_SCRIPT = VERIFY_RAW_SCRIPT + VERIFY_BINDING_SCRIPT
+            + "blkdiscard \"$expected\"\n" + MKFS + " -E lazy_journal_init=1 \"$raw\"\n";
+
     public void deleteManagedVolume(Volume volume, String accountId) {
-        releaseManagedVolume(volume, accountId, true);
+        releaseManagedVolume(volume, accountId, true, true);
     }
 
-    private void releaseManagedVolume(Volume volume, String accountId, boolean deleteFile) {
+    private void releaseManagedVolume(Volume volume, String accountId, boolean deleteFile, boolean requireFilesystem) {
         requireAvailable(volume.getVolumeId());
         withVolumeLock(volume.getVolumeId(), () -> {
             String name = managedVolumeName(volume.getVolumeId());
@@ -606,8 +681,9 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                     fi
                     """ + VERIFY_RAW_SCRIPT + """
                     if [ -n "$expected" ]; then
-                    """ + VERIFY_LOOP_SCRIPT + """
+                    """ + (requireFilesystem ? VERIFY_LOOP_SCRIPT : VERIFY_BINDING_SCRIPT) + """
                     else
+                    """ + (requireFilesystem ? "" : "exit 0\n") + """
                         fs=$(blkid -p -s TYPE -o value "$raw") || {
                             rc=$?
                             [ "$rc" -eq 2 ] || fail "cannot identify backing filesystem"
@@ -1296,7 +1372,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 String loop = verifyRetainedRawVolume(volume, instance, requestedDevice, true);
                 checkRetainedDevice(volume, instance, requestedDevice, loop, true);
             }
-            releaseManagedVolume(volume, instance.getOwnerId(), false);
+            releaseManagedVolume(volume, instance.getOwnerId(), false, true);
             return;
         }
         if (!isAvailable()) {

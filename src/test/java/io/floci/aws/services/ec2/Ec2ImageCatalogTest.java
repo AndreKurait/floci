@@ -259,12 +259,25 @@ class Ec2ImageCatalogTest {
     }
 
     @Test
+    void anImageCanHaveAMountOnTheLocalDisk(@TempDir Path directory) throws Exception {
+        Ec2ImageCatalog catalog = mountCatalog(directory, "x86_64", """
+                - {device: sdf, target: /data, filesystem: ext4, instanceStore: true}
+                - {device: sdb, target: /logs, filesystem: ext4}
+                """);
+
+        assertEquals(List.of(new Ec2ImageCatalog.VolumeMount("/dev/sdf", "/data", "ext4", true),
+                        new Ec2ImageCatalog.VolumeMount("/dev/sdb", "/logs", "ext4", false)),
+                new AmiImageResolver(catalog).resolveImage("ami-mounted").volumeMounts());
+    }
+
+    @Test
     void mountCatalogRejectsUnknownFieldsAndConflictingBindings(@TempDir Path directory) {
         for (String entries : List.of(
                 "- {device: sdf, target: /data, filesystem: ext4, format: true}",
                 "- {device: sdf, target: /data, filesystem: xfs}",
                 "- {device: sdf, target: relative, filesystem: ext4}",
                 "- {device: sdf, target: /dev/data, filesystem: ext4}",
+                "- {device: nvme1n1, target: /data, filesystem: ext4, instanceStore: true}",
                 "- {device: sdf, target: /, filesystem: ext4}",
                 "- {device: sdf, target: /data, filesystem: ext4}\n"
                         + "- {device: /dev/sdf, target: /other, filesystem: ext4}",

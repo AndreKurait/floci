@@ -13,6 +13,7 @@ import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.List;
@@ -23,8 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -95,6 +98,23 @@ class Ec2AccountPurgeTest {
         verify(files).deleteSnapshotData("snap-closed");
         verify(files, never()).deleteSnapshotData("snap-empty");
         verify(files, never()).deleteSnapshotData("snap-open");
+    }
+
+    @Test
+    void theLocalDiskOfAnInstanceGoesWithItAndOnlyOnce() {
+        Instance closed = instance(CLOSED, "i-closed", null);
+        closed.setLocalDiskGib(442);
+        instance(OPEN, "i-open", null).setLocalDiskGib(442);
+
+        service.purgeAccount(CLOSED);
+
+        InOrder order = inOrder(containers, files);
+        order.verify(containers).terminateForShutdown(closed);
+        order.verify(files).deleteLocalDisk(closed);
+        assertEquals(0, instances.getForAccount(CLOSED, REGION + "::i-closed").orElseThrow().getLocalDiskGib());
+
+        service.purgeAccount(CLOSED);
+        verify(files, times(1)).deleteLocalDisk(any());
     }
 
     @Test

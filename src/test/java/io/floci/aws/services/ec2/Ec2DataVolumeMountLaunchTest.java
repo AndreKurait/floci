@@ -10,6 +10,8 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.file.Files;
@@ -58,6 +60,21 @@ class Ec2DataVolumeMountLaunchTest {
                     volumeMounts:
                       - device: /dev/sdf
                         target: /var/lib/engine/data
+                        filesystem: ext4
+                  - imageId: ami-0123456789abcdef1
+                    dockerImage: example/engine:2
+                    name: engine-local
+                    description: engine with its data on a volume or on the local disk
+                    architecture: x86_64
+                    creationDate: '2026-11-06T00:00:00.000Z'
+                    guestRuntime: image
+                    volumeMounts:
+                      - device: /dev/sdf
+                        target: /var/lib/engine/data
+                        filesystem: ext4
+                        instanceStore: true
+                      - device: /dev/sdb
+                        target: /var/log/engine
                         filesystem: ext4
                 """);
         Ec2ImageCatalog catalog = new Ec2ImageCatalog(file);
@@ -108,10 +125,41 @@ class Ec2DataVolumeMountLaunchTest {
         assertTrue(launchedImage().volumeMounts().isEmpty());
     }
 
+    /** EC2 attaches the NVMe instance store volumes of a type by itself; only a mount that asks for one gets it. */
+    @Test
+    void aTypeWithLocalDisksHasTheMountOnItsLocalDiskWhereTheLaunchMapsNoVolume() {
+        launch("ami-0123456789abcdef1", "i3.large");
+
+        assertEquals(List.of(new Ec2ImageCatalog.VolumeMount("/dev/nvme1n1", "/var/lib/engine/data", "ext4", true)),
+                launchedImage().volumeMounts());
+    }
+
+    @Test
+    void aVolumeThatTheLaunchMapsGoesBeforeTheLocalDisk() {
+        launch("ami-0123456789abcdef1", "i3.large", "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "10");
+
+        assertEquals(List.of(new Ec2ImageCatalog.VolumeMount("/dev/sdf", "/var/lib/engine/data", "ext4", true)),
+                launchedImage().volumeMounts());
+    }
+
+    /** The disks of an m3.medium are no NVMe disks, which come only with a mapping that names them. */
+    @ParameterizedTest
+    @CsvSource({"ami-0123456789abcdef1,m5.large", "ami-0123456789abcdef1,m3.medium", "ami-0123456789abcdef0,i3.large"})
+    void noLocalDiskWithoutOneOfTheTypeAndAMountOfTheImageForIt(String image, String type) {
+        launch(image, type);
+
+        assertTrue(launchedImage().volumeMounts().isEmpty());
+    }
+
     private Response runInstances(String... entries) {
+        return launch("ami-0123456789abcdef0", "m5.large", entries);
+    }
+
+    private Response launch(String image, String type, String... entries) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        params.add("ImageId", "ami-0123456789abcdef0");
-        params.add("InstanceType", "m5.large");
+        params.add("ImageId", image);
+        params.add("InstanceType", type);
         params.add("MinCount", "1");
         params.add("MaxCount", "1");
         for (int i = 0; i < entries.length; i += 2) {
