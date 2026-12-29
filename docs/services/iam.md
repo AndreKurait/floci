@@ -3949,6 +3949,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
   `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
   [KMS keys](dsql.md#kms-keys).
+  What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
+  by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
+  [Customer managed keys](pipes.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

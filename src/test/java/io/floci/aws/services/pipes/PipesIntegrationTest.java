@@ -417,4 +417,20 @@ class PipesIntegrationTest {
             .statusCode(400)
             .body("message", equalTo("Parameter NextToken is not valid. Reason: Token invalid."));
     }
+
+    // Catches: a pipe stored under a key AWS KMS doesn't hold.
+    @Test
+    @Order(21)
+    void aPipeCannotHaveAKeyThatDoesNotExist() {
+        String pipe = """
+                {"Source": "arn:aws:sqs:us-east-1:000000000000:source-queue",
+                 "Target": "arn:aws:sqs:us-east-1:000000000000:target-queue",
+                 "RoleArn": "arn:aws:iam::000000000000:role/pipe-role", "DesiredState": "STOPPED",
+                 "KmsKeyIdentifier": "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555"}""";
+        given().contentType("application/json").body(pipe).post("/v1/pipes/keyless-pipe").then()
+                .statusCode(400)
+                .header("X-Amzn-ErrorType", startsWith("ValidationException"))
+                .body("message", equalTo("The provided KMS Key does not exist."));
+        given().get("/v1/pipes/keyless-pipe").then().statusCode(404);
+    }
 }
