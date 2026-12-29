@@ -31,6 +31,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -64,6 +65,8 @@ class StackAnswersTest {
     private static final String PLAIN = "Resources: {First: {Type: AWS::Test::Resource}}";
     private static final String REFUSED =
             "Resources: {First: {Type: AWS::Test::Resource, Properties: {Value: refused}}}";
+    private static final String SECRET =
+            "Parameters: {Hidden: {Type: String, NoEcho: true}, Shown: {Type: String}}\n" + PLAIN;
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:events";
     private static final String OTHER_TOPIC = "arn:aws:sns:us-east-1:000000000000:others";
     /** Reads the topics in a property, a condition and an output. */
@@ -238,6 +241,155 @@ class StackAnswersTest {
     }
 
     @Test
+    void aChangeSetIsAnsweredWithWhatItsRequestGives() throws Exception {
+        root("CreateChangeSet", Map.of("StackName", STACK, "ChangeSetName", "bare", "ChangeSetType", "CREATE",
+                "TemplateBody", PLAIN));
+        Element bare = root("DescribeChangeSet", Map.of("StackName", STACK, "ChangeSetName", "bare"));
+        assertEquals("", text(bare, "Capabilities"));
+        assertEquals("false", text(bare, "IncludeNestedStacks"));
+        for (String absent : List.of("Description", "Parameters", "Tags", "OnStackFailure")) {
+            assertNull(text(bare, absent), absent);
+        }
+
+        Map<String, String> request = new HashMap<>(Map.of("StackName", STACK, "ChangeSetName", "full",
+                "ChangeSetType", "CREATE", "TemplateBody", SECRET, "Description", "To review",
+                "OnStackFailure", "DELETE", "Capabilities.member.1", "CAPABILITY_IAM",
+                "Tags.member.1.Key", "team", "Tags.member.1.Value", "one"));
+        request.putAll(Map.of(
+                "Parameters.member.1.ParameterKey", "Hidden", "Parameters.member.1.ParameterValue", "s3cret",
+                "Parameters.member.2.ParameterKey", "Shown", "Parameters.member.2.ParameterValue", "seen"));
+        root("CreateChangeSet", request);
+        Element full = root("DescribeChangeSet", Map.of("StackName", STACK, "ChangeSetName", "full"));
+        assertEquals("To review", text(full, "Description"));
+        assertEquals("CAPABILITY_IAM", text(full, "Capabilities"));
+        assertEquals("DELETE", text(full, "OnStackFailure"));
+        assertEquals(List.of("team", "one"), List.of(texts(full, "Key").getFirst(), texts(full, "Value").getFirst()));
+        List<String> names = texts(full, "ParameterKey");
+        List<String> values = texts(full, "ParameterValue");
+        assertEquals(Map.of("Hidden", "****", "Shown", "seen"), Map.of(names.get(0), values.get(0), names.get(1),
+                values.get(1)));
+
+        Element listed = child(root("ListChangeSets", Map.of("StackName", STACK)), "Summaries");
+        assertEquals(List.of("bare", "full"), texts(listed, "ChangeSetName"));
+        assertEquals(List.of("To review"), texts(listed, "Description"));
+        for (String told : List.of("StackId", "StackName", "CreationTime", "IncludeNestedStacks")) {
+            assertEquals(List.of(text(bare, told), text(full, told)), texts(listed, told));
+        }
+        assertRefused("ListChangeSets", Map.of("StackName", STACK, "NextToken", "none"), "ValidationError",
+                "none is not a valid NextToken");
+        assertRefused("ListChangeSets", Map.of("StackName", "missing"), "ValidationError",
+                "Stack [missing] does not exist");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ROLLBACK, ROLLBACK_COMPLETE", "DO_NOTHING, CREATE_FAILED", "DELETE, DELETE_COMPLETE"})
+    void aChangeSetSaysWhatBecomesOfAStackThatFails(String onStackFailure, String status) throws Exception {
+        root("CreateChangeSet", Map.of("StackName", STACK, "ChangeSetName", "made", "ChangeSetType", "CREATE",
+                "TemplateBody", REFUSED, "OnStackFailure", onStackFailure));
+        Stack stack = CloudFormationServiceFixture.stack(service, STACK);
+        assertRefused("ExecuteChangeSet",
+                Map.of("StackName", STACK, "ChangeSetName", "made", "DisableRollback", "true"),
+                "ValidationError", "Either DisableRollback or OnStackFailure can be specified, but not both. "
+                        + "Validation error as OnStackFailure parameter was specified during CreateChangeSet.");
+        assertEquals("REVIEW_IN_PROGRESS", stack.getStatus());
+
+        root("ExecuteChangeSet", Map.of("StackName", STACK, "ChangeSetName", "made"));
+        awaitStatus(stack, status);
+        assertEquals("DO_NOTHING".equals(onStackFailure), stack.isDisableRollback());
+    }
+
+    @Test
+    void aStackThatIsUpdatedIsNotDeletedOnFailure() throws Exception {
+        run("CreateStack", PLAIN, "CREATE_COMPLETE");
+        assertRefused("CreateChangeSet", Map.of("StackName", STACK, "ChangeSetName", "made", "TemplateBody", TEMPLATE,
+                "OnStackFailure", "DELETE"), "ValidationError",
+                "OnStackFailure parameter can only be specified to DELETE when ChangeSetType is CREATE.");
+    }
+
+    @Test
+    void aChangeSetSaysWhatBecomesOfAResourceItTakesFromTheStack() throws Exception {
+        String topic = "{Type: AWS::SNS::Topic, Properties: {TopicName: %s}, "
+                + "DeletionPolicy: %s, UpdateReplacePolicy: %s}";
+        run("CreateStack", "Resources: {Removed: " + topic.formatted("a", "Delete", "Retain") + ", Left: "
+                + topic.formatted("b", "Retain", "Delete") + ", Renamed: " + topic.formatted("c", "Retain", "Delete")
+                + ", Kept: " + topic.formatted("d", "Delete", "Delete") + ", Same: {Type: AWS::Test::Resource}}",
+                "CREATE_COMPLETE");
+        root("CreateChangeSet", Map.of("StackName", STACK, "ChangeSetName", "made", "TemplateBody",
+                "Resources: {Renamed: " + topic.formatted("cc", "Retain", "Delete") + ", Kept: "
+                        + topic.formatted("dd", "Delete", "Retain") + ", Added: {Type: AWS::Test::Resource}, "
+                        + "Same: {Type: AWS::Test::Resource, Properties: {Value: other}}}"));
+
+        Element changes = child(root("DescribeChangeSet", Map.of("StackName", STACK, "ChangeSetName", "made")),
+                "Changes");
+        Map<String, String> actions = new HashMap<>();
+        NodeList found = changes.getElementsByTagName("ResourceChange");
+        for (int i = 0; i < found.getLength(); i++) {
+            Element change = (Element) found.item(i);
+            actions.put(text(change, "LogicalResourceId"), String.valueOf(text(change, "PolicyAction")));
+        }
+        assertEquals(Map.of("Removed", "Delete", "Left", "Retain", "Renamed", "ReplaceAndDelete", "Kept",
+                "ReplaceAndRetain", "Added", "null", "Same", "null"), actions);
+    }
+
+    @Test
+    void aNameThatAChangeSetHasIsNotGivenToAnotherOne() throws Exception {
+        run("CreateStack", PLAIN, "CREATE_COMPLETE");
+        Map<String, String> request = Map.of("StackName", STACK, "ChangeSetName", "made", "TemplateBody", TEMPLATE,
+                "Parameters.member.1.ParameterKey", "Name", "Parameters.member.1.ParameterValue", "a",
+                "ClientToken", "first");
+        String id = text(root("CreateChangeSet", request), "Id");
+        assertEquals(id, text(root("CreateChangeSet", request), "Id"));
+        assertMismatch(request, "ClientToken", "second", "ClientToken");
+        assertMismatch(request, "TemplateBody", UPDATED, "Template");
+        assertMismatch(request, "Parameters.member.1.ParameterValue", "b", "Parameters");
+        assertEquals(List.of(id), texts(root("ListChangeSets", Map.of("StackName", STACK)), "ChangeSetId"));
+
+        service.executeChangeSetForRequest(STACK, "made", REGION).get();
+        assertNotEquals(id, text(root("CreateChangeSet", with(request, "TemplateBody", UPDATED)), "Id"));
+    }
+
+    /** The change set got the hidden value from the stack, so its own template does not decide whether it is told. */
+    @Test
+    void aHiddenValueThatAChangeSetKeepsStaysHidden() throws Exception {
+        run("CreateStack", SECRET, "CREATE_COMPLETE", Map.of("Parameters.member.1.ParameterKey", "Hidden",
+                "Parameters.member.1.ParameterValue", "secret", "Parameters.member.2.ParameterKey", "Shown",
+                "Parameters.member.2.ParameterValue", "plain"));
+        root("CreateChangeSet", Map.of("StackName", STACK, "ChangeSetName", "open",
+                "TemplateBody", SECRET.replace(", NoEcho: true", "") + "\nDescription: open",
+                "Parameters.member.1.ParameterKey", "Hidden", "Parameters.member.1.UsePreviousValue", "true",
+                "Parameters.member.2.ParameterKey", "Shown", "Parameters.member.2.UsePreviousValue", "true"));
+
+        Element parameters = child(root("DescribeChangeSet", Map.of("StackName", STACK, "ChangeSetName", "open")),
+                "Parameters");
+        boolean hiddenFirst = "Hidden".equals(texts(parameters, "ParameterKey").getFirst());
+        assertEquals(hiddenFirst ? List.of("****", "plain") : List.of("plain", "****"),
+                texts(parameters, "ParameterValue"));
+    }
+
+    private void assertMismatch(Map<String, String> request, String name, String value, String attribute) {
+        assertRefused("CreateChangeSet", with(request, name, value), "AlreadyExistsException",
+                "ChangeSet made cannot be created due to a mismatch with existing attribute " + attribute);
+    }
+
+    private static Map<String, String> with(Map<String, String> request, String name, String value) {
+        Map<String, String> changed = new HashMap<>(request);
+        changed.put(name, value);
+        return changed;
+    }
+
+    /** Refused by an exception or by the answer, as the handler has both. */
+    private void assertRefused(String action, Map<String, String> request, String code, String message) {
+        String told;
+        try {
+            told = CloudFormationServiceFixture.query(service, action, request, REGION).getEntity().toString();
+        } catch (AwsException e) {
+            told = "<Code>" + e.getErrorCode() + "</Code><Message>" + e.getMessage() + "</Message>";
+        }
+        assertTrue(told.contains("<Code>" + code + "</Code>"), told);
+        assertTrue(told.contains("<Message>" + message + "</Message>"), told);
+    }
+
+    @Test
     void aChangeSetShowsWhatItsTopicsChange() throws Exception {
         run("CreateStack", TOLD, "CREATE_COMPLETE");
         assertTold("topics ", "First");
@@ -365,8 +517,11 @@ class StackAnswersTest {
         Map<String, String> request = new HashMap<>(settings);
         request.putAll(Map.of("StackName", STACK, "TemplateBody", template));
         root(action, request);
+        awaitStatus(CloudFormationServiceFixture.stack(service, STACK), status);
+    }
+
+    private static void awaitStatus(Stack stack, String status) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-        Stack stack = CloudFormationServiceFixture.stack(service, STACK);
         while (!status.equals(stack.getStatus()) && System.nanoTime() < deadline) {
             Thread.sleep(5);
         }
@@ -417,7 +572,7 @@ class StackAnswersTest {
     private static final class TestProvisioner implements CfnResourceProvisioner {
         @Override
         public Set<String> resourceTypes() {
-            return Set.of("AWS::Test::Resource");
+            return Set.of("AWS::Test::Resource", "AWS::SNS::Topic");
         }
 
         @Override

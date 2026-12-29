@@ -241,9 +241,9 @@ public class CloudFormationQueryHandler {
         boolean terminationProtection = Boolean.parseBoolean(params.getFirst("EnableTerminationProtection"));
         ChangeSet initial = cfnService.createChangeSetForCreateStack(stackName, "initial-create",
                 templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                params.getFirst("RoleARN"), terminationProtection, stackPolicy, StackSettingsRequest.settings(params));
+                params.getFirst("RoleARN"), terminationProtection, stackPolicy,
+                ChangeSetOptions.of(StackSettingsRequest.settings(params), deployment));
         initial.setDisableValidation(disablesValidation(params));
-        initial.setDeploymentConfig(deployment);
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         try {
             cfnService.executeCreateChangeSet(initial.getStackId(), initial.getChangeSetId(), region, onFailure,
@@ -302,15 +302,15 @@ public class CloudFormationQueryHandler {
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
                 params.getFirst("StackPolicyURL"), " to be applied after stack update", region);
 
-        StackSettings settings = StackSettingsRequest.settings(params);
+        ChangeSetOptions options = ChangeSetOptions.of(StackSettingsRequest.settings(params), deployment);
         String changeSetName = "update-" + UUID.randomUUID().toString().substring(0, 8);
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetFromPreviousTemplate(stackName, changeSetName,
                         parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"), stackPolicy,
-                        settings)
+                        options)
                 : cfnService.createChangeSetForUpdateStack(stackName, changeSetName,
                         templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                        params.getFirst("RoleARN"), stackPolicy, settings);
+                        params.getFirst("RoleARN"), stackPolicy, options);
         // An update that submits what the stack already has is refused, and leaves no change set
         // behind, as UpdateStack does on AWS.
         if (CloudFormationService.NO_CHANGES_REASON.equals(cs.getStatusReason())) {
@@ -318,7 +318,6 @@ public class CloudFormationQueryHandler {
             return xmlError("ValidationError", "No updates are to be performed.", 400);
         }
         cs.setDisableValidation(disablesValidation(params));
-        cs.setDeploymentConfig(deployment);
         // An update is managing the stack's roles, which the guide caps the same way as creating
         // them, so the cap this caller's delegation registers travels with the stack from here too.
         cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
@@ -471,19 +470,24 @@ public class CloudFormationQueryHandler {
         List<String> resourceTypes = resourceTypes(params);
         Map<String, String> tags = stackTags(params);
 
-        StackSettings settings = StackSettingsRequest.settings(params);
-        DeploymentConfig deployment = StackSettingsRequest.deployment(params);
+        String onStackFailure = params.getFirst("OnStackFailure");
+        if ("DELETE".equals(onStackFailure) && !"CREATE".equalsIgnoreCase(changeSetType)) {
+            throw new AwsException("ValidationError",
+                    "OnStackFailure parameter can only be specified to DELETE when ChangeSetType is CREATE.", 400);
+        }
+        ChangeSetOptions options = new ChangeSetOptions(StackSettingsRequest.settings(params),
+                StackSettingsRequest.deployment(params), params.getFirst("Description"), onStackFailure,
+                Boolean.parseBoolean(params.getFirst("IncludeNestedStacks")), params.getFirst("ClientToken"));
         // The CreateChangeSet operation, unlike the change sets CreateStack/UpdateStack build
         // internally, may attach a CREATE change set to a stack still in REVIEW_IN_PROGRESS.
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetForRequestUsingPreviousTemplate(stackName, changeSetName,
                         parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"),
-                        changeSetType, extractResourcesToImport(params), disablesValidation(params), settings)
+                        changeSetType, extractResourcesToImport(params), disablesValidation(params), options)
                 : cfnService.createChangeSetForRequest(stackName, changeSetName, changeSetType,
                         templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
                         params.getFirst("RoleARN"), extractResourcesToImport(params), disablesValidation(params),
-                        settings);
-        cfnService.recordDeployment(cs, region, deployment);
+                        options);
 
         String xml = new XmlBuilder()
                 .start("CreateChangeSetResponse", CF_NS)
@@ -499,12 +503,23 @@ public class CloudFormationQueryHandler {
 
     // ── DescribeChangeSet ─────────────────────────────────────────────────────
 
+    /**
+     * The values with those masked that {@code template} or one of the stack's declares with {@code NoEcho}: a change
+     * set keeps a value of the stack by {@code UsePreviousValue}, whatever its own template declares.
+     */
+    private static Map<String, String> maskedParameters(Map<String, String> values, Stack stack, String template) {
+        StackUpdateSnapshot before = stack.getUpdateRollbackSnapshot();
+        return NoEchoParameters.masked(values, template, stack.getTemplateBody(), stack.getOriginalTemplateBody(),
+                stack.getDeployedTemplateBody(), before == null ? null : before.templateBody());
+    }
+
     private Response describeChangeSet(MultivaluedMap<String, String> params, String region) {
         String stackName = params.getFirst("StackName");
         String changeSetName = params.getFirst("ChangeSetName");
         try {
             ChangeSet cs = cfnService.describeChangeSet(stackName, changeSetName, region);
             List<CloudFormationService.ResourceChange> changes = cfnService.computeChangeSetChanges(cs, region);
+            Map<String, String> policyActions = cfnService.policyActions(cs, changes, region);
             XmlBuilder xml = new XmlBuilder()
                     .start("DescribeChangeSetResponse", CF_NS)
                     .start("DescribeChangeSetResult")
@@ -515,7 +530,22 @@ public class CloudFormationQueryHandler {
                     .elem("Status", cs.getStatus())
                     .elem("ExecutionStatus", cs.getExecutionStatus())
                     .elem("StatusReason", cs.getStatusReason())
-                    .start("Changes");
+                    .elem("Description", cs.getDescription())
+                    .elem("IncludeNestedStacks", cs.isIncludeNestedStacks())
+                    .elem("OnStackFailure", cs.getOnStackFailure());
+            xml.start("Capabilities");
+            Objects.requireNonNullElse(cs.getCapabilities(), List.<String>of())
+                    .forEach(capability -> xml.elem("member", capability));
+            xml.end("Capabilities");
+            Map<String, String> parameters = maskedParameters(cs.getParameters(),
+                    cfnService.describeStacks(cs.getStackId(), region).getFirst(), cs.getTemplateBody());
+            if (!parameters.isEmpty()) {
+                pairs(xml, "Parameters", "ParameterKey", "ParameterValue", parameters);
+            }
+            if (cs.getTags() != null && !cs.getTags().isEmpty()) {
+                pairs(xml, "Tags", "Key", "Value", cs.getTags());
+            }
+            xml.start("Changes");
             for (CloudFormationService.ResourceChange change : changes) {
                 xml.start("member")
                    .elem("Type", "Resource")
@@ -524,6 +554,7 @@ public class CloudFormationQueryHandler {
                    .elem("LogicalResourceId", change.logicalResourceId())
                    .elem("PhysicalResourceId", cfnService.publicPhysicalId(change.resourceType(), change.physicalResourceId()))
                    .elem("ResourceType", change.resourceType())
+                   .elem("PolicyAction", policyActions.get(change.logicalResourceId()))
                    .elem("Replacement", change.replacement())
                    .raw(scopeAndDetails(change))
                    .end("ResourceChange")
@@ -541,6 +572,12 @@ public class CloudFormationQueryHandler {
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
+    }
+
+    private static void pairs(XmlBuilder xml, String list, String key, String value, Map<String, String> pairs) {
+        xml.start(list);
+        pairs.forEach((name, text) -> xml.start("member").elem(key, name).elem(value, text).end("member"));
+        xml.end(list);
     }
 
     private static String scopeAndDetails(CloudFormationService.ResourceChange change) {
@@ -614,25 +651,29 @@ public class CloudFormationQueryHandler {
     // ── ListChangeSets ────────────────────────────────────────────────────────
 
     private Response listChangeSets(MultivaluedMap<String, String> params, String region) {
-        String stackName = params.getFirst("StackName");
+        List<ChangeSet> changeSets = cfnService.listChangeSets(params.getFirst("StackName"), region);
+        String token = params.getFirst("NextToken");
+        if (token != null) {
+            // Every change set is on the first page, so no token was issued.
+            throw new AwsException("ValidationError", token + " is not a valid NextToken", 400);
+        }
         XmlBuilder xml = new XmlBuilder()
                 .start("ListChangeSetsResponse", CF_NS)
                 .start("ListChangeSetsResult")
                 .start("Summaries");
-        try {
-            List<Stack> stacks = cfnService.describeStacks(stackName, region);
-            if (!stacks.isEmpty()) {
-                for (ChangeSet cs : stacks.get(0).changeSetsSnapshot().values()) {
-                    xml.start("member")
-                       .elem("ChangeSetName", cs.getChangeSetName())
-                       .elem("ChangeSetId", cs.getChangeSetId())
-                       .elem("Status", cs.getStatus())
-                       .elem("ExecutionStatus", cs.getExecutionStatus())
-                       .end("member");
-                }
-            }
-        } catch (Exception e) {
-            LOG.debugv("Stack not found for listChangeSets: {0}", e.getMessage());
+        for (ChangeSet cs : changeSets) {
+            xml.start("member")
+               .elem("StackId", cs.getStackId())
+               .elem("StackName", cs.getStackName())
+               .elem("ChangeSetId", cs.getChangeSetId())
+               .elem("ChangeSetName", cs.getChangeSetName())
+               .elem("ExecutionStatus", cs.getExecutionStatus())
+               .elem("Status", cs.getStatus())
+               .elem("StatusReason", cs.getStatusReason())
+               .elem("CreationTime", ISO.format(cs.getCreationTime()))
+               .elem("Description", cs.getDescription())
+               .elem("IncludeNestedStacks", cs.isIncludeNestedStacks())
+               .end("member");
         }
         xml.end("Summaries").end("ListChangeSetsResult")
            .raw(AwsQueryResponse.responseMetadata())
@@ -1241,10 +1282,7 @@ public class CloudFormationQueryHandler {
             s.getCapabilities().forEach(capability -> xml.elem("member", capability));
             xml.end("Capabilities");
         }
-        StackUpdateSnapshot before = s.getUpdateRollbackSnapshot();
-        Map<String, String> parameters = NoEchoParameters.masked(s.parametersSnapshot(), s.getTemplateBody(),
-                s.getOriginalTemplateBody(), s.getDeployedTemplateBody(),
-                before == null ? null : before.templateBody());
+        Map<String, String> parameters = maskedParameters(s.parametersSnapshot(), s, s.getTemplateBody());
         if (!parameters.isEmpty()) {
             xml.start("Parameters");
             parameters.forEach((k, v) ->

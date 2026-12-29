@@ -262,6 +262,25 @@ Floci stops are not sent later.
 
 Floci does not watch the triggers' alarms and does not end a stack's creation after `TimeoutInMinutes`.
 
+## What change sets keep and return
+
+`DescribeChangeSet` returns the `Description`, `Capabilities`, `Parameters`, `Tags`, `IncludeNestedStacks` and
+`OnStackFailure` of the request that made the change set, the value of a `NoEcho` parameter as `****`. A change that
+takes a resource from the stack has a `PolicyAction`: `Delete`, `Retain` or `Snapshot` by the `DeletionPolicy` of a
+resource that the template no longer has, `ReplaceAndDelete`, `ReplaceAndRetain` or `ReplaceAndSnapshot` by the
+`UpdateReplacePolicy` of one that is replaced. `ListChangeSets` lists the change sets that `CreateChangeSet` made, and
+one that a refused `UpdateStack` left to be executed; it refuses a stack that is not there.
+
+`OnStackFailure` says what becomes of the stack when the execution of the change set fails: `ROLLBACK`, `DO_NOTHING` or,
+with the type `CREATE` alone, `DELETE`. `ExecuteChangeSet` then takes no `DisableRollback`.
+
+A name belongs to one change set of a stack until that one is executed or deleted. A `CreateChangeSet` with the same
+`ClientToken` and the same request returns the change set that is there. One with another token, template or other
+parameters is refused with `AlreadyExistsException`; one that is equal and has no token makes the change set anew.
+
+Not covered: the changes inside nested stacks (`IncludeNestedStacks` is kept and returned, and the parent's change alone
+is listed), property values (`IncludePropertyValues`) and pages of `DescribeChangeSet`.
+
 ## Request constraints
 
 Every request is held to the lengths, patterns, ranges, enum values and required members of CloudFormation's API before

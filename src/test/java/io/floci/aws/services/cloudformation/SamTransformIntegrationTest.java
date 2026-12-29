@@ -2193,7 +2193,7 @@ class SamTransformIntegrationTest {
                     + "&apos;DefinitionUri&apos; is not a valid S3 Uri of the form "
                     + "&apos;s3://bucket/key&apos; with optional versionId query "
                     + "parameter.</StatusReason>"))
-            .body(not(containsString("<member>")));
+            .body(containsString("<Changes></Changes>"));
     }
 
     @Test
@@ -2249,7 +2249,7 @@ class SamTransformIntegrationTest {
                     + "errors found: 1. Resource with id [OrdersStateMachine] is invalid. "
                     + "&apos;DefinitionUri&apos; requires Bucket and Key properties to be "
                     + "specified.</StatusReason>"))
-            .body(not(containsString("<member>")));
+            .body(containsString("<Changes></Changes>"));
     }
 
     @Test
