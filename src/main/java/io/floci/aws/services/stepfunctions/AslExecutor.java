@@ -330,6 +330,8 @@ public class AslExecutor {
     // The monotonic clock every execution and task deadline is measured on. Tests move it forward.
     private final LongSupplier nanoTime;
     private final Map<String, ActiveMockExecution> activeMocks = new ConcurrentHashMap<>();
+    /** The chains of the executions that run, by ARN, for a request that writes data into one of them. */
+    private final Map<String, HistoryChain> running = new ConcurrentHashMap<>();
     private final Set<ExecutionStatusSubscription> nestedWaits = new HashSet<>();
     private long nestedWaitGeneration;
     private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
@@ -768,14 +770,14 @@ public class AslExecutor {
         registerMocks(exec, mockedTestCase);
         // The start was granted its data key just before handing the execution over, so a worker
         // that starts late still asks again once the period has passed since then.
-        long dataKeyGrantedAtNanos = nanoTime.getAsLong();
+        HistoryChain chain = start(exec, history, dataKey);
         Duration maxExecutionTime = "EXPRESS".equals(sm.getType())
                 ? expressMaxExecutionTime : STANDARD_MAX_EXECUTION_TIME;
         long maxExecutionDeadlineNanos = nanoTime.getAsLong() + maxExecutionTime.toNanos();
         executor.submit(() -> {
             try {
-                runUnderExecutionAccount(sm, () -> doExecute(sm, exec, history, dataKey, dataKeyGrantedAtNanos,
-                        onUpdate, maxExecutionDeadlineNanos));
+                runUnderExecutionAccount(sm, () -> doExecute(sm, exec, history, chain, onUpdate,
+                        maxExecutionDeadlineNanos));
             } catch (RuntimeException | Error e) {
                 // submit() parks whatever the task throws in a Future nobody reads, so without this
                 // the worker dies silently. doExecute has already published the terminal status by
@@ -811,13 +813,13 @@ public class AslExecutor {
                             MockedTestCase mockedTestCase, DataKeyRenewal dataKey,
                             BiConsumer<Execution, List<HistoryEvent>> onUpdate) {
         registerMocks(exec, mockedTestCase);
-        long dataKeyGrantedAtNanos = nanoTime.getAsLong();
+        HistoryChain chain = start(exec, history, dataKey);
         // The execution itself ends at this deadline, as it does at its TimeoutSeconds, so it runs
         // no further state once the caller has been answered TIMED_OUT.
         long maxExecutionDeadlineNanos = nanoTime.getAsLong() + expressMaxExecutionTime.toNanos();
         try {
             Future<?> f = executor.submit(() -> runUnderExecutionAccount(sm, () -> doExecute(sm, exec, history,
-                    dataKey, dataKeyGrantedAtNanos, onUpdate, maxExecutionDeadlineNanos)));
+                    chain, onUpdate, maxExecutionDeadlineNanos)));
             waits.get(f, maxExecutionDeadlineNanos - nanoTime.getAsLong());
         } catch (TimeoutException e) {
             answerTimedOutUnlessEnded(exec, history, onUpdate);
@@ -885,11 +887,15 @@ public class AslExecutor {
         return RequestScopes.callAsChecked(accountId == null || accountId.isBlank() ? null : accountId, region, body);
     }
 
-    private void doExecute(StateMachine sm, Execution exec, List<HistoryEvent> history, DataKeyRenewal dataKey,
-                           long dataKeyGrantedAtNanos, BiConsumer<Execution, List<HistoryEvent>> onUpdate,
-                           long maxExecutionDeadlineNanos) {
-        HistoryChain chain = HistoryChain.of(exec.getExecutionArn(), history, clock, dataKey,
-                dataKeyGrantedAtNanos);
+    /** The top-level chain of an execution that has just been granted {@code dataKey}. */
+    private HistoryChain start(Execution exec, List<HistoryEvent> history, DataKeyRenewal dataKey) {
+        HistoryChain chain = HistoryChain.of(exec.getExecutionArn(), history, clock, dataKey, nanoTime.getAsLong());
+        running.put(exec.getExecutionArn(), chain);
+        return chain;
+    }
+
+    private void doExecute(StateMachine sm, Execution exec, List<HistoryEvent> history, HistoryChain chain,
+                           BiConsumer<Execution, List<HistoryEvent>> onUpdate, long maxExecutionDeadlineNanos) {
         long executionDeadlineNanos = maxExecutionDeadlineNanos;
         try {
             JsonNode definition = objectMapper.readTree(sm.getDefinition());
@@ -985,6 +991,20 @@ public class AslExecutor {
             throw e;
         } finally {
             activeMocks.remove(exec.getExecutionArn());
+            running.remove(exec.getExecutionArn(), chain);
+        }
+    }
+
+    /**
+     * Asks for the data key of the execution {@code executionArn} again when it falls due, as the execution does before
+     * its next state, for a request that writes data into it. An execution that runs no more has nothing written.
+     *
+     * @throws AwsException the refusal, when the execution's role may no longer use the key or KMS no longer uses it
+     */
+    void renewDataKeyIfDue(String executionArn) {
+        HistoryChain chain = running.get(executionArn);
+        if (chain != null) {
+            chain.renewDataKeyIfDue(nanoTime.getAsLong());
         }
     }
 
@@ -4715,6 +4735,7 @@ public class AslExecutor {
             }
             // Recorded before the child can be cut, so a child cut before its first state still has its start.
             chain.startChild(StepFunctionsService.startedEvent(child, sm));
+            running.put(child.getExecutionArn(), chain);
             try {
                 if (!chains.compareAndSet(index, null, chain)) {
                     throw new InterruptedException("The child execution " + child.getExecutionArn() + " was cut.");
@@ -4722,6 +4743,7 @@ public class AslExecutor {
                 return executeChild(child, startAt, states, input, chain, sm, mapRun, topLevelQueryLanguage, context,
                         variables);
             } finally {
+                running.remove(child.getExecutionArn(), chain);
                 chains.compareAndSet(index, chain, released);
                 if (registered != null) {
                     registered.unbind();

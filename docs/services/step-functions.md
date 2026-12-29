@@ -930,7 +930,10 @@ refused. A repeated `StartExecution` that returns the running execution starts n
 failed because it had insufficient privileges to run the specified code."
 
 The role is checked when an execution starts, each time it asks for a data key again ([above](#keys-kms-does-not-use)),
-and when it schedules an activity's task. The guide: "Adding kms:ViaService condition to an execution role can prevent
+and when it schedules an activity's task. `SendTaskSuccess`, and `SendTaskFailure` and `StopExecution` with an `error`
+or a `cause`, write data into the running execution, so they ask for its data key too when it is due: they are refused
+with `KmsAccessDeniedException` when the execution's role may no longer use the key, and the task keeps waiting. The
+guide: "Adding kms:ViaService condition to an execution role can prevent
 a new execution from starting or cause a running execution to fail." A permission taken away from a running
 execution's role fails it with `States.Runtime` at that next request. A nested `.sync` execution's output is
 not checked against the calling role. AWS reads it by polling `DescribeExecution` or from an event, and its guide says
