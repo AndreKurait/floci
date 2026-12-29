@@ -25,6 +25,8 @@ refused with `InvalidParameterException`,
 | `GetTagValues` | Lists distinct values for a requested tag key in the current region |
 | `ListRequiredTags` | Lists the tag keys the account's effective tag policy requires, by resource type |
 | `GetComplianceSummary` | Counts the resources of the organization's accounts that do not comply with their tag policy |
+| `StartReportCreation` | Writes the tag compliance of the organization's resources to an S3 bucket |
+| `DescribeReportCreation` | Returns the status and the S3 location of the last report |
 
 `TagResources` and `UntagResources` return an empty `FailedResourcesMap` on
 success. An ARN the owning service rejected is listed there with that
@@ -258,6 +260,36 @@ evaluates an organization every 48 hours; Floci counts the resources as they
 are when it is called. Without `GroupBy`, all are in one count. IAM resources
 are not counted, as `GetResources` does not list them.
 
+`StartReportCreation` writes a CSV file with every tagged resource of the
+organization to
+`s3://<bucket>/AwsTagPolicies/<organization id>/<YYYY-MM-ddTHH:mm:ssZ>/report.csv`.
+It has the same conditions as `GetComplianceSummary`, and the bucket has to be
+in `us-east-1`. The file is written before the call returns, so
+`DescribeReportCreation` answers `SUCCEEDED`, or `FAILED` when S3 refused the
+file, and never `RUNNING`. Without a report of the last 90 days it answers
+`NO REPORT`.
+
+AWS does not document the file. Its columns are those of the
+[report on the AWS News Blog](https://aws.amazon.com/blogs/aws/new-use-tag-policies-to-manage-tags-across-multiple-aws-accounts/),
+from 2019: `AccountId`, `Region`, `ResourceType`, `ComplianceStatus` (`TRUE` or
+`FALSE`), `NoncompliantKeys`, `KeysWithNoncompliantValues` and `ResourceARN`.
+The picture is cut off there, so AWS may have more. Several keys in one column
+are separated by commas, which is Floci's choice. A resource that only lacks a
+required tag is `FALSE` with both key columns empty.
+
+The bucket has to belong to the management account. AWS also delivers to
+another account's bucket when its policy allows it.
+
+AWS delivers the report with the caller's credentials. With IAM enforcement,
+the caller needs `s3:GetBucketAcl` on the bucket and `s3:PutObject` on the file,
+or the call is refused with `InvalidParameterException`. Both are called via
+`tagpolicies.tag.amazonaws.com`, and the write has `s3:x-amz-copy-source`, as in
+the policy of the
+[user guide](https://docs.aws.amazon.com/tag-editor/latest/userguide/tag-policies-orgs.html).
+The guide's `s3:GetObject` is not asked for: it is for the copy that AWS keeps in
+a bucket of its own. For a bucket encrypted with a KMS key, the caller also needs
+`kms:GenerateDataKey`; without it the report is `FAILED`.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -328,5 +360,3 @@ naming `tagging:GetResources` does not grant the operation.
   lists as supported by the tagging API, beyond refusing, under IAM
   enforcement, the types whose tagging permission is not known.
 - AWS Organizations tag policy enforcement.
-- `StartReportCreation` and `DescribeReportCreation`: AWS does not publish the
-  columns of the report.
