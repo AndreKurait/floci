@@ -241,9 +241,8 @@ public class CloudFormationQueryHandler {
         boolean terminationProtection = Boolean.parseBoolean(params.getFirst("EnableTerminationProtection"));
         ChangeSet initial = cfnService.createChangeSetForCreateStack(stackName, "initial-create",
                 templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                params.getFirst("RoleARN"), terminationProtection, stackPolicy);
+                params.getFirst("RoleARN"), terminationProtection, stackPolicy, StackSettingsRequest.settings(params));
         initial.setDisableValidation(disablesValidation(params));
-        initial.setSettings(StackSettingsRequest.settings(params));
         initial.setDeploymentConfig(deployment);
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         try {
@@ -303,13 +302,15 @@ public class CloudFormationQueryHandler {
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
                 params.getFirst("StackPolicyURL"), " to be applied after stack update", region);
 
+        StackSettings settings = StackSettingsRequest.settings(params);
         String changeSetName = "update-" + UUID.randomUUID().toString().substring(0, 8);
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetFromPreviousTemplate(stackName, changeSetName,
-                        parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"), stackPolicy)
+                        parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"), stackPolicy,
+                        settings)
                 : cfnService.createChangeSetForUpdateStack(stackName, changeSetName,
                         templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                        params.getFirst("RoleARN"), stackPolicy);
+                        params.getFirst("RoleARN"), stackPolicy, settings);
         // An update that submits what the stack already has is refused, and leaves no change set
         // behind, as UpdateStack does on AWS.
         if (CloudFormationService.NO_CHANGES_REASON.equals(cs.getStatusReason())) {
@@ -317,7 +318,6 @@ public class CloudFormationQueryHandler {
             return xmlError("ValidationError", "No updates are to be performed.", 400);
         }
         cs.setDisableValidation(disablesValidation(params));
-        cs.setSettings(StackSettingsRequest.settings(params));
         cs.setDeploymentConfig(deployment);
         // An update is managing the stack's roles, which the guide caps the same way as creating
         // them, so the cap this caller's delegation registers travels with the stack from here too.
@@ -471,17 +471,19 @@ public class CloudFormationQueryHandler {
         List<String> resourceTypes = resourceTypes(params);
         Map<String, String> tags = stackTags(params);
 
+        StackSettings settings = StackSettingsRequest.settings(params);
+        DeploymentConfig deployment = StackSettingsRequest.deployment(params);
         // The CreateChangeSet operation, unlike the change sets CreateStack/UpdateStack build
         // internally, may attach a CREATE change set to a stack still in REVIEW_IN_PROGRESS.
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetForRequestUsingPreviousTemplate(stackName, changeSetName,
                         parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"),
-                        changeSetType, extractResourcesToImport(params), disablesValidation(params))
+                        changeSetType, extractResourcesToImport(params), disablesValidation(params), settings)
                 : cfnService.createChangeSetForRequest(stackName, changeSetName, changeSetType,
                         templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                        params.getFirst("RoleARN"), extractResourcesToImport(params), disablesValidation(params));
-        cfnService.recordSettings(cs, region, StackSettingsRequest.settings(params),
-                StackSettingsRequest.deployment(params));
+                        params.getFirst("RoleARN"), extractResourcesToImport(params), disablesValidation(params),
+                        settings);
+        cfnService.recordDeployment(cs, region, deployment);
 
         String xml = new XmlBuilder()
                 .start("CreateChangeSetResponse", CF_NS)

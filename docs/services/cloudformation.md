@@ -244,7 +244,8 @@ resources found a difference, also when only that resource was checked. A resour
 `CreateStack`, `UpdateStack` and `CreateChangeSet` keep `NotificationARNs`, `RollbackConfiguration` and
 `DeploymentConfig` with the stack or the change set, `CreateStack` also `TimeoutInMinutes`, and `DescribeStacks` and
 `DescribeChangeSet` return them. An update that leaves out the topics, the triggers or the monitoring time keeps the
-stack's; an empty list drops them. The stack has what an update gives once the update has completed, and an update that
+stack's; an empty list drops them. `AWS::NotificationARNs` gives a template the topics, so that other topics are an
+update of what reads them. The stack has what an update gives once the update has completed, and an update that
 is rolled back changes none of it. A nested stack has the `NotificationARNs` and `TimeoutInMinutes` of its resource.
 
 An operation with `DeploymentConfig.Mode` `EXPRESS` that fails is not rolled back unless `DisableRollback` is `false`,
@@ -3755,8 +3756,8 @@ The operands of `Fn::Equals` are resolved as resource property values are, so `R
 or a pseudo parameter (`AWS::StackName` and `AWS::StackId` included) and `Fn::FindInMap`, the
 functions CloudFormation supports there, work inside a condition. The dependency check a create runs
 before the stack exists sees the `AWS::StackId` the stack is then given. An operand Floci cannot
-resolve compares as an empty string. `AWS::NotificationARNs` is the empty list everywhere, as
-Floci keeps no notification ARNs. `Fn::ImportValue` is not allowed in a condition, as in CloudFormation: `CreateStack`,
+resolve compares as an empty string. `AWS::NotificationARNs` is the list of the stack's topics, or of
+those an update gives. `Fn::ImportValue` is not allowed in a condition, as in CloudFormation: `CreateStack`,
 `UpdateStack` and `CreateChangeSet` refuse such a template, with the message `Template error: Cannot
 use Fn::ImportValue in Conditions.` A SAM template's change set fails with that reason instead, and
 so does the stack when CreateStack or UpdateStack executes it; an `AWS::Include` template fails when

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
@@ -122,6 +123,16 @@ class CloudFormationStackNotificationsIamIntegrationTest {
                 "PolicyName", "p", "PolicyDocument", policyOf(statement("Allow", "sns:Publish", topic)))
                 .statusCode(200);
         assertPublishedAlone(create(role), null);
+
+        String reviewed = uniqueName("notified-");
+        String id = caller.createChangeSet(request -> request.stackName(reviewed).changeSetName("first")
+                .changeSetType(ChangeSetType.CREATE).templateBody(TEMPLATE).notificationARNs(topic).roleARN(role))
+                .stackId();
+        try {
+            assertPublishedAlone(id, null);
+        } finally {
+            root.deleteStack(request -> request.stackName(reviewed));
+        }
     }
 
     @Test

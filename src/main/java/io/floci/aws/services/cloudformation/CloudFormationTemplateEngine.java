@@ -71,6 +71,9 @@ public class CloudFormationTemplateEngine {
      */
     public static final String SERVICE_DISABLED_ATTR = "__FlociServiceDisabled";
 
+    /** The stack's notification topics, a list. */
+    static final String NOTIFICATION_ARNS = "AWS::NotificationARNs";
+
     /**
      * The pseudo parameters CloudFormation documents, each with what a {@code Ref} to it resolves to;
      * no other {@code AWS::} name can be read.
@@ -82,8 +85,8 @@ public class CloudFormationTemplateEngine {
             "AWS::StackId", engine -> engine.stackId,
             "AWS::Partition", engine -> AwsRegions.partitionFor(engine.region),
             "AWS::URLSuffix", engine -> AwsRegions.dnsSuffixFor(engine.region),
-            // Floci keeps no notification ARNs for a stack, so the list is empty.
-            "AWS::NotificationARNs", engine -> "",
+            // The service gives them with the parameters, as an update can change them too.
+            NOTIFICATION_ARNS, engine -> engine.parameters.getOrDefault(NOTIFICATION_ARNS, ""),
             "AWS::NoValue", engine -> "");
 
     /** Whether {@code name} is a pseudo parameter a {@code Ref} or a {@code Fn::Sub} variable can read. */
@@ -1119,7 +1122,7 @@ public class CloudFormationTemplateEngine {
         if (node.has("Ref")) {
             String name = JsonNodes.asText(node.get("Ref"));
             if (name.startsWith("AWS::")) {
-                return !"AWS::NotificationARNs".equals(name) && !"AWS::NoValue".equals(name);
+                return !NOTIFICATION_ARNS.equals(name) && !"AWS::NoValue".equals(name);
             }
             String type = parameterTypes.get(name);
             return type != null && !isListParameterType(type);
@@ -1130,13 +1133,14 @@ public class CloudFormationTemplateEngine {
         return node.has("Fn::Select") || node.has("Fn::Join") || node.has("Fn::Sub") || node.has("Fn::Base64");
     }
 
-    /** Whether {@code node} is a {@code Ref} to a parameter whose value is a list. */
+    /** Whether {@code node} is a {@code Ref} to a parameter or pseudo parameter whose value is a list. */
     private boolean refsListParameter(JsonNode node) {
         if (node.size() != 1 || !node.has("Ref")) {
             return false;
         }
-        String type = parameterTypes.get(JsonNodes.asText(node.get("Ref")));
-        return type != null && isListParameterType(type);
+        String name = JsonNodes.asText(node.get("Ref"));
+        String type = parameterTypes.get(name);
+        return NOTIFICATION_ARNS.equals(name) || type != null && isListParameterType(type);
     }
 
     /** The parameter types whose value is a list: CommaDelimitedList, List<...> and their SSM forms. */

@@ -43,7 +43,7 @@ class CloudFormationOperationContextTest {
         initial.setStackId("arn:aws:cloudformation:us-east-1:000000000000:stack/context/id");
         initial.setChangeSetId("initial-id");
         when(service.createChangeSetForCreateStack(anyString(), anyString(), any(), any(), any(), any(), any(), any(),
-                anyString(), any(), anyBoolean(), any())).thenReturn(initial);
+                anyString(), any(), anyBoolean(), any(), any())).thenReturn(initial);
         when(request.getAccessKeyId()).thenReturn("caller");
         when(iam.delegatedRoleBoundaryArn("caller")).thenReturn(Optional.of(BOUNDARY));
         MultivaluedMap<String, String> params = operationParameters();
@@ -60,7 +60,8 @@ class CloudFormationOperationContextTest {
         }
         InOrder order = inOrder(service);
         order.verify(service).createChangeSetForCreateStack(eq("context"), eq("initial-create"), any(), any(),
-                any(), any(), eq(List.of("AWS::S3::Bucket")), any(), eq(REGION), eq(ROLE), eq(true), any());
+                any(), any(), eq(List.of("AWS::S3::Bucket")), any(), eq(REGION), eq(ROLE), eq(true), any(),
+                any());
         order.verify(service).recordDelegatedRoleBoundary(initial.getStackId(), REGION, legacyConstructor ? null : BOUNDARY);
         order.verify(service).executeCreateChangeSet(initial.getStackId(), "initial-id", REGION, OnFailure.DO_NOTHING,
                 "request-token");
@@ -74,7 +75,7 @@ class CloudFormationOperationContextTest {
         initial.setStackId("stack-id");
         initial.setChangeSetId("initial-id");
         when(service.createChangeSetForCreateStack(anyString(), anyString(), any(), any(), any(), any(), any(), any(),
-                anyString(), any(), anyBoolean(), any())).thenReturn(initial);
+                anyString(), any(), anyBoolean(), any(), any())).thenReturn(initial);
         MultivaluedMap<String, String> params = operationParameters();
         params.putSingle("TemplateBody", "{\"Resources\":{}}");
         if (onFailure != null) {

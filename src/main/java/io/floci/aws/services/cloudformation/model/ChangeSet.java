@@ -47,9 +47,6 @@ public class ChangeSet {
     /** What the request asks of the stack beside the template; null on a change set stored before it was kept. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private StackSettings settings;
-    /** The event of the stack this change set made, until the topics the request names are known. */
-    @JsonIgnore
-    private StackEvent reviewEvent;
     /** How the change set is executed, unless its execution says otherwise; null as above. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private DeploymentConfig deploymentConfig;
@@ -60,8 +57,6 @@ public class ChangeSet {
     public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
     public StackOperation getCreation() { return creation; }
     public void setCreation(StackOperation creation) { this.creation = creation; }
-    public StackEvent getReviewEvent() { return reviewEvent; }
-    public void setReviewEvent(StackEvent reviewEvent) { this.reviewEvent = reviewEvent; }
     public StackSettings getSettings() { return settings; }
     public void setSettings(StackSettings settings) { this.settings = settings; }
     public DeploymentConfig getDeploymentConfig() { return deploymentConfig; }

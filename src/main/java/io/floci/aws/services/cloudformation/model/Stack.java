@@ -169,10 +169,14 @@ public class Stack {
     public void setSettings(StackSettings settings) { this.settings = settings; }
     public StackSettings getUpcomingSettings() { return upcomingSettings; }
     public void setUpcomingSettings(StackSettings upcomingSettings) { this.upcomingSettings = upcomingSettings; }
+    /** What the operation in progress deploys with: the stack's, under what an update asks for. */
+    public StackSettings settingsOfTheOperation() {
+        return upcomingSettings == null ? getSettings() : upcomingSettings.over(getSettings());
+    }
     /** Gives the stack what the update that ends here asked for. */
     public void adoptUpcomingSettings() {
         if (upcomingSettings != null) {
-            settings = upcomingSettings.over(getSettings());
+            settings = settingsOfTheOperation();
             upcomingSettings = null;
         }
     }

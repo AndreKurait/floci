@@ -880,11 +880,10 @@ class CloudFormationResourceConditionIntegrationTest {
     }
 
     /**
-     * {@code AWS::NotificationARNs} is the empty list, in a condition and in an output: Floci keeps
-     * no notification ARNs, and the template engine would otherwise answer the Ref with its name.
+     * {@code AWS::NotificationARNs} of a stack without a topic is the empty list, in a condition and in an output.
      */
     @Test
-    void notificationArnsAreAnEmptyList() {
+    void notificationArnsAreAnEmptyListWithoutATopic() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-notification-arns-" + suffix;
         String queueName = "notification-arns-" + suffix;

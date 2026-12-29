@@ -65,6 +65,19 @@ class StackAnswersTest {
     private static final String REFUSED =
             "Resources: {First: {Type: AWS::Test::Resource, Properties: {Value: refused}}}";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:events";
+    private static final String OTHER_TOPIC = "arn:aws:sns:us-east-1:000000000000:others";
+    /** Reads the topics in a property, a condition and an output. */
+    private static final String TOLD = """
+            Conditions:
+              Told: {'Fn::Not': [{'Fn::Equals': [{'Fn::Join': [',', {Ref: 'AWS::NotificationARNs'}]}, '']}]}
+            Resources:
+              First:
+                Type: AWS::Test::Resource
+                Properties: {Value: {'Fn::Join': [' ', {Ref: 'AWS::NotificationARNs'}]}}
+              Second: {Type: AWS::Test::Resource, Condition: Told}
+            Outputs:
+              Topics: {Value: {'Fn::Join': [' ', [topics, {'Fn::Join': [' ', {Ref: 'AWS::NotificationARNs'}]}]]}}
+            """;
     private static final String ALARM = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:high";
 
     private final S3Service s3 = mock(S3Service.class);
@@ -199,6 +212,61 @@ class StackAnswersTest {
         assertDeployment("EXPRESS", "true");
     }
 
+    @Test
+    void aTemplateReadsTheTopicsAndAnotherTopicIsAnUpdateOfWhatReadsThem() throws Exception {
+        run("CreateStack", TOLD, "CREATE_COMPLETE", Map.of("NotificationARNs.member.1", TOPIC,
+                "NotificationARNs.member.2", OTHER_TOPIC));
+        assertTold("topics " + TOPIC + " " + OTHER_TOPIC, "First", "Second");
+        assertNothingToUpdate(Map.of());
+
+        run("UpdateStack", TOLD, "UPDATE_COMPLETE", Map.of("NotificationARNs.member.1", OTHER_TOPIC));
+        assertTold("topics " + OTHER_TOPIC, "First", "Second");
+        assertNothingToUpdate(Map.of("NotificationARNs.member.1", OTHER_TOPIC));
+
+        run("UpdateStack", TOLD, "UPDATE_COMPLETE", Map.of("NotificationARNs", ""));
+        assertTold("topics ", "First");
+    }
+
+    @Test
+    void anUpdateThatIsRolledBackLeavesTheTopicsATemplateReads() throws Exception {
+        run("CreateStack", TOLD, "CREATE_COMPLETE", Map.of("NotificationARNs.member.1", TOPIC));
+        // The test's resource refuses the value.
+        run("UpdateStack", TOLD, "UPDATE_ROLLBACK_COMPLETE", Map.of("NotificationARNs.member.1", "refused"));
+
+        assertTold("topics " + TOPIC, "First", "Second");
+        assertNothingToUpdate(Map.of());
+    }
+
+    @Test
+    void aChangeSetShowsWhatItsTopicsChange() throws Exception {
+        run("CreateStack", TOLD, "CREATE_COMPLETE");
+        assertTold("topics ", "First");
+        for (String topic : List.of(TOPIC, OTHER_TOPIC)) {
+            root("CreateChangeSet", Map.of("StackName", STACK, "ChangeSetName", "told", "TemplateBody", TOLD,
+                    "NotificationARNs.member.1", topic));
+            Element changes = child(root("DescribeChangeSet", Map.of("StackName", STACK, "ChangeSetName", "told")),
+                    "Changes");
+            boolean first = TOPIC.equals(topic);
+            assertEquals(first ? Set.of("First", "Second") : Set.of("First"),
+                    Set.copyOf(texts(changes, "LogicalResourceId")));
+            service.executeChangeSetForRequest(STACK, "told", REGION).get();
+            assertTold("topics " + topic, "First", "Second");
+        }
+    }
+
+    private void assertTold(String output, String... resources) throws Exception {
+        assertEquals(output, text(child(child(described(), "Outputs"), "member"), "OutputValue"));
+        assertEquals(List.of(resources), texts(root("DescribeStackResources", Map.of("StackName", STACK)),
+                "LogicalResourceId"));
+    }
+
+    private void assertNothingToUpdate(Map<String, String> settings) {
+        Map<String, String> request = new HashMap<>(settings);
+        request.putAll(Map.of("StackName", STACK, "TemplateBody", TOLD));
+        Object answer = CloudFormationServiceFixture.query(service, "UpdateStack", request, REGION).getEntity();
+        assertTrue(answer.toString().contains("No updates are to be performed."), answer.toString());
+    }
+
     @ParameterizedTest
     @CsvSource(nullValues = "-", value = {
             "STANDARD, -, ROLLBACK_COMPLETE, false, Rollback requested by user.",
@@ -255,6 +323,14 @@ class StackAnswersTest {
         assertEquals("ValidationError", refusal.getErrorCode());
         assertEquals("Conflicting values for DisableRollback: the top-level DisableRollback and "
                 + "DeploymentConfig.DisableRollback must not be set to different values.", refusal.getMessage());
+    }
+
+    @Test
+    void aTimeoutThatIsNoIntegerLeavesNoStackBehind() throws Exception {
+        assertThrows(AwsException.class, () -> run("CreateStack", PLAIN, "CREATE_COMPLETE",
+                Map.of("TimeoutInMinutes", "99999999999")));
+
+        run("CreateStack", PLAIN, "CREATE_COMPLETE");
     }
 
     private void assertDeployment(String mode, String disableRollback) throws Exception {
