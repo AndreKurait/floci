@@ -93,8 +93,10 @@ class AutoScalingExitedGuestDockerIntegrationTest {
                 });
                 String original = asg.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name))
                         .autoScalingGroups().getFirst().instances().getFirst().instanceId();
-                String container = docker.listContainersCmd().withAncestorFilter(List.of(image)).exec()
-                        .getFirst().getId();
+                // An instance is in service before its guest has started.
+                String container = await().atMost(Duration.ofSeconds(30)).until(() ->
+                        docker.listContainersCmd().withAncestorFilter(List.of(image)).exec(),
+                        running -> !running.isEmpty()).getFirst().getId();
                 // Exit the actual guest without calling EC2 StopInstances or TerminateInstances.
                 docker.stopContainerCmd(container).withTimeout(10).exec();
 
