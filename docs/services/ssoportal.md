@@ -30,6 +30,8 @@ role's permissions or session duration until reprovisioning succeeds. A stale pr
 copy remains usable; a missing role or legacy provisioning record without a role requires
 explicit reprovisioning before credentials are issued.
 
+These three operations need a token with the scope `sso:account:access` and answer any other with `UnauthorizedException`. An application gets the scope from `PutApplicationAccessScope`, as AWS [describes](https://docs.aws.amazon.com/singlesignon/latest/userguide/enable-account-access-customer-managed-apps.html), and asks for it in `CreateTokenWithIAM`, or leaves `scope` out. A public client names it in `RegisterClient`; one registered with no scopes at all, as the AWS CLI registers itself for a profile without an `sso-session`, is not restricted.
+
 `Logout` invalidates the current server-side OIDC access and refresh token pair and returns an empty HTTP 200 response. Refresh exchanges rotate the stored token pair so an older refresh token cannot recreate a session after logout. As AWS documents, IAM role credentials already returned by `GetRoleCredentials` are independent and remain usable until their configured expiration.
 
 A user who is disabled (`UserStatus` `DISABLED`, or `active` `false` over SCIM) or deleted loses the portal at once, as AWS [describes](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html): their access token is refused with `UnauthorizedException`, they cannot sign in or refresh a token, and an identity context issued for them is not accepted. Role credentials they already have go on until they expire. A disabled user who is enabled again has access again.
