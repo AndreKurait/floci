@@ -177,6 +177,9 @@ A stream is `unattributed` when it follows no container (an exec, an image pull 
 
 Each open stream is read on a virtual thread of its own, so `stream threads` counts the streams being read and costs no platform thread each. Virtual threads do not appear in a plain `jstack`; `jcmd <pid> Thread.dump_to_file -format=json <file>` lists them.
 
+!!! warning "This dump can crash Floci"
+    On a busy Floci, `Thread.dump_to_file` can crash the JVM, and Floci with it. It was seen once in 148 dumps, taken every 10 seconds in the plain format, with Temurin 25.0.5.1+2 while many EC2 instances launched and terminated. The fault is in the JVM. Do not take this dump of a Floci that has to keep running.
+
 A `pending` above 0 means calls are waiting for a connection, and a call that waits longer than `connection-request-timeout-seconds` fails. To turn the lines off, set the interval to 0:
 
 ```yaml
