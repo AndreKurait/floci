@@ -1,14 +1,11 @@
 package io.floci.aws.services.cloudfront;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.CloudFrontException;
@@ -18,7 +15,6 @@ import software.amazon.awssdk.services.cloudfront.model.FunctionConfig;
 import software.amazon.awssdk.services.cloudfront.model.TestResult;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
@@ -35,8 +31,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 @QuarkusTest
 class CloudFrontTestFunctionGenerationIntegrationTest {
 
-    @TestHTTPResource("/")
-    URI endpoint;
     @Inject
     DockerCloudFrontFunctionRuntime runtime;
     @Inject
@@ -45,10 +39,9 @@ class CloudFrontTestFunctionGenerationIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"update", "recreate", "live"})
     void completionUsesCapturedSourceAndSummaryAfterTheStoredGenerationChanges(String mutation) throws Exception {
-        try (CloudFrontClient client = CloudFrontClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .overrideConfiguration(c -> c.apiCallTimeout(Duration.ofSeconds(45))).build()) {
+        try (CloudFrontClient client = AwsTestClients.create(CloudFrontClient.builder()
+                        .overrideConfiguration(c -> c.apiCallTimeout(Duration.ofSeconds(45))),
+                "test", Region.US_EAST_1)) {
             String name = "generation-" + UUID.randomUUID().toString().replace("-", "");
             FunctionConfig config = FunctionConfig.builder().comment(name).runtime("cloudfront-js-2.0").build();
             CreateFunctionResponse created = client.createFunction(r -> r.name(name).functionConfig(config)

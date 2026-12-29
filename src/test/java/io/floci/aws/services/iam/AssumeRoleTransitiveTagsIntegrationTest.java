@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -76,9 +77,8 @@ class AssumeRoleTransitiveTagsIntegrationTest {
                 : POLICY;
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "chain-tags-", "assume", identity);
              IamClient admin = admin(roleAccount);
-             StsClient firstClient = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(StaticCredentialsProvider.create(
-                             AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build()) {
+             StsClient firstClient = AwsTestClients.create(
+                     StsClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
             try {
                 List<Role> roles = new ArrayList<>();
                 for (int index = 0; index < 3; index++) {

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testutil.AwsRequestSigner;
@@ -13,9 +14,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.iam.IamClient;
@@ -58,10 +56,7 @@ class CloudWatchLogsGzipIntegrationTest {
 
     @BeforeEach
     void createLogStream() {
-        logs = CloudWatchLogsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        logs = AwsTestClients.create(CloudWatchLogsClient.builder(), "test", Region.US_EAST_1);
         group = "/gzip/" + UUID.randomUUID();
         logs.createLogGroup(request -> request.logGroupName(group));
         logs.createLogStream(request -> request.logGroupName(group).logStreamName(STREAM));
@@ -135,10 +130,7 @@ class CloudWatchLogsGzipIntegrationTest {
         String deniedStream = "denied";
         logs.createLogStream(request -> request.logGroupName(group).logStreamName(deniedStream));
         String user = "gzip-" + UUID.randomUUID();
-        try (IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build()) {
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
             iam.createUser(request -> request.userName(user));
             AccessKey key = null;
             try {

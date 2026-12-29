@@ -1,16 +1,13 @@
 package io.floci.aws.services.sqs;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
 
-import java.net.URI;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -22,9 +19,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class SqsLongPollNotificationIntegrationTest {
-    @TestHTTPResource
-    URI endpoint;
-
     @Test
     void sdkLongPollsKeepSameNameQueuesIsolatedAcrossAccountsAndRegions() throws Exception {
         String name = "signal-" + UUID.randomUUID().toString().substring(0, 8);
@@ -88,9 +82,7 @@ class SqsLongPollNotificationIntegrationTest {
     }
 
     private SqsClient client(String account, String region) {
-        return SqsClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .build();
+        return AwsTestClients.create(SqsClient.builder(), account, Region.of(region));
     }
 
     private static ReceiveMessageResponse receive(SqsClient client, String url) {

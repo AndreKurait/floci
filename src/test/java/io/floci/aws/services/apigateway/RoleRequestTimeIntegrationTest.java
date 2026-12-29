@@ -3,9 +3,9 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -24,7 +24,6 @@ import software.amazon.awssdk.services.lambda.model.FunctionCode;
 import software.amazon.awssdk.services.lambda.model.Runtime;
 
 import java.io.ByteArrayOutputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
@@ -45,9 +44,6 @@ class RoleRequestTimeIntegrationTest {
     @InjectSpy
     LambdaService lambda;
 
-    @TestHTTPResource("/")
-    URI endpoint;
-
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
@@ -57,14 +53,11 @@ class RoleRequestTimeIntegrationTest {
         boolean tagged = scenario.endsWith(":tags");
         String type = scenario.split(":")[0];
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"));
-        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(credentials).build();
+        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
         cleanup.register(iam::close);
-        LambdaClient functions = LambdaClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(credentials).build();
+        LambdaClient functions = AwsTestClients.create(LambdaClient.builder(), "test", Region.US_EAST_1);
         cleanup.register(functions::close);
-        ApiGatewayClient gateway = ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(credentials).build();
+        ApiGatewayClient gateway = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1);
         cleanup.register(gateway::close);
         String name = "role-request-time-" + UUID.randomUUID().toString().substring(0, 8);
         // The role is also the function's execution role, which Lambda must be able to assume.

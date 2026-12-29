@@ -1,27 +1,20 @@
 package io.floci.aws.services.apigateway;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 
-import java.net.URI;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 
 @QuarkusTest
 class ManageConnectionsDisabledIntegrationTest {
-    @TestHTTPResource("/")
-    URI endpoint;
-
     @Test
     void unsignedLocalRequestsReachGoneConnectionWhenEnforcementIsDisabled() {
-        try (ApiGatewayV2Client api = ApiGatewayV2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build()) {
+        try (ApiGatewayV2Client api = AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1)) {
             String id = api.createApi(b -> b.name("connections-disabled-" + UUID.randomUUID())
                     .protocolType("WEBSOCKET").routeSelectionExpression("$request.body.action")).apiId();
             try {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.resourcegroupstagging;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -7,9 +8,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.resourcegroupstaggingapi.ResourceGroupsTaggingApiClient;
 import software.amazon.awssdk.services.resourcegroupstaggingapi.model.ResourceGroupsTaggingApiException;
@@ -33,10 +31,7 @@ class ResourceGroupsTaggingIamIntegrationTest {
     @Test
     void signedTaggingClientReadsResourcesUnderTheTagPermission() throws Exception {
         String marker = UUID.randomUUID().toString();
-        try (SqsClient admin = SqsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build()) {
+        try (SqsClient admin = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
             String queue = admin.createQueue(request -> request.queueName("tag-iam-" + marker)
                     .tags(Map.of("tag-iam", marker))).queueUrl();
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "tag-reader-", "read",
@@ -74,11 +69,8 @@ class ResourceGroupsTaggingIamIntegrationTest {
     }
 
     private ResourceGroupsTaggingApiClient client(SignedIamUsers.User user) {
-        return ResourceGroupsTaggingApiClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey())))
-                .build();
+        return AwsTestClients.create(
+                ResourceGroupsTaggingApiClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1);
     }
 
     private static String policy(String action) {

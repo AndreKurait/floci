@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -14,8 +15,6 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.Command;
@@ -71,8 +70,7 @@ class SsmControlChannelIntegrationTest {
         clock.reset();
         clock.advance(Duration.between(clock.instant(), Instant.now()));
         instance = "i-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
-        ssm = SsmClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
+        ssm = AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1);
         RequestScopes.runAs(regions.getDefaultAccountId(), REGION, () ->
                 commands.updateInstanceInformation(mapper.createObjectNode().put("InstanceId", instance), REGION));
     }

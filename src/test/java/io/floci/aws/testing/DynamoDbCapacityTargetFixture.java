@@ -42,11 +42,16 @@ public abstract class DynamoDbCapacityTargetFixture {
 
     /** Creates the table with {@code capacity} for {@code target} and another capacity for each other dimension. */
     protected void create(Target target, long capacity) {
-        dynamo.createTable(table("PROVISIONED",
+        create(dynamo, target, capacity);
+        assertEquals(capacity, capacity(activeTable(), target));
+    }
+
+    /** As above in the account and the Region of {@code client}. */
+    protected static void create(DynamoDbClient client, Target target, long capacity) {
+        client.createTable(table("PROVISIONED",
                 throughput(target == Target.TABLE_READ ? capacity : 11, target == Target.TABLE_WRITE ? capacity : 13),
                 throughput(target == Target.INDEX_READ ? capacity : 17, target == Target.INDEX_WRITE ? capacity : 19),
                 throughput(23, 29)));
-        assertEquals(capacity, capacity(activeTable(), target));
     }
 
     /** The table without provisioned capacity. */

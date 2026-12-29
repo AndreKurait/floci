@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -103,10 +104,8 @@ class LambdaRuntimeManagementIntegrationTest {
         Owned(URI endpoint, String region) throws Exception {
             StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
                     AwsBasicCredentials.create("test", "test"));
-            iam = IamClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                    .credentialsProvider(credentials).build();
-            lambda = LambdaClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                    .credentialsProvider(credentials).build();
+            iam = AwsTestClients.create(IamClient.builder(), "test", Region.of(region));
+            lambda = AwsTestClients.create(LambdaClient.builder(), "test", Region.of(region));
             try {
                 String role = iam.createRole(r -> r.roleName(name).assumeRolePolicyDocument("""
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow",

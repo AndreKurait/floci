@@ -1,18 +1,16 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.services.ec2.Ec2Service;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
-import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.autoscaling.model.Activity;
@@ -21,7 +19,6 @@ import software.amazon.awssdk.services.autoscaling.model.AutoScalingGroup;
 import software.amazon.awssdk.services.autoscaling.model.AutoScalingInstanceDetails;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -39,8 +36,8 @@ class AutoScalingStandbyLifecycleIntegrationTest {
     private static final String ACCOUNT = "575757575757";
     private static final String REGION = "us-east-1";
 
-    @TestHTTPResource
-    URI endpoint;
+    @RegisterExtension
+    final PartitionCleanup cleanup = PartitionCleanup.strict();
 
     private AutoScalingClient client;
     private String name;
@@ -49,89 +46,34 @@ class AutoScalingStandbyLifecycleIntegrationTest {
 
     @BeforeEach
     void createGroup() {
-        client = AutoScalingClient.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCOUNT, "test")))
-                .build();
+        client = AwsTestClients.create(AutoScalingClient.builder(), ACCOUNT, Region.of(REGION));
+        cleanup.register(client::close);
         name = "standby-" + UUID.randomUUID().toString().substring(0, 12);
         targetGroup = elb("CreateTargetGroup", "2015-12-01").formParam("Name", name)
                 .formParam("Protocol", "HTTP").formParam("Port", "80")
                 .formParam("VpcId", Ec2Service.defaultVpcId(REGION, ACCOUNT))
                 .post("/").then().statusCode(200).extract().xmlPath()
                 .getString("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+        cleanup.register(() -> elb("DeleteTargetGroup", "2015-12-01").formParam("TargetGroupArn", targetGroup)
+                .post("/").then().statusCode(200));
         elb("CreateLoadBalancer", "2012-06-01").formParam("LoadBalancerName", name)
                 .formParam("Listeners.member.1.Protocol", "HTTP")
                 .formParam("Listeners.member.1.LoadBalancerPort", "80")
                 .formParam("Listeners.member.1.InstancePort", "80")
                 .formParam("AvailabilityZones.member.1", REGION + "a")
                 .post("/").then().statusCode(200);
+        cleanup.register(() -> elb("DeleteLoadBalancer", "2012-06-01").formParam("LoadBalancerName", name)
+                .post("/").then().statusCode(200));
         client.createLaunchConfiguration(request -> request.launchConfigurationName(name)
                 .imageId("ami-amazonlinux2023").instanceType("t3.micro"));
+        cleanup.register(() -> client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
         client.createAutoScalingGroup(request -> request.autoScalingGroupName(name).launchConfigurationName(name)
                 .minSize(0).maxSize(4).desiredCapacity(2).availabilityZones(REGION + "a")
                 .targetGroupARNs(targetGroup).loadBalancerNames(name));
+        cleanup.register(() -> client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name)
+                .forceDelete(true)));
         awaitActiveInstances(2);
         instanceIds = group().instances().stream().map(instance -> instance.instanceId()).toList();
-    }
-
-    @AfterEach
-    void cleanUp() {
-        if (client == null) {
-            return;
-        }
-        cleanResources(() -> {
-            if (name != null) {
-                AutoScalingStandbyIntegrationTest.deleteOwned(
-                        () -> client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true)),
-                        "Auto Scaling group '" + name + "' not found.");
-            }
-        }, () -> {
-            if (name != null) {
-                AutoScalingStandbyIntegrationTest.deleteOwned(
-                        () -> client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)),
-                        "Launch configuration '" + name + "' not found.");
-            }
-        }, () -> {
-            if (name != null) {
-                elb("DeleteLoadBalancer", "2012-06-01").formParam("LoadBalancerName", name)
-                        .post("/").then().statusCode(200);
-            }
-        }, this::deleteTargetGroup, client::close);
-    }
-
-    private void deleteTargetGroup() {
-        if (name == null) {
-            return;
-        }
-        if (targetGroup == null) {
-            Response response = elb("DescribeTargetGroups", "2015-12-01")
-                    .formParam("Names.member.1", name).post("/");
-            if (response.statusCode() == 400
-                    && "TargetGroupNotFound".equals(response.xmlPath().getString("ErrorResponse.Error.Code"))) {
-                return;
-            }
-            response.then().statusCode(200);
-            targetGroup = response.xmlPath().getString(
-                    "DescribeTargetGroupsResponse.DescribeTargetGroupsResult.TargetGroups.member.TargetGroupArn");
-        }
-        if (targetGroup != null && !targetGroup.isBlank()) {
-            elb("DeleteTargetGroup", "2015-12-01").formParam("TargetGroupArn", targetGroup)
-                    .post("/").then().statusCode(200);
-        }
-    }
-
-    static void cleanResources(Runnable group, Runnable configuration, Runnable loadBalancer,
-                               Runnable targetGroup, Runnable closeClient) {
-        try (Cleanup clientCleanup = closeClient::run;
-             Cleanup targetCleanup = targetGroup::run;
-             Cleanup loadBalancerCleanup = loadBalancer::run;
-             Cleanup configurationCleanup = configuration::run) {
-            group.run();
-        }
-    }
-
-    private interface Cleanup extends AutoCloseable {
-        @Override
-        void close();
     }
 
     @Test
@@ -192,6 +134,27 @@ class AutoScalingStandbyLifecycleIntegrationTest {
     }
 
     @Test
+    void aStandbyMemberIsNotPutInStandbyAgainAndDoesNotReturnAboveTheMaximumSize() {
+        String id = instanceIds.getFirst();
+        client.enterStandby(request -> request.autoScalingGroupName(name).instanceIds(id)
+                .shouldDecrementDesiredCapacity(false));
+        awaitLifecycle(id, "Standby");
+        awaitActiveInstances(2);
+        assertValidation(() -> client.enterStandby(request -> request.autoScalingGroupName(name)
+                .instanceIds(id).shouldDecrementDesiredCapacity(true)));
+
+        client.updateAutoScalingGroup(request -> request.autoScalingGroupName(name).maxSize(2));
+        assertValidation(() -> client.exitStandby(request -> request.autoScalingGroupName(name).instanceIds(id)));
+        assertEquals("Standby", describeInstance(id).lifecycleState());
+        assertEquals(2, group().desiredCapacity());
+
+        client.updateAutoScalingGroup(request -> request.autoScalingGroupName(name).maxSize(3));
+        client.exitStandby(request -> request.autoScalingGroupName(name).instanceIds(id));
+        awaitLifecycle(id, "InService");
+        assertEquals(3, group().desiredCapacity());
+    }
+
+    @Test
     void launchSuspensionRejectsStandbyExitUntilResumed() {
         String id = instanceIds.getFirst();
         client.enterStandby(request -> request.autoScalingGroupName(name).instanceIds(id)
@@ -217,9 +180,7 @@ class AutoScalingStandbyLifecycleIntegrationTest {
         client.enterStandby(request -> request.autoScalingGroupName(name).instanceIds(id)
                 .shouldDecrementDesiredCapacity(true));
         awaitLifecycle(id, "Standby");
-        try (Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCOUNT, "test")))
-                .build()) {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.of(REGION))) {
             ec2.stopInstances(request -> request.instanceIds(id));
             await().atMost(Duration.ofSeconds(10))
                     .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
@@ -311,7 +272,7 @@ class AutoScalingStandbyLifecycleIntegrationTest {
     }
 
     private RequestSpecification elb(String action, String version) {
-        return given().baseUri(endpoint.toString()).header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
+        return given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
                         + "/20261028/" + REGION + "/elasticloadbalancing/aws4_request")
                 .formParam("Action", action).formParam("Version", version);
     }

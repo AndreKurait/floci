@@ -1,22 +1,18 @@
 package io.floci.aws.services.swf;
 
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.swf.SwfClient;
 import software.amazon.awssdk.services.swf.model.HistoryEvent;
 
-import java.net.URI;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,9 +28,6 @@ class SwfLambdaRoleIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
 
-    @TestHTTPResource
-    URI endpoint;
-
     @Inject
     IamService iam;
 
@@ -44,10 +37,7 @@ class SwfLambdaRoleIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        swf = SwfClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClient(UrlConnectionHttpClient.create())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        swf = AwsTestClients.create(SwfClient.builder(), "test", Region.US_EAST_1);
         swf.registerDomain(request -> request.name(name).workflowExecutionRetentionPeriodInDays("1"));
         swf.registerWorkflowType(request -> request.domain(name).name("orders").version("1")
                 .defaultTaskList(list -> list.name(name)).defaultTaskStartToCloseTimeout("60")

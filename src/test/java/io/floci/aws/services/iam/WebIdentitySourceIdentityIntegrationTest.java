@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.CompactJws;
 import io.floci.aws.services.eks.EksOidcService;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -12,7 +13,6 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -86,9 +86,8 @@ class WebIdentitySourceIdentityIntegrationTest {
         List<Credentials> sessions = new ArrayList<>();
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "web-source-admin-", "admin",
                 "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}");
-             IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(
-                             user.accessKeyId(), user.secretAccessKey()))).build();
+             IamClient admin = AwsTestClients.create(
+                     IamClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1);
              StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                      .credentialsProvider(AnonymousCredentialsProvider.create()).build();
              AutoCloseable managedCleanup = () -> {

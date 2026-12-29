@@ -3,9 +3,9 @@ package io.floci.aws.services.ssm;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -15,13 +15,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.GetCommandInvocationResponse;
 
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -53,9 +51,6 @@ class SsmExecutableScriptDockerIntegrationTest {
     @InjectMock
     AmiImageResolver images;
 
-    @TestHTTPResource
-    URI endpoint;
-
     @Test
     void directCompatibilityRunsTheGuestInterpreterAndPreservesFailures(@TempDir Path directory) throws Exception {
         try {
@@ -72,10 +67,8 @@ class SsmExecutableScriptDockerIntegrationTest {
                 new ResolvedAmiImage(image, "image", false, null));
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
                 AwsBasicCredentials.create("test", "test"));
-        try (Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
-             SsmClient ssm = SsmClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build()) {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+             SsmClient ssm = AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1)) {
             String instance = ec2.runInstances(request -> request.imageId("ami-ssm-script")
                     .instanceType("t3.micro").minCount(1).maxCount(1)).instances().getFirst().instanceId();
             try {

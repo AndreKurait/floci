@@ -1,15 +1,12 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.CloudFrontException;
@@ -22,7 +19,6 @@ import software.amazon.awssdk.services.cloudfront.model.UpdateFunctionResponse;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -57,18 +53,13 @@ class CloudFrontTestFunctionSdkIntegrationTest {
             }
             """;
 
-    @TestHTTPResource("/")
-    URI endpoint;
-
     private CloudFrontClient client;
 
     @BeforeEach
     void openClient() {
-        client = CloudFrontClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(60)))
-                .build();
+        client = AwsTestClients.create(CloudFrontClient.builder()
+                        .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(60))),
+                "test", Region.US_EAST_1);
     }
 
     @AfterEach

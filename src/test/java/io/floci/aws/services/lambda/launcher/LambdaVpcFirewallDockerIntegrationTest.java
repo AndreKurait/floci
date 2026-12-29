@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -25,7 +26,6 @@ import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
@@ -103,15 +103,13 @@ class LambdaVpcFirewallDockerIntegrationTest {
         }
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
                 AwsBasicCredentials.create(ACCOUNT, "test"));
-        Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.of(REGION));
         cleanup.addFirst(ec2::close);
-        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        IamClient iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, Region.of(REGION));
         cleanup.addFirst(iam::close);
-        LambdaClient lambda = LambdaClient.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder())
-                .overrideConfiguration(c -> c.apiCallTimeout(Duration.ofSeconds(60))).build();
+        LambdaClient lambda = AwsTestClients.create(LambdaClient.builder()
+                        .overrideConfiguration(c -> c.apiCallTimeout(Duration.ofSeconds(60))),
+                ACCOUNT, Region.of(REGION));
         cleanup.addFirst(lambda::close);
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String roleName = "lambda-network-" + suffix;

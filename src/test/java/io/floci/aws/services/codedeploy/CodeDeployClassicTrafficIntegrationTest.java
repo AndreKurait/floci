@@ -2,8 +2,8 @@ package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -14,7 +14,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentInfo;
@@ -24,7 +23,6 @@ import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancing
 import software.amazon.awssdk.services.iam.IamClient;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -52,8 +50,6 @@ class CodeDeployClassicTrafficIntegrationTest {
     private final Deque<Executable> cleanup = new ArrayDeque<>();
 
     @Inject CodeDeployAgentCommands commands;
-    @TestHTTPResource URI endpoint;
-
     @AfterEach
     void deleteOwnedResources() {
         assertAll("CodeDeploy traffic resources", cleanup);
@@ -119,15 +115,11 @@ class CodeDeployClassicTrafficIntegrationTest {
         StaticCredentialsProvider credentials =
                 StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test"));
         Region selectedRegion = Region.of(region);
-        Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(selectedRegion)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        ElasticLoadBalancingClient elb = ElasticLoadBalancingClient.builder()
-                .endpointOverride(endpoint).region(selectedRegion)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(selectedRegion)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        CodeDeployClient deployments = CodeDeployClient.builder().endpointOverride(endpoint).region(selectedRegion)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), account, selectedRegion);
+        ElasticLoadBalancingClient elb = AwsTestClients.create(
+                ElasticLoadBalancingClient.builder(), account, selectedRegion);
+        IamClient iam = AwsTestClients.create(IamClient.builder(), account, selectedRegion);
+        CodeDeployClient deployments = AwsTestClients.create(CodeDeployClient.builder(), account, selectedRegion);
         cleanup.addFirst(ec2::close);
         cleanup.addFirst(elb::close);
         cleanup.addFirst(iam::close);

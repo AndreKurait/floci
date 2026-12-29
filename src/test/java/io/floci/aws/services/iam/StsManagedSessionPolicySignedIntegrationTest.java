@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -58,10 +59,10 @@ class StsManagedSessionPolicySignedIntegrationTest {
                 "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}")) {
             StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
                     AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()));
-            try (IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                    .credentialsProvider(credentials).build();
-                 StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                         .credentialsProvider(credentials).build();
+            try (IamClient admin = AwsTestClients.create(
+                    IamClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1);
+                 StsClient sts = AwsTestClients.create(
+                         StsClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1);
                  AutoCloseable policyCleanup = () -> {
                      try {
                          for (PolicyVersion version : admin.listPolicyVersions(b -> b.policyArn(policyArn)).versions()) {

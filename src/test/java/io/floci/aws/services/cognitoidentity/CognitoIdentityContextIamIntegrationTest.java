@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -65,8 +66,7 @@ class CognitoIdentityContextIamIntegrationTest {
         boolean userCreated = false;
         boolean tableCreated = false;
         boolean bucketCreated = false;
-        try (IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(ROOT).build();
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
              CognitoIdentityClient admin = identities(ROOT);
              CognitoIdentityClient publicClient = identities(AnonymousCredentialsProvider.create());
              DynamoDbClient rootDdb = dynamoDb(ROOT); S3Client rootS3 = s3(ROOT)) {

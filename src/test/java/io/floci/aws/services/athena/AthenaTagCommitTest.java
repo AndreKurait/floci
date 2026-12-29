@@ -5,7 +5,6 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
 import io.floci.aws.services.athena.model.WorkGroup;
@@ -13,15 +12,13 @@ import io.floci.aws.services.athena.model.WorkGroupTag;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.RefusingStore;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -42,16 +39,7 @@ class AthenaTagCommitTest {
 
     @Test
     void aRefusedWorkGroupTagOrUntagWriteLeavesTheTagsIamReads() {
-        AtomicBoolean refuse = new AtomicBoolean();
-        InMemoryStorage<String, WorkGroup> workGroups = new InMemoryStorage<>() {
-            @Override
-            public synchronized void put(String key, WorkGroup value) {
-                if (refuse.get()) {
-                    throw new IllegalStateException("the workgroup store refused the write");
-                }
-                super.put(key, value);
-            }
-        };
+        RefusingStore<WorkGroup> workGroups = new RefusingStore<>();
         StorageFactory factory = mock(StorageFactory.class);
         doAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT))
                 .when(factory).create(anyString(), anyString(), any());
@@ -69,18 +57,8 @@ class AthenaTagCommitTest {
         request.setName("guarded");
         request.setTags(List.of(new WorkGroupTag("owner", "platform"), new WorkGroupTag("env", "prod")));
         athena.createWorkGroup(request, REGION);
-        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
-        assertEquals(tags, athena.storedTags(ARN));
-        refuse.set(true);
-
-        assertThrows(IllegalStateException.class, () -> athena.tagResource(ARN,
-                List.of(new WorkGroupTag("env", "dev"), new WorkGroupTag("extra", "x"))));
-        assertEquals(tags, athena.storedTags(ARN));
-        assertThrows(IllegalStateException.class, () -> athena.untagResource(ARN, List.of("owner", "env")));
-        assertEquals(tags, athena.storedTags(ARN));
-
-        refuse.set(false);
-        athena.untagResource(ARN, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), athena.storedTags(ARN));
+        assertRefusedWritesLeaveTags(workGroups::refuse, tags -> athena.tagResource(ARN, tags.entrySet().stream()
+                        .map(tag -> new WorkGroupTag(tag.getKey(), tag.getValue())).toList()),
+                keys -> athena.untagResource(ARN, keys), () -> athena.storedTags(ARN));
     }
 }

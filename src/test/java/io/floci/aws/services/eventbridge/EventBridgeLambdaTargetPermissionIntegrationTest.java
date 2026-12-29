@@ -5,6 +5,7 @@ import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -19,8 +20,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.EventBridgeException;
@@ -120,9 +119,7 @@ class EventBridgeLambdaTargetPermissionIntegrationTest {
         doReturn(new InvokeResult()).when(lambda).invokeArn(eq(functionArn), any(byte[].class),
                 eq(InvocationType.Event));
 
-        EventBridgeClient events = EventBridgeClient.builder().endpointOverride(baseUri).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(RULE_ACCOUNT, "test")))
-                .build();
+        EventBridgeClient events = AwsTestClients.create(EventBridgeClient.builder(), RULE_ACCOUNT, Region.of(REGION));
         cleanup.register(events::close);
         cleanup.register(() -> events.deleteRule(request -> request.name(name)));
         events.putRule(request -> request.name(name).eventPattern("{\"source\":[\"" + name + "\"]}"));

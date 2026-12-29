@@ -13,17 +13,13 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -62,28 +58,16 @@ class DmsTagCommitTest {
         created.addObject().put("Key", "owner").put("Value", "platform");
         created.addObject().put("Key", "env").put("Value", "prod");
         String arn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asString();
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        assertEquals(tags, service.storedTags(arn));
-        stores.forEach(store -> doThrow(new IllegalStateException("the store refused the write"))
-                .when(store).put(any(), any()));
 
-        ObjectNode add = MAPPER.createObjectNode().put("ResourceArn", arn);
-        add.putArray("Tags").addObject().put("Key", "env").put("Value", "dev");
-        assertThrows(IllegalStateException.class, () -> service.addTagsToResource(add, REGION));
-        assertEquals(tags, service.storedTags(arn));
-        ObjectNode remove = MAPPER.createObjectNode().put("ResourceArn", arn);
-        ArrayNode keys = remove.putArray("TagKeys");
-        keys.add("owner");
-        keys.add("env");
-        assertThrows(IllegalStateException.class, () -> service.removeTagsFromResource(remove, REGION));
-        assertEquals(tags, service.storedTags(arn));
-
-        stores.forEach(store -> doCallRealMethod().when(store).put(any(), any()));
-        ObjectNode removeOwner = MAPPER.createObjectNode().put("ResourceArn", arn);
-        removeOwner.putArray("TagKeys").add("owner");
-        service.removeTagsFromResource(removeOwner, REGION);
-        assertEquals(Map.of("env", "prod"), service.storedTags(arn));
+        assertRefusedWritesLeaveTags(refusals(stores.toArray(AccountAwareStorageBackend[]::new)), tags -> {
+            ObjectNode request = MAPPER.createObjectNode().put("ResourceArn", arn);
+            ArrayNode added = request.putArray("Tags");
+            tags.forEach((key, value) -> added.addObject().put("Key", key).put("Value", value));
+            service.addTagsToResource(request, REGION);
+        }, keys -> {
+            ObjectNode request = MAPPER.createObjectNode().put("ResourceArn", arn);
+            keys.forEach(request.putArray("TagKeys")::add);
+            service.removeTagsFromResource(request, REGION);
+        }, () -> service.storedTags(arn));
     }
 }

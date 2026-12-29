@@ -6,20 +6,19 @@ import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.RefusingStore;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Tags are an authorization input, read by the IAM stored-tag path: a store that refuses a log group tag write must
@@ -30,8 +29,6 @@ class CloudWatchLogsGroupTagCommitTest {
     private static final String REGION = "us-east-1";
     private static final String GROUP = "/aws/tagged";
 
-    private final AtomicBoolean refuse = new AtomicBoolean();
-
     private CloudWatchLogsService service(StorageBackend<String, LogGroup> rawGroups) {
         return new CloudWatchLogsService(new AccountAwareStorageBackend<>(rawGroups, null, ACCOUNT),
                 AccountAwareStorageBackend.<LogStream>inMemory(ACCOUNT),
@@ -41,29 +38,13 @@ class CloudWatchLogsGroupTagCommitTest {
 
     @Test
     void aRefusedTagOrUntagWriteLeavesTheStoredTags() {
-        CloudWatchLogsService service = service(new InMemoryStorage<>() {
-            @Override
-            public synchronized void put(String key, LogGroup value) {
-                if (refuse.get()) {
-                    throw new IllegalStateException("the group store refused the write");
-                }
-                super.put(key, value);
-            }
-        });
+        RefusingStore<LogGroup> groups = new RefusingStore<>();
+        CloudWatchLogsService service = service(groups);
         service.createLogGroup(GROUP, null, tags(), REGION);
-        refuse.set(true);
 
-        assertThrows(IllegalStateException.class,
-                () -> service.tagLogGroup(GROUP, Map.of("env", "dev", "extra", "x"), REGION));
-        assertEquals(tags(), service.groupTagsInAccount(ACCOUNT, REGION, GROUP));
-        assertThrows(IllegalStateException.class,
-                () -> service.untagLogGroup(GROUP, List.of("owner", "env"), REGION));
-        assertEquals(tags(), service.groupTagsInAccount(ACCOUNT, REGION, GROUP));
-        assertEquals(tags(), service.listTagsLogGroup(GROUP, REGION));
-
-        refuse.set(false);
-        service.untagLogGroup(GROUP, List.of("owner"), REGION);
-        assertEquals(Map.of("env", "prod"), service.groupTagsInAccount(ACCOUNT, REGION, GROUP));
+        assertRefusedWritesLeaveTags(groups::refuse, tags -> service.tagLogGroup(GROUP, tags, REGION),
+                keys -> service.untagLogGroup(GROUP, keys, REGION),
+                () -> service.groupTagsInAccount(ACCOUNT, REGION, GROUP), () -> service.listTagsLogGroup(GROUP, REGION));
     }
 
     /**
@@ -92,12 +73,5 @@ class CloudWatchLogsGroupTagCommitTest {
                 () -> service.tagLogGroup(GROUP, Map.of("env", "dev"), REGION), other);
 
         assertEquals(Map.of("owner", "platform", "env", "dev"), service.groupTagsInAccount(ACCOUNT, REGION, GROUP));
-    }
-
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
     }
 }

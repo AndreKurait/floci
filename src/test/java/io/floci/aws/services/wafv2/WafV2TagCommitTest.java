@@ -11,17 +11,16 @@ import io.floci.aws.services.wafv2.model.WebAcl;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.Test;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -46,23 +45,11 @@ class WafV2TagCommitTest {
         String ipArn = seedIpSet(ipSets, "us-east-1::REGIONAL:ip-id");
         String regexArn = seedRegex(regexes, "us-east-1::REGIONAL:regex-id");
         String groupArn = seedGroup(groups, "us-east-1::REGIONAL:group-id");
-        for (AccountAwareStorageBackend<?> store : List.of(acls, ipSets, regexes, groups)) {
-            doThrow(new IllegalStateException("the store refused the write")).when(store).put(any(), any());
-        }
 
         for (String arn : List.of(aclArn, ipArn, regexArn, groupArn)) {
-            assertThrows(IllegalStateException.class,
-                    () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")), arn);
-            assertEquals(tags(), service.storedTags(arn), arn);
-            assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")), arn);
-            assertEquals(tags(), service.storedTags(arn), arn);
+            assertRefusedWritesLeaveTags(refusals(acls, ipSets, regexes, groups), tags -> service.tagResource(arn, tags),
+                    keys -> service.untagResource(arn, keys), () -> service.storedTags(arn));
         }
-
-        for (AccountAwareStorageBackend<?> store : List.of(acls, ipSets, regexes, groups)) {
-            doCallRealMethod().when(store).put(any(), any());
-        }
-        service.untagResource(ipArn, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(ipArn));
     }
 
     @Test
@@ -161,12 +148,5 @@ class WafV2TagCommitTest {
         group.setTags(tags());
         store.put(key, group);
         return group.getArn();
-    }
-
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
     }
 }

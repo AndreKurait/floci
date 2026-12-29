@@ -1,22 +1,18 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.retry.RetryPolicy;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.ApiGatewayV2Exception;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
@@ -31,9 +27,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(90)
 class IamRestRouteSignedSdkIntegrationTest {
 
-    @TestHTTPResource("/")
-    URI endpoint;
-
     @Test
     void sdkTagRouteChecksItsOperationAndRejectsForgedCredentials() {
         String name = "signed-route-" + UUID.randomUUID();
@@ -42,11 +35,9 @@ class IamRestRouteSignedSdkIntegrationTest {
         String keyId = null;
         String apiId = null;
         boolean policyWritten = false;
-        try (IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .overrideConfiguration(c -> c.retryPolicy(RetryPolicy.none())
-                        .apiCallTimeout(Duration.ofSeconds(15))).build();
+        try (IamClient admin = AwsTestClients.create(
+                IamClient.builder().overrideConfiguration(c -> c.retryPolicy(RetryPolicy.none())
+                       .apiCallTimeout(Duration.ofSeconds(15))), "test", Region.US_EAST_1);
              ApiGatewayV2Client root = api("test", "test")) {
             try {
                 apiId = root.createApi(b -> b.name(name).protocolType("HTTP")).apiId();
@@ -105,10 +96,8 @@ class IamRestRouteSignedSdkIntegrationTest {
     }
 
     private ApiGatewayV2Client api(String accessKey, String secret) {
-        return ApiGatewayV2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secret)))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .overrideConfiguration(c -> c.retryPolicy(RetryPolicy.none())
-                        .apiCallTimeout(Duration.ofSeconds(15))).build();
+        return AwsTestClients.create(
+                ApiGatewayV2Client.builder().overrideConfiguration(c -> c.retryPolicy(RetryPolicy.none())
+                       .apiCallTimeout(Duration.ofSeconds(15))), accessKey, secret, Region.US_EAST_1);
     }
 }

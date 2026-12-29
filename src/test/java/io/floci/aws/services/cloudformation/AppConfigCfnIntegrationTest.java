@@ -1,21 +1,18 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -27,9 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class AppConfigCfnIntegrationTest {
-    @TestHTTPResource
-    URI endpoint;
-
     private static final String STACK = "appconfig-owned-resources-test";
     private static final String ALARM = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:configuration";
     private static final String TEMPLATE = """
@@ -68,9 +62,8 @@ class AppConfigCfnIntegrationTest {
     void sdkStackDeleteAfterApplicationRemovalPreservesIdNamedApplication() {
         String stack = "appconfig-exact-delete-stack";
         String other = null;
-        try (CloudFormationClient client = CloudFormationClient.builder().endpointOverride(endpoint)
-                .region(Region.US_EAST_1).credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create("test", "test"))).build()) {
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             try {
                 client.createStack(request -> request.stackName(stack).templateBody("""
                         {"Resources":{"Application":{"Type":"AWS::AppConfig::Application",
@@ -150,9 +143,8 @@ class AppConfigCfnIntegrationTest {
     @Test
     void aProfilesKmsKeyIdentifierIsKeptChangedAndClearedWithTheTemplate() {
         String stack = "appconfig-profile-kms-key-stack";
-        try (CloudFormationClient client = CloudFormationClient.builder().endpointOverride(endpoint)
-                .region(Region.US_EAST_1).credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create("test", "test"))).build()) {
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             try {
                 Stack created = CfnStackWaits.createStack(client, stack, profileTemplate("\"alias/first\""),
                         "CREATE_COMPLETE");

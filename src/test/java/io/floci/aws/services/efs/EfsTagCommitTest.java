@@ -15,15 +15,12 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
@@ -48,53 +45,50 @@ class EfsTagCommitTest {
                 mock(Ec2Service.class), mock(EfsFileSystemKeys.class));
     }
 
-    private static Tag tag(String key, String value) {
-        Tag tag = new Tag();
-        tag.setKey(key);
-        tag.setValue(value);
-        return tag;
+    private static List<Tag> list(Map<String, String> tags) {
+        return tags.entrySet().stream().map(entry -> {
+            Tag tag = new Tag();
+            tag.setKey(entry.getKey());
+            tag.setValue(entry.getValue());
+            return tag;
+        }).toList();
     }
 
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
-    }
-
-    private TagResourceRequest tagRequest(String resourceId, Tag... added) {
+    private TagResourceRequest tagRequest(String resourceId, Map<String, String> added) {
         TagResourceRequest request = new TagResourceRequest();
         request.setResourceId(resourceId);
-        request.setTags(List.of(added));
+        request.setTags(list(added));
         return request;
     }
 
     @Test
     void aRefusedFileSystemTagWriteLeavesTheTagsIamReads() {
         CreateFileSystemRequest create = new CreateFileSystemRequest();
-        create.setTags(List.of(tag("owner", "platform"), tag("env", "prod")));
+        create.setTags(list(tags()));
         FileSystem fs = service.createFileSystem(create, REGION);
         String id = fs.getFileSystemId();
         String arn = fs.getFileSystemArn();
-        doThrow(new IllegalStateException("the store refused the write")).when(fileSystems).put(any(), any());
-
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(REGION, tagRequest(id, tag("env", "dev"), tag("extra", "x"))));
-        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, id, List.of("owner", "env")));
-        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
-        CreateTagsRequest createTags = new CreateTagsRequest();
-        createTags.setTags(List.of(tag("env", "dev")));
-        assertThrows(IllegalStateException.class, () -> service.createTags(REGION, id, createTags));
-        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
-        DeleteTagsRequest deleteTags = new DeleteTagsRequest();
-        deleteTags.setTagKeys(List.of("owner"));
-        assertThrows(IllegalStateException.class, () -> service.deleteTags(REGION, id, deleteTags));
-        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
-
-        doCallRealMethod().when(fileSystems).put(any(), any());
-        service.untagResource(REGION, id, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(ACCOUNT, REGION, id, arn));
+        for (boolean older : new boolean[] {false, true}) { // CreateTags and DeleteTags, or TagResource and UntagResource
+            assertRefusedWritesLeaveTags(refusals(fileSystems), tags -> {
+                if (older) {
+                    CreateTagsRequest request = new CreateTagsRequest();
+                    request.setTags(list(tags));
+                    service.createTags(REGION, id, request);
+                } else {
+                    service.tagResource(REGION, tagRequest(id, tags));
+                }
+            }, keys -> {
+                if (older) {
+                    DeleteTagsRequest request = new DeleteTagsRequest();
+                    request.setTagKeys(keys);
+                    service.deleteTags(REGION, id, request);
+                } else {
+                    service.untagResource(REGION, id, keys);
+                }
+            }, () -> service.storedTags(ACCOUNT, REGION, id, arn));
+            service.untagResource(REGION, id, List.of("env", "team"));
+            service.tagResource(REGION, tagRequest(id, tags()));
+        }
     }
 
     @Test
@@ -102,16 +96,12 @@ class EfsTagCommitTest {
         String fileSystemId = service.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
         CreateAccessPointRequest create = new CreateAccessPointRequest();
         create.setFileSystemId(fileSystemId);
-        create.setTags(List.of(tag("owner", "platform"), tag("env", "prod")));
+        create.setTags(list(tags()));
         AccessPointDescription accessPoint = service.createAccessPoint(REGION, create);
         String id = accessPoint.getAccessPointId();
         String arn = accessPoint.getAccessPointArn();
-        doThrow(new IllegalStateException("the store refused the write")).when(accessPoints).put(any(), any());
 
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(REGION, tagRequest(id, tag("env", "dev"))));
-        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, id, List.of("owner")));
-        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
+        assertRefusedWritesLeaveTags(refusals(accessPoints), tags -> service.tagResource(REGION, tagRequest(id, tags)),
+                keys -> service.untagResource(REGION, id, keys), () -> service.storedTags(ACCOUNT, REGION, id, arn));
     }
 }

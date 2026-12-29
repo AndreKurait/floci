@@ -1,13 +1,10 @@
 package io.floci.aws.services.cloudwatch;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.cloudwatch.model.CloudWatchException;
@@ -16,7 +13,6 @@ import software.amazon.awssdk.services.cloudwatch.model.InsightRule;
 import software.amazon.awssdk.services.cloudwatch.model.Tag;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -44,9 +40,6 @@ class CloudWatchInsightRuleSdkIntegrationTest {
     private final Map<CloudWatchClient, Scope> scopes = new LinkedHashMap<>();
 
     private record Scope(String account, String region) {}
-
-    @TestHTTPResource
-    URI endpoint;
 
     @AfterEach
     void deleteOwnedRulesAndCloseClients() {
@@ -204,11 +197,9 @@ class CloudWatchInsightRuleSdkIntegrationTest {
     }
 
     private CloudWatchClient client(String account, String region) {
-        CloudWatchClient client = CloudWatchClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10)))
-                .build();
+        CloudWatchClient client = AwsTestClients.create(CloudWatchClient.builder()
+                        .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))),
+                account, Region.of(region));
         clients.add(client);
         scopes.put(client, new Scope(account, region));
         return client;

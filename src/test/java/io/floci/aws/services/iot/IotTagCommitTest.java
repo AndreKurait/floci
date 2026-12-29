@@ -13,8 +13,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -23,16 +21,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static io.floci.aws.testing.ThreadStates.awaitState;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 
 /**
  * The tags of a policy and of a topic rule are authorization inputs IAM reads from the stored resource, and those of a
@@ -58,56 +57,25 @@ class IotTagCommitTest {
         return JacksonConfig.jsonMapper().readTree("{\"sql\":\"SELECT * FROM 'a'\",\"actions\":[]}");
     }
 
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
-    }
-
-    private void assertRefusedWritesLeaveTags(AccountAwareStorageBackend<?> store, String arn) {
-        service.tagResource(arn, tags());
-        doThrow(new IllegalStateException("the store refused the write")).when(store).put(any(), any());
-
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags(), service.listTagsForResource(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")));
-        assertEquals(tags(), service.listTagsForResource(arn));
-
-        doCallRealMethod().when(store).put(any(), any());
-        service.untagResource(arn, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.listTagsForResource(arn));
+    @Test
+    void aRefusedTagWriteLeavesTheTagsIamReadsOfAPolicyAndOfARule() {
+        Map.of(service.createPolicy("guarded", POLICY, REGION).getPolicyArn(), support.policies,
+                service.createTopicRule("guarded_rule", rule(), REGION).getRuleArn(), support.topicRules)
+                .forEach((arn, store) -> assertRefusedWritesLeave(store, arn, () -> service.storedTags(arn)));
     }
 
     @Test
-    void aRefusedPolicyTagWriteLeavesTheTagsIamReads() {
-        String arn = service.createPolicy("guarded", POLICY, REGION).getPolicyArn();
-        service.tagResource(arn, tags());
-        doThrow(new IllegalStateException("the store refused the write")).when(support.policies).put(any(), any());
-
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev")));
-        assertEquals(tags(), service.storedTags(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner")));
-        assertEquals(tags(), service.storedTags(arn));
+    void aRefusedTagWriteLeavesTheTagsOfAThingAndOfACertificate() {
+        Map.of(service.createThing("guarded", Map.of(), REGION).getThingArn(), support.things,
+                service.createKeysAndCertificate(false, REGION).getCertificateArn(), support.certificates)
+                .forEach((arn, store) -> assertRefusedWritesLeave(store, arn, () -> service.listTagsForResource(arn)));
     }
 
-    @Test
-    void aRefusedRuleTagWriteLeavesTheTagsIamReads() {
-        String arn = service.createTopicRule("guarded_rule", rule(), REGION).getRuleArn();
+    private void assertRefusedWritesLeave(AccountAwareStorageBackend<?> store, String arn,
+                                          Supplier<Map<String, String>> read) {
         service.tagResource(arn, tags());
-        doThrow(new IllegalStateException("the store refused the write")).when(support.topicRules).put(any(), any());
-
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev")));
-        assertEquals(tags(), service.storedTags(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner")));
-        assertEquals(tags(), service.storedTags(arn));
-    }
-
-    @Test
-    void aRefusedThingOrCertificateTagWriteLeavesTheTags() {
-        assertRefusedWritesLeaveTags(support.things, service.createThing("guarded", Map.of(), REGION).getThingArn());
-        assertRefusedWritesLeaveTags(support.certificates,
-                service.createKeysAndCertificate(false, REGION).getCertificateArn());
+        assertRefusedWritesLeaveTags(refusals(store), tags -> service.tagResource(arn, tags),
+                keys -> service.untagResource(arn, keys), read);
     }
 
     @Test

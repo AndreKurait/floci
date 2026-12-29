@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testutil.AwsRequestSigner;
@@ -163,8 +164,7 @@ class RestAuthenticationOwnershipIntegrationTest {
 
     @Test
     void unsignedSharedTagWritesCannotChangeSignedSdkResourceTags() {
-        try (ApiGatewayClient client = ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build()) {
+        try (ApiGatewayClient client = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1)) {
             String id = client.createRestApi(request -> request.name("tag-ownership-" + UUID.randomUUID())).id();
             String arn = "arn:aws:apigateway:us-east-1::/restapis/" + id;
             try {
@@ -198,7 +198,6 @@ class RestAuthenticationOwnershipIntegrationTest {
     }
 
     private LambdaClient lambda(String key, String secret) {
-        return LambdaClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(key, secret))).build();
+        return AwsTestClients.create(LambdaClient.builder(), key, secret, Region.US_EAST_1);
     }
 }

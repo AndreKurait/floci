@@ -4,17 +4,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.ExecutionConfiguration;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.CreateStateMachineResponse;
@@ -25,7 +22,6 @@ import software.amazon.awssdk.services.sfn.model.SfnException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -160,10 +156,7 @@ class StepFunctionsExecutionConfigurationIntegrationTest {
             this.account = account;
             this.region = region;
             role = "arn:" + partition + ":iam::" + account + ":role/execution";
-            sfn = SfnClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                    .region(Region.of(region)).credentialsProvider(StaticCredentialsProvider.create(
-                            AwsBasicCredentials.create(account, "test")))
-                    .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+            sfn = AwsTestClients.create(SfnClient.builder(), account, Region.of(region));
         }
 
         private CreateStateMachineResponse create(String definition) {

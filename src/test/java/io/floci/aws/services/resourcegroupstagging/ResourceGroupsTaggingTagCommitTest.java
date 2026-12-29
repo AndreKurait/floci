@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -56,16 +57,9 @@ class ResourceGroupsTaggingTagCommitTest {
     void aRefusedTagWriteLeavesTheTagsOfTheResource() {
         ResourceGroupsTaggingService service = service();
         service.tagResources(List.of(FIRST), TAGS, REGION);
-        refuse.set(true);
-
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResources(List.of(FIRST), Map.of("env", "dev", "extra", "x"), REGION));
-        assertEquals(TAGS, service.storedTags(ACCOUNT, REGION, FIRST));
-        assertEquals(TAGS, service.getTagsForResource(REGION, FIRST));
-        assertThrows(IllegalStateException.class,
-                () -> service.untagResources(List.of(FIRST), List.of("owner", "env"), REGION));
-        assertEquals(TAGS, service.storedTags(ACCOUNT, REGION, FIRST));
-        assertEquals(TAGS, service.getTagsForResource(REGION, FIRST));
+        assertRefusedWritesLeaveTags(refuse::set, tags -> service.tagResources(List.of(FIRST), tags, REGION),
+                keys -> service.untagResources(List.of(FIRST), keys, REGION),
+                () -> service.storedTags(ACCOUNT, REGION, FIRST), () -> service.getTagsForResource(REGION, FIRST));
     }
 
     @Test

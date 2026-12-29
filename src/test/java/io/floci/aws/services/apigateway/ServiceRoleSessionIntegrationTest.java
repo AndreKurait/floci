@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -18,7 +19,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.SdkBytes;
@@ -76,18 +76,13 @@ class ServiceRoleSessionIntegrationTest {
     @ValueSource(strings = {"allow-userid", "deny-userid", "allow-role", "deny-role",
             "allow-token", "deny-token", "allow-tag", "deny-tag"})
     void configuredRoleMustMatchIssuedSessionPrincipalContext(String scenario) throws Exception {
-        StaticCredentialsProvider rootCredentials = StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"));
-        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(rootCredentials).build();
+        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
         cleanup.register(iam::close);
-        StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(rootCredentials).build();
+        StsClient sts = AwsTestClients.create(StsClient.builder(), "test", Region.US_EAST_1);
         cleanup.register(sts::close);
-        LambdaClient functions = LambdaClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(rootCredentials).build();
+        LambdaClient functions = AwsTestClients.create(LambdaClient.builder(), "test", Region.US_EAST_1);
         cleanup.register(functions::close);
-        ApiGatewayClient gateway = ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(rootCredentials).build();
+        ApiGatewayClient gateway = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1);
         cleanup.register(gateway::close);
         String name = "session-gap-" + UUID.randomUUID().toString().substring(0, 8);
         // The role is also the function's execution role, which Lambda must be able to assume.
