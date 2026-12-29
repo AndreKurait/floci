@@ -215,7 +215,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     public Collection<Cluster> describeClusters(String filterName, String region) {
         migrateLegacyClusters(region);
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return List.of(getCluster(filterName, region));
         }
         return clusters.scan(k -> k.startsWith(region + ":"));
@@ -817,7 +817,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     }
 
     public Collection<User> describeUsers(String filterName, String region) {
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return resourceGet(users, filterName, region)
                     .map(List::of)
                     .or(() -> DEFAULT_USER.equals(filterName)
@@ -1008,7 +1008,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     }
 
     public Collection<Acl> describeAcls(String filterName, String region) {
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return resourceGet(acls, filterName, region)
                     .map(List::of)
                     .or(() -> DEFAULT_ACL.equals(filterName)

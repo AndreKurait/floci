@@ -273,6 +273,15 @@ class MemoryDbServiceTest {
         assertNotFoundFault("ACLNotFoundFault", () -> service.listTags(arn + "acl/missing"));
     }
 
+    /** IAM checks such a request on the resource of that name, and not on all of them. */
+    @Test
+    void aBlankNamesNoResourceAndDoesNotListThem() {
+        assertNotFoundFault("InvalidParameterValueException", () -> service.describeClusters(" ", "us-east-1"));
+        assertNotFoundFault("UserNotFoundFault", () -> service.describeUsers(" ", "us-east-1"));
+        assertNotFoundFault("ACLNotFoundFault", () -> service.describeAcls(" ", "us-east-1"));
+        assertFalse(service.describeUsers("", "us-east-1").isEmpty());
+    }
+
     @Test
     void anArnOfAnotherAccountRegionOrPartitionIsRefused() {
         for (String arn : List.of("arn:aws:memorydb:eu-west-1:000000000000:cluster/orders",
