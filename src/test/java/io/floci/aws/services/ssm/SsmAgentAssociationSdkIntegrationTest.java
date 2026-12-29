@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.ssm.model.SsmAssociation;
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -158,6 +159,56 @@ class SsmAgentAssociationSdkIntegrationTest {
                 remove(ssm, ec2, association, List.of(instance));
             }
         }
+    }
+
+    /** The agent reads each document next, so what it may not read fails that association and hides no other. */
+    @Test
+    void anAssociationWhoseDocumentIsGoneHidesNoOtherFromTheAgent() {
+        String owner = "585858585858";
+        String shared = "shared-agent-" + UUID.randomUUID();
+        String arn = "arn:aws:ssm:" + REGION + ":" + owner + ":document/" + shared;
+        try (SsmClient ssm = ssm(ACCOUNT, REGION); Ec2Client ec2 = ec2(ACCOUNT, REGION);
+             SsmClient other = ssm(owner, REGION)) {
+            other.createDocument(request -> request.name(shared).content(DOCUMENT).documentType("Command"));
+            other.modifyDocumentPermission(request -> request.name(shared).permissionType("Share")
+                    .accountIdsToAdd(ACCOUNT));
+            other.updateDocument(request -> request.name(shared).content(DOCUMENT.replace("hello", "unshared"))
+                    .documentVersion("$LATEST"));
+            String instance = node(ec2, REGION, UUID.randomUUID().toString());
+            Target node = Target.builder().key("InstanceIds").values(instance).build();
+            AssociationDescription own = association(ssm, List.of(node));
+            // State Manager runs the default version of another account's document, whichever one is asked for.
+            String byArn = ssm.createAssociation(request -> request.name(arn).documentVersion("$LATEST").targets(node))
+                    .associationDescription().associationId();
+            try {
+                assertDocument(instance, own.associationId(), "1", Digests.sha256Hex(DOCUMENT));
+                assertDocument(instance, byArn, "1", Digests.sha256Hex(DOCUMENT));
+                assertEquals(DOCUMENT, ssm.getDocument(request -> request.name(arn)).content());
+                assertEquals(owner, ssm.describeDocument(request -> request.name(arn)).document().owner());
+
+                ssm.updateDocument(request -> request.name(own.name()).content(DOCUMENT.replace("hello", "second"))
+                        .documentVersion("$LATEST"));
+                ssm.updateAssociation(request -> request.associationId(own.associationId()).documentVersion("2"));
+                ssm.deleteDocument(request -> request.name(own.name()).documentVersion("2"));
+                other.modifyDocumentPermission(request -> request.name(shared).permissionType("Share")
+                        .accountIdsToRemove(ACCOUNT));
+
+                assertDocument(instance, own.associationId(), "2", "");
+                assertDocument(instance, byArn, "$DEFAULT", "");
+                AwsSdkErrors.assertAwsError("InvalidDocument", 400, "Document " + arn + " does not exist.",
+                        () -> ssm.getDocument(request -> request.name(arn)));
+            } finally {
+                ssm.deleteAssociation(request -> request.associationId(byArn));
+                remove(ssm, ec2, own, List.of(instance));
+                other.deleteDocument(request -> request.name(shared).force(true));
+            }
+        }
+    }
+
+    private static void assertDocument(String instance, String association, String version, String checksum) {
+        list(ACCOUNT, REGION, instance).then().statusCode(200).body("Associations.size()", equalTo(2))
+                .rootPath("Associations.find { it.AssociationId == '" + association + "' }")
+                .body("DocumentVersion", equalTo(version)).body("Checksum", equalTo(checksum));
     }
 
     /** A target names nodes for the agent as it does for State Manager; one Floci does not resolve names none. */

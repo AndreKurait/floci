@@ -12,7 +12,9 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -29,7 +31,7 @@ class SsmAgentAssociationServiceTest {
         when(document.hasRetainedContent(anyString())).thenReturn(true);
         when(document.getContentForVersion(anyString())).thenReturn("{}");
         SsmService associations = mock(SsmService.class);
-        when(associations.getDocument("inventory", REGION)).thenReturn(document);
+        when(associations.readableDocument(eq("inventory"), any(), eq(REGION))).thenReturn(document);
         List<SsmAssociation> stored = List.of(association("without-key", noKey), association("by-id", "InstanceIds"));
         when(associations.listAssociations(REGION)).thenReturn(stored);
         RegionResolver regionResolver = mock(RegionResolver.class);
