@@ -353,7 +353,8 @@ public class ScheduleDispatcher implements Resettable, AccountPurgeable {
             return;
         }
 
-        String requestBody = delivery.requestBody() != null ? delivery.requestBody() : "{}";
+        boolean unreadablePayload = delivery.requestBody() == null;
+        String requestBody = unreadablePayload ? "{}" : delivery.requestBody();
         // AWS drops the payload once SQS refused the target's characters, even when the escaped body would pass.
         boolean invalidPayload = "InvalidMessageContents".equals(delivery.errorCode())
                 || XmlCharacters.firstDisallowed(requestBody) >= 0;
@@ -365,7 +366,7 @@ public class ScheduleDispatcher implements Resettable, AccountPurgeable {
         if (condition != null) {
             attributes.put("EXHAUSTED_RETRY_CONDITION", stringAttribute(condition));
         }
-        attributes.put("IS_PAYLOAD_TRUNCATED", stringAttribute(String.valueOf(invalidPayload)));
+        attributes.put("IS_PAYLOAD_TRUNCATED", stringAttribute(String.valueOf(invalidPayload || unreadablePayload)));
         attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         attributes.put("SCHEDULED_TIME", stringAttribute(
                 ScheduleInvoker.formatScheduledTime(occurrence.scheduledAt())));
@@ -479,8 +480,9 @@ public class ScheduleDispatcher implements Resettable, AccountPurgeable {
                     ? e.getMessage()
                     : e.getClass().getSimpleName();
             long delaySeconds = Math.min(86400L, 60L << Math.min(retryAttempts, 11));
+            // A payload Scheduler could not decrypt reaches the dead-letter queue no more than it does the target.
             return new Delivery(kind, lastModificationDate, executionId, retryAttempts, code, message,
-                    requestBody, now.plusSeconds(delaySeconds));
+                    e instanceof UnreadablePayloadException ? null : requestBody, now.plusSeconds(delaySeconds));
         }
     }
 }

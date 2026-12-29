@@ -9679,6 +9679,87 @@ def test_an_xray_guide_the_generator_cannot_read_fails_rather_than_dropping_a_ch
         r.xray_forwarded(documents, source, via)
 
 
+# The EventBridge Scheduler user guide's page on a customer managed key, as
+# tools/aws/fetch_scheduler_kms_permissions.py copies it.
+SCHEDULER_KMS = {
+    "caller": {"validates": {"action": "kms:DescribeKey"}, "encrypts": {"action": "kms:GenerateDataKey"},
+               "decrypts": {"action": "kms:Decrypt"}},
+    "executionRole": {"decrypts": {"action": "kms:Decrypt"}},
+    "event": {"name": "Decrypt", "identity": "AssumedRole", "issuer": "Role", "invokedBy": None,
+              "encryptionContext": {"key": "aws:scheduler:schedule:arn", "service": "scheduler",
+                                    "resource": "schedule"}}}
+SCHEDULER_OPERATIONS = ("CreateSchedule", "DeleteSchedule", "GetSchedule", "UpdateSchedule")
+SCHEDULER_REFERENCE = [
+    service("scheduler", {name: [f"scheduler:{name}"] for name in SCHEDULER_OPERATIONS}),
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+        for name in ("DescribeKey", "GenerateDataKey", "Decrypt")]}]
+SCHEDULER_KMS_MODEL = {
+    "operations": {name: {"input": {"shape": name}} for name in ("DescribeKey", "GenerateDataKey", "Decrypt")},
+    "shapes": {"DescribeKey": {"members": {"KeyId": {}}}, "GenerateDataKey": {"members": {"EncryptionContext": {}}},
+               "Decrypt": {"members": {"EncryptionContext": {}}}}}
+
+
+def scheduler_model(create=("Key", "Name"), update=("Key", "Name"), read=("Key", "Name")):
+    def structure(shapes):
+        return {"members": {shape: {"shape": shape} for shape in shapes}}
+    return {"metadata": {"endpointPrefix": "scheduler"},
+            "operations": {"CreateSchedule": {"input": {"shape": "Create"}, "output": {"shape": "Name"}},
+                           "UpdateSchedule": {"input": {"shape": "Update"}, "output": {"shape": "Name"}},
+                           "GetSchedule": {"input": {"shape": "Name"}, "output": {"shape": "Read"}},
+                           "DeleteSchedule": {"input": {"shape": "Name"}}},
+            "shapes": {"Create": structure(create), "Update": structure(update), "Read": structure(read),
+                       "Key": {"pattern": "arn:aws[a-z-]*:kms:[a-z0-9\\-]+:\\d{12}:(key|alias)\\/[0-9a-zA-Z-_]*"},
+                       "Name": {"pattern": "[0-9a-zA-Z-_.]+"}}}
+
+
+def scheduler_forwarded(documents=SCHEDULER_REFERENCE, source=None, **model):
+    return r.scheduler_forwarded(documents, source or SCHEDULER_KMS, scheduler_model(**model), SCHEDULER_KMS_MODEL)
+
+
+def test_a_schedule_with_a_customer_managed_key_has_scheduler_make_the_requests_its_guide_names():
+    found = scheduler_forwarded()
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "scheduler"}
+    context = {"context": {"member": "EncryptionContext", "key": "aws:scheduler:schedule:arn", "arn": "resource"}}
+    # An operation given the key looks at it and encrypts with it, one giving it back decrypts, any other neither.
+    encrypts = [{"action": "kms:DescribeKey", **use}, {"action": "kms:GenerateDataKey", **use, **context}]
+    assert found == {"scheduler": {"CreateSchedule": encrypts,
+                                   "GetSchedule": [{"action": "kms:Decrypt", **use, **context}],
+                                   "UpdateSchedule": encrypts}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert scheduler_forwarded(SCHEDULER_REFERENCE[1:]) == {}
+
+
+def test_the_pinned_model_of_scheduler_gives_the_vendored_requests():
+    assert r.scheduler_forwarded(SCHEDULER_REFERENCE, r.load_scheduler_kms_permissions())["scheduler"] == json.loads(
+        r.OUTPUT.read_text())["forwarded"]["scheduler"]
+
+
+def test_the_vendored_scheduler_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_scheduler_kms_permissions(tmp_path / "scheduler-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**SCHEDULER_KMS, "executionRole": {"decrypts": {"action": "kms:ReEncryptFrom"}}}}, "not one action"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "name": "GenerateDataKey"}}}, "not one action"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "invokedBy": "scheduler.amazonaws.com"}}},
+     "own session"),
+    ({"source": {**SCHEDULER_KMS, "event": {**SCHEDULER_KMS["event"], "encryptionContext": {
+        "key": "aws:scheduler:arn", "service": "scheduler", "resource": "schedule-group"}}}}, "not of a schedule"),
+    ({"create": ("Name",), "update": ("Name",)}, "requests of \\[\\]"),
+    ({"read": ("Name",)}, "answers of \\[\\]"),
+    ({"documents": [service("scheduler", {"CreateSchedule": [], "GetSchedule": []}), SCHEDULER_REFERENCE[1]]},
+     "UpdateSchedule"),
+    ({"documents": [SCHEDULER_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_a_scheduler_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        scheduler_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

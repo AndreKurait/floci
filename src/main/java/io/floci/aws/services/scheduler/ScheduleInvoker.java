@@ -150,9 +150,10 @@ public class ScheduleInvoker {
     /**
      * Retains construction without CDI while sharing the configured ECS parser. Its execution-role checks
      * read IAM enforcement from {@code config}; with enforcement on, a non-CDI caller must use the full
-     * constructor, which is given the role lookups. So must one that delivers to an EventBridge V2 event bus, a
-     * Kinesis or a Firehose stream, or delivers {@code cloudwatch:putMetricData}, a tagging, FIS or CloudFront
-     * target, or a universal target with no code of its own: this constructor has none of their handlers to give.
+     * constructor, which is given the role lookups. So must one that delivers a schedule with a customer managed
+     * key, or delivers to an EventBridge V2 event bus, a Kinesis or a Firehose stream, or delivers
+     * {@code cloudwatch:putMetricData}, a tagging, FIS or CloudFront target, or a universal target with no code of
+     * its own: this constructor has none of their handlers to give.
      */
     public ScheduleInvoker(SqsService sqsService,
                            SqsJsonHandler sqsJson,
@@ -170,7 +171,7 @@ public class ScheduleInvoker {
                 new EcsJsonHandler(ecsService, objectMapper, new HostVolumePolicy(config)), stepFunctionsService,
                 null, null, redshiftDataService, null, null, null, null, null, objectMapper, config, regionResolver,
                 serviceRegistry,
-                new SchedulerExecutionRole(config, null, null, null, null), null);
+                new SchedulerExecutionRole(config, null, null, null, null, null), null);
     }
 
     @Inject
@@ -236,11 +237,16 @@ public class ScheduleInvoker {
      * Delivers one attempt of the occurrence of {@code stored} scheduled at {@code scheduledAt}
      * to its target and returns the JSON request that was sent (see {@link #materializeRequest}).
      * {@code executionId} and the 1-based {@code attemptNumber} fill the context attributes of
-     * the target's {@code Input} and parameters.
+     * the target's {@code Input} and parameters. Nothing is sent when Scheduler could not decrypt the payload of
+     * the schedule's customer managed key ({@link UnreadablePayloadException}).
      */
     public String invoke(Schedule stored, Instant scheduledAt, String executionId, int attemptNumber) {
         if (stored.getTarget() == null || stored.getTarget().getArn() == null) {
             return "{}";
+        }
+        Optional<UnreadablePayloadException> unreadable = executionRole.payloadRefusal(stored);
+        if (unreadable.isPresent()) {
+            throw unreadable.get();
         }
         Schedule schedule = withContext(stored, scheduledAt, executionId, attemptNumber);
         Target target = schedule.getTarget();

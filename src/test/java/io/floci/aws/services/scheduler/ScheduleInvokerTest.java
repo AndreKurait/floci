@@ -35,6 +35,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -1683,7 +1684,7 @@ class ScheduleInvokerTest {
                 .flatMap(Optional::stream).findFirst());
         RoleAccessMocks.decideRequestChecks(roleAccess, Map::of);
         return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(SqsKeyAuthorizer.class),
-                mock(SnsKeyAuthorizer.class));
+                mock(SnsKeyAuthorizer.class), mock(KmsService.class));
     }
 
     /**

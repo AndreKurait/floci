@@ -1291,7 +1291,8 @@ final class CfnProvisionerFixture {
             }
             if (schedulerService != null) {
                 discovered.add(new SchedulerScheduleGroupCfnProvisioner(schedulerService));
-                discovered.add(new SchedulerScheduleCfnProvisioner(schedulerService));
+                discovered.add(new SchedulerScheduleCfnProvisioner(schedulerService,
+                        mock(CfnOperationCaller.class)));
             }
             if (codeDeployService != null) {
                 discovered.add(new CodeDeployCfnProvisioner(codeDeployService));
