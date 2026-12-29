@@ -340,6 +340,24 @@ class CloudFrontDistributionTenantServiceTest {
     }
 
     @Test
+    void aConfiguredDnsSuffixCanBeAnAliasAndIsServed() {
+        CloudFrontService service = service();
+        String id = service.createDistribution(distribution("direct", "extra.test"), Map.of()).getId();
+
+        assertEquals(id, service.findByHost("extra.test:4566").getId());
+    }
+
+    @Test
+    void floci_ownHostIsNeverServedByAnAlias() {
+        CloudFrontService service = service();
+        service.createDistribution(distribution("direct", "localhost"), Map.of());
+
+        assertNull(service.findByHost("localhost:4566"));
+        assertNull(service.findByHost("LOCALHOST."));
+        assertNull(service.findByHost("127.0.0.1"));
+    }
+
+    @Test
     void aDistributionKeepsTheConnectionModeItWasCreatedInAndOnlyATenantOnlyOneReportsTheDashDomainName() {
         CloudFrontService service = service();
         Distribution direct = service.createDistribution(distribution("direct"), Map.of());
@@ -653,6 +671,7 @@ class CloudFrontDistributionTenantServiceTest {
 
     private static EmulatorConfig config() {
         EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
         EmulatorConfig.DnsConfig dnsConfig = mock(EmulatorConfig.DnsConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.CloudFrontServiceConfig cloudFrontConfig = mock(EmulatorConfig.CloudFrontServiceConfig.class);
@@ -661,7 +680,7 @@ class CloudFrontDistributionTenantServiceTest {
         when(config.hostname()).thenReturn(Optional.empty());
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         when(config.dns()).thenReturn(dnsConfig);
-        when(dnsConfig.extraSuffixes()).thenReturn(Optional.empty());
+        when(dnsConfig.extraSuffixes()).thenReturn(Optional.of(List.of("extra.test")));
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.cloudfront()).thenReturn(cloudFrontConfig);
         when(cloudFrontConfig.domainSuffix()).thenReturn(Optional.empty());

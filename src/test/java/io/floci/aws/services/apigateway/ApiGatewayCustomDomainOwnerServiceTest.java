@@ -8,12 +8,17 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
 import io.floci.aws.services.apigateway.model.CustomDomain;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -29,6 +34,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ApiGatewayCustomDomainOwnerServiceTest {
 
     private static final String DEFAULT_ACCOUNT = "000000000000";
@@ -47,8 +53,10 @@ class ApiGatewayCustomDomainOwnerServiceTest {
         when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(invocation ->
                 stores.computeIfAbsent(invocation.getArgument(1, String.class),
                         ignored -> spy(AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT))));
-        service = new ApiGatewayService(storageFactory,
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(TlsCertificateManager.class),
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        when(config.dns().extraSuffixes()).thenReturn(Optional.of(List.of("extra.test")));
+        service = new ApiGatewayService(storageFactory, config, mock(TlsCertificateManager.class),
                 new RegionResolver(REGION, DEFAULT_ACCOUNT));
     }
 
@@ -106,6 +114,26 @@ class ApiGatewayCustomDomainOwnerServiceTest {
 
         assertEquals("ConflictException", ambiguous.getErrorCode());
         assertEquals(409, ambiguous.getHttpStatus());
+    }
+
+    @Test
+    void servesACustomDomainNamedAsAConfiguredDnsSuffix() {
+        putDomain(OWNER, REGION, "extra.test");
+        ApiGatewayService.CustomDomainRoute route =
+                new ApiGatewayService.CustomDomainRoute(OWNER, REGION, "extra.test");
+
+        assertEquals(route, service.findDomainByHost("extra.test:4566"));
+    }
+
+    @Test
+    void neverGivesFlociItsOwnHostToACustomDomain() {
+        putDomain(OWNER, REGION, "localhost");
+
+        assertNull(service.findDomainByHost("localhost"));
+        assertNull(service.findDomainByHost("localhost:4566"));
+        assertNull(service.findDomainByHost("LOCALHOST."));
+        assertEquals(new ApiGatewayService.CustomDomainRoute(OWNER, REGION, "localhost"),
+                service.findDomainByName("localhost"));
     }
 
     @Test

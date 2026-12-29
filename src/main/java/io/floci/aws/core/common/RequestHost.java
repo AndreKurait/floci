@@ -20,6 +20,9 @@ import java.util.Locale;
  */
 public final class RequestHost {
 
+    /** The name containers reach a Floci that runs on the host by, through Docker's host gateway. */
+    private static final String DOCKER_HOST_NAME = "host.docker.internal";
+
     private RequestHost() {
     }
 
@@ -54,6 +57,27 @@ public final class RequestHost {
     /** API endpoint names remain with the API when a service resolves public DNS aliases. */
     public static boolean isEmulatorHost(String name, EmulatorConfig config) {
         String host = normalizedHost(name);
+        if (isIpLiteral(host)) {
+            return true;
+        }
+        return emulatorNames(config).stream().anyMatch(domain -> DomainNames.isWithin(host, domain));
+    }
+
+    /**
+     * Whether {@code host}, which may have a port, is a name of Floci itself, and not one under it. A client that
+     * names it wants the API of whichever account it signs for, so no site is served there. An IP address in any
+     * spelling is Floci's own too, and so is an IPv6 literal in brackets.
+     */
+    public static boolean isOwnName(String host, EmulatorConfig config) {
+        if (host == null) {
+            return false;
+        }
+        String name = normalizedHost(withoutPort(host.trim()));
+        return isIpLiteral(name) || isNumericSpelling(name)
+                || ownNames(config).stream().anyMatch(name::equals);
+    }
+
+    private static boolean isIpLiteral(String host) {
         if (host.indexOf(':') >= 0 || host.chars().allMatch(c -> c == '.' || c >= '0' && c <= '9')) {
             try {
                 InetAddress.ofLiteral(host);
@@ -62,25 +86,56 @@ public final class RequestHost {
                 // A malformed IP spelling remains subject to the ordinary HTTP route validation.
             }
         }
-        List<String> domains = ownNames(config);
-        LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()).ifPresent(domains::addAll);
-        if (config.dns().spoofAwsEndpoints()) {
-            domains.addAll(TlsConfigSource.awsEndpointSuffixes());
-        }
-        return domains.stream().map(RequestHost::normalizedHost)
-                .anyMatch(domain -> DomainNames.isWithin(host, domain));
+        return false;
     }
 
     /**
-     * Whether {@code host}, which may have a port, is a name of Floci itself, and not one under it. A client that
-     * names it wants the API of whichever account it signs for, so no site is served there.
+     * An IPv4 address spelled the way {@code inet_aton} reads it ({@code 127.1}, {@code 0x7f.0.0.1},
+     * {@code 2130706433}): its last label is decimal or hexadecimal digits. No top-level domain is all digits.
      */
-    public static boolean isOwnName(String host, EmulatorConfig config) {
-        String name = normalizedHost(host.replaceFirst(":\\d+$", ""));
-        return ownNames(config).stream().map(RequestHost::normalizedHost).anyMatch(name::equals);
+    private static boolean isNumericSpelling(String host) {
+        String last = host.substring(host.lastIndexOf('.') + 1);
+        if (last.startsWith("0x")) {
+            return last.substring(2).chars().allMatch(RequestHost::isHexDigit);
+        }
+        return !last.isEmpty() && last.chars().allMatch(c -> c >= '0' && c <= '9');
     }
 
+    private static boolean isHexDigit(int c) {
+        return c >= '0' && c <= '9' || c >= 'a' && c <= 'f';
+    }
+
+    /** {@code authority} without its port. A bracketed IPv6 literal loses its brackets, a bare one keeps its colons. */
+    private static String withoutPort(String authority) {
+        if (authority.startsWith("[")) {
+            int close = authority.indexOf(']');
+            return close > 0 ? authority.substring(1, close) : authority;
+        }
+        int colon = authority.indexOf(':');
+        return colon >= 0 && colon == authority.lastIndexOf(':') ? authority.substring(0, colon) : authority;
+    }
+
+    /** The names {@link #isEmulatorHost} matches with their subdomains: Floci's own and the configured DNS suffixes. */
+    private static List<String> emulatorNames(EmulatorConfig config) {
+        List<String> names = builtInNames(config);
+        LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()).ifPresent(names::addAll);
+        names.addAll(awsSpoofNames(config));
+        return names.stream().map(RequestHost::normalizedHost).toList();
+    }
+
+    /**
+     * The names {@link #isOwnName} matches exactly: Floci's own, the Docker host name that containers reach a native
+     * Floci by, and AWS's endpoint suffixes when spoofing. A configured DNS suffix is not one of them, since a custom
+     * domain may take it.
+     */
     private static List<String> ownNames(EmulatorConfig config) {
+        List<String> names = builtInNames(config);
+        names.add(DOCKER_HOST_NAME);
+        names.addAll(awsSpoofNames(config));
+        return names.stream().map(RequestHost::normalizedHost).toList();
+    }
+
+    private static List<String> builtInNames(EmulatorConfig config) {
         List<String> names = new ArrayList<>(List.of("localhost",
                 EmbeddedDnsServer.DEFAULT_SUFFIX, EmbeddedDnsServer.LOCALSTACK_SUFFIX));
         config.hostname().ifPresent(names::add);
@@ -89,6 +144,10 @@ public final class RequestHost {
             names.add(baseHost);
         }
         return names;
+    }
+
+    private static List<String> awsSpoofNames(EmulatorConfig config) {
+        return config.dns().spoofAwsEndpoints() ? List.copyOf(TlsConfigSource.awsEndpointSuffixes()) : List.of();
     }
 
     private static String normalizedHost(String name) {

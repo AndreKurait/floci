@@ -8,6 +8,7 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -260,6 +261,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final AcmService acm;
     private final Route53Service route53;
     private final String configuredDomainSuffix;
+    private final EmulatorConfig config;
     /**
      * Host suffixes under which every distribution is served as {@code <id><suffix>}, whatever
      * {@code floci.services.cloudfront.domain-suffix} makes the assigned domain name. They carry the
@@ -342,6 +344,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new TypeReference<Map<String, MonitoringSubscription>>() {});
         this.accountId = config.defaultAccountId();
         this.regionResolver = regionResolver;
+        this.config = config;
         this.configuredDomainSuffix = config.services().cloudfront().domainSuffix().orElse(null);
         this.localDeliverySuffixes = localDeliverySuffixes(config);
         this.lambdaOriginHost = lambdaOriginHost(config);
@@ -1121,7 +1124,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     record ViewerHostMatch(Distribution distribution, boolean ambiguous) {}
 
     ViewerHostMatch matchViewerHost(String host) {
-        if (host == null || host.isBlank()) {
+        if (host == null || host.isBlank() || RequestHost.isOwnName(host, config)) {
             return new ViewerHostMatch(null, false);
         }
         String hostname = stripPort(host);

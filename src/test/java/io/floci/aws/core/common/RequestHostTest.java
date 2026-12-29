@@ -1,11 +1,14 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.HostAndPort;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 
 import java.net.URI;
@@ -18,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RequestHostTest {
 
     private static final URI HTTP2_URI =
@@ -42,7 +46,7 @@ class RequestHostTest {
 
     @Test
     void theOwnNamesAreNotThoseUnderThem() {
-        EmulatorConfig config = Mockito.mock(EmulatorConfig.class);
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.hostname()).thenReturn(Optional.of("Floci.example.test"));
         when(config.baseUrl()).thenReturn("http://base.test:4566");
         for (String own : List.of("localhost", "localhost.floci.io:4566", "LOCALHOST.localstack.cloud",
@@ -52,6 +56,38 @@ class RequestHostTest {
         for (String other : List.of("shop.localhost.floci.io", "www.floci.example.test", "example.test", "floci.io")) {
             assertFalse(RequestHost.isOwnName(other, config), other);
         }
+    }
+
+    @Test
+    void anIpAddressInAnySpellingIsFlociOwn() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn("http://base.test:4566");
+        for (String own : List.of("127.0.0.1", "127.0.0.1:4566", "10.1.2.3", "127.1", "0x7f.0.0.1", "2130706433",
+                "[::1]", "[::1]:4566", "::1")) {
+            assertTrue(RequestHost.isOwnName(own, config), own);
+        }
+        assertFalse(RequestHost.isOwnName("shop.example.test", config));
+    }
+
+    @Test
+    void aConfiguredDnsSuffixIsNoOwnNameSoACustomDomainMayTakeIt() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn("http://base.test:4566");
+        when(config.dns().extraSuffixes()).thenReturn(Optional.of(List.of("extra.test")));
+
+        assertFalse(RequestHost.isOwnName("extra.test:4566", config));
+        assertFalse(RequestHost.isOwnName("shop.extra.test", config));
+        assertTrue(RequestHost.isEmulatorHost("extra.test", config));
+        assertTrue(RequestHost.isEmulatorHost("shop.extra.test", config));
+    }
+
+    @Test
+    void theDockerHostNameIsOwnButNotItsSubdomains() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn("http://base.test:4566");
+
+        assertTrue(RequestHost.isOwnName("host.docker.internal:4566", config));
+        assertFalse(RequestHost.isOwnName("shop.host.docker.internal", config));
     }
 
     @Test

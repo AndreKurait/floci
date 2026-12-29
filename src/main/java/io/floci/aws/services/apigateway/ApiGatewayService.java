@@ -18,6 +18,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -5385,9 +5386,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
      * @return the domain's routing scope if found, or null if no domain matches
      */
     public CustomDomainRoute findDomainByHost(String host) {
+        if (isOwnHost(host)) {
+            return null;
+        }
         String hostname = stripPort(host);
         CustomDomainRoute domain = findDomainByRegionalHostname(hostname);
         return domain != null ? domain : findDomainByName(hostname);
+    }
+
+    /** Whether {@code host} is one of Floci's own names, which no custom domain may take. */
+    boolean isOwnHost(String host) {
+        return RequestHost.isOwnName(host, config);
     }
 
     private static String stripPort(String host) {

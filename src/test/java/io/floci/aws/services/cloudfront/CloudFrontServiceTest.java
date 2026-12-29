@@ -156,6 +156,7 @@ class CloudFrontServiceTest {
 
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.hostname()).thenReturn(Optional.empty());
+        when(config.baseUrl()).thenReturn(baseUrl);
         when(config.effectiveBaseUrl()).thenReturn(baseUrl);
         when(config.dns()).thenReturn(dnsConfig);
         when(dnsConfig.extraSuffixes()).thenReturn(Optional.empty());
