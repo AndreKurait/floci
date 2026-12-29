@@ -259,8 +259,8 @@ class LambdaUdfInvokerTest {
     @Test
     void aRoleThatMayNotInvokeTheFunctionIsRefusedBeforeAnyCall() {
         doThrow(new SpectrumSqlException("42501", "The role does not allow lambda:InvokeFunction."))
-                .when(authorizer).requireAuthorized(eq(ROLE), any(), eq(INVOKE_FUNCTION), anyString(), anyString(),
-                        any());
+                .when(authorizer).requireAuthorized(eq(ROLE), any(), anyString(), eq(INVOKE_FUNCTION), anyString(),
+                        anyString(), any());
 
         SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
                 () -> invoker.invoke(twoInts(), SESSION, REGION, "u", 1, rows(new String[] {"1", "2"})));
@@ -442,11 +442,11 @@ class LambdaUdfInvokerTest {
 
     /**
      * The role check is asked for the permission the vendored guide gives the role of {@code CREATE EXTERNAL FUNCTION}
-     * on {@code functionArn}, in its Region.
+     * on {@code functionArn}, in its Region, the cluster's too.
      */
     private void verifyInvokeChecked(String iamRole, String functionArn, String region) {
-        verify(authorizer).requireAuthorized(eq(iamRole), eq(SESSION.roleCaller()), eq(INVOKE_FUNCTION),
-                eq(functionArn), eq(region), any());
+        verify(authorizer).requireAuthorized(eq(iamRole), eq(SESSION.roleCaller()), eq(region),
+                eq(INVOKE_FUNCTION), eq(functionArn), eq(region), any());
     }
 
     @Test
@@ -466,7 +466,7 @@ class LambdaUdfInvokerTest {
     void aMalformedRoleChainIsCheckedWholeWithABareNameInTheClustersAccount() {
         for (String chain : List.of(ROLE + ", " + ROLE_B, ROLE + ",", ROLE + ",arn:aws:iam::111111111111:user/u")) {
             doThrow(new SpectrumSqlException("42501", "malformed ARN")).when(authorizer).requireAuthorized(eq(chain),
-                    any(), anyString(), anyString(), anyString(), any());
+                    any(), anyString(), anyString(), anyString(), anyString(), any());
 
             SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
                     () -> invoker.invoke(withRoles(chain), SESSION, REGION, "u", 1, rows(new String[] {"1"})), chain);
@@ -475,6 +475,19 @@ class LambdaUdfInvokerTest {
             verifyInvokeChecked(chain, FUNCTION_ARN, REGION);
         }
         verify(lambda, never()).invokeArn(anyString(), any(), any());
+    }
+
+    @Test
+    void aFunctionOfAnotherRegionIsCalledThereWithARoleAssumedInTheClustersRegion() {
+        String targetArn = "arn:aws:lambda:eu-west-1:111111111111:function:sum";
+        ExternalFunctionBinding function = new ExternalFunctionBinding(ACCOUNT, SESSION.clusterKey(), "dev",
+                "public", "f", List.of("integer"), "integer", "STABLE", targetArn, ROLE + "," + ROLE_B, 0, 10, 1024);
+        when(lambda.invokeArn(eq(targetArn), any(), any())).thenReturn(
+                ok("{\"success\":true,\"num_records\":1,\"results\":[5]}"));
+
+        assertThat(invoker.invoke(function, SESSION, REGION, "u", 1, rows(new String[] {"1"})), equalTo(List.of("5")));
+        verify(authorizer).requireAuthorized(eq(ROLE + "," + ROLE_B), eq(SESSION.roleCaller()), eq(REGION),
+                eq(INVOKE_FUNCTION), eq(targetArn), eq("eu-west-1"), any());
     }
 
     @Test

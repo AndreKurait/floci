@@ -104,7 +104,7 @@ class RedshiftMlInvokerTest {
 
         invoke(scalar("integer"), rows(new String[] {"a", "1"}));
 
-        verify(authorizer).requireAuthorized(eq(ROLE), eq(SESSION.roleCaller()), eq(INVOKE_ENDPOINT),
+        verify(authorizer).requireAuthorized(eq(ROLE), eq(SESSION.roleCaller()), eq(REGION), eq(INVOKE_ENDPOINT),
                 eq("arn:aws:sagemaker:eu-west-1:000000000000:endpoint/churn"), eq(REGION), any());
     }
 
@@ -116,8 +116,8 @@ class RedshiftMlInvokerTest {
                 rows(new String[] {"a", "1"}));
 
         ArgumentCaptor<Function<String, String>> header = ArgumentCaptor.captor();
-        verify(authorizer).requireAuthorized(eq(ROLE), any(), eq(INVOKE_ENDPOINT), anyString(), eq(REGION),
-                header.capture());
+        verify(authorizer).requireAuthorized(eq(ROLE), any(), eq(REGION), eq(INVOKE_ENDPOINT), anyString(),
+                eq(REGION), header.capture());
         assertThat(header.getValue().apply("x-amzn-sagemaker-target-model"), equalTo("model-a.tar.gz"));
         assertThat(header.getValue().apply(SageMakerRuntimeInvoker.TARGET_MODEL_HEADER),
                 equalTo(header(SageMakerRuntimeInvoker.TARGET_MODEL_HEADER)));
@@ -126,8 +126,8 @@ class RedshiftMlInvokerTest {
     @Test
     void aRoleThatMayNotInvokeTheEndpointIsRefusedBeforeAnyCall() {
         doThrow(new SpectrumSqlException("42501", "not authorized to perform sagemaker:InvokeEndpoint"))
-                .when(authorizer).requireAuthorized(eq(ROLE), any(), eq(INVOKE_ENDPOINT), anyString(), anyString(),
-                        any());
+                .when(authorizer).requireAuthorized(eq(ROLE), any(), anyString(), eq(INVOKE_ENDPOINT), anyString(),
+                        anyString(), any());
 
         SpectrumSqlException refused = failure(scalar("integer"), rows(new String[] {"a", "1"}));
 

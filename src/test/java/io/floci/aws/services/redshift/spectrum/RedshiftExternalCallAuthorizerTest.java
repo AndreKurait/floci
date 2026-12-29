@@ -48,7 +48,7 @@ class RedshiftExternalCallAuthorizerTest {
         iamService = mock(IamService.class);
         holdRole(REDSHIFT_TRUST);
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
-        when(roleAccess.resourceRefusal(anyString(), anyString(), anyString(), anyString(), anyMap()))
+        when(roleAccess.failClosedResourceRefusal(anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Optional.empty());
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
@@ -63,8 +63,8 @@ class RedshiftExternalCallAuthorizerTest {
     }
 
     private void invoke(String iamRole, List<String> associated) {
-        authorizer.requireAuthorized(iamRole, new RedshiftRoleCaller(ACCOUNT, associated), ACTION, FUNCTION_ARN, REGION,
-                header -> null);
+        authorizer.requireAuthorized(iamRole, new RedshiftRoleCaller(ACCOUNT, associated), REGION, ACTION,
+                FUNCTION_ARN, REGION, header -> null);
     }
 
     private SpectrumSqlException refusal(String iamRole, List<String> associated) {
@@ -77,23 +77,23 @@ class RedshiftExternalCallAuthorizerTest {
     void theLastRoleIsAskedForTheActionOnTheResourceCalled() {
         invoke(ROLE, List.of(ROLE));
 
-        verify(roleAccess).resourceRefusal(ROLE, ACTION, FUNCTION_ARN, REGION, Map.of());
+        verify(roleAccess).failClosedResourceRefusal(ROLE, ACTION, FUNCTION_ARN, REGION, Map.of());
     }
 
     @Test
     void aKeyTheGeneratedTableReadsFromAHeaderOfTheCallIsGivenWithTheResource() {
         String endpoint = "arn:aws:sagemaker:eu-west-1:111111111111:endpoint/churn";
 
-        authorizer.requireAuthorized(ROLE, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)), "sagemaker:InvokeEndpoint",
-                endpoint, REGION, Map.of("X-Amzn-SageMaker-Target-Model", "model-a.tar.gz")::get);
+        authorizer.requireAuthorized(ROLE, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)), REGION,
+                "sagemaker:InvokeEndpoint", endpoint, REGION, Map.of("X-Amzn-SageMaker-Target-Model", "model-a.tar.gz")::get);
 
-        verify(roleAccess).resourceRefusal(ROLE, "sagemaker:InvokeEndpoint", endpoint, REGION,
+        verify(roleAccess).failClosedResourceRefusal(ROLE, "sagemaker:InvokeEndpoint", endpoint, REGION,
                 Map.of("sagemaker:TargetModel", List.of("model-a.tar.gz")));
     }
 
     @Test
     void aCallTheRoleMayNotMakeIsRefusedWithWhatRefusedIt() {
-        when(roleAccess.resourceRefusal(ROLE, ACTION, FUNCTION_ARN, REGION, Map.of()))
+        when(roleAccess.failClosedResourceRefusal(ROLE, ACTION, FUNCTION_ARN, REGION, Map.of()))
                 .thenReturn(Optional.of("not authorized to perform lambda:InvokeFunction"));
 
         assertThat(refusal(ROLE, List.of(ROLE)).getMessage(),

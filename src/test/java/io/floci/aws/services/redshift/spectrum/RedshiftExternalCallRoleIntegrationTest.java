@@ -88,6 +88,25 @@ class RedshiftExternalCallRoleIntegrationTest {
     }
 
     @Test
+    void aRoleAssumesTheNextInTheClustersRegion() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String functionArn = "arn:aws:lambda:" + REGION + ":" + OTHER_ACCOUNT + ":function:missing-" + suffix;
+        String lastName = "udf-last-" + suffix;
+        String lastArn = "arn:aws:iam::" + OTHER_ACCOUNT + ":role/" + lastName;
+        String here = roleAssumingIn(REGION, "udf-here-" + suffix, lastArn);
+        String elsewhere = roleAssumingIn("eu-west-1", "udf-elsewhere-" + suffix, lastArn);
+        EnforcementFixtures.createRole(cleanup, endpoint.getPort(), OTHER_ACCOUNT, "/", lastName,
+                EnforcementFixtures.trustPolicy("{\"AWS\":[\"" + here + "\",\"" + elsewhere + "\"]}"),
+                EnforcementFixtures.policyOf(
+                        EnforcementFixtures.statement("Allow", "lambda:InvokeFunction", functionArn)));
+
+        SpectrumSqlException reached = udfFailure(session(here), here + "," + lastArn, functionArn);
+        assertThat(reached.getMessage(), reached.sqlState(), equalTo("XX000"));
+        assertRefused("could not be assumed by '" + elsewhere + "'",
+                udfFailure(session(elsewhere), elsewhere + "," + lastArn, functionArn));
+    }
+
+    @Test
     void aRoleTheClusterDoesNotHaveIsRefused() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String functionArn = "arn:aws:lambda:" + REGION + ":" + CLUSTER_ACCOUNT + ":function:missing-" + suffix;
@@ -116,6 +135,15 @@ class RedshiftExternalCallRoleIntegrationTest {
         return EnforcementFixtures.createRole(cleanup, endpoint.getPort(), CLUSTER_ACCOUNT, "/", name,
                 EnforcementFixtures.serviceTrust("redshift.amazonaws.com"),
                 EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", action, resource)));
+    }
+
+    /** A role Redshift may assume, which may assume {@code next} by a request to {@code region}. */
+    private String roleAssumingIn(String region, String name, String next) {
+        return EnforcementFixtures.createRole(cleanup, endpoint.getPort(), CLUSTER_ACCOUNT, "/", name,
+                EnforcementFixtures.serviceTrust("redshift.amazonaws.com"),
+                EnforcementFixtures.policyOf("""
+                        {"Effect":"Allow","Action":"sts:AssumeRole","Resource":"%s",
+                         "Condition":{"StringEquals":{"aws:RequestedRegion":"%s"}}}""".formatted(next, region)));
     }
 
     /** A session of a cluster with {@code associated} attached to it. */
