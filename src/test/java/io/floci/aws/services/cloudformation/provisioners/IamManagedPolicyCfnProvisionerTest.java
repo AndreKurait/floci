@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -17,7 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
@@ -28,13 +29,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -58,8 +62,8 @@ class IamManagedPolicyCfnProvisionerTest {
     private static final String ARN = "arn:aws:iam::000000000000:policy/app-policy";
 
     private final IamService iam = mock(IamService.class);
-    private final IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(iam);
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final IamManagedPolicyCfnProvisioner provisioner =
+            new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
 
     @TempDir
     Path storageDirectory;
@@ -143,6 +147,8 @@ class IamManagedPolicyCfnProvisionerTest {
         r.getAttributes().put("PolicyId", "AID1");
         r.getAttributes().put("ManagedPolicyUserTargets", "legacy-user");
         r.getAttributes().put("ManagedPolicyGroupTargets", "legacy-group");
+        r.getAttributes().put("ManagedPolicyUserTargetIds", "AIDALEGACY");
+        r.getAttributes().put("ManagedPolicyGroupTargetIds", "AGPALEGACY");
 
         provisioner.provision(r, props("""
                 {"ManagedPolicyName": "app-policy",
@@ -155,6 +161,9 @@ class IamManagedPolicyCfnProvisionerTest {
         verify(iam, never()).listGroups("/");
         assertEquals("", r.getAttributes().get("ManagedPolicyUserTargets"));
         assertEquals("", r.getAttributes().get("ManagedPolicyGroupTargets"));
+        // An earlier image would take a stored ID for the one of the name in its place.
+        assertNull(r.getAttributes().get("ManagedPolicyUserTargetIds"));
+        assertNull(r.getAttributes().get("ManagedPolicyGroupTargetIds"));
     }
 
     /** A stack provisioned before {@code Path} was applied owns its pathed policy at the root path. */
@@ -195,8 +204,8 @@ class IamManagedPolicyCfnProvisionerTest {
                 """), ctx(null)));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        assertEquals("1 validation error detected: Value at 'path' failed to satisfy constraint: "
-                + "Member must satisfy regular expression pattern: ((/[A-Za-z0-9\\.,\\+@=_-]+)*)/", failure.getMessage());
+        assertEquals("The specified value for path is invalid. It must begin and end with / and contain only"
+                + " alphanumeric characters and/or / characters.", failure.getMessage());
         verify(iam, never()).createPolicy(any(), any(), any(), any(), any());
     }
 
@@ -225,7 +234,7 @@ class IamManagedPolicyCfnProvisionerTest {
 
     /** The engine restores the previous resource after a failed update and keeps only the merged tracking. */
     @Test
-    void newPolicyAFailedUpdateCannotRemoveIsDeletedByTheNextCleanup() throws Exception {
+    void newPolicyAFailedUpdateCannotRemoveIsDeletedByTheNextOperation() throws Exception {
         String newArn = "arn:aws:iam::000000000000:policy/renamed-policy";
         IamPolicy policy = mock(IamPolicy.class);
         when(policy.getArn()).thenReturn(newArn);
@@ -248,6 +257,7 @@ class IamManagedPolicyCfnProvisionerTest {
                  "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
                  "Roles": ["new-role"], "Users": ["app-user"]}
                 """), ctx(ARN)));
+        assertFalse(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
 
         assertEquals(newArn, provisioner.updateCleanupPhysicalId(previous));
@@ -331,6 +341,54 @@ class IamManagedPolicyCfnProvisionerTest {
 
         assertFalse(provisioner.rollbackUpdate(r));
         verify(iam, never()).restorePolicyVersion(any(), any(), anyBoolean());
+        StackResource cleared = resource();
+        cleared.getAttributes().put(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR, "{}");
+        provisioner.clearUpdate(cleared);
+        assertFalse(cleared.getAttributes().containsKey(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    /** A replacement that kept the snapshot of an earlier update would have a rollback undo the wrong policy. */
+    @Test
+    void aReplacementDoesNotKeepTheSnapshotOfAnEarlierUpdate() throws Exception {
+        String newArn = "arn:aws:iam::000000000000:policy/renamed-policy";
+        IamPolicy policy = mock(IamPolicy.class);
+        when(policy.getArn()).thenReturn(newArn);
+        when(policy.getPolicyId()).thenReturn("AID2");
+        when(iam.createPolicy(eq("renamed-policy"), eq("/"), eq(null), any(), eq(Map.of()))).thenReturn(policy);
+        StackResource r = updatedInPlace();
+        assertTrue(r.getAttributes().containsKey(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
+
+        provisioner.provision(r, props("""
+                {"ManagedPolicyName": "renamed-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
+                """), ctx(ARN));
+
+        assertEquals(newArn, r.getPhysicalId());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    /** The permission to publish is asked for before the oldest version goes, so a refused rollback takes none away. */
+    @Test
+    void aRollbackThatMayNotPublishDeletesNoVersionAndIsRetried() throws Exception {
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        IamManagedPolicyCfnProvisioner checked = new IamManagedPolicyCfnProvisioner(new CfnIam(iam, access));
+        StackResource r = ownedPolicy();
+        updateInPlace(checked, r);
+        verify(iam, times(1)).deletePolicyVersion(any(), any());
+        doThrow(new AwsException("AccessDenied", "may not publish", 403))
+                .doNothing().when(access).requireIam(eq("iam:CreatePolicyVersion"), anyMap());
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> checked.rollbackUpdate(r));
+
+        assertEquals("Could not roll back " + ARN + ": may not publish", failure.getMessage());
+        verify(iam, times(1)).deletePolicyVersion(any(), any());
+        verify(iam, never()).restorePolicyVersion(any(), any(), anyBoolean());
+
+        assertTrue(checked.rollbackUpdate(r));
+        verify(iam, times(1)).deletePolicyVersion(ARN, "v2");
+        verify(iam, times(1)).restorePolicyVersion(ARN, "document-5", true);
+        assertEquals("v7", r.getAttributes().get("DefaultVersionId"));
     }
 
     /** A rollback skipped with ResourcesToSkip leaves its snapshot; an update that fails before writing must not use it. */
@@ -367,7 +425,7 @@ class IamManagedPolicyCfnProvisionerTest {
     @Test
     void rollbackDetachesFromTheNameTheUpdateAttachedTo() throws Exception {
         IamService service = inMemoryIam();
-        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(service));
         StackResource r = movedToAnotherUser(service, provisioner);
         service.updateUser("new-user", "renamed-user", null);
 
@@ -381,7 +439,7 @@ class IamManagedPolicyCfnProvisionerTest {
     @Test
     void rollbackReattachesTheUserTheNameNamesNow() throws Exception {
         IamService service = inMemoryIam();
-        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(service));
         StackResource r = movedToAnotherUser(service, provisioner);
         service.updateUser("old-user", "renamed-user", null);
         service.createUser("old-user", "/");
@@ -395,7 +453,7 @@ class IamManagedPolicyCfnProvisionerTest {
     @Test
     void rollbackAttachesToTheUserRecreatedUnderTheName() throws Exception {
         IamService service = inMemoryIam();
-        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(service));
         StackResource r = movedToAnotherUser(service, provisioner);
         service.deleteUser("old-user");
         service.createUser("old-user", "/");
@@ -410,7 +468,7 @@ class IamManagedPolicyCfnProvisionerTest {
     @Test
     void rollbackReadsASnapshotStoredWithPrincipalIds() throws Exception {
         StackResource r = updatedInPlace();
-        ObjectNode snapshot = (ObjectNode) mapper.readTree(
+        ObjectNode snapshot = (ObjectNode) JacksonConfig.jsonMapper().readTree(
                 r.getAttributes().get(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
         snapshot.putObject("attachedRoles").put("new-role", "AROAOTHERROLEID");
         snapshot.putObject("detachedRoles").put("old-role", "AROAOTHERROLEID");
@@ -460,6 +518,10 @@ class IamManagedPolicyCfnProvisionerTest {
     }
 
     private void updateInPlace(StackResource r) throws Exception {
+        updateInPlace(provisioner, r);
+    }
+
+    private void updateInPlace(IamManagedPolicyCfnProvisioner provisioner, StackResource r) throws Exception {
         IamPolicy policy = mock(IamPolicy.class);
         when(policy.getArn()).thenReturn(ARN);
         when(policy.getPolicyId()).thenReturn("AID1");
@@ -657,10 +719,6 @@ class IamManagedPolicyCfnProvisionerTest {
             return out;
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private static StackResource resource() {

@@ -579,6 +579,39 @@ class ControlTowerControllerIntegrationTest {
         organizationsService.describeOrganizationalUnit(accountId, parent.getId());
     }
 
+    /** Decommissioning disables the controls and deregisters every unit, one that holds a registered unit too. */
+    @Test
+    void deletingTheLandingZoneDeregistersItsUnits() {
+        String accountId = "000000000234";
+        String authorization = auth(accountId, EAST);
+        String landingZone = listLandingZonesArn(authorization);
+        Organization organization = organizationsService.createOrganization(accountId, "ALL");
+        OrganizationalUnit parent = organizationsService.createOrganizationalUnit(
+                accountId, organization.getRoot().getId(), "Workloads", Map.of());
+        OrganizationalUnit child = organizationsService.createOrganizationalUnit(
+                accountId, parent.getId(), "Production", Map.of());
+        String baseline = "arn:aws:controltower:us-east-1::baseline/17BSJV3IGJ2QSGA2";
+        String parentBaseline = enable(authorization, baseline, parent.getArn());
+        String childBaseline = enable(authorization, baseline, child.getArn());
+        String control = post(authorization, "/enable-control", "{\"controlIdentifier\":"
+                + "\"arn:aws:controltower:us-east-1::control/AWS-GR_ENCRYPTED_VOLUMES\",\"targetIdentifier\":\""
+                + parent.getArn() + "\"}").then().statusCode(200).extract().path("arn");
+        assertTrue(hasGuardrail(accountId, parent.getId()));
+
+        post(authorization, "/delete-landingzone", "{\"landingZoneIdentifier\":\"" + landingZone + "\"}")
+                .then().statusCode(200);
+
+        for (String gone : List.of(parentBaseline, childBaseline)) {
+            post(authorization, "/get-enabled-baseline", "{\"enabledBaselineIdentifier\":\"" + gone + "\"}")
+                    .then().statusCode(404).body("__type", containsString("ResourceNotFoundException"));
+        }
+        post(authorization, "/get-enabled-control", "{\"enabledControlIdentifier\":\"" + control + "\"}")
+                .then().statusCode(404).body("__type", containsString("ResourceNotFoundException"));
+        assertFalse(hasGuardrail(accountId, parent.getId()));
+        assertFalse(hasGuardrail(accountId, child.getId()));
+        organizationsService.describeOrganizationalUnit(accountId, parent.getId());
+    }
+
     @Test
     void theSecurityUnitKeepsTheLandingZonesGuardrail() {
         String accountId = "000000000232";
@@ -592,6 +625,30 @@ class ControlTowerControllerIntegrationTest {
         disable(authorization, enabled).body("baselineOperation.status", equalTo("SUCCEEDED"));
 
         assertTrue(hasGuardrail(accountId, security.getId()));
+    }
+
+    /** An enabled baseline has the tags it is enabled with, and the tag calls serve it as they do a landing zone. */
+    @Test
+    void enabledBaselineTagsCanBeListedAddedAndRemoved() {
+        String accountId = "000000000233";
+        String authorization = auth(accountId, EAST);
+        Organization organization = organizationsService.createOrganization(accountId, "ALL");
+        OrganizationalUnit unit = organizationsService.createOrganizationalUnit(
+                accountId, organization.getRoot().getId(), "Tagged", Map.of());
+        String arn = post(authorization, "/enable-baseline", """
+                {"baselineIdentifier":"arn:aws:controltower:us-east-1::baseline/17BSJV3IGJ2QSGA2",
+                 "baselineVersion":"5.0","targetIdentifier":"%s","tags":{"env":"test"}}
+                """.formatted(unit.getArn())).then().statusCode(200).extract().path("arn");
+
+        given().header("Authorization", authorization).get("/tags/" + arn)
+                .then().statusCode(200).body("tags", equalTo(Map.of("env", "test")));
+        post(authorization, "/tags/" + arn, "{\"tags\":{\"team\":\"platform\"}}").then().statusCode(204);
+        given().header("Authorization", authorization).queryParam("tagKeys", "env").delete("/tags/" + arn)
+                .then().statusCode(204);
+        given().header("Authorization", authorization).get("/tags/" + arn)
+                .then().statusCode(200).body("tags", equalTo(Map.of("team", "platform")));
+        post(authorization, "/get-enabled-baseline", "{\"enabledBaselineIdentifier\":\"" + arn + "\"}")
+                .then().statusCode(200).body("enabledBaselineDetails.tags", nullValue());
     }
 
     private static String enable(String authorization, String baseline, String target) {

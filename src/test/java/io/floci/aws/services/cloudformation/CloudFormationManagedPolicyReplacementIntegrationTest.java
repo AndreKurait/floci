@@ -180,6 +180,51 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
         }
     }
 
+    /** The role has its new boundary before the old policy goes, and its old one back before the new policy goes. */
+    @Test
+    void aPolicyThatBoundsARoleOfTheStackIsReplaced() {
+        String boundary = "\"PermissionsBoundary\": {\"Ref\": \"Policy\"},";
+        String original = policyArn(stack.create(template("", "s3:GetObject", "Role", boundary, "")));
+
+        Stack updated = stack.update(template(OTHER_PATH, "s3:GetObject", "Role", boundary, ""), "UPDATE_COMPLETE");
+        String replacement = policyArn(updated);
+        assertNotEquals(original, replacement);
+        assertEquals(List.of(replacement), stackPolicyArns());
+        assertEquals(replacement, boundaryOf(updated, "OtherRoleName"));
+
+        Stack rolledBack = stack.update(template("", "s3:GetObject", "Role", boundary,
+                CfnStackWaits.failingResourceAfter("OtherRole")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(replacement), stackPolicyArns());
+        assertEquals(replacement, boundaryOf(rolledBack, "OtherRoleName"));
+    }
+
+    @Test
+    void oldPolicyThatBoundsARoleOutsideTheStackIsLeftInPlaceWithItsVersions() {
+        stack.create(rolesTemplate("", "s3:GetObject", "Role", ""));
+        Stack created = stack.update(rolesTemplate("", "s3:PutObject", "Role", ""), "UPDATE_COMPLETE");
+        String original = policyArn(created);
+        String otherRole = CfnStackWaits.output(created, "OtherRoleName");
+        iam().putRolePermissionsBoundary(r -> r.roleName(otherRole).permissionsBoundary(original));
+        try {
+            Stack updated = stack.update(rolesTemplate(OTHER_PATH, "s3:PutObject", "Role", ""), "UPDATE_COMPLETE");
+
+            assertEquals(Set.of(original, policyArn(updated)), Set.copyOf(stackPolicyArns()));
+            assertEquals(original, boundaryOf(updated, "OtherRoleName"));
+            assertEquals(2, iam().listPolicyVersions(r -> r.policyArn(original)).versions().size());
+            assertEquals("Cannot delete a policy attached to entities.",
+                    stackEvents(original, ResourceStatus.DELETE_FAILED).getFirst().resourceStatusReason());
+        } finally {
+            iam().deleteRolePermissionsBoundary(r -> r.roleName(otherRole));
+            iam().deletePolicyVersion(r -> r.policyArn(original).versionId("v1"));
+            deleteDetached(original);
+        }
+    }
+
+    private String boundaryOf(Stack current, String roleOutput) {
+        return iam().getRole(r -> r.roleName(CfnStackWaits.output(current, roleOutput))).role()
+                .permissionsBoundary().permissionsBoundaryArn();
+    }
+
     @Test
     void failedUpdateKeepsTheOldPolicyAndDeletesTheNewOne() {
         String original = policyArn(stack.create(rolesTemplate("", "s3:GetObject", "Role", "")));

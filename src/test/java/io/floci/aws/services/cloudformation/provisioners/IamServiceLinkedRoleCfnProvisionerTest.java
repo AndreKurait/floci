@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
@@ -15,7 +16,8 @@ import static org.mockito.Mockito.*;
 class IamServiceLinkedRoleCfnProvisionerTest {
 
     private final IamService iam = mock(IamService.class);
-    private final IamServiceLinkedRoleCfnProvisioner provisioner = new IamServiceLinkedRoleCfnProvisioner(iam);
+    private final IamServiceLinkedRoleCfnProvisioner provisioner =
+            new IamServiceLinkedRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final StackResource scaling = resource("AWS::IAM::ServiceLinkedRole", "Scaling");
     private final JsonNode props = JacksonConfig.jsonMapper().createObjectNode()
             .put("AWSServiceName", "autoscaling.amazonaws.com");
@@ -44,9 +46,13 @@ class IamServiceLinkedRoleCfnProvisionerTest {
                 .put("AWSServiceName", "autoscaling.amazonaws.com").put("Description", "old");
 
         provisioner.provision(scaling, prior, ctx());
+        String storedId = "__FlociServiceLinkedRoleId:" + role.getRoleName();
+        assertEquals("original-id", scaling.getAttributes().get(storedId), "an earlier image goes by it");
+        role.setRoleId("recreated-id");
         provisioner.provision(scaling, props, ctx(role.getRoleName(), prior));
 
         assertEquals(role.getRoleName(), scaling.getPhysicalId());
-        verify(iam).updateRole(role.getRoleName(), "", 0);
+        assertEquals("recreated-id", scaling.getAttributes().get(storedId));
+        verify(iam).updateRole(role.getRoleName(), "", 0, null, false);
     }
 }

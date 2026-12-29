@@ -1,10 +1,13 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.PassedRoles.PassedRole;
+import io.floci.aws.services.apigatewayv2.ApiGatewayV2OpenApiImporter;
+import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -16,6 +19,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
@@ -86,6 +90,13 @@ class PassedRolesTest {
             }
             return "arn-template".equals(templateName) && "2".equals(version)
                     ? Optional.of(PROFILE_ARN) : Optional.empty();
+        }
+
+        @Override
+        public List<String> launchedInstanceProfiles(String operation, Map<String, String> form) {
+            return "ec2:CreateFleet".equals(operation) || "ec2:RunInstances".equals(operation)
+                    && "lt-web".equals(form.get("LaunchTemplate.LaunchTemplateId"))
+                    ? List.of("web-profile", PROFILE_ARN) : List.of();
         }
 
         @Override
@@ -408,10 +419,50 @@ class PassedRolesTest {
     }
 
     @Test
+    void aContainerInstancePassesTheRoleOfTheInstanceProfileItsAttributeNamesToEc2() {
+        String body = """
+                {"cluster":"web","attributes":[{"name":"rack","value":"%2$s"},{"name":"%1$s","value":"%2$s"},
+                 {"name":"%1$s","value":"web-profile"}]}"""
+                .formatted(EcsService.IAM_INSTANCE_PROFILE_ATTRIBUTE, PROFILE_ARN);
+        List<PassedRole> expected = List.of(passed("arn-instance", "ec2.amazonaws.com"),
+                passed("web-instance", "ec2.amazonaws.com"));
+
+        assertEquals(expected, PassedRoles.of("ecs:RegisterContainerInstance", json(body), LOOKUPS));
+        assertEquals(expected, PassedRoles.ofBody("ecs:RegisterContainerInstance", JacksonConfig.jsonMapper()
+                .readTree(body), LOOKUPS));
+        for (String none : List.of("{}", "{\"attributes\":[{\"name\":\"rack\",\"value\":\"" + PROFILE_ARN + "\"}]}")) {
+            assertEquals(List.of(), PassedRoles.of("ecs:RegisterContainerInstance", json(none), LOOKUPS), none);
+        }
+    }
+
+    @Test
     void aManagedInstancesProviderPassesItsInfrastructureRoleToEcs() {
         String body = "{\"managedInstancesProvider\":{\"infrastructureRoleArn\":\"" + ROLES + "infra\"}}";
         assertEquals(List.of(passed("infra", ECS)), PassedRoles.of("ecs:CreateCapacityProvider", json(body), LOOKUPS));
         assertEquals(List.of(passed("infra", ECS)), PassedRoles.of("ecs:UpdateCapacityProvider", json(body), LOOKUPS));
+    }
+
+    /** The user guide has the caller pass the role of the profile to ECS, as the request to create the provider names it. */
+    @Test
+    void aManagedInstancesProviderPassesTheRolesOfItsInstanceProfileToEcs() {
+        String body = "{\"managedInstancesProvider\":{\"instanceLaunchTemplate\":{\"ec2InstanceProfileArn\":\""
+                + PROFILE_ARN + "\"}}}";
+        assertEquals(List.of(passed("arn-instance", ECS)),
+                PassedRoles.of("ecs:CreateCapacityProvider", json(body), LOOKUPS));
+        assertEquals(List.of(passed("arn-instance", ECS)),
+                PassedRoles.of("ecs:UpdateCapacityProvider", json(body), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ecs:CreateCapacityProvider", json(body.replace(PROFILE_ARN,
+                "no-such-profile")), LOOKUPS));
+    }
+
+    @Test
+    void aProjectsVisibilityRequestPassesTheRoleOfItsBuildsToCodeBuild() {
+        String body = "{\"projectArn\":\"arn:aws:codebuild:us-east-1:111122223333:project/p\","
+                + "\"projectVisibility\":\"PUBLIC_READ\",\"resourceAccessRole\":\"" + ROLES + "builds\"}";
+        assertEquals(List.of(passed("builds", "codebuild.amazonaws.com")),
+                PassedRoles.of("codebuild:UpdateProjectVisibility", json(body), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("codebuild:UpdateProjectVisibility",
+                json("{\"projectVisibility\":\"PRIVATE\"}"), LOOKUPS));
     }
 
     @Test
@@ -423,6 +474,10 @@ class PassedRolesTest {
                 PassedRoles.of("states:UpdateStateMachine", cbor(role), LOOKUPS));
         assertEquals(List.of(passed("sm", "states.amazonaws.com")),
                 PassedRoles.of("states:CreateStateMachine", gzippedCbor(role), LOOKUPS));
+        assertEquals(List.of(passed("sm", "states.amazonaws.com")),
+                PassedRoles.of("states:TestState", json(role), LOOKUPS));
+        assertEquals(List.of(passed("sm", "states.amazonaws.com")),
+                PassedRoles.of("states:TestState", cbor(role), LOOKUPS));
         assertEquals(List.of(passed("rule", "events.amazonaws.com")),
                 PassedRoles.of("events:PutRule", json("{\"RoleArn\":\"" + ROLES + "rule\"}"), LOOKUPS));
         assertEquals(List.of(passed("one", "events.amazonaws.com"), passed("two", "events.amazonaws.com")),
@@ -520,7 +575,7 @@ class PassedRolesTest {
     @Test
     void aStackOperationPassesTheServiceRoleItNames() {
         for (String action : List.of("CreateStack", "UpdateStack", "DeleteStack", "CreateChangeSet",
-                "ContinueUpdateRollback")) {
+                "ContinueUpdateRollback", "RollbackStack")) {
             assertEquals(List.of(passed("stack", CLOUDFORMATION)),
                     PassedRoles.of("cloudformation:" + action, form("RoleARN=" + ROLES + "stack"), LOOKUPS), action);
             assertEquals(List.of(), PassedRoles.of("cloudformation:" + action, form("StackName=s"), LOOKUPS), action);
@@ -573,6 +628,12 @@ class PassedRolesTest {
                 form("LaunchSpecification.IamInstanceProfile.Arn=" + PROFILE_ARN), LOOKUPS));
         assertEquals(List.of(), PassedRoles.of("ec2:RunInstances",
                 form("ImageId=ami-1&IamInstanceProfile.Name=missing"), LOOKUPS));
+        // What its launches take from their launch templates, the owning service says.
+        List<PassedRole> launched = List.of(passed("web-instance", EC2), passed("arn-instance", EC2));
+        assertEquals(launched, PassedRoles.of("ec2:CreateFleet", form("Type=instant"), LOOKUPS));
+        assertEquals(launched, PassedRoles.ofForm("ec2:CreateFleet", Map.of("Type", "instant"), LOOKUPS));
+        assertEquals(launched, PassedRoles.ofRequest("ec2:RunInstances",
+                new SentRequest(null, Map.of("LaunchTemplate.LaunchTemplateId", "lt-web")), LOOKUPS));
         // A Spot Fleet request passes its fleet role and the profile of each launch specification.
         assertEquals(List.of(passed("fleet", EC2), passed("web-instance", EC2)), PassedRoles.of("ec2:RequestSpotFleet",
                 form("SpotFleetRequestConfig.IamFleetRole=" + ROLES + "fleet"
@@ -759,6 +820,19 @@ class PassedRolesTest {
         assertEquals(List.of(), PassedRoles.of("rds:ModifyDBCluster",
                 form("DBClusterIdentifier=c&AssociatedRoles.member.1.RoleArn=" + ROLES + "s3"), LOOKUPS));
         assertEquals(List.of(), PassedRoles.of("rds:CreateDBCluster", form("DBClusterIdentifier=c"), LOOKUPS));
+    }
+
+    @Test
+    void aDeliveryStreamsTransformNamesItsRoleInTheProcessorParameterOfThatName() {
+        String processing = "{\"ProcessingConfiguration\":{\"Processors\":[{\"Type\":\"Lambda\",\"Parameters\":["
+                + "{\"ParameterName\":\"LambdaArn\",\"ParameterValue\":\"" + ROLES + "function\"},"
+                + "{\"ParameterName\":\"RoleArn\",\"ParameterValue\":\"" + ROLES + "transform\"}]}]}}}";
+        List<PassedRole> expected = List.of(passed("transform", "firehose.amazonaws.com"));
+
+        assertEquals(expected, PassedRoles.of("firehose:CreateDeliveryStream",
+                json("{\"ExtendedS3DestinationConfiguration\":" + processing), LOOKUPS));
+        assertEquals(expected, PassedRoles.of("firehose:UpdateDestination",
+                json("{\"RedshiftDestinationUpdate\":" + processing), LOOKUPS));
     }
 
     @Test
@@ -1252,6 +1326,33 @@ class PassedRolesTest {
                 xml("<ReplicationConfiguration><Role>" + ROLES + "replication"), LOOKUPS));
     }
 
+    @Test
+    void aBucketMetadataAnnotationTableRoleIsPassedToTheMetadataService() {
+        String metadata = "metadata.s3.amazonaws.com";
+        // Updating the annotation table names its role in the body's own Role, as the page for the operation says the
+        // caller must pass it.
+        assertEquals(List.of(passed("annotations", metadata)), PassedRoles.of(
+                "s3:UpdateBucketMetadataAnnotationTableConfiguration",
+                xml("<AnnotationTableConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<ConfigurationState>ENABLED</ConfigurationState><Role>" + ROLES + "annotations</Role>"
+                        + "</AnnotationTableConfiguration>"), LOOKUPS));
+        // Creating the bucket's metadata configuration names it below the configuration's annotation table.
+        assertEquals(List.of(passed("annotations", metadata)), PassedRoles.of("s3:CreateBucketMetadataConfiguration",
+                xml("<MetadataConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><JournalTableConfiguration>"
+                        + "<RecordExpiration><Expiration>DISABLED</Expiration></RecordExpiration>"
+                        + "</JournalTableConfiguration><AnnotationTableConfiguration><ConfigurationState>ENABLED"
+                        + "</ConfigurationState><Role>" + ROLES + "annotations</Role></AnnotationTableConfiguration>"
+                        + "</MetadataConfiguration>"), LOOKUPS));
+        // A configuration with no annotation table, or a Role in a place the request does not read one, names no role.
+        assertEquals(List.of(), PassedRoles.of("s3:CreateBucketMetadataConfiguration",
+                xml("<MetadataConfiguration><Role>" + ROLES + "annotations</Role><JournalTableConfiguration>"
+                        + "<Role>" + ROLES + "journal</Role></JournalTableConfiguration></MetadataConfiguration>"),
+                LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("s3:UpdateBucketMetadataAnnotationTableConfiguration",
+                xml("<AnnotationTableConfiguration><EncryptionConfiguration><Role>" + ROLES
+                        + "annotations</Role></EncryptionConfiguration></AnnotationTableConfiguration>"), LOOKUPS));
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = " \t")
@@ -1295,6 +1396,235 @@ class PassedRolesTest {
     private static String constraint(String type, String parameters) {
         return "{\"PortfolioId\":\"port\",\"ProductId\":\"prod\",\"Type\":\"" + type + "\",\"Parameters\":\""
                 + parameters + "\"}";
+    }
+
+    @Test
+    void apiGatewayDirectCredentialAssignmentsPassOnlyRoleArns() {
+        String[][] routes = {
+            {"PUT", "/restapis/a/resources/r/methods/GET/integration", "credentials"},
+            {"POST", "/restapis/a/authorizers", "authorizerCredentials"},
+            {"POST", "/v2/apis/a/integrations", "credentialsArn"},
+            {"PATCH", "/v2/apis/a/integrations/i", "credentialsArn"},
+            {"POST", "/v2/apis/a/authorizers", "authorizerCredentialsArn"},
+            {"PATCH", "/v2/apis/a/authorizers/z", "authorizerCredentialsArn"}
+        };
+        for (String[] route : routes) {
+            String body = "{\"" + route[2] + "\":\"" + ROLES + "teams/api/invoke\"}";
+            assertEquals(List.of(passed("teams/api/invoke", "apigateway.amazonaws.com")),
+                    PassedRoles.of("apigateway:" + route[0], rest(route[1], body), LOOKUPS), route[1]);
+            for (String value : new String[] {"null", "\"\"", "\"*\"", "\"arn:aws:iam::*:user/*\"", "123", "{}"}) {
+                assertEquals(List.of(), PassedRoles.of("apigateway:" + route[0],
+                        rest(route[1], "{\"" + route[2] + "\":" + value + "}"), LOOKUPS), route[1] + value);
+            }
+        }
+    }
+
+    @Test
+    void apiGatewayPatchesCheckEveryAssignedRoleBeforeMutation() {
+        for (String[] route : new String[][] {
+                {"/restapis/a/resources/r/methods/POST/integration", "/credentials"},
+                {"/restapis/a/authorizers/z", "/authorizerCredentials"}}) {
+            String body = "{\"patchOperations\":[{\"op\":\"add\",\"path\":\"" + route[1]
+                    + "\",\"value\":\"" + ROLES + "first\"},{\"op\":\"replace\",\"path\":\"" + route[1]
+                    + "\",\"value\":\"" + ROLES + "second\"}]}";
+            assertEquals(List.of(passed("first", "apigateway.amazonaws.com"),
+                            passed("second", "apigateway.amazonaws.com")),
+                    PassedRoles.of("apigateway:PATCH", rest(route[0], body), LOOKUPS));
+        }
+    }
+
+    @Test
+    void apiGatewayRemovalAndOtherFieldsDoNotPassRoles() {
+        for (String op : new String[] {"remove", "test", "copy", "move"}) {
+            assertEquals(List.of(), PassedRoles.of("apigateway:PATCH", rest(
+                    "/restapis/a/resources/r/methods/GET/integration", "{\"patchOperations\":[{\"op\":\""
+                            + op + "\",\"path\":\"/credentials\",\"value\":\"" + ROLES + "x\"}]}"), LOOKUPS));
+        }
+        assertEquals(List.of(), PassedRoles.of("apigateway:PATCH", rest(
+                "/restapis/a/authorizers/z", "{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/name\","
+                        + "\"value\":\"" + ROLES + "x\"}]}"), LOOKUPS));
+    }
+
+    @Test
+    void apiGatewayEncodedSegmentsAndPartitionsRetainExactRole() {
+        String role = "arn:aws-us-gov:iam::111122223333:role/teams/api/invoke";
+        assertEquals(List.of(new PassedRole(role, "apigateway.amazonaws.com")), PassedRoles.of("apigateway:PUT",
+                rest("/restapis/a/resources/r%2Fencoded/methods/GET/integration/", "{\"credentials\":\"" + role + "\"}"),
+                LOOKUPS));
+    }
+
+    @Test
+    void apiGatewayOtherResourcesAndVerbsDoNotReadRoleLookingFields() {
+        for (String path : new String[] {"/restapis/a/resources/r/methods/GET/integration/responses/200",
+                "/restapis/a/resources/r/methods/GET", "/v2/apis/a/routes", "/v2/apis/a/integrations/i/responses"}) {
+            assertEquals(List.of(), PassedRoles.of("apigateway:PUT",
+                    rest(path, "{\"credentials\":\"" + ROLES + "x\"}"), LOOKUPS));
+        }
+        assertEquals(List.of(), PassedRoles.of("apigateway:DELETE", rest(
+                "/v2/apis/a/integrations/i", "{\"credentialsArn\":\"" + ROLES + "x\"}"), LOOKUPS));
+    }
+
+    @Test
+    void apiGatewayAccountRoleAssignmentsUseTheSharedPassRoleCheck() {
+        for (String path : new String[] {"/account", "/account/"}) {
+            String body = "{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/cloudwatchRoleArn\","
+                    + "\"value\":\"" + ROLES + "teams/logging\"}]}";
+            assertEquals(List.of(passed("teams/logging", "apigateway.amazonaws.com")),
+                    PassedRoles.of("apigateway:PATCH", rest(path, body), LOOKUPS));
+        }
+    }
+
+    @Test
+    void apiGatewayAccountCompatibilityAddChecksEveryAssignment() {
+        String body = "{\"patchOperations\":[{\"op\":\"add\",\"path\":\"/cloudwatchRoleArn\","
+                + "\"value\":\"" + ROLES + "first\"},{\"op\":\"replace\",\"path\":\"/cloudwatchRoleArn\","
+                + "\"value\":\"" + ROLES + "second\"}]}";
+        assertEquals(List.of(passed("first", "apigateway.amazonaws.com"),
+                        passed("second", "apigateway.amazonaws.com")),
+                PassedRoles.of("apigateway:PATCH", rest("/account", body), LOOKUPS));
+    }
+
+    @Test
+    void apiGatewayAccountRemovalAndUnrelatedPathsPassNoRole() {
+        for (String op : new String[] {"remove", "copy", "test"}) {
+            String body = "{\"patchOperations\":[{\"op\":\"" + op + "\",\"path\":\"/cloudwatchRoleArn\","
+                    + "\"value\":\"" + ROLES + "logging\"}]}";
+            assertEquals(List.of(), PassedRoles.of("apigateway:PATCH", rest("/account", body), LOOKUPS));
+        }
+        String body = "{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/cloudwatchRoleArn\","
+                + "\"value\":\"" + ROLES + "logging\"}]}";
+        assertEquals(List.of(), PassedRoles.of("apigateway:POST", rest("/account", body), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("apigateway:PATCH", rest("/account/other", body), LOOKUPS));
+    }
+
+    @Test
+    void quickCreateLambdaRoleUsesSharedPassRoleCheck() {
+        for (String path : new String[] {"/v2/apis", "/v2/apis/"}) {
+            String body = "{\"protocolType\":\"HTTP\",\"target\":\"arn:aws:lambda:us-east-1:000000000000:function:target\","
+                    + "\"credentialsArn\":\"" + ROLES + "teams/quick\"}";
+            assertEquals(List.of(passed("teams/quick", "apigateway.amazonaws.com")),
+                    PassedRoles.of("apigateway:POST", rest(path, body), LOOKUPS));
+        }
+    }
+
+    @Test
+    void quickCreateDefaultHttpProtocolUsesSharedPassRoleCheck() {
+        String body = "{\"target\":\"arn:aws-us-gov:lambda:us-gov-west-1:000000000000:function:target\","
+                + "\"credentialsArn\":\"arn:aws-us-gov:iam::000000000000:role/teams/quick\"}";
+        assertEquals(List.of(new PassedRoles.PassedRole("arn:aws-us-gov:iam::000000000000:role/teams/quick",
+                        "apigateway.amazonaws.com")),
+                PassedRoles.of("apigateway:POST", rest("/v2/apis", body), LOOKUPS));
+    }
+
+    @Test
+    void quickCreateIncompleteArnStillRequiresPassRole() {
+        String body = "{\"protocolType\":\"HTTP\",\"target\":\"arn:incomplete\",\"credentialsArn\":\""
+                + ROLES + "teams/quick\"}";
+        assertEquals(List.of(passed("teams/quick", "apigateway.amazonaws.com")),
+                PassedRoles.of("apigateway:POST", rest("/v2/apis", body), LOOKUPS));
+    }
+
+    @Test
+    void quickCreateUnusedAndCallerCredentialsPassNoRole() {
+        for (String target : new String[] {"", "https://example.com"}) {
+            String body = "{\"protocolType\":\"HTTP\",\"target\":\"" + target + "\",\"credentialsArn\":\""
+                    + ROLES + "unused\"}";
+            assertEquals(List.of(), PassedRoles.of("apigateway:POST", rest("/v2/apis", body), LOOKUPS));
+        }
+        for (String credential : new String[] {"", "arn:aws:iam::*:user/*", "*"}) {
+            String body = "{\"protocolType\":\"HTTP\",\"target\":\"arn:aws:lambda:us-east-1:000000000000:function:target\","
+                    + "\"credentialsArn\":\"" + credential + "\"}";
+            assertEquals(List.of(), PassedRoles.of("apigateway:POST", rest("/v2/apis", body), LOOKUPS));
+        }
+        String body = "{\"protocolType\":\"WEBSOCKET\",\"target\":\"arn:aws:lambda:us-east-1:000000000000:function:target\","
+                + "\"credentialsArn\":\"" + ROLES + "unused\"}";
+        assertEquals(List.of(), PassedRoles.of("apigateway:POST", rest("/v2/apis", body), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("apigateway:PATCH", rest("/v2/apis", body), LOOKUPS));
+        String nullProtocol = body.replace("\"WEBSOCKET\"", "null");
+        assertEquals(List.of(), PassedRoles.of("apigateway:POST", rest("/v2/apis", nullProtocol), LOOKUPS));
+    }
+
+    @Test
+    void modeledQuickCreateUsesTheSameConsumedCredentialsAsItsRestRoute() {
+        for (String target : List.of("", "https://example.com")) {
+            String body = "{\"protocolType\":\"HTTP\",\"target\":\"" + target
+                    + "\",\"credentialsArn\":\"" + ROLES + "unused\"}";
+            assertEquals(List.of(), PassedRoles.of("apigateway:CreateApi", rest("/v2/apis", body), LOOKUPS));
+        }
+        String body = "{\"protocolType\":\"HTTP\",\"target\":\"arn:incomplete\",\"credentialsArn\":\""
+                + ROLES + "used\"}";
+        assertEquals(List.of(passed("used", "apigateway.amazonaws.com")),
+                PassedRoles.of("apigateway:CreateApi", rest("/v2/apis", body), LOOKUPS));
+    }
+
+    @Test
+    void httpImportEnvelopeAndRawYamlReachTheOwningLookupWithoutConsumingTheBody() throws Exception {
+        String document = "openapi: 3.0.1\ninfo: {title: test, version: '1'}\npaths: {}";
+        PassedRoles.Lookups lookup = mock(PassedRoles.Lookups.class);
+        when(lookup.importedHttpApiRoles(document)).thenReturn(
+                List.of(ROLES + "teams/import", "arn:aws:iam::*:user/*"));
+        when(lookup.openApiDefinitions(any(), any())).thenAnswer(inv -> new ApiGatewayV2OpenApiImporter(null)
+                .openApiDefinitions(inv.getArgument(0), inv.getArgument(1), "us-east-1"));
+        String envelope = JacksonConfig.jsonMapper().writeValueAsString(Map.of("body", document));
+        for (String body : List.of(document, envelope)) {
+            for (String path : List.of("/v2/apis", "/v2/apis/api/")) {
+                ContainerRequestContext request = rest(path, body);
+                assertEquals(List.of(passed("teams/import", "apigateway.amazonaws.com")),
+                        PassedRoles.of("apigateway:PUT", request, lookup));
+                assertEquals(List.of(passed("teams/import", "apigateway.amazonaws.com")),
+                        PassedRoles.of("apigateway:ImportApi", request, lookup));
+                assertEquals(body, new String(IamConditionContextResolver.bufferEntity(request), StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    @Test
+    void blankContentTypeDoesNotRejectCloudFormationResponseBody() throws Exception {
+        String body = "{\"Status\":\"SUCCESS\",\"PhysicalResourceId\":\"test-resource\"}";
+        for (String contentType : List.of("", " \t")) {
+            ContainerRequestContext request = mock(ContainerRequestContext.class);
+            when(request.getHeaderString(HttpHeaders.CONTENT_TYPE)).thenReturn(contentType);
+            when(request.getMediaType()).thenThrow(new IllegalArgumentException("Failed to parse media type"));
+            when(request.getEntityStream()).thenAnswer(
+                    invocation -> new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+
+            assertEquals(JacksonConfig.jsonMapper().readTree(body), PassedRoles.jsonBody(request));
+            verify(request, never()).getMediaType();
+            assertEquals(body, new String(IamConditionContextResolver.bufferEntity(request), StandardCharsets.UTF_8));
+        }
+    }
+
+    /** A REST-JSON operation that takes any content type reads the body as JSON whatever the type says. */
+    @Test
+    void aJsonBodySaidToBeCborPassesTheRoleItsOperationReads() {
+        String environment = "{\"serviceRole\":\"" + ROLES + "batch\"}";
+        for (String body : List.of(environment, " " + environment, "\n" + environment)) {
+            for (String mediaType : List.of("application/json", "application/cbor", "application/x-amz-cbor-1.1")) {
+                assertEquals(List.of(passed("batch", "batch.amazonaws.com")),
+                        PassedRoles.of("batch:CreateComputeEnvironment",
+                                request(mediaType, body.getBytes(StandardCharsets.UTF_8)), LOOKUPS), mediaType);
+            }
+        }
+        assertNull(PassedRoles.jsonBody(request("application/cbor", "no document".getBytes(StandardCharsets.UTF_8))));
+    }
+
+    @Test
+    void absentContentTypeStillReadsJsonBody() throws Exception {
+        String body = "{\"Status\":\"SUCCESS\"}";
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getEntityStream()).thenAnswer(
+                invocation -> new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(JacksonConfig.jsonMapper().readTree(body), PassedRoles.jsonBody(request));
+    }
+
+    private static ContainerRequestContext rest(String path, String body) {
+        ContainerRequestContext request = json(body);
+        UriInfo uri = mock(UriInfo.class);
+        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/base" + path));
+        when(uri.getBaseUri()).thenReturn(URI.create("http://localhost/base/"));
+        when(request.getUriInfo()).thenReturn(uri);
+        return request;
     }
 
     private static PassedRole passed(String roleName, String service) {

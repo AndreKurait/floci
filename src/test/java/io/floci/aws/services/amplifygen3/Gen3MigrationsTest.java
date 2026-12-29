@@ -38,19 +38,19 @@ class Gen3MigrationsTest {
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn",
             "b1", "dev", 0, Gen3Branch.READY, null, List.of(), null, null);
-    private final Gen3Databases databases = mock(Gen3Databases.class);
+    private final Gen3Branches branches = mock(Gen3Branches.class);
     private final Connection connection = mock(Connection.class);
     private final Statement statement = mock(Statement.class);
     private final PreparedStatement record = mock(PreparedStatement.class);
     private final ResultSet known = mock(ResultSet.class);
-    private final Gen3Migrations migrations = new Gen3Migrations(databases);
+    private final Gen3Migrations migrations = new Gen3Migrations(branches);
 
     @TempDir
     Path folder;
 
     @BeforeEach
     void connect() throws SQLException {
-        when(databases.connect(branch)).thenReturn(connection);
+        when(branches.connect(branch)).thenReturn(connection);
         when(connection.createStatement()).thenReturn(statement);
         when(connection.prepareStatement(anyString())).thenReturn(record);
         when(statement.executeQuery(anyString())).thenReturn(known);

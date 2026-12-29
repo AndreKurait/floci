@@ -184,8 +184,8 @@ class GuardDutyServiceTest {
     private static GuardDutyService serviceWithDefaultAccount(InMemoryStorage<String, Detector> detectors,
                                                                String defaultAccount) {
         return new GuardDutyService(detectors, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, defaultAccount),
-                mock(IamService.class));
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, defaultAccount), mock(IamService.class));
     }
 
     @Test
@@ -600,6 +600,51 @@ class GuardDutyServiceTest {
                 () -> service.createPublishingDestination(REGION, detectorId, request(body.formatted(emoji.repeat(65)))));
         assertEquals("clientToken must be at most 64 characters.", error.getMessage());
         assertEquals(1, service.listPublishingDestinations(REGION, detectorId, null, null).items().size());
+    }
+
+    /**
+     * A destination made with tags holds them, the tag calls change them under the ARN the destination has, a change of
+     * its properties leaves them, and IAM's lookup reads them for that ARN and for no other account's, Region's or id.
+     */
+    @Test
+    void aPublishingDestinationHoldsItsTagsUnderItsArn() throws Exception {
+        String detectorId = service.createDetector(REGION, ACCOUNT, request("{\"enable\":true}")).getId();
+        String id = service.createPublishingDestination(REGION, detectorId, request(
+                "{\"destinationType\":\"S3\",\"destinationProperties\":{\"destinationArn\":\"arn:aws:s3:::a\"},"
+                        + "\"tags\":{\"team\":\"web\"}}")).destinationId();
+        String arn = "arn:aws:guardduty:" + REGION + ":" + ACCOUNT + ":detector/" + detectorId
+                + "/publishingdestination/" + id;
+        assertEquals(arn, service.publishingDestinationArn(REGION, detectorId, id));
+        assertEquals(Map.of("team", "web"), service.describePublishingDestination(REGION, detectorId, id).tags());
+
+        service.tagResource(arn, Map.of("team", "data", "env", "dev"));
+        service.untagResource(arn, List.of("env"));
+        service.updatePublishingDestination(REGION, detectorId, id,
+                request("{\"destinationProperties\":{\"kmsKeyArn\":\"arn:aws:kms:us-east-1:000000000000:key/k\"}}"));
+
+        assertEquals(Map.of("team", "data"), service.listTags(arn));
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of("team", "data"), service.describePublishingDestination(REGION, detectorId, id).tags());
+        assertTrue(service.storedTags(arn.replace(ACCOUNT, "111122223333")).isEmpty());
+        assertTrue(service.storedTags(arn.replace(REGION, "us-west-2")).isEmpty());
+        assertTrue(service.storedTags(arn.replace(id, "missing")).isEmpty());
+        for (String other : List.of(arn.replace(ACCOUNT, "111122223333"), arn.replace(id, "missing"))) {
+            assertEquals("BadRequestException",
+                    assertThrows(AwsException.class, () -> service.listTags(other)).getErrorCode(), other);
+            assertThrows(AwsException.class, () -> service.tagResource(other, Map.of("env", "dev")));
+            assertThrows(AwsException.class, () -> service.untagResource(other, List.of("team")));
+        }
+        assertEquals(Map.of("team", "data"), service.listTags(arn));
+    }
+
+    @Test
+    void aPublishingDestinationStoredBeforeItHadTagsHasNone() throws Exception {
+        PublishingDestination stored = objectMapper.readValue("{\"destinationId\":\"old\","
+                + "\"destinationType\":\"S3\",\"destinationArn\":\"arn:aws:s3:::a\",\"status\":\"PUBLISHING\"}",
+                PublishingDestination.class);
+
+        assertEquals(Map.of(), stored.tags());
+        assertEquals(Map.of("team", "web"), stored.withTags(Map.of("team", "web")).tags());
     }
 
     @Test
