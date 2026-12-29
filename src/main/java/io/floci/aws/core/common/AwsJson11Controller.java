@@ -371,7 +371,7 @@ public class AwsJson11Controller {
             case "kinesisanalytics" -> kinesisAnalyticsV2JsonHandler.handle(action, request, region);
             case "apigatewayv2" -> apigwV2JsonHandler.handle(action, request, region);
             case "kms" -> kmsJsonHandler.handle(action, request, region);
-            case "cognito-idp" -> cognitoJsonHandler.handle(action, request, region);
+            case "cognito-idp" -> cognitoJsonHandler.handle(action, request, region, Caller.signer(authorization));
             case "acm" -> acmJsonHandler.handle(action, request, region);
             case "acm-pca" -> acmPcaJsonHandler.handle(action, request, region);
             case "ecs" -> ecsJsonHandler.handle(action, request, region, baseUri);

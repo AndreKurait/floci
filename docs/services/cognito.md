@@ -818,8 +818,8 @@ as in the [AWS example](https://docs.aws.amazon.com/cognito/latest/developerguid
 `userAttributes` includes `cognito:user_status`, and `clientMetadata` is the request's
 `ClientMetadata`, or `null` when it carries none. A sign-in code's event carries none even when the
 `InitiateAuth` does, as in the events Cognito sends.
-`CreateUserPool` and `UpdateUserPool` refuse a custom sender trigger without a `KMSKeyID`, and
-`CreateUserPool` a key that does not exist. A key that cannot encrypt fails the request, a sign-in
+`CreateUserPool` and `UpdateUserPool` refuse a custom sender trigger without a `KMSKeyID`. The key of a new
+pool must be a symmetric encryption key that exists and is enabled. A key that cannot encrypt fails the request, a sign-in
 included, with `CodeDeliveryFailureException` ("Caller needs to enable the configured KMS Key" for a
 disabled key, "Unable to encrypt CustomEmailSender/CustomSMSSender code using the configured KMS
 Key" otherwise) and keeps a sign-up's user; a function that cannot be invoked fails it with
@@ -827,6 +827,30 @@ Key" otherwise) and keeps a sign-up's user; a function that cannot be invoked fa
 `CustomEmailSender_AdminCreateUser` and `CustomEmailSender_AccountTakeOverNotification` are not
 emulated, since Floci sends no invitations and no threat protection notifications, and neither is
 the `CustomSMSSender` trigger: SMS codes still go through SNS.
+
+### Access to the key {#custom-sender-key}
+
+With IAM enforcement on, whoever creates or updates a user pool with a custom sender trigger needs
+`kms:CreateGrant` on its `KMSKeyID`. The
+[developer guide](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-custom-sender-triggers.html)
+says that this principal creates the grant Cognito encrypts the codes with. It applies to `CreateUserPool`, to
+each `UpdateUserPool` whose `LambdaConfig` names such a trigger, the same key included, and to a stack's
+`AWS::Cognito::UserPool`, for whoever the stack acts as. A refusal is an `InvalidParameterException` that ends
+in what KMS answers, and it leaves the user pool as it was.
+
+The request carries what the guide's example key policy limits it by:
+
+- `kms:ViaService` is `cognito-idp.<region>.amazonaws.com`.
+- `kms:EncryptionContext:userpool-id` is the user pool ID. A new pool's ID is not known before the request, so a
+  statement for `CreateUserPool` needs a wildcard there.
+
+The guide does not say which operations the grant allows or whom it is for. A statement with another condition on
+the grant, such as `kms:GrantOperations` or `kms:GranteePrincipal`, therefore allows nothing here, and a denying
+one refuses the request.
+
+With enforcement off, `UpdateUserPool` takes any key, since no AWS source gives its answer to one that cannot be
+used. When a stack's update is rolled back, the settings it puts back are not checked against the key. Floci
+keeps no grant: `ListGrants` does not list one for the user pool.
 
 ## User Attribute Update Verification
 
