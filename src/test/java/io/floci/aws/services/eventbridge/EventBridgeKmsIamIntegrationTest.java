@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.KmsKeyFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -172,14 +173,17 @@ class EventBridgeKmsIamIntegrationTest {
                 "events-kms-owner-" + UUID.randomUUID().toString().substring(0, 8), "p", ALLOWED);
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), owner.getAccessKeyId(),
                 owner.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            String key = kms.createKey(r -> r.description("shared")).keyMetadata().arn();
+            String shared = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                    + "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":[\"arn:aws:iam::" + OWNER + ":root\","
+                    + "\"arn:aws:iam::000000000000:root\"],\"Service\":\"events.amazonaws.com\"},"
+                    + "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}";
+            String key = kms.createKey(r -> r.description("shared").policy(shared)).keyMetadata().arn();
             String bus = bus(key);
+            kms.putKeyPolicy(r -> r.keyId(key).policy(usedByEvents(OWNER)));
 
             asUser(ALLOWED, events -> assertRefused(ruleOperations(events, bus)));
 
-            kms.putKeyPolicy(r -> r.keyId(key).policy("{\"Version\":\"2012-10-17\",\"Statement\":["
-                    + "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":[\"arn:aws:iam::" + OWNER + ":root\","
-                    + "\"arn:aws:iam::000000000000:root\"]},\"Action\":\"kms:*\",\"Resource\":\"*\"}]}"));
+            kms.putKeyPolicy(r -> r.keyId(key).policy(shared));
 
             asUser(ALLOWED, events -> assertAll(ruleOperations(events, bus)));
             asUser(denied("kms:Decrypt", key), events -> assertRefused(ruleOperations(events, bus)));
@@ -252,8 +256,14 @@ class EventBridgeKmsIamIntegrationTest {
 
     private String key() {
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            return kms.createKey(r -> r.description("event bus key")).keyMetadata().arn();
+            return kms.createKey(r -> r.description("event bus key").policy(usedByEvents("000000000000")))
+                    .keyMetadata().arn();
         }
+    }
+
+    /** The policy of a key of {@code account} that an event bus can be given: EventBridge may use it. */
+    private static String usedByEvents(String account) {
+        return KmsKeyFixtures.allowing(account, "events.amazonaws.com", List.of("kms:*"));
     }
 
     private String arn(String bus) {

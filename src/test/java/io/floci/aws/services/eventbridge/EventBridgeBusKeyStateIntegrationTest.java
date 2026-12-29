@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.KmsKeyFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -23,6 +24,7 @@ import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -102,7 +104,8 @@ class EventBridgeBusKeyStateIntegrationTest {
         cleanup.register(events::close);
 
         String alias = "alias/" + name;
-        String key = scenario.keyState == KeyState.NONE ? null : kms.createKey(request -> { }).keyMetadata().arn();
+        String key = scenario.keyState == KeyState.NONE ? null : kms.createKey(request -> request.policy(
+                KmsKeyFixtures.allowing(ACCOUNT, "events.amazonaws.com", List.of("kms:*")))).keyMetadata().arn();
         if (scenario.keyState == KeyState.GONE) {
             kms.createAlias(request -> request.aliasName(alias).targetKeyId(key));
         }

@@ -30,7 +30,7 @@
 | `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
-| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted; `KmsKeyIdentifier` (up to 2048 characters of `a-zA-Z0-9_-/:`) is stored and returned by `DescribeArchive`, the key is not looked up or checked and the archived events are not encrypted with it |
+| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted; `KmsKeyIdentifier` (up to 2048 characters of `a-zA-Z0-9_-/:`) is [checked](#kms-keys), stored and returned by `DescribeArchive`, and the archived events are not encrypted with it |
 | `DescribeArchive` | Returns the `KmsKeyIdentifier` the archive was given, when it has one |
 | `UpdateArchive` | A `KmsKeyIdentifier` replaces the stored one and an empty one removes it; an omitted one is left as it is |
 | `DeleteArchive` | - |
@@ -697,7 +697,51 @@ refuses it. Across accounts the bus policy and the caller's identity policies bo
 another resource, fails with `AlreadyExists` and the statement stays as it is, since
 "[each `StatementId` must be unique](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-events-eventbuspolicy.html)".
 
-## The Event Bus's KMS Key
+## KMS Keys {#kms-keys}
+
+An event bus, an archive and a connection take a customer managed key as `KmsKeyIdentifier`: the ID, an alias or an ARN
+of the key. Floci stores and returns it as given and encrypts nothing with it.
+
+### Giving a Key
+
+With [IAM enforcement](iam.md) on, a request that names a key needs these permissions on it, of its caller and, by the
+key's policy alone, of `events.amazonaws.com`:
+
+| Request | The caller | EventBridge |
+|---------|------------|-------------|
+| `CreateEventBus`, `UpdateEventBus` | `kms:GenerateDataKeyWithoutPlaintext`, `kms:Decrypt`, `kms:Encrypt`, `kms:ReEncryptFrom`, `kms:ReEncryptTo`, `kms:DescribeKey` | `kms:GenerateDataKey`, `kms:Decrypt`, `kms:DescribeKey` |
+| `CreateArchive` | `kms:DescribeKey`, `kms:GenerateDataKey`, `kms:Decrypt` | `kms:GenerateDataKey`, `kms:Decrypt`, `kms:ReEncryptFrom`, `kms:ReEncryptTo`, `kms:DescribeKey` |
+| `UpdateArchive` | as `CreateArchive`, `kms:ReEncryptTo`, `kms:ReEncryptFrom` | as `CreateArchive` |
+| `CreateConnection` | `kms:DescribeKey`, `kms:GenerateDataKey`, `kms:Decrypt` | |
+| `UpdateConnection` | as `CreateConnection`, `kms:Encrypt` | |
+
+- The caller's permissions for an event bus are in the user guide's [page on event
+  buses](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-event-bus-cmkey.html), and those for an
+  [archive](https://docs.aws.amazon.com/eventbridge/latest/userguide/encryption-archives.html) and a
+  [connection](https://docs.aws.amazon.com/eventbridge/latest/userguide/encryption-connections.html) are what AWS's
+  create and update handlers of the CloudFormation type need. EventBridge's are those of the guide's example key
+  policies. AWS Secrets Manager uses a connection's key for the caller, so the key's policy need not name a service.
+- The requests carry `kms:ViaService` as `events.<region>.amazonaws.com`, or `secretsmanager.<region>.amazonaws.com` for
+  a connection. Their encryption context is `aws:events:event-bus:arn`, the ARN of the event bus or of an archive's, or
+  `SecretARN`, the ARN of the connection's secret.
+- EventBridge's own requests have the ARN of the event bus as `aws:SourceArn` and its account as `aws:SourceAccount`, for
+  an archive too: a condition on them holds the key ["only for the specified bus or
+  account"](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-key-policy.html).
+- The tag `EventBridgeApiDestinations` with the value `true`, which the guide says a connection's key must have, is not
+  asked for.
+- An event bus, an archive or a connection of a stack needs the same of whoever the stack acts as, for a key the update
+  changes. A rollback that puts the former key back asks for nothing.
+- A caller without a permission gets `AccessDeniedException` with the message of AWS KMS. When EventBridge itself may not
+  use the key, the answer is the one AWS's evaluation suite records: [`AccessDeniedException` for an event
+  bus](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/events/check_cmk_without_events_grant_rejected_on_create_and_update.py)
+  and [`ValidationException` for an
+  archive](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/events__kms/check_archive_kms_key_identifier_absent_then_granted_on_update.py).
+
+With enforcement on or off, a key that is not symmetric is refused with `ValidationException` (`Specified KMS Key is not
+symmetric.`), and so is an alias an event bus is given that names no key. A key that is disabled, pending deletion or not
+there is refused with enforcement on, and taken with it off. AWS documents no answer for these.
+
+### Rule Operations on an Encrypted Event Bus
 
 With `floci.services.iam.enforcement-enabled` on, a rule operation on an event bus encrypted with a customer managed KMS
 key also needs the permission the
@@ -728,16 +772,13 @@ for the bus the request's `EventBusName` names (a name or an ARN, the default bu
 
 What the guide leaves open is not checked, and Floci leaves it as it was:
 
-- `PutEvents`: the guide names no KMS permission for its caller, and no refusal. EventBridge's own use of the key to
-  encrypt the events, and its errors, which the guide sends to the bus's dead-letter queue, are not modeled.
+- `PutEvents`: the guide names no KMS permission for its caller, and no refusal. An event on a bus whose key is not
+  there, disabled or pending deletion goes to the bus's dead-letter queue, if it has one. What the key's policy gives
+  EventBridge is read when the bus is given the key and not again for an event.
 - Operations the list does not name. The guide introduces it with "These actions include", so it is not stated to be
   complete: `DeleteRule`, `RemoveTargets`, `DescribeEventBus`, `PutPermission` and the like are not checked.
-- The requests EventBridge makes as its own principal, and which of the key's actions each needs. The key policy the
-  guide gives for the `events.amazonaws.com` principal is for the key's owner to write; Floci does not apply it.
 - The `aws:CalledVia` principal of the requests: the guide gives none, so the table entries leave it out.
-- The state of the key: a disabled key or one pending deletion does not refuse a request.
-- The six KMS actions the guide gives for creating or updating an encrypted bus (`kms:GenerateDataKeyWithoutPlaintext`,
-  `kms:Decrypt`, `kms:Encrypt`, `kms:ReEncryptFrom`, `kms:ReEncryptTo` and `kms:DescribeKey`) are not checked.
+- The state of the key: a disabled key or one pending deletion does not refuse a rule operation.
 - The error a refusal is answered with: the EventBridge API model lists no KMS error, so `AccessDeniedException` is the
   one an IAM refusal of EventBridge already uses.
 

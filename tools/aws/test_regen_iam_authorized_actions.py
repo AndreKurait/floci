@@ -8678,6 +8678,143 @@ def test_an_eventbridge_action_without_a_key_or_a_page_whose_condition_key_chang
         r.events_forwarded(events_documents(), moved, via)
 
 
+EVENTS_KEYED = ("CreateEventBus", "UpdateEventBus", "CreateArchive", "UpdateArchive", "CreateConnection",
+                "UpdateConnection")
+EVENTS_KEY_ACTIONS = ("DescribeKey", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "Encrypt", "Decrypt",
+                      "ReEncryptFrom", "ReEncryptTo")
+# A re-encryption's request holds two contexts, whose members the generator tells apart by the action.
+EVENTS_KMS_MODEL = {
+    "operations": {**{name: {"input": {"shape": name}} for name in EVENTS_KEY_ACTIONS if "ReEncrypt" not in name},
+                   "ReEncrypt": {"input": {"shape": "ReEncrypt"}}},
+    "shapes": {"DescribeKey": {"type": "structure", "members": {"KeyId": {"shape": "KeyId"}}},
+               **{name: {"type": "structure", "members": {"EncryptionContext": {"shape": "Context"}}}
+                  for name in ("GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "Encrypt", "Decrypt")},
+               "ReEncrypt": {"type": "structure", "members": {"SourceEncryptionContext": {"shape": "Context"},
+                                                              "DestinationEncryptionContext": {"shape": "Context"}}},
+               "Context": {"type": "map"}, "KeyId": {"type": "string"}}}
+
+
+def events_key_documents(*without: str) -> list[dict]:
+    """The Service Reference's EventBridge and the AWS KMS actions on the key it encrypts with, but for `without`."""
+    return [{"Name": "events", "Operations": [{"Name": name} for name in (*EVENTS_KEYED, "DescribeEventBus")]},
+            {"Name": "kms", "Actions": [
+                {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": [
+                    "kms:RequestAlias", "kms:ViaService", *([] if name == "DescribeKey" else [
+                        "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"])]}
+                for name in EVENTS_KEY_ACTIONS if name not in without]}]
+
+
+def events_key_model(member: str = "KmsKeyIdentifier") -> dict:
+    return {"metadata": {"endpointPrefix": "events"},
+            "operations": {**{name: {"input": {"shape": "Encrypted"}} for name in EVENTS_KEYED},
+                           # An answer that holds the member names no key.
+                           "DescribeEventBus": {"input": {"shape": "Named"}, "output": {"shape": "Encrypted"}}},
+            "shapes": {"Named": {"type": "structure", "members": {"Name": {"shape": "Text"}}},
+                       "Encrypted": {"type": "structure", "members": {member: {"shape": "Text"}}},
+                       "Text": {"type": "string"}}}
+
+
+def events_key_handlers(**changed: list[str]) -> dict:
+    """What the handlers of the three types need, each kind's create and update alike but for a connection's."""
+    bus = [f"kms:{name}" for name in EVENTS_KEY_ACTIONS]
+    needed = {"EventBus": (bus, bus), "Archive": (["kms:DescribeKey", "kms:Decrypt"],) * 2,
+              "Connection": (["kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"],
+                             ["kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt", "kms:Encrypt"]),
+              **{kind: (actions, actions) for kind, actions in changed.items()}}
+    return {f"AWS::Events::{kind}": {"handlers": {
+        "create": [f"events:Create{kind}", "events:DescribeEventBus", *create],
+        "update": [f"events:Update{kind}", *update]}} for kind, (create, update) in needed.items()}
+
+
+def events_keys(read, documents=None, source=None, model=None, handlers=None):
+    return read(documents or events_key_documents(), source or r.load_eventbridge_kms_permissions(),
+                model or events_key_model(), EVENTS_KMS_MODEL, handlers or events_key_handlers())
+
+
+def the_actions(found: dict) -> dict[str, list[str]]:
+    return {name: [use["action"].removeprefix("kms:") for use in uses] for name, uses in found["events"].items()}
+
+
+def test_whoever_gives_an_event_bus_an_archive_or_a_connection_a_key_is_asked_what_aws_lists() -> None:
+    found = events_keys(r.events_key_requests)
+    # For an event bus the guide's own list, in its order, and not what else its handlers need.
+    bus = ["GenerateDataKeyWithoutPlaintext", "Decrypt", "Encrypt", "ReEncryptFrom", "ReEncryptTo", "DescribeKey"]
+    assert the_actions(found) == {
+        "CreateEventBus": bus, "UpdateEventBus": bus, "CreateArchive": ["DescribeKey", "Decrypt"],
+        "UpdateArchive": ["DescribeKey", "Decrypt"], "CreateConnection": ["DescribeKey", "GenerateDataKey", "Decrypt"],
+        "UpdateConnection": ["DescribeKey", "GenerateDataKey", "Decrypt", "Encrypt"]}
+    of_an_archive = {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "events",
+                     "context": {"member": "EncryptionContext", "pairs": {"aws:events:event-bus:arn": "arn"}},
+                     "undocumented": ["kms:RequestAlias"]}
+    assert found["events"]["CreateArchive"][1] == of_an_archive
+    # A connection's requests come through AWS Secrets Manager, for the secret that holds its authorization.
+    assert found["events"]["CreateConnection"][2] == {
+        **of_an_archive, "endpoint": "secretsmanager",
+        "context": {"member": "EncryptionContext", "pairs": {"SecretARN": "arn"}}}
+    assert "context" not in found["events"]["CreateArchive"][0]
+    assert [each for each in r._section_problems({"forwarded": found}, {}) if each.startswith("forwarded ")] == []
+    for missing in (0, 1):
+        assert events_keys(r.events_key_requests, documents=[events_key_documents()[missing]]) == {}
+        assert events_keys(r.events_principal_keys, documents=[events_key_documents()[missing]]) == {}
+
+
+def test_eventbridge_itself_is_asked_what_the_guides_key_policies_allow_it() -> None:
+    found = events_keys(r.events_principal_keys)
+    archive = ["GenerateDataKey", "Decrypt", "ReEncryptFrom", "ReEncryptTo", "DescribeKey"]
+    assert the_actions(found) == {
+        "CreateEventBus": ["GenerateDataKey", "Decrypt", "DescribeKey"],
+        "UpdateEventBus": ["GenerateDataKey", "Decrypt", "DescribeKey"],
+        "CreateArchive": archive, "UpdateArchive": archive}
+    assert {tuple(use["undocumented"]) for uses in found["events"].values() for use in uses} == {("kms:RequestAlias",)}
+    assert [each for each in r._section_problems({"principalKeys": found}, {})
+            if each.startswith("principalKeys")] == []
+
+
+def test_the_vendored_sources_of_eventbridges_keys_give_the_vendored_requests() -> None:
+    vendored, source = json.loads(r.OUTPUT.read_text()), r.load_eventbridge_kms_permissions()
+    handlers = json.loads(r.CFN_HANDLER_PERMISSIONS.read_text())["types"]
+    asked = {name: [use["action"] for use in uses] for name, uses in vendored["forwarded"]["events"].items()}
+    assert asked["CreateEventBus"] == asked["UpdateEventBus"] == source["busKey"]["needed"]
+    for kind in ("Archive", "Connection"):
+        for name in ("create", "update"):
+            assert asked[name.capitalize() + kind] == [
+                action for action in handlers["AWS::Events::" + kind]["handlers"][name] if action.startswith("kms:")]
+    own = vendored["principalKeys"]["events"]
+    assert set(own) == {"CreateEventBus", "UpdateEventBus", "CreateArchive", "UpdateArchive"}
+    assert {use["action"] for use in own["CreateEventBus"]} == set(source["busKeyPolicy"]["needed"])
+    assert own["CreateEventBus"][0]["action"] == own["CreateArchive"][0]["action"] == "kms:GenerateDataKey"
+
+
+def changed_source(section: str, **changed) -> dict:
+    source = r.load_eventbridge_kms_permissions()
+    return {**source, section: {**source[section], **changed}}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"handlers": events_key_handlers(Archive=[])}, "not what the Amazon EventBridge user guide lists"),
+    ({"handlers": events_key_handlers(EventBus=["kms:Decrypt"])}, "not what the Amazon EventBridge user guide lists"),
+    ({"handlers": events_key_handlers(Connection=["kms:Decrypt"])}, "not what the Amazon EventBridge user guide lists"),
+    ({"model": events_key_model("KmsKey")}, "with a KmsKeyIdentifier, not one operation"),
+    ({"source": changed_source("connectionKey", viaService="events.*.amazonaws.com")}, "not AWS Secrets Manager"),
+    ({"documents": events_key_documents("Decrypt")}, "kms:Decrypt"),
+])
+def test_what_the_caller_who_names_a_key_needs_fails_when_unread_rather_than_dropping_a_check(changed, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        events_keys(r.events_key_requests, **changed)
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": changed_source("busKeyPolicy", principal="pipes.amazonaws.com")}, "not EventBridge"),
+    ({"source": changed_source("archiveKeyPolicy", conditions=["aws:SourceArn"])}, "not EventBridge"),
+    ({"source": changed_source("sourceConditions", conditions=["aws:SourceArn"])}, "not to the event bus and the account"),
+    ({"model": events_key_model("KmsKey")}, "with a KmsKeyIdentifier, not one operation"),
+    ({"documents": events_key_documents("ReEncryptFrom", "ReEncryptTo")}, "ReEncrypt"),
+])
+def test_what_eventbridge_itself_needs_fails_when_unread_rather_than_dropping_a_check(changed, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        events_keys(r.events_principal_keys, **changed)
+
+
 # --------------------------------------------------------------------------- #
 # companions: the action a delivery source needs of the service sending its logs
 # --------------------------------------------------------------------------- #
@@ -10661,7 +10798,7 @@ def test_the_vendored_sources_of_s3_tables_give_the_vendored_requests():
     assert {name: [each["action"] for each in uses] for name, uses in vendored["forwarded"]["s3tables"].items()} == {
         "CreateTableBucket": ["kms:DescribeKey"], "PutTableBucketEncryption": ["kms:DescribeKey"]}
     assert {principal: {name: [each["action"] for each in uses] for name, uses in operations.items()}
-            for principal, operations in vendored["principalKeys"].items()} == {
+            for principal, operations in vendored["principalKeys"].items() if principal != "events"} == {
         "maintenance.s3tables": {"CreateTable": r.load_s3tables_kms_permissions()["maintenance"]["actions"]}}
 
 

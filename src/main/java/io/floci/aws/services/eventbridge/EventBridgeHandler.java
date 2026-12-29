@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Archive;
 import io.floci.aws.services.eventbridge.model.ArchiveState;
@@ -80,20 +81,22 @@ public class EventBridgeHandler {
 
     private final EventBridgeService eventBridgeService;
     private final EventBusKeyAuthorizer busKeys;
+    private final EventBridgeKeyAccess givenKeys;
     private final ObjectMapper objectMapper;
 
     @Inject
     public EventBridgeHandler(EventBridgeService eventBridgeService, EventBusKeyAuthorizer busKeys,
-                              ObjectMapper objectMapper) {
+                              EventBridgeKeyAccess givenKeys, ObjectMapper objectMapper) {
         this.eventBridgeService = eventBridgeService;
         this.busKeys = Objects.requireNonNull(busKeys, "busKeys");
+        this.givenKeys = Objects.requireNonNull(givenKeys, "givenKeys");
         this.objectMapper = objectMapper;
     }
 
     /**
      * Handles a request that carries no credentials of its own, for a caller inside Floci that makes only unchecked
-     * operations and for a test: with IAM enforcement on, the key check of an operation on an encrypted event bus
-     * refuses it, as it does any request that names no caller.
+     * operations and for a test: with IAM enforcement on, the key check of an operation on an encrypted event bus or
+     * one that gives a key refuses it, as it does any request that names no caller.
      */
     public Response handle(String action, JsonNode request, String region) {
         return handle(action, request, region, Caller.signer(null));
@@ -103,7 +106,7 @@ public class EventBridgeHandler {
      * @param caller who the request is made as, which EventBridge checks on the customer managed KMS key of the event
      *               bus {@code DescribeRule}, {@code DisableRule}, {@code EnableRule}, {@code ListRules},
      *               {@code ListTargetsByRule}, {@code PutRule}, {@code ListRuleNamesByTarget} and {@code PutTargets} act
-     *               on
+     *               on, and on the one an event bus, an archive or a connection is given
      */
     public Response handle(String action, JsonNode request, String region, Caller caller) {
         LOG.debugv("EventBridge action: {0}", action);
@@ -120,8 +123,8 @@ public class EventBridgeHandler {
             if (BUS_KEY_OPERATIONS.contains(action)) {
                 busKeys.require(caller, action, busName, region);
             }
-            return bus == null ? respond(action, request, region, null)
-                    : bus.call(() -> respond(action, request, bus.region(), bus.callerAccountId()));
+            return bus == null ? respond(action, request, region, null, caller)
+                    : bus.call(() -> respond(action, request, bus.region(), bus.callerAccountId(), caller));
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus())
                     .entity(new AwsErrorResponse(e.getErrorCode(), e.getMessage()))
@@ -154,12 +157,12 @@ public class EventBridgeHandler {
      * @param callerAccount the account of a caller whose request acts on a bus it names by ARN, or null for a request
      *                      that runs in its caller's own account
      */
-    private Response respond(String action, JsonNode request, String region, String callerAccount) {
+    private Response respond(String action, JsonNode request, String region, String callerAccount, Caller caller) {
         return switch (action) {
-            case "CreateEventBus" -> handleCreateEventBus(request, region);
+            case "CreateEventBus" -> handleCreateEventBus(request, region, givenKeys.ofEventBus(caller, action));
             case "DeleteEventBus" -> handleDeleteEventBus(request, region);
             case "DescribeEventBus" -> handleDescribeEventBus(request, region);
-            case "UpdateEventBus" -> handleUpdateEventBus(request, region);
+            case "UpdateEventBus" -> handleUpdateEventBus(request, region, givenKeys.ofEventBus(caller, action));
             case "ListEventBuses" -> handleListEventBuses(request, region);
             case "PutRule" -> handlePutRule(request, region, callerAccount);
             case "DeleteRule" -> handleDeleteRule(request, region);
@@ -178,14 +181,16 @@ public class EventBridgeHandler {
             case "UntagResource" -> handleUntagResource(request, region);
             case "PutPermission" -> handlePutPermission(request, region);
             case "RemovePermission" -> handleRemovePermission(request, region);
-            case "CreateArchive" -> handleCreateArchive(request, region);
+            case "CreateArchive" -> handleCreateArchive(request, region, givenKeys.ofArchive(caller, action));
             case "DescribeArchive" -> handleDescribeArchive(request, region);
-            case "UpdateArchive" -> handleUpdateArchive(request, region);
+            case "UpdateArchive" -> handleUpdateArchive(request, region, givenKeys.ofArchive(caller, action));
             case "DeleteArchive" -> handleDeleteArchive(request, region);
             case "ListArchives" -> handleListArchives(request, region);
-            case "CreateConnection" -> handleCreateConnection(request, region);
+            case "CreateConnection" ->
+                    handleCreateConnection(request, region, givenKeys.ofConnection(caller, action));
             case "DescribeConnection" -> handleDescribeConnection(request, region);
-            case "UpdateConnection" -> handleUpdateConnection(request, region);
+            case "UpdateConnection" ->
+                    handleUpdateConnection(request, region, givenKeys.ofConnection(caller, action));
             case "DeleteConnection" -> handleDeleteConnection(request, region);
             case "ListConnections" -> handleListConnections(request, region);
             case "CreateApiDestination" -> handleCreateApiDestination(request, region);
@@ -203,13 +208,13 @@ public class EventBridgeHandler {
         };
     }
 
-    private Response handleCreateEventBus(JsonNode request, String region) {
+    private Response handleCreateEventBus(JsonNode request, String region, KeyUse keyUse) {
         String name = JsonNodes.asText(request.path("Name"), null);
         String eventSourceName = JsonNodes.asText(request.path("EventSourceName"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String kmsKey = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         Map<String, String> tags = parseTagsArray(request.path("Tags"));
-        EventBus bus = eventBridgeService.createEventBus(name, eventSourceName, description, kmsKey,
+        EventBus bus = eventBridgeService.createEventBus(name, eventSourceName, description, kmsKey, keyUse,
                 configJson(request.path("DeadLetterConfig")), configJson(request.path("LogConfig")), tags, region);
         // CreateEventBus answers with the bus's ARN and the configuration it was given.
         ObjectNode configuration = buildBusNode(bus);
@@ -232,13 +237,13 @@ public class EventBridgeHandler {
         return Response.ok(buildBusNode(bus)).build();
     }
 
-    private Response handleUpdateEventBus(JsonNode request, String region) {
+    private Response handleUpdateEventBus(JsonNode request, String region, KeyUse keyUse) {
         String name = JsonNodes.asText(request.path("Name"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String kmsKey = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         // Empty {} is treated as "no change", matching how omitted/null inputs flow.
         // Only a populated object triggers a write to the bus's nested config field.
-        EventBus bus = eventBridgeService.updateEventBus(name, description, kmsKey,
+        EventBus bus = eventBridgeService.updateEventBus(name, description, kmsKey, keyUse,
                 configJson(request.path("DeadLetterConfig")), configJson(request.path("LogConfig")), region);
         return Response.ok(buildBusNode(bus)).build();
     }
@@ -638,7 +643,7 @@ public class EventBridgeHandler {
 
     // ──────────────────────────── Archives ────────────────────────────
 
-    private Response handleCreateArchive(JsonNode request, String region) {
+    private Response handleCreateArchive(JsonNode request, String region, KeyUse keyUse) {
         // AWS refuses a tag list on an archive, as it does the tag operations, and creates nothing; an empty list is accepted.
         JsonNode tags = request.path("Tags");
         if (tags.isArray() && !tags.isEmpty()) {
@@ -650,8 +655,8 @@ public class EventBridgeHandler {
         String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
         String kmsKeyIdentifier = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         int retentionDays = JsonNodes.asInt(request.path("RetentionDays"), 0);
-        Archive archive = eventBridgeService.createArchive(
-                archiveName, eventSourceArn, description, eventPattern, retentionDays, kmsKeyIdentifier, region);
+        Archive archive = eventBridgeService.createArchive(archiveName, eventSourceArn, description, eventPattern,
+                retentionDays, kmsKeyIdentifier, keyUse, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ArchiveArn", archive.getArchiveArn());
         response.put("State", archive.getState().name());
@@ -665,7 +670,7 @@ public class EventBridgeHandler {
         return Response.ok(buildArchiveNode(archive, true)).build();
     }
 
-    private Response handleUpdateArchive(JsonNode request, String region) {
+    private Response handleUpdateArchive(JsonNode request, String region, KeyUse keyUse) {
         String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
@@ -673,7 +678,7 @@ public class EventBridgeHandler {
         Integer retentionDays = request.hasNonNull("RetentionDays")
                 ? JsonNodes.asInt(request.get("RetentionDays"), 0) : null;
         Archive archive = eventBridgeService.updateArchive(
-                archiveName, description, eventPattern, kmsKeyIdentifier, retentionDays, region);
+                archiveName, description, eventPattern, kmsKeyIdentifier, keyUse, retentionDays, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ArchiveArn", archive.getArchiveArn());
         response.put("State", archive.getState().name());
@@ -707,7 +712,7 @@ public class EventBridgeHandler {
 
     // ──────────────────────────── Connections ────────────────────────────
 
-    private Response handleCreateConnection(JsonNode request, String region) {
+    private Response handleCreateConnection(JsonNode request, String region, KeyUse keyUse) {
         Connection connection = eventBridgeService.createConnection(
                 JsonNodes.asText(request.path("Name"), null),
                 JsonNodes.asText(request.path("Description"), null),
@@ -715,7 +720,7 @@ public class EventBridgeHandler {
                 objectAsJson(request.path("AuthParameters")),
                 objectAsJson(request.path("InvocationConnectivityParameters")),
                 JsonNodes.asText(request.path("KmsKeyIdentifier"), null),
-                region);
+                keyUse, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ConnectionArn", connection.getConnectionArn());
         response.put("ConnectionState", connection.getConnectionState().name());
@@ -730,7 +735,7 @@ public class EventBridgeHandler {
         return Response.ok(buildConnectionNode(connection, true)).build();
     }
 
-    private Response handleUpdateConnection(JsonNode request, String region) {
+    private Response handleUpdateConnection(JsonNode request, String region, KeyUse keyUse) {
         Connection connection = eventBridgeService.updateConnection(
                 JsonNodes.asText(request.path("Name"), null),
                 JsonNodes.asText(request.path("Description"), null),
@@ -738,7 +743,7 @@ public class EventBridgeHandler {
                 objectAsJson(request.path("AuthParameters")),
                 objectAsJson(request.path("InvocationConnectivityParameters")),
                 JsonNodes.asText(request.path("KmsKeyIdentifier"), null),
-                region);
+                keyUse, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ConnectionArn", connection.getConnectionArn());
         response.put("ConnectionState", connection.getConnectionState().name());

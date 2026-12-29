@@ -12,6 +12,8 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cloudformation.provisioners.ReplacementCleanup.Deleter;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
@@ -53,6 +55,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -116,14 +119,17 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
 
     private final EventBridgeService eventBridgeService;
     private final EventBusKeyAuthorizer busKeys;
+    private final EventBridgeKeyAccess givenKeys;
     private final CfnOperationCaller operationCaller;
     private final CfnResourceAccess access;
 
     @Inject
     public EventsCfnProvisioner(EventBridgeService eventBridgeService, EventBusKeyAuthorizer busKeys,
-                                CfnOperationCaller operationCaller, CfnResourceAccess access) {
+                                EventBridgeKeyAccess givenKeys, CfnOperationCaller operationCaller,
+                                CfnResourceAccess access) {
         this.eventBridgeService = eventBridgeService;
         this.busKeys = Objects.requireNonNull(busKeys, "busKeys");
+        this.givenKeys = Objects.requireNonNull(givenKeys, "givenKeys");
         this.operationCaller = Objects.requireNonNull(operationCaller, "operationCaller");
         this.access = Objects.requireNonNull(access, "access");
     }
@@ -862,7 +868,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         boolean createdBus = false;
         try {
             bus = eventBridgeService.createEventBus(busName, eventSourceName, description, kmsKeyIdentifier,
-                    deadLetterConfig, logConfig, tags, ctx.region());
+                    keyUse("CreateEventBus", ctx, givenKeys::ofEventBus), deadLetterConfig, logConfig, tags,
+                    ctx.region());
             createdBus = true;
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         } catch (AwsException e) {
@@ -1157,9 +1164,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             writeEventBusPolicy(bus, managedPolicy, policy, region);
         }
         if (description != null || kmsKeyIdentifier != null || deadLetterConfig != null || logConfig != null) {
-            eventBridgeService.updateEventBus(bus.getName(), description, kmsKeyIdentifier, deadLetterConfig,
-                    logConfig, region);
+            eventBridgeService.updateEventBus(bus.getName(), description, kmsKeyIdentifier,
+                    keyUse("UpdateEventBus", ctx, givenKeys::ofEventBus), deadLetterConfig, logConfig, region);
         }
+    }
+
+    /** Whoever the stack acts as is asked for the key {@code operation} gives, but where a rollback puts one back. */
+    private KeyUse keyUse(String operation, ProvisionContext ctx, BiFunction<Caller, String, KeyUse> of) {
+        return ctx.restoresPrevious() ? KeyUse.UNASKED : of.apply(operationCaller.caller(ctx.region()), operation);
     }
 
     /**
@@ -1657,7 +1669,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 r.getLogicalId(), 64, false, UnaryOperator.identity(), stub);
         if (change.replaces()) {
             ReplacementCleanup.replace(r, ctx,
-                    replacement -> settleConnection(replacement, change.name(), Set.of(), props, ctx));
+                    replacement -> settleConnection(replacement, change.name(), Set.of(), props, false, ctx));
             return;
         }
         Set<String> cleared = new HashSet<>();
@@ -1672,11 +1684,12 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
-        settleConnection(r, change.name(), cleared, props, ctx);
+        settleConnection(r, change.name(), cleared, props, ctx.leaves(CONNECTION, template, "KmsKeyIdentifier"), ctx);
     }
 
+    /** @param leavesKey whether the update leaves the KMS key, which is then neither written nor asked for */
     private void settleConnection(StackResource r, String name, Set<String> cleared, JsonNode props,
-                                  ProvisionContext ctx) {
+                                  boolean leavesKey, ProvisionContext ctx) {
         String description = ctx.resolveOptional(props, "Description");
         String authorizationType = ctx.resolveOptional(props, "AuthorizationType");
         String authParameters = resolvedObjectAsJson(props, "AuthParameters", ctx);
@@ -1688,11 +1701,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             snapshotConnectionBeforeUpdate(r, eventBridgeService.describeConnection(name, ctx.region()),
                     ctx.region());
             connection = eventBridgeService.updateConnection(name, description, authorizationType,
-                    authParameters, connectivityParameters, kmsKeyIdentifier, cleared, ctx.region());
+                    authParameters, connectivityParameters,
+                    leavesKey ? null : kmsKeyIdentifier,
+                    keyUse("UpdateConnection", ctx, givenKeys::ofConnection), cleared, ctx.region());
         } else {
             ctx.requireCreate(r, props);
             connection = eventBridgeService.createConnection(name, description, authorizationType,
-                    authParameters, connectivityParameters, kmsKeyIdentifier, ctx.region());
+                    authParameters, connectivityParameters, kmsKeyIdentifier,
+                    keyUse("CreateConnection", ctx, givenKeys::ofConnection), ctx.region());
         }
 
         r.setPhysicalId(name);

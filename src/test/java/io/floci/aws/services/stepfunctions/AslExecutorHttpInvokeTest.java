@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
@@ -707,7 +708,8 @@ class AslExecutorHttpInvokeTest {
     private String createConnection(String authorizationType, String authParameters) {
         String name = "http-task-" + UUID.randomUUID();
         connectionNames.add(name);
-        return eventBridgeService.createConnection(name, null, authorizationType, authParameters, null, null, REGION)
+        return eventBridgeService.createConnection(name, null, authorizationType, authParameters, null, null,
+                KeyUse.UNASKED, REGION)
                 .getConnectionArn();
     }
 

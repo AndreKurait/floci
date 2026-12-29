@@ -524,6 +524,30 @@ class IamAuthorizedActionsTest {
                 .map(IamAuthorizedActions.CatalogAction::action).toList();
     }
 
+    /** The EventBridge user guide for an event bus and a connection's secret, AWS's handlers for the other requests. */
+    @Test
+    void theOperationsThatGiveEventBridgeAKeyNeedWhatAwsListsForThem() {
+        for (String operation : List.of("CreateEventBus", "UpdateEventBus")) {
+            assertEquals(List.of("kms:GenerateDataKeyWithoutPlaintext", "kms:Decrypt", "kms:Encrypt",
+                    "kms:ReEncryptFrom", "kms:ReEncryptTo", "kms:DescribeKey"), keyActions("events:" + operation));
+            assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt", "kms:DescribeKey"), eventBridgeKeys(operation));
+        }
+        for (String operation : List.of("CreateArchive", "UpdateArchive")) {
+            assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt", "kms:ReEncryptFrom", "kms:ReEncryptTo",
+                    "kms:DescribeKey"), eventBridgeKeys(operation));
+        }
+        for (String operation : List.of("CreateConnection", "UpdateConnection")) {
+            assertTrue(IamAuthorizedActions.forwarded("events:" + operation).stream().allMatch(use ->
+                    "secretsmanager".equals(use.endpoint())), operation);
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.principalKey("events", operation));
+        }
+    }
+
+    private static List<String> eventBridgeKeys(String operation) {
+        return IamAuthorizedActions.principalKey("events", operation).stream()
+                .map(IamAuthorizedActions.Forwarded::action).toList();
+    }
+
     private static List<String> keyActions(String operation) {
         return IamAuthorizedActions.forwarded(operation).stream()
                 .map(IamAuthorizedActions.Forwarded::action).toList();

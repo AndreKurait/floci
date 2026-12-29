@@ -10356,6 +10356,195 @@
       ]
     },
     "events": {
+      "CreateArchive": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreateConnection": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreateEventBus": [
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
       "DescribeRule": [
         {
           "action": "kms:Decrypt",
@@ -10458,6 +10647,245 @@
             "key": "aws:events:event-bus:arn",
             "arn": "resource"
           }
+        }
+      ],
+      "UpdateArchive": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateConnection": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateEventBus": [
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
         }
       ]
     },
@@ -15041,6 +15469,264 @@
             "kms:EncryptionAlgorithm",
             "kms:RecipientAttestation:*",
             "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ]
+    },
+    "events": {
+      "CreateArchive": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "CreateEventBus": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateArchive": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:ReEncryptOnSameKey",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateEventBus": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:events:event-bus:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "undocumented": [
             "kms:RequestAlias"
           ]
         }

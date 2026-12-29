@@ -50,7 +50,8 @@ class EventsConnectionCfnProvisionerTest {
     private final EventBridgeService events = mock(EventBridgeService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EventsCfnProvisioner provisioner = new EventsCfnProvisioner(events,
-            AllowingAuthorizers.allowBusKeys(), mock(CfnOperationCaller.class), mock(CfnResourceAccess.class));
+            AllowingAuthorizers.allowBusKeys(),
+            AllowingAuthorizers.anyEventBridgeKey(), mock(CfnOperationCaller.class), mock(CfnResourceAccess.class));
 
     private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -99,14 +100,14 @@ class EventsConnectionCfnProvisionerTest {
     @Test
     void createMapsThePropertiesAndExposesTheAttributes() throws Exception {
         when(events.createConnection(eq(NAME), eq("Events to orders"), eq("API_KEY"), anyString(),
-                isNull(), isNull(), eq(REGION))).thenReturn(stored());
+                isNull(), isNull(), any(), eq(REGION))).thenReturn(stored());
 
         StackResource r = resource("ApiDestinationConnection");
         provisioner.provision(r, props("Events to orders", "Bearer tok"), ctx(null, null));
 
         ArgumentCaptor<String> auth = ArgumentCaptor.forClass(String.class);
         verify(events).createConnection(eq(NAME), eq("Events to orders"), eq("API_KEY"), auth.capture(),
-                isNull(), isNull(), eq(REGION));
+                isNull(), isNull(), any(), eq(REGION));
         assertEquals(apiKeyAuth("Bearer tok"), mapper.readTree(auth.getValue()),
                 "AuthParameters reach the service as the JSON object the API takes");
         assertEquals(NAME, r.getPhysicalId(), "Ref is the connection name");
@@ -118,7 +119,7 @@ class EventsConnectionCfnProvisionerTest {
 
     @Test
     void anUnnamedConnectionGetsAGeneratedNameWithinTheLimit() {
-        when(events.createConnection(anyString(), any(), any(), any(), any(), any(), anyString()))
+        when(events.createConnection(anyString(), any(), any(), any(), any(), any(), any(), anyString()))
                 .thenReturn(stored());
         ObjectNode props = props(null, "tok");
         props.remove("Name");
@@ -135,22 +136,22 @@ class EventsConnectionCfnProvisionerTest {
     void anUpdateChangesTheConnectionInPlace() {
         when(events.describeConnection(NAME, REGION)).thenReturn(stored());
         when(events.updateConnection(eq(NAME), eq("new description"), eq("API_KEY"), anyString(),
-                isNull(), isNull(), eq(Set.of()), eq(REGION))).thenReturn(stored());
+                isNull(), isNull(), any(), eq(Set.of()), eq(REGION))).thenReturn(stored());
 
         StackResource r = resource("ApiDestinationConnection");
         ObjectNode prior = props("old description", "tok");
         provisioner.provision(r, props("new description", "rotated"), ctx(NAME, prior));
 
         verify(events).updateConnection(eq(NAME), eq("new description"), eq("API_KEY"), anyString(),
-                isNull(), isNull(), eq(Set.of()), eq(REGION));
-        verify(events, never()).createConnection(any(), any(), any(), any(), any(), any(), any());
+                isNull(), isNull(), any(), eq(Set.of()), eq(REGION));
+        verify(events, never()).createConnection(any(), any(), any(), any(), any(), any(), any(), any());
         assertEquals(NAME, r.getPhysicalId());
         assertEquals(ARN, r.getAttributes().get("Arn"));
     }
 
     @Test
     void aDifferentNameMakesANewConnectionAndLeavesTheOldOne() {
-        when(events.createConnection(any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
+        when(events.createConnection(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
         StackResource r = resource("ApiDestinationConnection");
         ObjectNode renamed = props(null, "tok");
         renamed.put("Name", "another-name");
@@ -159,39 +160,42 @@ class EventsConnectionCfnProvisionerTest {
 
         assertEquals("another-name", r.getPhysicalId());
         verify(events).createConnection(eq("another-name"), isNull(), eq("API_KEY"), anyString(), isNull(), isNull(),
-                eq(REGION));
-        verify(events, never()).updateConnection(any(), any(), any(), any(), any(), any(), any(), any());
+                any(), eq(REGION));
+        verify(events, never()).updateConnection(any(), any(), any(), any(), any(), any(), any(), any(), any());
         verify(events, never()).deleteConnection(any(), any());
     }
 
     @Test
     void aDroppedDescriptionStaysAsItIsAsOnAws() {
         when(events.describeConnection(NAME, REGION)).thenReturn(stored());
-        when(events.updateConnection(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
+        when(events.updateConnection(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(stored());
 
         provisioner.provision(resource("ApiDestinationConnection"), props(null, "tok"),
                 ctx(NAME, props("a description", "tok")));
 
         verify(events).updateConnection(eq(NAME), isNull(), eq("API_KEY"), anyString(),
-                isNull(), isNull(), eq(Set.of()), eq(REGION));
+                isNull(), isNull(), any(), eq(Set.of()), eq(REGION));
     }
 
     @Test
     void anEmptyDescriptionIsPassedOnToClearIt() {
         when(events.describeConnection(NAME, REGION)).thenReturn(stored());
-        when(events.updateConnection(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
+        when(events.updateConnection(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(stored());
 
         provisioner.provision(resource("ApiDestinationConnection"), props("", "tok"),
                 ctx(NAME, props("a description", "tok")));
 
         verify(events).updateConnection(eq(NAME), eq(""), eq("API_KEY"), anyString(),
-                isNull(), isNull(), eq(Set.of()), eq(REGION));
+                isNull(), isNull(), any(), eq(Set.of()), eq(REGION));
     }
 
     @Test
     void aDroppedKmsKeyAndConnectivityParametersAreCleared() {
         when(events.describeConnection(NAME, REGION)).thenReturn(stored());
-        when(events.updateConnection(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
+        when(events.updateConnection(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(stored());
         ObjectNode prior = props(null, "tok");
         prior.put("KmsKeyIdentifier", "alias/orders");
         prior.set("InvocationConnectivityParameters", mapper.createObjectNode().set("ResourceParameters",
@@ -199,7 +203,7 @@ class EventsConnectionCfnProvisionerTest {
 
         provisioner.provision(resource("ApiDestinationConnection"), props(null, "tok"), ctx(NAME, prior));
 
-        verify(events).updateConnection(eq(NAME), isNull(), eq("API_KEY"), anyString(), isNull(), isNull(),
+        verify(events).updateConnection(eq(NAME), isNull(), eq("API_KEY"), anyString(), isNull(), isNull(), any(),
                 eq(Set.of("KmsKeyIdentifier", "InvocationConnectivityParameters")), eq(REGION));
     }
 
@@ -214,7 +218,7 @@ class EventsConnectionCfnProvisionerTest {
 
         assertEquals("ValidationError", e.getErrorCode());
         assertTrue(e.getMessage().contains("Removing AuthorizationType"), e.getMessage());
-        verify(events, never()).updateConnection(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(events, never()).updateConnection(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -226,12 +230,12 @@ class EventsConnectionCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx(null, null)));
 
         assertTrue(e.getMessage().contains("ApiKeyValue"), e.getMessage());
-        verify(events, never()).createConnection(any(), any(), any(), any(), any(), any(), any());
+        verify(events, never()).createConnection(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
     void aConnectionAnOlderFlociStubbedIsCreatedByTheNextUpdate() {
-        when(events.createConnection(any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
+        when(events.createConnection(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
         StackResource r = resource("ApiDestinationConnection");
         r.getAttributes().put("Arn", "arn:aws:stub:::ApiDestinationConnection");
         String stubId = "ApiDestinationConnection-1a2b3c4d";
@@ -239,8 +243,8 @@ class EventsConnectionCfnProvisionerTest {
         provisioner.provision(r, props("Events to orders", "tok"), ctx(stubId, props("older", "tok")));
 
         verify(events).createConnection(eq(NAME), eq("Events to orders"), eq("API_KEY"), anyString(),
-                isNull(), isNull(), eq(REGION));
-        verify(events, never()).updateConnection(any(), any(), any(), any(), any(), any(), any(), any());
+                isNull(), isNull(), any(), eq(REGION));
+        verify(events, never()).updateConnection(any(), any(), any(), any(), any(), any(), any(), any(), any());
         assertEquals(NAME, r.getPhysicalId());
     }
 
@@ -258,7 +262,8 @@ class EventsConnectionCfnProvisionerTest {
 
     private StackResource updatedConnection() {
         when(events.describeConnection(NAME, REGION)).thenReturn(priorConnection());
-        when(events.updateConnection(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
+        when(events.updateConnection(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(stored());
         StackResource r = resource("ApiDestinationConnection");
         provisioner.provision(r, props("new description", "rotated"), ctx(NAME, props("old description", "old-key")));
         return r;
@@ -343,7 +348,7 @@ class EventsConnectionCfnProvisionerTest {
 
     @Test
     void aRenameToATakenNameAfterACommittedUpdateLeavesNothingToRestore() {
-        when(events.createConnection(eq("another-connection"), any(), any(), any(), any(), any(), any()))
+        when(events.createConnection(eq("another-connection"), any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("ResourceAlreadyExistsException", "Connection exists.", 400));
         ObjectNode refused = props("new description", "rotated");
         refused.put("Name", "another-connection");
@@ -353,7 +358,7 @@ class EventsConnectionCfnProvisionerTest {
 
     @Test
     void aConnectionCreateTakesNoSnapshotToRollBack() {
-        when(events.createConnection(any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
+        when(events.createConnection(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
         StackResource r = resource("ApiDestinationConnection");
 
         provisioner.provision(r, props("Events to orders", "tok"), ctx(null, null));

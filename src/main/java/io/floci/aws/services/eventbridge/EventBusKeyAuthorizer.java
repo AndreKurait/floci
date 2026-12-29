@@ -24,9 +24,10 @@ import java.util.Optional;
  * ({@link IamAuthorizedActions#forwarded}); {@link ForwardedRequestAuthorizer} decides them for the caller, by the
  * caller's policies and the key's own, as KMS does.
  *
- * <p>The guide leaves open, and nothing here decides: what PutEvents needs of its caller, the requests EventBridge makes
- * as its own principal, the principal it makes them as, the key's state, and the error a refusal is answered with. A
- * refusal is {@code AccessDeniedException}, as the other refusals of an IAM check on a JSON 1.1 service are.
+ * <p>The guide leaves open, and nothing here decides: what PutEvents needs of its caller, the key's state, and the
+ * error a refusal is answered with. A refusal is {@code AccessDeniedException}, as the other refusals of an IAM check
+ * on a JSON 1.1 service are. The key an event bus is given is {@link EventBridgeKeyAccess}'s, with the requests
+ * EventBridge makes as its own principal.
  */
 @ApplicationScoped
 public class EventBusKeyAuthorizer {

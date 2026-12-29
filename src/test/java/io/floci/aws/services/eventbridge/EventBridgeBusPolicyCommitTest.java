@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.ParkingStore;
@@ -134,7 +135,7 @@ class EventBridgeBusPolicyCommitTest {
 
         assertOperationWaitsForParkedStore(buses,
                 () -> service.putPermission("guarded", "events:PutEvents", "111122223333", "first", null, null, REGION),
-                () -> service.updateEventBus("guarded", "described", null, null, null, REGION));
+                () -> service.updateEventBus("guarded", "described", null, KeyUse.UNASKED, null, null, REGION));
 
         assertEquals("described", service.describeEventBus("guarded", REGION).getDescription());
         assertTrue(service.findBusPolicy(arn).orElseThrow().contains("first"));

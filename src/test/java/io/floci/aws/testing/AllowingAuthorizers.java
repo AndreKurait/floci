@@ -2,6 +2,8 @@ package io.floci.aws.testing;
 
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cognito.verification.CognitoSmsRole;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
 import io.floci.aws.services.glue.ConnectionPasswordKey;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -80,5 +82,11 @@ public final class AllowingAuthorizers {
     /** Lets every caller use an event bus's key. */
     public static EventBusKeyAuthorizer allowBusKeys() {
         return allowing(EventBusKeyAuthorizer.class);
+    }
+
+    /** Lets every caller give an event bus, an archive or a connection any key, by asking nothing. */
+    public static EventBridgeKeyAccess anyEventBridgeKey() {
+        return Mockito.mock(EventBridgeKeyAccess.class, call -> call.getMethod().getReturnType() == KeyUse.class
+                ? KeyUse.UNASKED : Answers.RETURNS_DEFAULTS.answer(call));
     }
 }

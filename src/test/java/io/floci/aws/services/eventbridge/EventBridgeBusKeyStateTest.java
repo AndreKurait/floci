@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Archive;
 import io.floci.aws.services.eventbridge.model.ArchivedEvent;
@@ -85,7 +86,8 @@ class EventBridgeBusKeyStateTest {
     }
 
     private EventBus busWithARule(String deadLetterConfig) {
-        EventBus bus = service.createEventBus("orders", null, null, KEY, deadLetterConfig, null, null, REGION);
+        EventBus bus = service.createEventBus("orders", null, null, KEY, KeyUse.UNASKED,
+                deadLetterConfig, null, null, REGION);
         service.putRule("all", "orders", "{\"source\":[\"orders\"]}", null, RuleState.ENABLED, null, null, null,
                 REGION);
         service.putTargets("all", "orders", List.of(new Target("t1", "arn:aws:sqs:us-east-1:000000000000:q", null,
@@ -202,7 +204,7 @@ class EventBridgeBusKeyStateTest {
 
     @Test
     void aBusWithoutAKeyAsksNoOne() {
-        service.createEventBus("plain", null, null, null, DEAD_LETTER_CONFIG, null, null, REGION);
+        service.createEventBus("plain", null, null, null, KeyUse.UNASKED, DEAD_LETTER_CONFIG, null, null, REGION);
         service.putRule("all", "plain", "{\"source\":[\"orders\"]}", null, RuleState.ENABLED, null, null, null,
                 REGION);
         service.putTargets("all", "plain", List.of(new Target("t1", "arn:aws:sqs:us-east-1:000000000000:q", null,

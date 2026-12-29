@@ -73,7 +73,7 @@ class EventsCfnProvisionerTest {
     private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
     private final CfnResourceAccess access = mock(CfnResourceAccess.class);
     private final EventsCfnProvisioner provisioner =
-            new EventsCfnProvisioner(events, busKeys, operationCaller, access);
+            new EventsCfnProvisioner(events, busKeys, AllowingAuthorizers.anyEventBridgeKey(), operationCaller, access);
     private final Set<String> madeRules = new HashSet<>();
     /** The physical ID of the rule an update starts from, null for a create. */
     private String priorRule;
@@ -919,7 +919,7 @@ class EventsCfnProvisionerTest {
     void anEventBusUpdateComparesAgainstThePriorIdFromTheContext() {
         // provision assigns the new id as it runs, so the prior name has to come from the context.
         // Reading it off the resource made a rename look like a create.
-        when(events.createEventBus(eq("renamed"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("renamed"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
         StackResource r = resource("AWS::Events::EventBus", "Bus");
 
@@ -929,7 +929,7 @@ class EventsCfnProvisionerTest {
         // Another bus of that name is not the stack's, and the one the stack has stays as it is.
         assertEquals("ResourceAlreadyExistsException", thrown.getErrorCode());
         verify(events, never()).describeEventBus(any(), any());
-        verify(events, never()).updateEventBus(any(), any(), any(), any(), any(), any());
+        verify(events, never()).updateEventBus(any(), any(), any(), any(), any(), any(), any());
     }
 
     @ParameterizedTest
@@ -942,7 +942,7 @@ class EventsCfnProvisionerTest {
 
         assertEquals("ValidationError", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("Invalid AWS::Events::EventBus EventSourceName"));
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -956,7 +956,7 @@ class EventsCfnProvisionerTest {
 
         assertEquals("ValidationError", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("Policy is not supported on a partner event bus"));
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any(), any());
         verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -969,7 +969,7 @@ class EventsCfnProvisionerTest {
                 """;
         ObjectNode props = mapper.createObjectNode().put("Name", "orders-bus");
         props.set("Policy", text ? mapper.getNodeFactory().textNode(policy) : mapper.readTree(policy));
-        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenReturn(new EventBus("orders-bus",
                         "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus", null, Instant.now()));
 
@@ -989,7 +989,7 @@ class EventsCfnProvisionerTest {
                 resource("AWS::Events::EventBus", "Bus"), props, ctx(null)));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any(), any());
         verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -999,7 +999,7 @@ class EventsCfnProvisionerTest {
         props.set("Policy", mapper.createObjectNode().put("Ref", "AWS::NoValue"));
         ProvisionContext context = ctx(null);
         when(context.engine().resolveNode(props.get("Policy"))).thenReturn(mapper.nullNode());
-        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenReturn(new EventBus("orders-bus",
                         "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus", null, Instant.now()));
         StackResource bus = resource("AWS::Events::EventBus", "Bus");
@@ -1034,21 +1034,21 @@ class EventsCfnProvisionerTest {
     }
 
     private void existingBus(EventBus bus) {
-        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
         when(events.describeEventBus("orders-bus", REGION)).thenReturn(bus);
     }
 
     @Test
     void eventBusCreatePassesItsKmsKeyDeadLetterQueueAndLogConfigToTheService() throws Exception {
-        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenReturn(busWithSettings(false));
         ArgumentCaptor<String> deadLetter = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> log = ArgumentCaptor.forClass(String.class);
 
         provisioner.provision(resource("AWS::Events::EventBus", "Bus"), busSettings(), ctx(null));
 
-        verify(events).createEventBus(eq("orders-bus"), any(), any(), eq("alias/new"), deadLetter.capture(),
+        verify(events).createEventBus(eq("orders-bus"), any(), any(), eq("alias/new"), any(), deadLetter.capture(),
                 log.capture(), any(), eq(REGION));
         assertEquals(mapper.readTree("{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:new-dlq\"}"),
                 mapper.readTree(deadLetter.getValue()));
@@ -1065,7 +1065,7 @@ class EventsCfnProvisionerTest {
 
         provisioner.provision(bus, busSettings(), ctx("orders-bus"));
 
-        verify(events).updateEventBus(eq("orders-bus"), any(), eq("alias/new"), deadLetter.capture(),
+        verify(events).updateEventBus(eq("orders-bus"), any(), eq("alias/new"), any(), deadLetter.capture(),
                 log.capture(), eq(REGION));
         assertEquals(mapper.readTree("{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:new-dlq\"}"),
                 mapper.readTree(deadLetter.getValue()));
@@ -1084,7 +1084,7 @@ class EventsCfnProvisionerTest {
 
         provisioner.provision(bus, mapper.createObjectNode().put("Name", "orders-bus"), ctx("orders-bus"));
 
-        verify(events, never()).updateEventBus(any(), any(), any(), any(), any(), any());
+        verify(events, never()).updateEventBus(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1130,7 +1130,7 @@ class EventsCfnProvisionerTest {
 
         assertEquals("ValidationError", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains(message), thrown.getMessage());
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     // ── the policy statement id is held to the modeled pattern ────────────────

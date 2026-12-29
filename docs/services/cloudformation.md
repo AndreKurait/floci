@@ -1726,12 +1726,12 @@ dropping `EventSourceName` makes AWS attempt to replace the bus; on `UpdateStack
 on creation, so a malformed source, one that differs from `Name`, or one added to a custom bus fails
 the update.
 `KmsKeyIdentifier`, `DeadLetterConfig` (its `Arn`), and `LogConfig` (its `IncludeDetail` and `Level`)
-are stored on the bus as `CreateEventBus` and `UpdateEventBus` store them, and `DescribeEventBus`
-returns them. A `DeadLetterConfig` or `LogConfig` that is not an object, names a member the registry
+are stored on the bus as `CreateEventBus` and `UpdateEventBus` store them, a key once it is
+[checked](eventbridge.md#kms-keys) as they check it, and `DescribeEventBus` returns them. A
+`DeadLetterConfig` or `LogConfig` that is not an object, names a member the registry
 schema does not declare, or gives an `IncludeDetail` or `Level` outside its values fails with
-`ValidationError`. As in Floci's `CreateEventBus`, the key and the queue are stored as given: neither
-is looked up, so the bus takes a key or queue that does not exist, and no `kms:*` permission is
-checked. Another `Name` replaces the bus: the new one is made first, and the old one is deleted once
+`ValidationError`. As in Floci's `CreateEventBus`, the queue is stored as given and not looked up, so
+the bus takes one that does not exist. Another `Name` replaces the bus: the new one is made first, and the old one is deleted once
 the update is done, unless `UpdateReplacePolicy` keeps it. A failed update deletes the new one
 instead. The `Name` of an `AWS::Events::ApiDestination` or `AWS::Events::Connection` works the same
 way. On `UpdateStack` the template's `Tags`, `Description`, `Policy`, `KmsKeyIdentifier`,
@@ -1766,8 +1766,8 @@ optional; when omitted, CloudFormation generates a name and keeps it across upda
 the archive name and `Fn::GetAtt Arn` the archive ARN. A missing `RetentionDays` stores 0, and an
 `EventPattern` object reads back from `DescribeArchive` as a compact JSON string.
 `KmsKeyIdentifier` is stored and returned by `DescribeArchive` as written, as `CreateArchive` and
-`UpdateArchive` take it; the key is not looked up, the caller's permissions on it are not checked,
-and the archived events are not encrypted with it. A `Description` over 512 characters, an
+`UpdateArchive` take it, once it is [checked](eventbridge.md#kms-keys) as they check it; the archived
+events are not encrypted with it. A `Description` over 512 characters, an
 `EventPattern` over 4096, a `KmsKeyIdentifier` over 2048 characters or outside
 `^[a-zA-Z0-9_\-/:]*$`, or a negative `RetentionDays` fails the resource with the `CreateArchive` or
 `UpdateArchive` validation message, as on AWS.

@@ -27,7 +27,8 @@ class EventBridgeTargetLookupHandlerTest {
     @MethodSource("wrongTypes")
     void wrongJsonTypesAreNotCoerced(String json) throws Exception {
         EventBridgeService service = mock(EventBridgeService.class);
-        try (Response response = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER)
+        try (Response response = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), MAPPER)
                 .handle("ListRuleNamesByTarget", MAPPER.readTree(json), REGION)) {
             assertEquals(400, response.getStatus());
             assertEquals("SerializationException", ((AwsErrorResponse) response.getEntity()).type());
@@ -52,7 +53,8 @@ class EventBridgeTargetLookupHandlerTest {
     @MethodSource("outOfBounds")
     void modeledBoundsReachValidationInsteadOfTruncation(String json) throws Exception {
         EventBridgeService service = service();
-        try (Response response = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER)
+        try (Response response = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), MAPPER)
                 .handle("ListRuleNamesByTarget", MAPPER.readTree(json), REGION)) {
             assertEquals(400, response.getStatus());
             assertEquals("ValidationException", ((AwsErrorResponse) response.getEntity()).type());
@@ -79,7 +81,8 @@ class EventBridgeTargetLookupHandlerTest {
         EventBridgeService service = mock(EventBridgeService.class);
         when(service.listRuleNamesByTarget("filter", "default", 1, "token", REGION))
                 .thenReturn(new PaginatedResult<>(List.of("owned"), "next"));
-        try (Response response = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER)
+        try (Response response = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), MAPPER)
                 .handle("ListRuleNamesByTarget",
                 MAPPER.readTree("{\"TargetArn\":\"filter\",\"EventBusName\":\"default\",\"Limit\":1,\"NextToken\":\"token\"}"),
                 REGION)) {
@@ -91,7 +94,8 @@ class EventBridgeTargetLookupHandlerTest {
 
     @Test
     void omittedAndNullOptionalArgumentsYieldAnEmptyTerminalPage() throws Exception {
-        EventBridgeHandler handler = new EventBridgeHandler(service(), AllowingAuthorizers.allowBusKeys(), MAPPER);
+        EventBridgeHandler handler = new EventBridgeHandler(service(), AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), MAPPER);
         for (String body : List.of("{\"TargetArn\":\"filter\"}",
                 "{\"TargetArn\":\"filter\",\"EventBusName\":null,\"Limit\":null,\"NextToken\":null}")) {
             try (Response response = handler.handle("ListRuleNamesByTarget", MAPPER.readTree(body), REGION)) {

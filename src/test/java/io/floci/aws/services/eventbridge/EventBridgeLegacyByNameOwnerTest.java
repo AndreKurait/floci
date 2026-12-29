@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.EventBridgeTargetLookupFixtures.RawStores;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Connection;
@@ -45,7 +46,7 @@ class EventBridgeLegacyByNameOwnerTest {
         assertEquals("ResourceNotFoundException",
                 assertThrows(AwsException.class, () -> other.describeConnection("saved", REGION)).getErrorCode());
         assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> other.updateConnection(
-                "saved", "changed", null, null, null, null, REGION)).getErrorCode());
+                "saved", "changed", null, null, null, null, KeyUse.UNASKED, REGION)).getErrorCode());
         assertEquals("ResourceNotFoundException",
                 assertThrows(AwsException.class, () -> other.deleteConnection("saved", REGION)).getErrorCode());
         assertEquals(Set.of(CONNECTION_KEY), connections.keys());
@@ -61,7 +62,8 @@ class EventBridgeLegacyByNameOwnerTest {
         connections.put(CONNECTION_KEY, connection());
 
         Connection created = service(OTHER).createConnection("saved", null, "API_KEY",
-                "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"k\",\"ApiKeyValue\":\"v\"}}", null, null, REGION);
+                "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"k\",\"ApiKeyValue\":\"v\"}}", null, null, KeyUse.UNASKED,
+                REGION);
 
         assertEquals(OTHER, created.getConnectionArn().split(":")[4]);
         assertEquals(Set.of(CONNECTION_KEY, OTHER + "/" + CONNECTION_KEY), connections.keys());

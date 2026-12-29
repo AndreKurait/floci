@@ -3322,7 +3322,8 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **_of_one_namespace(lambda_forwarded(documents, load_lambda_kms_permissions()),
                                 lambda_web_forwarded(documents, load_lambda_web_kms_permissions())),
             **kinesis_forwarded(documents, load_kinesis_stream_key_permissions(), via_services),
-            **events_forwarded(documents, load_eventbridge_kms_permissions(), via_services),
+            **_of_one_namespace(events_forwarded(documents, load_eventbridge_kms_permissions(), via_services),
+                                events_key_requests(documents, load_eventbridge_kms_permissions())),
             **aps_forwarded(documents, aps),
             **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
             **glue_forwarded(documents, via_services),
@@ -3351,6 +3352,12 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **cognito_forwarded(documents, load_cognito_kms_permissions()),
             **s3tables_forwarded(documents),
             **route53_forwarded(documents)}
+
+
+def all_principal_keys(documents: list[dict]) -> dict:
+    """The requests services make to AWS KMS as service principals of their own, the generated `principalKeys`."""
+    return {**s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
+            **events_principal_keys(documents, load_eventbridge_kms_permissions())}
 
 
 def caller_run_requests(documents: list[dict], source: dict, models=None) -> dict:
@@ -7727,6 +7734,113 @@ def kinesis_forwarded(documents: list[dict], source: dict, via_services: dict[st
 
 
 EVENTBRIDGE_VIA_SERVICE_NAME = "Amazon EventBridge"
+# Botocore's name of the key a request encrypts an event bus, an archive or a connection with, and the CloudFormation
+# types whose handlers make and change those.
+EVENTS_KEY_MEMBER = "KmsKeyIdentifier"
+EVENTS_BUS, EVENTS_ARCHIVE = "AWS::Events::EventBus", "AWS::Events::Archive"
+EVENTS_CONNECTION = "AWS::Events::Connection"
+
+
+def _events_keyed(handlers: dict, kind: str, model: dict) -> dict[str, list[str]]:
+    """The AWS KMS actions the create or update handler of the CloudFormation type `kind` needs, by the one operation it
+    calls whose request names a `KmsKeyIdentifier` in botocore's `model`."""
+    found = {}
+    for handler in ("create", "update"):
+        actions = handlers[kind]["handlers"].get(handler, [])
+        names = [name for name in (action.removeprefix("events:") for action in actions if action.startswith("events:"))
+                 if name in model["operations"] and EVENTS_KEY_MEMBER in _members_at_any_depth(model, name)]
+        if len(names) != 1:
+            raise ValueError(f"the {handler} handler of {kind} calls {names} with a {EVENTS_KEY_MEMBER}, not one "
+                             f"operation")
+        found[names[0]] = [action for action in actions if action.startswith("kms:")]
+    return found
+
+
+def events_key_requests(documents: list[dict], source: dict, model: dict | None = None, kms_model: dict | None = None,
+                        handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon EventBridge operation that gives an event bus, an archive or a connection a
+    customer managed key has made as its caller, on that key: the operations AWS's create and update handlers of the
+    three CloudFormation types (`handlers`, the vendored handler permissions) call with a `KmsKeyIdentifier`.
+
+    For an event bus they are those the user guide (`source`, `load_eventbridge_kms_permissions`) lists: "To create or
+    update an event bus encrypted using a customer managed key, you must have the following permissions to the specified
+    customer managed key". Its handlers need each of them. For an archive the guide lists what EventBridge needs alone,
+    and for a connection what EventBridge does "on your behalf", which isn't all its update needs, so both take what
+    their handlers need, which call EventBridge as whom the stack acts as.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and, where botocore's model of AWS KMS (`kms_model`) has the request take one, the guide's encryption context:
+    the ARN of the event bus, an archive's too, or of the secret that holds a connection's authorization. A connection's
+    requests come through AWS Secrets Manager, by the guide's example condition, the others through EventBridge.
+    `undocumented` names the other condition keys the reference gives an action. None carries `calledVia`.
+
+    A connection's requests through another service, handlers without what the guide lists or without an operation that
+    names the key, or an action the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "events" not in by_name or "kms" not in by_name:
+        return {}
+    model, kms_model = model or _botocore_model("events"), kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    bus, connection = source["encryptionContext"]["key"], source["connectionKey"]
+    through = connection["viaService"].removesuffix(".*.amazonaws.com")
+    if through != "secretsmanager":
+        raise ValueError(f"the Amazon EventBridge user guide has a connection's requests come through "
+                         f"{connection['viaService']}, not AWS Secrets Manager")
+    found: dict[str, list[dict]] = {}
+    for kind, endpoint, pair, listed in (
+            (EVENTS_BUS, model["metadata"]["endpointPrefix"], bus, source["busKey"]["needed"]),
+            (EVENTS_ARCHIVE, model["metadata"]["endpointPrefix"], source["archiveContext"]["key"], None),
+            (EVENTS_CONNECTION, through, connection["context"]["key"], connection["needed"])):
+        for name, needed in _events_keyed(handlers, kind, model).items():
+            if not needed or not set(listed or []) <= set(needed):
+                raise ValueError(f"the handler of {kind} that calls {name} needs {needed} of AWS KMS, not what the "
+                                 f"Amazon EventBridge user guide lists, {listed}")
+            found[name] = [_context_use(by_name, kms_model, action, endpoint, {"pairs": {pair: "arn"}}, name)
+                           for action in (listed if kind == EVENTS_BUS else needed)]
+    return {"events": dict(sorted(found.items()))}
+
+
+def events_principal_keys(documents: list[dict], source: dict, model: dict | None = None,
+                          kms_model: dict | None = None, handlers: dict | None = None
+                          ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon EventBridge makes itself, as its service principal, on the customer managed key an
+    operation gives an event bus or an archive, by the principal without its DNS suffix and the operation: those the
+    example key policies of the user guide (`source`, `load_eventbridge_kms_permissions`) allow it, which "provides the
+    required permissions for an event bus" and "for an event archive". The operations are those of
+    `events_key_requests`.
+
+    An action the guide gives as a pattern is every one of the Service Reference's it fits. Each carries the guide's
+    encryption context, and the ones that take one come first: AWS's evaluation suite recorded that an event bus with a
+    key that allows EventBridge nothing is refused for kms:GenerateDataKey. `undocumented` names the other condition
+    keys the reference gives an action. `viaService` is there as in every request of the table, for a caller's, and no
+    service principal's request has it. Their source is not here: the guide holds both to "the specified bus or account"
+    by `aws:SourceArn` and `aws:SourceAccount`, which whoever makes the requests names.
+
+    A policy for another principal, a guide that no longer names those two, or an action the reference doesn't give a
+    key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "events" not in by_name or "kms" not in by_name:
+        return {}
+    model, kms_model = model or _botocore_model("events"), kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint = model["metadata"]["endpointPrefix"]
+    if not {"aws:sourcearn", "aws:sourceaccount"} <= set(map(str.lower, source["sourceConditions"]["conditions"])):
+        raise ValueError(f"the Amazon EventBridge user guide holds a key policy to {source['sourceConditions']}, not to "
+                         f"the event bus and the account EventBridge uses the key for")
+    found: dict[str, list[dict]] = {}
+    for kind, policy, pair in (
+            (EVENTS_BUS, source["busKeyPolicy"], source["encryptionContext"]["key"]),
+            (EVENTS_ARCHIVE, source["archiveKeyPolicy"], source["archiveContext"]["key"])):
+        if policy["principal"] != "events.amazonaws.com" or f"{KMS_CONTEXT_PAIR}{pair}" not in policy["conditions"]:
+            raise ValueError(f"the Amazon EventBridge user guide's key policy for {kind} allows {policy['principal']} "
+                             f"and holds it to {policy['conditions']}, not EventBridge and {pair}")
+        uses = [_context_use(by_name, kms_model, action, endpoint, {"pairs": {pair: "arn"}}, kind)
+                for pattern in policy["needed"] for action in _kms_actions(by_name, pattern)]
+        uses.sort(key=lambda use: "context" not in use)
+        found |= {name: [dict(use) for use in uses] for name in _events_keyed(handlers, kind, model)}
+    return {"events": dict(sorted(found.items()))}
 
 
 def events_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
@@ -13282,7 +13396,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
         "roleKeys": resource_role_keys(documents),
         "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
-        "principalKeys": s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
+        "principalKeys": all_principal_keys(documents),
         "heldDataActions": held_data_actions(documents, load_s3tables_data_actions(), renamed,
                                              sections["versioned"]),
         "catalogActions": catalog_actions(documents, models, load_athena_s3tables_permissions()),
@@ -15594,7 +15708,7 @@ def main(argv: list[str] | None = None) -> int:
                     "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
                     "roleKeys": resource_role_keys(documents),
                     "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
-                    "principalKeys": s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
+                    "principalKeys": all_principal_keys(documents),
                     "heldDataActions": held_data_actions(documents, load_s3tables_data_actions(), upstream,
                                                          named["versioned"]),
                     "catalogActions": catalog_actions(documents, models, load_athena_s3tables_permissions()),

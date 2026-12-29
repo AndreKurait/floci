@@ -3935,6 +3935,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   among: see [Log groups encrypted with a KMS key](cloudwatch.md#kms-keys).
   DynamoDB's come from its developer guide's page on the keys of encrypted tables: see
   [Tables encrypted with a KMS key](dynamodb.md#kms-keys).
+  EventBridge's for the key an event bus is given come from its user guide, and those for an archive's or a connection's
+  from the create and update handlers of `AWS::Events::Archive` and `AWS::Events::Connection`, with the encryption
+  context the guide gives each: see [KMS keys](eventbridge.md#kms-keys).
   EventBridge Scheduler's come from its user guide's page on encryption at rest, with the encryption context its example
   event of a decryption shows: see [Customer managed keys](scheduler.md#kms-keys).
   AppConfig's come from its user guide's page on security, whose AWS CloudTrail events show the encryption contexts. No
@@ -4008,6 +4011,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   What the service principal that maintains S3 Tables' tables needs on the key of a new one is under `principalKeys`,
   by the principal and the operation, from the S3 user guide, with the encryption context its example key policy gives:
   the key's policy alone gives it, and no caller. See [KMS keys](s3tables.md#kms-keys).
+  So is what EventBridge needs on the key of an event bus or an archive, from the example key policies of its user
+  guide: see [KMS keys](eventbridge.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

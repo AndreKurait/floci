@@ -44,7 +44,8 @@ class EventBridgeArchiveTagRefusalTest {
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
                 mock(TargetDispatcher.class), mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
                 mock(AppSyncTargetValidator.class), allowServiceRoles());
-        handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER);
+        handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), MAPPER);
         service.createArchive("guarded", SOURCE, "d", null, 7, REGION);
     }
 

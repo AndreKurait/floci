@@ -95,7 +95,8 @@ class CfnNumberFromParameterTest {
                 "https://api.example.com/orders", "POST", 60, null);
         when(events.createApiDestination(any(), any(), any(), any(), any(), any(), any())).thenReturn(destination);
 
-        new EventsCfnProvisioner(events, AllowingAuthorizers.allowBusKeys(), mock(CfnOperationCaller.class),
+        new EventsCfnProvisioner(events, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), mock(CfnOperationCaller.class),
                 mock(CfnResourceAccess.class)).provision(resource("AWS::Events::ApiDestination"), mapper.readTree("""
                         {"Name": "orders", "ConnectionArn": "arn:connection", "HttpMethod": "POST",
                          "InvocationEndpoint": "https://api.example.com/orders",
