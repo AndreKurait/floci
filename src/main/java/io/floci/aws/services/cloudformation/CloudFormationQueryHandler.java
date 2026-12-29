@@ -1894,7 +1894,7 @@ public class CloudFormationQueryHandler {
                 .elem("Code", code)
                 .elem("Message", message)
                 .end("Error")
-                .raw(AwsQueryResponse.responseMetadata())
+                .elem("RequestId", AwsRequestIds.current())
                 .end("ErrorResponse")
                 .build();
         return Response.status(status).entity(xml).type("text/xml").build();

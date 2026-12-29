@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryLists.IndexedMember;
 import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
@@ -2708,7 +2709,7 @@ public class AutoScalingQueryHandler {
                     .elem("Code", code)
                     .elem("Message", message)
                   .end("Error")
-                  .raw(AwsQueryResponse.responseMetadata())
+                  .elem("RequestId", AwsRequestIds.current())
                 .end("ErrorResponse")
                 .build();
         return Response.status(status).entity(xml).type("application/xml").build();

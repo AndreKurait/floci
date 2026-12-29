@@ -140,7 +140,7 @@ public final class AwsQueryResponse {
         members.forEach(error::elem);
         String xml = error
                   .end("Error")
-                  .raw(responseMetadata())
+                  .elem("RequestId", AwsRequestIds.current())
                 .end("ErrorResponse")
                 .build();
         return Response.status(status).entity(xml).type(MediaType.APPLICATION_XML).build();
