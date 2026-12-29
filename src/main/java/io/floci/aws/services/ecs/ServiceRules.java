@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.KeptMembers;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
@@ -89,14 +90,15 @@ final class ServiceRules {
         checkController(changed(request.getDeploymentConfiguration(), service.getDeploymentConfiguration()),
                 service.getDeploymentController());
         if (request.getTaskDefinition() != null) {
-            unlessKept(true, () -> checkLaunchType(launchType, definition), () -> checkLaunchType(heldType, held));
+            KeptMembers.check(true, () -> checkLaunchType(launchType, definition),
+                    () -> checkLaunchType(heldType, held));
         }
         checkPlacement(changed(request.getUnparsed(), service.getUnparsed()), 0, launchType);
-        unlessKept(Objects.equals(request.getPlatformVersion(), service.getPlatformVersion()),
+        KeptMembers.check(Objects.equals(request.getPlatformVersion(), service.getPlatformVersion()),
                 () -> checkPlatform(request.getPlatformVersion(), launchType, definition),
                 () -> checkPlatform(service.getPlatformVersion(), heldType, held));
         if (request.getNetworkConfiguration() != null) {
-            unlessKept(!EcsService.networkConfigurationChanged(service.getNetworkConfiguration(),
+            KeptMembers.check(!EcsService.networkConfigurationChanged(service.getNetworkConfiguration(),
                             request.getNetworkConfiguration()),
                     () -> checkNetwork(request.getNetworkConfiguration(), launchType, definition),
                     () -> checkNetwork(service.getNetworkConfiguration(), heldType, held));
@@ -107,36 +109,13 @@ final class ServiceRules {
         }
         List<String> balancers = EcsService.loadBalancerKeys(service.getLoadBalancers());
         for (EcsLoadBalancer entry : orEmpty(request.getLoadBalancers())) {
-            unlessKept(balancers.contains(EcsService.loadBalancerKey(entry)),
+            KeptMembers.check(balancers.contains(EcsService.loadBalancerKey(entry)),
                     () -> checkLoadBalancer(entry, launchType, definition),
                     () -> checkLoadBalancer(entry, heldType, held));
         }
         for (Map<String, Object> entry : orEmpty(request.getServiceRegistries())) {
-            unlessKept(orEmpty(service.getServiceRegistries()).contains(entry),
+            KeptMembers.check(orEmpty(service.getServiceRegistries()).contains(entry),
                     () -> checkRegistry(entry, definition), () -> checkRegistry(entry, held));
-        }
-    }
-
-    /**
-     * Refuses what {@code asked} does, unless the request repeats the member the service has ({@code kept}) and
-     * {@code stored}, the same rule for the service as it is, refuses that in the same words.
-     */
-    private static void unlessKept(boolean kept, Runnable asked, Runnable stored) {
-        try {
-            asked.run();
-        } catch (AwsException refused) {
-            if (!kept || !refused.getMessage().equals(refusalOf(stored))) {
-                throw refused;
-            }
-        }
-    }
-
-    private static String refusalOf(Runnable rule) {
-        try {
-            rule.run();
-            return null;
-        } catch (AwsException refused) {
-            return refused.getMessage();
         }
     }
 
