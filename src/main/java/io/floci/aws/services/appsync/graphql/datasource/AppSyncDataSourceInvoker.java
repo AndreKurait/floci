@@ -31,4 +31,14 @@ public interface AppSyncDataSourceInvoker {
     default Object invokeVtl(DataSource dataSource, Object request, String region) {
         return invoke(dataSource, request, region);
     }
+
+    /** As {@link #invoke(DataSource, Object, String)}, for a type whose data sources can use {@code caller}'s credentials. */
+    default Object invoke(DataSource dataSource, Object request, String region, OperationCaller caller) {
+        return invoke(dataSource, request, region);
+    }
+
+    /** As {@link #invokeVtl(DataSource, Object, String)}, for a type whose data sources can use {@code caller}'s credentials. */
+    default Object invokeVtl(DataSource dataSource, Object request, String region, OperationCaller caller) {
+        return invokeVtl(dataSource, request, region);
+    }
 }

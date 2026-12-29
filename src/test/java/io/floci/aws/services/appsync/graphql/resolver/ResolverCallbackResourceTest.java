@@ -2,6 +2,7 @@ package io.floci.aws.services.appsync.graphql.resolver;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.appsync.graphql.datasource.OperationCaller;
 import io.floci.aws.services.appsync.model.Resolver;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,7 +40,7 @@ class ResolverCallbackResourceTest {
     void setUp() {
         resource = new ResolverCallbackResource(sessions, executor, JacksonConfig.jsonMapper());
         session = sessions.open(API_ID, Map.of("sub", "u-1"), "AWS_IAM", "000000000000", "us-east-1",
-                Map.of("x-demo", "marker-42"));
+                Map.of("x-demo", "marker-42"), OperationCaller.NOBODY);
     }
 
     private String body(String... invocations) {

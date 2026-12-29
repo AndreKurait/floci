@@ -3,6 +3,7 @@ package io.floci.aws.services.appsync.graphql.resolver;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.appsync.graphql.datasource.OperationCaller;
 import io.floci.aws.services.appsync.model.Resolver;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -63,7 +64,7 @@ class ResolverCallbackScopeIntegrationTest {
         });
         Map<String, Object> roleIdentity = Map.of("userArn", "role-identity");
         try (ResolverCallbackSessions.Session session = sessions.open(API, roleIdentity, "IAM Authorization",
-                ACCOUNT, REGION, Map.of())) {
+                ACCOUNT, REGION, Map.of(), OperationCaller.NOBODY)) {
             given().contentType("application/json").header("Authorization", "Bearer " + session.token())
                     .body(BODY).post("/_floci/appsync/resolve")
                     .then().statusCode(200).body("results[0].data", equalTo("delivered"));
@@ -81,7 +82,7 @@ class ResolverCallbackScopeIntegrationTest {
             throw new AwsException("ConcurrentModificationException", "reloading", 409);
         });
         try (ResolverCallbackSessions.Session session = sessions.open(API, Map.of(), "IAM Authorization",
-                ACCOUNT, REGION, Map.of())) {
+                ACCOUNT, REGION, Map.of(), OperationCaller.NOBODY)) {
             RequestScopes.runAs("725018800004", "eu-west-1", () -> {
                 assertEquals(200, resource.resolve("Bearer " + session.token(), BODY).getStatus());
                 assertEquals("725018800004|eu-west-1|aws", scope());

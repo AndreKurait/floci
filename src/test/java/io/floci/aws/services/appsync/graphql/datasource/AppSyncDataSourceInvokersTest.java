@@ -43,7 +43,7 @@ class AppSyncDataSourceInvokersTest {
 
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);
         AwsException error = assertThrows(AwsException.class,
-                () -> dispatch.invokeVtl(source, request, "us-east-1"));
+                () -> dispatch.invokeVtl(source, request, "us-east-1", OperationCaller.NOBODY));
 
         assertEquals("AccessDeniedException", error.getErrorCode());
         verify(authorizer).authorize(source, "us-east-1");
@@ -73,7 +73,7 @@ class AppSyncDataSourceInvokersTest {
         };
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);
         AwsException error = assertThrows(AwsException.class,
-                () -> dispatch.invoke(source, request, "us-east-1"));
+                () -> dispatch.invoke(source, request, "us-east-1", OperationCaller.NOBODY));
         assertEquals("AccessDeniedException", error.getErrorCode());
         verify(authorizer).authorize(source, "us-east-1");
     }
@@ -114,17 +114,17 @@ class AppSyncDataSourceInvokersTest {
                   "Resource":"arn:aws:lambda:us-east-1:000000000000:function:other"}}
                 """)));
         AwsException error = assertThrows(AwsException.class,
-                () -> dispatch.invoke(source, request, "us-east-1"));
+                () -> dispatch.invoke(source, request, "us-east-1", OperationCaller.NOBODY));
         assertEquals("Lambda:IllegalArgument", error.getErrorCode());
-        verify(invoker, never()).invoke(any(), any(), any());
+        verify(invoker, never()).invoke(any(), any(), any(), any());
 
         when(iam.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of("""
                 {"Statement":{"Effect":"Allow","Action":"lambda:InvokeFunction",
                   "Resource":"arn:aws:lambda:us-east-1:000000000000:function:products"}}
                 """)));
-        when(invoker.invoke(source, request, "us-east-1")).thenReturn(Map.of("accepted", true));
-        assertEquals(Map.of("accepted", true), dispatch.invoke(source, request, "us-east-1"));
-        verify(invoker).invoke(source, request, "us-east-1");
+        when(invoker.invoke(source, request, "us-east-1", OperationCaller.NOBODY)).thenReturn(Map.of("accepted", true));
+        assertEquals(Map.of("accepted", true), dispatch.invoke(source, request, "us-east-1", OperationCaller.NOBODY));
+        verify(invoker).invoke(source, request, "us-east-1", OperationCaller.NOBODY);
     }
 
     @Test
@@ -147,11 +147,11 @@ class AppSyncDataSourceInvokersTest {
         source.setType(DataSourceType.AWS_LAMBDA);
         Map<String, Object> request = Map.of("version", "2018-05-29", "operation", "Invoke");
 
-        dispatch.invoke(source, request, "us-east-1");
-        dispatch.invokeVtl(source, request, "us-east-1");
+        dispatch.invoke(source, request, "us-east-1", OperationCaller.NOBODY);
+        dispatch.invokeVtl(source, request, "us-east-1", OperationCaller.NOBODY);
 
-        verify(invoker).invoke(source, request, "us-east-1");
-        verify(invoker).invokeVtl(source, request, "us-east-1");
+        verify(invoker).invoke(source, request, "us-east-1", OperationCaller.NOBODY);
+        verify(invoker).invokeVtl(source, request, "us-east-1", OperationCaller.NOBODY);
         verifyNoInteractions(iam);
     }
 }

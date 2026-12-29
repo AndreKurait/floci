@@ -13,6 +13,7 @@ import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -38,6 +39,7 @@ public class AppSyncDataSourceAuthorizer {
     private final IamService iamService;
     private final AssumeRolePolicyEvaluator trustEvaluator;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final ForwardedRequestAuthorizer forwarded;
     private final RdsService rdsService;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
@@ -46,12 +48,14 @@ public class AppSyncDataSourceAuthorizer {
     public AppSyncDataSourceAuthorizer(IamService iamService,
                                        AssumeRolePolicyEvaluator trustEvaluator,
                                        RoleResourceAccessAuthorizer roleAccess,
+                                       ForwardedRequestAuthorizer forwarded,
                                        RdsService rdsService,
                                        RegionResolver regionResolver,
                                        EmulatorConfig config) {
         this.iamService = iamService;
         this.trustEvaluator = trustEvaluator;
         this.roleAccess = roleAccess;
+        this.forwarded = forwarded;
         this.rdsService = rdsService;
         this.regionResolver = regionResolver;
         this.config = config;
@@ -104,6 +108,38 @@ public class AppSyncDataSourceAuthorizer {
         if (refusal.isPresent()) {
             throw new AwsException(DYNAMODB_REFUSAL, asAppSyncSession(refusal.get(), roleArn), 403);
         }
+    }
+
+    /**
+     * Whether DynamoDB is called with the credentials of the operation's caller, not the role's
+     * ({@code dynamodbConfig.useCallerCredentials}).
+     */
+    static boolean usesCallerCredentials(DataSource dataSource) {
+        return Boolean.parseBoolean(text(dataSource.getDynamodbConfig(), "useCallerCredentials"));
+    }
+
+    /**
+     * As {@link #authorizeRequest}, for a data source that uses the credentials of {@code caller}: the caller's
+     * policies decide the request, not the role's, and DynamoDB's refusal names the caller. AWS answers a caller
+     * without {@code dynamodb:GetItem} so whatever the role may do, and one with it reads through a role denied every
+     * DynamoDB action
+     * (https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/appsync__cognito-identity__dynamodb/check_deep_appsync_2_appsync_authz_caller_credentials_getitem_denied_item_unchanged.py).
+     * The data source still needs a role AppSync may take on. An operation whose caller gave no IAM credential has
+     * none to use, and is refused.
+     */
+    public void authorizeCallersRequest(DataSource dataSource, OperationCaller caller, String operation,
+                                        JsonNode request, String region) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        AwsArnUtils.Arn role = assumableRole(dataSource);
+        if (caller.isNobody()) {
+            throw denied(dataSource, "it uses the caller's credentials, and the caller gave no IAM credentials");
+        }
+        caller.call(as -> forwarded.madeForRefusal(as, null, operation, SentRequest.json(request), role.partition(),
+                region, role.accountId())).ifPresent(refusal -> {
+                    throw new AwsException(DYNAMODB_REFUSAL, refusal, 403);
+                });
     }
 
     /**
