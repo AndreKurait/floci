@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.lakeformation.model.Condition;
 import io.floci.aws.services.lakeformation.model.DataLakePrincipal;
 import io.floci.aws.services.lakeformation.model.DataLakeSettings;
 import io.floci.aws.services.lakeformation.model.FilterCondition;
@@ -349,10 +350,16 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
         });
     }
 
+    /** A grant under a condition is another than the one without, or under another condition. */
+    private static String conditionKey(Condition condition) {
+        return condition == null ? "" : ":condition:"
+                + URLEncoder.encode(String.valueOf(condition.getExpression()), StandardCharsets.UTF_8);
+    }
+
     private String buildPermissionsKey(String catalogId, PrincipalResourcePermissions p) {
         String principalId = p.getPrincipal() != null ? p.getPrincipal().getDataLakePrincipalIdentifier() : "unknown";
         String resourceKey = p.getResource() != null ? getResourceKey(catalogId, p.getResource()) : "unknown";
-        return catalogId + ":" + principalId + ":" + resourceKey;
+        return catalogId + ":" + principalId + ":" + resourceKey + conditionKey(p.getCondition());
     }
 
     /**

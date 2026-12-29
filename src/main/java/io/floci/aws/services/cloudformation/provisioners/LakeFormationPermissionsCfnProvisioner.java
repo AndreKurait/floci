@@ -168,7 +168,7 @@ public class LakeFormationPermissionsCfnProvisioner extends InPlaceCfnLifecycle 
         lakeFormation.revokePermissions(region, request);
     }
 
-    /** What the principal may do with the resource now, whoever granted it, as a copy. */
+    /** What the principal may do with the resource now under no condition, whoever granted it, as a copy. */
     private PrincipalResourcePermissions heldGrant(String id, String region) {
         JsonNode parts = LakeFormationIds.parts(id);
         ListPermissionsRequest request = new ListPermissionsRequest();
@@ -176,7 +176,8 @@ public class LakeFormationPermissionsCfnProvisioner extends InPlaceCfnLifecycle 
         request.setPrincipal(principal(parts));
         request.setResource(resource(parts));
         List<PrincipalResourcePermissions> grants =
-                lakeFormation.listPermissions(region, request).getPrincipalResourcePermissions();
+                lakeFormation.listPermissions(region, request).getPrincipalResourcePermissions().stream()
+                        .filter(grant -> grant.getCondition() == null).toList();
         PrincipalResourcePermissions held = new PrincipalResourcePermissions();
         held.setPermissions(grants.stream().flatMap(grant -> entries(grant.getPermissions())).distinct().toList());
         held.setPermissionsWithGrantOption(grants.stream()

@@ -15,8 +15,8 @@ import java.util.List;
 
 /**
  * Decides whether a principal may read a table, from the grants Lake Formation stores.
- * Only table-level {@code SELECT} is evaluated: a grant on columns, an LF-Tag or a data cells filter
- * does not count, so a table reachable only through those is denied.
+ * Only table-level {@code SELECT} is evaluated: a grant on columns, an LF-Tag or a data cells filter, or
+ * under a condition, does not count, so a table reachable only through those is denied.
  */
 @ApplicationScoped
 public class LakeFormationAuthorizer {
@@ -66,7 +66,8 @@ public class LakeFormationAuthorizer {
         List<PrincipalResourcePermissions> held =
                 storage.listPermissions(region, catalogId, principal, null, null, false, null, null);
         for (PrincipalResourcePermissions grant : held) {
-            if (allowsSelect(grant.getPermissions()) && covers(grant.getResource(), catalogId, databaseName, tableName)) {
+            if (grant.getCondition() == null && allowsSelect(grant.getPermissions())
+                    && covers(grant.getResource(), catalogId, databaseName, tableName)) {
                 return true;
             }
         }

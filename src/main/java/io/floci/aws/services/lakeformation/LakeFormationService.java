@@ -243,6 +243,7 @@ public class LakeFormationService {
         PrincipalResourcePermissions p = new PrincipalResourcePermissions();
         p.setPrincipal(request.getPrincipal());
         p.setResource(request.getResource());
+        p.setCondition(request.getCondition());
         p.setPermissions(request.getPermissions());
         p.setPermissionsWithGrantOption(request.getPermissionsWithGrantOption());
         
@@ -292,6 +293,7 @@ public class LakeFormationService {
         PrincipalResourcePermissions p = new PrincipalResourcePermissions();
         p.setPrincipal(request.getPrincipal());
         p.setResource(request.getResource());
+        p.setCondition(request.getCondition());
         p.setPermissions(request.getPermissions());
         p.setPermissionsWithGrantOption(request.getPermissionsWithGrantOption());
         
