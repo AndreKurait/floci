@@ -10,6 +10,7 @@ import com.networknt.schema.SpecVersion;
 import com.networknt.schema.ValidationMessage;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -17,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -35,6 +37,7 @@ import java.util.stream.Collectors;
  */
 final class Gen3AuthSettings {
 
+    private static final Logger LOG = Logger.getLogger(Gen3AuthSettings.class);
     private static final String SCHEMA = "amplifygen3/auth-config.schema.json";
     /** A secret variable of the environment, the only form a secret has. */
     static final Pattern REFERENCE = Pattern.compile("\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)}");
@@ -104,6 +107,9 @@ final class Gen3AuthSettings {
         }
         checkOrigins("trustedOrigins", auth.path("trustedOrigins"));
         checkOrigins("plugins.passkey.origins", auth.path("plugins").path("passkey").path("origins"));
+        if (isOn(auth, "passkey")) {
+            RelyingParty.of(auth, null);
+        }
         checkProviders(auth.path("plugins").path("genericOAuth").path("providers"));
         Matcher reference = REFERENCE.matcher(auth.toString());
         while (reference.find()) {
@@ -185,16 +191,91 @@ final class Gen3AuthSettings {
                         .collect(Collectors.joining(".+")), origin));
     }
 
-    /** The plugins of Better Auth that the settings turn on, of those Floci has. */
-    static ObjectNode plugins(JsonNode settings) {
+    private static boolean isOn(JsonNode settings, String plugin) {
+        return settings.path("plugins").path(plugin).path("enabled").asBoolean(false);
+    }
+
+    /**
+     * The plugins of Better Auth that the settings turn on, without the providers.
+     *
+     * @param url that of the backend
+     */
+    static ObjectNode plugins(JsonNode settings, String url) {
         ObjectNode plugins = AmplifyGen3Service.object();
-        for (String name : List.of("magicLink", "emailOtp")) {
-            JsonNode plugin = settings.path("plugins").path(name);
-            if (plugin.path("enabled").asBoolean(false)) {
-                plugins.set(name, plugin.deepCopy());
+        for (String name : List.of("magicLink", "emailOtp", "twoFactor")) {
+            if (isOn(settings, name)) {
+                plugins.set(name, settings.path("plugins").path(name).deepCopy());
             }
         }
+        passkeysOf(settings, url).ifPresent(party -> {
+            ObjectNode passkey = plugins.putObject("passkey").put("rpId", party.rpId());
+            if (party.isSet()) {
+                party.origins().forEach(passkey.putArray("origins")::add);
+            }
+        });
         return plugins;
+    }
+
+    /**
+     * Where the passkeys of a deployed branch work, empty while they are off. A branch that was deployed before its
+     * settings were checked for them can have some that say no single place. It keeps its other ways to sign in.
+     */
+    private static Optional<RelyingParty> passkeysOf(JsonNode settings, String url) {
+        if (!isOn(settings, "passkey")) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(RelyingParty.of(settings, url));
+        } catch (IllegalArgumentException e) {
+            LOG.warnv("The backend {0} has no passkeys until it is deployed again: {1}", url, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Where passkeys work (Amplify User Guide, "Set the passkey domain and origins").
+     *
+     * @param isSet whether the settings say so, and it is not just where the backend is
+     */
+    private record RelyingParty(String rpId, List<String> origins, boolean isSet) {
+
+        /** @param url that of the backend, or null to only check the settings */
+        static RelyingParty of(JsonNode settings, String url) {
+            JsonNode passkey = settings.path("plugins").path("passkey");
+            String rpId = passkey.path("rpId").stringValue(null);
+            List<String> exact = exact(passkey.path("origins"));
+            if (exact.isEmpty()) {
+                exact = exact(settings.path("trustedOrigins"));
+            }
+            boolean isSet = rpId != null || !exact.isEmpty();
+            if (exact.isEmpty() && url != null) {
+                exact = List.of(origin(url));
+            }
+            List<String> hosts = exact.stream().map(origin -> URI.create(origin).getHost()).distinct().toList();
+            if (rpId == null && hosts.size() > 1) {
+                throw invalid("plugins.passkey needs an rpId, since its origins are on more than one host: "
+                        + String.join(", ", hosts));
+            }
+            return new RelyingParty(rpId != null || hosts.isEmpty() ? rpId : hosts.getFirst(), exact, isSet);
+        }
+
+        /** Those a browser can be on, which leaves out the address of a mobile app. */
+        private static List<String> exact(JsonNode origins) {
+            return JsonNodes.asTexts(origins).stream().filter(origin -> !origin.contains("*")
+                    && origin.toLowerCase(Locale.ROOT).matches("https?://.*")).map(RelyingParty::origin).distinct()
+                    .toList();
+        }
+
+        /** The origin as a browser names it. */
+        private static String origin(String url) {
+            URI uri = URI.create(url.toLowerCase(Locale.ROOT));
+            if (uri.getHost() == null) {
+                throw invalid(url + " is no origin");
+            }
+            int usual = uri.getScheme().equals("https") ? 443 : 80;
+            return uri.getScheme() + "://" + uri.getHost()
+                    + (uri.getPort() == -1 || uri.getPort() == usual ? "" : ":" + uri.getPort());
+        }
     }
 
     /**
@@ -247,7 +328,7 @@ final class Gen3AuthSettings {
     }
 
     /** What {@code GET /auth/methods} tells a sign-in screen, in the form the client SDK documents. */
-    static ObjectNode methods(JsonNode settings) {
+    static ObjectNode methods(JsonNode settings, String url) {
         ObjectNode methods = AmplifyGen3Service.object();
         JsonNode password = settings.path("emailAndPassword");
         boolean enabled = password.path("enabled").asBoolean(false);
@@ -260,7 +341,6 @@ final class Gen3AuthSettings {
                 .put("verificationEmailOnSignUp", enabled
                         && settings.path("emailVerification").path("sendOnSignUp").asBoolean(required))
                 .put("passwordReset", enabled);
-        JsonNode plugins = plugins(settings);
         ArrayNode social = methods.putArray("social");
         settings.path("socialProviders").propertyNames().forEach(id -> social.addObject().put("id", id)
                 .put("name", SOCIAL.getOrDefault(id, id)));
@@ -269,9 +349,14 @@ final class Gen3AuthSettings {
             String id = provider.path("providerId").stringValue("");
             oauth.addObject().put("id", id).put("name", provider.path("name").stringValue(id));
         }
-        methods.put("magicLink", plugins.has("magicLink")).put("emailOtp", plugins.has("emailOtp"))
-                .put("passkey", false).putNull("passkeyRelyingParty");
-        methods.putObject("twoFactor").put("totp", false).put("emailOtp", false);
+        Optional<RelyingParty> passkeys = passkeysOf(settings, url);
+        methods.put("magicLink", isOn(settings, "magicLink")).put("emailOtp", isOn(settings, "emailOtp"))
+                .put("passkey", passkeys.isPresent()).putNull("passkeyRelyingParty");
+        passkeys.ifPresent(party -> party.origins().forEach(methods.putObject("passkeyRelyingParty")
+                .put("rpId", party.rpId()).putArray("origins")::add));
+        boolean twoFactor = isOn(settings, "twoFactor");
+        methods.putObject("twoFactor").put("totp", twoFactor).put("emailOtp", twoFactor
+                && settings.path("plugins").path("twoFactor").path("otp").path("enabled").asBoolean(false));
         ArrayNode locales = methods.put("hostedUi", false).putArray("locales");
         Gen3EmailTemplates.locales().forEach(locales::add);
         return methods;

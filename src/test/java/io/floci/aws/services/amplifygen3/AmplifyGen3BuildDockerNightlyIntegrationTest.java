@@ -3,6 +3,7 @@ package io.floci.aws.services.amplifygen3;
 import com.github.dockerjava.api.DockerClient;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.SimpleFileServer;
+import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.PresignedUploads;
@@ -34,6 +35,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -322,7 +324,9 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                     "backend": {"auth": {
                       "emailAndPassword": {"enabled": true}, "trustedOrigins": ["https://app.example.com"],
                       "socialProviders": {"cognito": {"clientId": "%s", "clientSecret": "${env:POOL_SECRET}",
-                        "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "%s"}}
+                        "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "%s"}},
+                      "plugins": {"passkey": {"enabled": true}, "emailOtp": {"enabled": true},
+                        "twoFactor": {"enabled": true, "otp": {"enabled": true}}}
                     }},
                     """.formatted(pool.clientId(), pool.id());
             ended(deploy(Map.of("amplify.jsonc", CONFIG.replaceFirst("\\{", "{" + Matcher.quoteReplacement(auth)),
@@ -347,9 +351,63 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                     .body("{\"handle\":\"" + landed.replaceFirst(".*amplifygen3_resume=", "") + "\"}").when()
                     .post("/auth/token-mode/resume").then().statusCode(200)
                     .body("redirectTo", equalTo("https://app.example.com/?amplifygen3_mode=token"));
-            given().spec(client).header("X-AmplifyGen3-Session", cookieOf(resumed)).when()
-                    .get("/auth/get-session").then().statusCode(200).body("user.email", equalTo(UserPoolOfAnn.EMAIL));
+            RequestSpecification ann = new RequestSpecBuilder().addRequestSpecification(client)
+                    .addHeader("X-AmplifyGen3-Session", cookieOf(resumed))
+                    .addHeader("Origin", "https://app.example.com").build();
+            given().spec(ann).when().get("/auth/get-session").then().statusCode(200)
+                    .body("user.email", equalTo(UserPoolOfAnn.EMAIL));
+            given().spec(ann).when().get("/auth/passkey/generate-register-options").then().statusCode(200)
+                    .body("rp.id", equalTo("app.example.com"));
+            given().spec(ann).body("{}").when().post("/auth/two-factor/send-otp").then().statusCode(200);
+            anEmailedCodeIsNoSecondStepAfterAnEmail(client);
         }
+    }
+
+    /** However the cookie of the step is written, as long as the library reads it. */
+    private static void anEmailedCodeIsNoSecondStepAfterAnEmail(RequestSpecification client) {
+        ValidatableResponse signedUp = given().spec(client).header("X-AmplifyGen3-Session", "")
+                .body("{\"email\":\"eve@example.com\",\"password\":\"password123\",\"name\":\"eve\"}").when()
+                .post("/auth/sign-up/email").then().statusCode(200);
+        given().spec(client).body("{\"email\":\"eve@example.com\",\"otp\":\""
+                + emailedCode(client, "email-verification") + "\"}").when().post("/auth/email-otp/verify-email").then()
+                .statusCode(200);
+        String uri = given().spec(client).header("X-AmplifyGen3-Session", cookieOf(signedUp))
+                .body("{\"password\":\"password123\"}").when().post("/auth/two-factor/enable").then().statusCode(200)
+                .extract().path("totpURI");
+        String secret = uri.replaceFirst(".*[?&]secret=([^&]+).*", "$1");
+        secondStep(client, cookieOf(signedUp), "verify-totp", appCode(secret)).statusCode(200);
+
+        for (String spelled : List.of("$1=$2", "$1 =$2", "$1=\"$2\"")) {
+            ValidatableResponse first = given().spec(client).header("X-AmplifyGen3-Session", "")
+                    .body("{\"email\":\"eve@example.com\",\"otp\":\"" + emailedCode(client, "sign-in") + "\"}").when()
+                    .post("/auth/sign-in/email-otp").then().statusCode(200).body("twoFactorMethods", contains("totp"));
+            String step = cookieOf(first).replaceFirst("^([^=]+)=(.*)$", spelled);
+            for (String route : List.of("send-otp", "verify-otp")) {
+                secondStep(client, step, route, "000000").statusCode(403)
+                        .body("code", equalTo("EMAILED_SECOND_FACTOR_REFUSED"));
+            }
+            secondStep(client, step, "verify-totp", appCode(secret)).statusCode(200);
+        }
+    }
+
+    private static ValidatableResponse secondStep(RequestSpecification client, String cookie, String route,
+                                                  String code) {
+        return given().spec(client).header("X-AmplifyGen3-Session", cookie).body("{\"code\":\"" + code + "\"}").when()
+                .post("/auth/two-factor/" + route).then();
+    }
+
+    private static String appCode(String secret) {
+        return Totp.codeAt(secret, Totp.stepAt(Instant.now()));
+    }
+
+    private static String emailedCode(RequestSpecification client, String type) {
+        given().spec(client).body("{\"email\":\"eve@example.com\",\"type\":\"" + type + "\"}").when()
+                .post("/auth/email-otp/send-verification-otp").then().statusCode(200);
+        String text = given().when().get("/_aws/ses").then().statusCode(200).extract()
+                .path("messages.findAll { it.Subject == 'Your one-time code' }.last().Body.text_part");
+        Matcher code = Pattern.compile("\\b\\d{6}\\b").matcher(text);
+        assertTrue(code.find(), text);
+        return code.group();
     }
 
     /** The cookie that a client in token mode was given and is to keep, not one that is taken from it. */
