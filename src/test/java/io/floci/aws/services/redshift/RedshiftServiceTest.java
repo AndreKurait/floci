@@ -29,6 +29,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
 import io.floci.aws.services.redshift.model.Endpoint;
+import io.floci.aws.services.redshift.model.EndpointAccess;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.redshift.model.Snapshot;
@@ -5354,9 +5355,10 @@ class RedshiftServiceTest {
         assertEquals(7123, endpoint.getPort());
     }
 
-    // Catches: a private cluster every VPC reaches, or one whose subnet group is gone judged by no VPC at all.
+    // Catches: a private cluster every VPC reaches, one whose subnet group is gone judged by no VPC at all, or an
+    // endpoint whose VPC the cluster's port refuses.
     @Test
-    void aClusterIsReachedInItsSubnetGroupsVpcUnlessItIsPublic() {
+    void aClusterIsReachedInItsSubnetGroupsVpcAndEachEndpointsUnlessItIsPublic() {
         service.vpcResources = new NamedVpcs();
         seedCluster("acc", "c1");
         Cluster cluster = clusterBackend.getForAccount("acc", "c1").orElseThrow();
@@ -5368,7 +5370,18 @@ class RedshiftServiceTest {
         assertEquals(NamedVpcs.named("acc", "us-east-1", NamedVpcs.DEFAULT), validator.vpc());
         cluster.setClusterSubnetGroupName("private");
         assertEquals(NamedVpcs.named("acc", "us-east-1", "vpc-1", "subnet-1", "subnet-2"), validator.vpc());
+        EndpointAccess endpoint = new EndpointAccess();
+        endpoint.setVpcId("vpc-2");
+        endpoint.setNetworkInterfaces(List.of(new EndpointAccess.NetworkInterface("eni-1", "subnet-9", null)));
+        service.endpointVpcs((accountId, region, clusterIdentifier) ->
+                List.of(accountId, region, clusterIdentifier).equals(List.of("acc", "us-east-1", "c1"))
+                        ? List.of(endpoint) : List.of());
+        VpcResource endpointVpc = NamedVpcs.named("acc", "us-east-1", "vpc-2", "subnet-9");
+        assertEquals(NamedVpcs.named("acc", "us-east-1", "vpc-1", "subnet-1", "subnet-2").and(endpointVpc),
+                validator.vpc());
         cluster.setClusterSubnetGroupName("gone");
+        assertEquals(endpointVpc, validator.vpc());
+        service.endpointVpcs((accountId, region, clusterIdentifier) -> List.of());
         assertEquals(VpcResource.UNKNOWN, validator.vpc());
         cluster.setPubliclyAccessible(true);
         assertNull(validator.vpc());

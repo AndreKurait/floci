@@ -389,4 +389,28 @@ class RedshiftEndpointAccessServiceTest {
 
         assertTrue(store.scan(key -> true).isEmpty());
     }
+
+    // Catches: a deleted endpoint, one of another account, Region or cluster, or one without a VPC, whose VPC still
+    // reaches the cluster.
+    @Test
+    void onlyTheEndpointsOfTheClusterLeadToItWhileTheyLast() {
+        service.registerWithClusters();
+        ArgumentCaptor<RedshiftService.EndpointVpcs> captor = ArgumentCaptor.forClass(RedshiftService.EndpointVpcs.class);
+        verify(redshift).endpointVpcs(captor.capture());
+        RedshiftService.EndpointVpcs leading = captor.getValue();
+        create("first-vpc");
+        create("second-vpc");
+        create("other-cluster", "sales");
+        EndpointAccess withoutVpc = create("without-vpc");
+        withoutVpc.setVpcId(null);
+        store.put(REGION + "::without-vpc", withoutVpc);
+
+        assertEquals(List.of("first-vpc", "second-vpc"),
+                names(leading.leadingTo(ACCOUNT_ID, REGION, CLUSTER)).stream().sorted().toList());
+        assertEquals(List.of(), leading.leadingTo("210987654321", REGION, CLUSTER));
+        assertEquals(List.of(), leading.leadingTo(ACCOUNT_ID, "eu-west-1", CLUSTER));
+
+        service.deleteEndpointAccess("first-vpc");
+        assertEquals(List.of("second-vpc"), names(leading.leadingTo(ACCOUNT_ID, REGION, CLUSTER)));
+    }
 }
