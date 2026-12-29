@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.DisassociationMode;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.MultiRegionConsistency;
@@ -120,6 +121,28 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
             assertDenied(local, "dynamodb:UpdateTable", tableArn("eu-west-1", table),
                     () -> updatingHere.updateTable(r -> r.tableName(table).replicaUpdates(updated("eu-west-1"))));
             updating.updateTable(r -> r.tableName(table).replicaUpdates(updated("eu-west-1")));
+        }
+    }
+
+    /**
+     * botocore's UpdateTable documentation: "To use this operation to disassociate a local replica, you must have the
+     * dynamodb:UpdateTable and dynamodb:DisassociateTableReplica IAM permissions on the local replica."
+     */
+    @Test
+    void disassociatingTheLocalReplicaNeedsDisassociateTableReplicaOnItsTable() {
+        String table = tableName();
+        User updatingOnly = userWith(table, "us-east-1", List.of());
+        User user = userWith(table, "us-east-1", List.of("dynamodb:DisassociateTableReplica"));
+        try (DynamoDbClient admin = admin(baseUri);
+             DynamoDbClient refused = updatingOnly.client();
+             DynamoDbClient disassociating = user.client()) {
+            create(admin, table);
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
+            admin.updateTable(r -> r.tableName(table).disassociationProtectionEnabled(false));
+            assertDenied(updatingOnly, "dynamodb:DisassociateTableReplica", tableArn("us-east-1", table),
+                    () -> refused.updateTable(r -> r.tableName(table).replicaUpdates(disassociated("us-east-1"))));
+            disassociating.updateTable(r -> r.tableName(table).replicaUpdates(disassociated("us-east-1")));
+            assertEquals(List.of(), admin.describeTable(r -> r.tableName(table)).table().replicas());
         }
     }
 
@@ -330,6 +353,11 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
                 .build();
     }
 
+    private static ReplicationGroupUpdate disassociated(String region) {
+        return ReplicationGroupUpdate.builder().disassociate(d -> d.regionName(region)
+                .disassociationMode(DisassociationMode.WAIT_FOR_REPLICATION)).build();
+    }
+
     private static ReplicationGroupUpdate deleted(String region) {
         return ReplicationGroupUpdate.builder().delete(d -> d.regionName(region)).build();
     }
@@ -337,7 +365,6 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
     private static String tableName() {
         return "replica-" + UUID.randomUUID().toString().substring(0, 8);
     }
-
 
     private void create(DynamoDbClient admin, String table) {
         admin.createTable(r -> r.tableName(table)

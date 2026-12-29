@@ -4690,6 +4690,23 @@ class Ec2ContainerManagerTest {
         assertEquals("running", instance.getState().getName());
     }
 
+    @Test
+    void anInstanceThatIsNotOnItsVpcNetworkKeepsItsHostsFile() throws Exception {
+        SecurityGroupFirewallManager firewall = namespaceHelper();
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), firewall);
+        onVpcNetwork(harness);
+        InspectContainerResponse bridgeOnly = inspectResponse("172.17.0.9");
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(bridgeOnly);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+
+        harness.manager.launch(leasedInstance("i-bridge-only"), "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 1, Duration.ofSeconds(5));
+        verify(firewall, never()).runInNamespace(eq(TEST_CONTAINER_ID), contains("/etc/hosts"), anyInt());
+    }
+
     /**
      * Only the guest restarts. A guest is created with network mode {@code container:<helperId>}, and Docker gives a
      * container that joins another's network that container's own /etc/hosts, so the guest reads its helper's file,
@@ -9203,7 +9220,6 @@ class Ec2ContainerManagerTest {
             when(logStreamer.generateLogStreamName(anyString())).thenReturn(TEST_LOG_STREAM_NAME);
         }
     }
-
 
     @Test
     void cancelledContainerlessLaunchStillPersistsItsTerminalState() {

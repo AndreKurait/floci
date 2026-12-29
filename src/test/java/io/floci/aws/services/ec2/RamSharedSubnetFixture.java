@@ -7,10 +7,13 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
+import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ram.RamClient;
+import software.amazon.awssdk.utils.SdkAutoCloseable;
 
 import java.util.UUID;
 
@@ -100,11 +103,27 @@ abstract class RamSharedSubnetFixture {
         return subnet;
     }
 
+    Network network(String prefix) {
+        return network(prefix, false);
+    }
+
+    /** A client of {@code account}, open until the test's resources are deleted. */
+    <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C extends SdkAutoCloseable> C client(
+            B builder, String account) {
+        C client = AwsTestClients.create(builder, account, Region.US_EAST_1);
+        cleanup.register(client::close);
+        return client;
+    }
+
     /** Shares the first two subnets of the network with the member; the share's ARN. */
     String share(Network network) {
-        String share = ownerRam.createResourceShare(request -> request.name("subnet-" + UUID.randomUUID())
-                .principals(member).resourceArns(network.sharedArn(), network.otherArn())
-                .allowExternalPrincipals(false))
+        return share(member, false, network.sharedArn(), network.otherArn());
+    }
+
+    /** Shares {@code arns} with {@code principal}, of the organization unless {@code external}; the share's ARN. */
+    String share(String principal, boolean external, String... arns) {
+        String share = ownerRam.createResourceShare(request -> request.name("share-" + UUID.randomUUID())
+                .principals(principal).resourceArns(arns).allowExternalPrincipals(external))
                 .resourceShare().resourceShareArn();
         cleanup.register(() -> unshare(share));
         return share;

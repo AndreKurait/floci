@@ -1,9 +1,9 @@
 package io.floci.aws.services.dynamodb;
 
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -18,7 +18,6 @@ import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import tools.jackson.databind.JsonNode;
 
-import java.io.IOException;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,8 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(45)
 class DynamoDbLsiFilterSelectionIntegrationTest {
-    final DynamoDbOwnedScope scope =
-            new DynamoDbOwnedScope("lsi-filter-selection-", "dynamodb-lsi-filter-selection-wire", false);
+    @RegisterExtension
+    final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("lsi-filter-selection-");
     private final List<Map<String, AttributeValue>> originalItems =
             List.of(item("first", "keep"), item("second", "drop"));
 
@@ -62,7 +61,6 @@ class DynamoDbLsiFilterSelectionIntegrationTest {
 
     @BeforeEach
     void createOwnedTableWithTwoLargeItemsAndTwoIndexProjections() {
-        scope.open(null, false);
         scope.createTable(CreateTableRequest.builder().tableName(scope.table).billingMode("PROVISIONED")
                 .attributeDefinitions(attribute -> attribute.attributeName("pk").attributeType("S"),
                         attribute -> attribute.attributeName("sk").attributeType("S"),
@@ -84,13 +82,7 @@ class DynamoDbLsiFilterSelectionIntegrationTest {
     @ParameterizedTest
     @MethodSource("cases")
     void filtersUseTheSelectedIndexReadPath(String operation, String index, boolean consistent,
-                                           String mode, String attribute, int expectedCount) throws IOException {
-        scope.observations.put("operation", operation);
-        scope.observations.put("index", index);
-        scope.observations.put("consistent", consistent);
-        scope.observations.put("mode", mode);
-        scope.observations.put("filterAttribute", attribute);
-        scope.observations.put("expectedCount", expectedCount);
+                                           String mode, String attribute, int expectedCount) {
         ReadResult result;
         if ("Query".equals(operation)) {
             result = query(index, consistent, mode, attribute);
@@ -98,7 +90,6 @@ class DynamoDbLsiFilterSelectionIntegrationTest {
             result = scan(index, consistent, mode, attribute);
         }
         JsonNode measured = scope.wire.lastResponse();
-        scope.observations.put("measuredResponse", measured);
         List<Map<String, AttributeValue>> readback = originalItems.stream().map(item -> scope.dynamo.getItem(request ->
                 request.tableName(scope.table).consistentRead(true).key(key(item.get("sk").s()))).item()).toList();
         TableDescription after = scope.describe();
@@ -225,10 +216,5 @@ class DynamoDbLsiFilterSelectionIntegrationTest {
 
     private static AttributeValue value(String text) {
         return AttributeValue.builder().s(text).build();
-    }
-
-    @AfterEach
-    void removeOwnedTablesThenSaveCapture() throws IOException {
-        scope.independentlyRemoveOwnedResourcesThenSaveCapture();
     }
 }

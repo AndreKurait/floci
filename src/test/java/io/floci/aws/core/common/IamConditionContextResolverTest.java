@@ -113,6 +113,7 @@ import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class IamConditionContextResolverTest {
+    private static final String INSTANCE = "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
     private static final Instant LOCK_NOW = Instant.parse("2026-01-01T00:00:00Z");
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -3297,7 +3298,6 @@ class IamConditionContextResolverTest {
         assertTrue(keyed > 0);
     }
 
-
     /**
      * A check on the open ARN of a type the request makes is made once for each resource of it the service says the
      * request makes, with the generated keys that resource will hold in place of the context's own, the request's
@@ -4549,6 +4549,39 @@ class IamConditionContextResolverTest {
         assertFalse(checked.containsKey("AWS:ResourceTag/environment"));
         assertEquals(List.of("me"), checked.get("aws:RequestTag/Owner"));
         assertSame(context, IamConditionContextResolver.withResourceTags(context, null));
+    }
+
+    private static Map<String, List<String>> only(List<Map<String, List<String>>> contexts) {
+        assertEquals(1, contexts.size());
+        return contexts.getFirst();
+    }
+
+    /** A finder of {@code service}'s stored resources that reads their tags alone, as most services' finders do. */
+    private static StoredResourceArns tagsOf(String service, Map<String, Map<String, String>> tags) {
+        return new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return service;
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Map<String, String> storedTags(String arn) {
+                return tags.getOrDefault(arn, Map.of());
+            }
+        };
+    }
+
+    @Test
+    void aTaggingStoreCopyIsNotReadWhereTheStoreIsNotThere() {
+        IamConditionContextResolver reading = resolverReading(tagsOf("ec2", Map.of()));
+
+        assertNull(only(reading.withTaggingApiResourceContext(Map.of(), "ec2:DeleteTags", INSTANCE, "us-east-1",
+                "123456789012")).get("aws:ResourceTag/team"));
     }
 
     @Test

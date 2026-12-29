@@ -40,6 +40,7 @@ class TaggingApiResourceTagsTest {
     private static final String ACCOUNT = "123456789012";
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/tagger";
+    private static final String INSTANCE = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/i-0123456789abcdef0";
     private static final String CLUSTER = "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":cluster/web";
     private static final String OTHER_ACCOUNTS = "arn:aws:ecs:" + REGION + ":999999999999:cluster/web";
     private static final String OTHER_REGIONS = "arn:aws:ecs:eu-west-1:" + ACCOUNT + ":cluster/web";
@@ -52,6 +53,33 @@ class TaggingApiResourceTagsTest {
               "Resource":"*"}]}""".formatted(ROLE);
 
     private final Map<String, Map<String, String>> store = new HashMap<>();
+
+    @Test
+    void aResourceIsRefusedByADenyOnATagOfEitherStore() {
+        save(ACCOUNT, REGION, INSTANCE, Map.of("env", "prod"));
+        StoredResourceArns held = ec2(Map.of("team", "red"));
+
+        assertDenied(INSTANCE, "env", "prod", held);
+        assertDenied(INSTANCE, "team", "red", held);
+        assertTrue(grantOn(INSTANCE, "team", "red", held));
+        assertFalse(grantOn(INSTANCE, "env", "prod", held));
+    }
+
+    static List<List<StoredResourceArns>> readersWithoutATag() {
+        return List.of(List.of(ec2(Map.of())), List.of());
+    }
+
+    /** A finder with no tag of the resource, and a service without a finder. */
+    @ParameterizedTest
+    @MethodSource("readersWithoutATag")
+    void aTagTheStoreAloneHasRefusesAndDoesNotAllow(List<StoredResourceArns> readers) {
+        save(ACCOUNT, REGION, INSTANCE, Map.of("env", "prod"));
+        StoredResourceArns[] ec2 = readers.toArray(StoredResourceArns[]::new);
+
+        assertDenied(INSTANCE, "env", "prod", ec2);
+        assertFalse(grantOn(INSTANCE, "env", "prod", ec2));
+        assertEquals(2, contexts(INSTANCE, ec2).size());
+    }
 
     @Test
     void aResourceItsServiceDoesNotHoldHasTheTagsOfTheStore() {
@@ -171,6 +199,14 @@ class TaggingApiResourceTagsTest {
 
     private void save(String account, String region, String arn, Map<String, String> tags) {
         store.put(account + "/" + region + "/" + arn, tags);
+    }
+
+    /** EC2's finder, which finds {@code tags} on every ARN. */
+    private static StoredResourceArns ec2(Map<String, String> tags) {
+        StoredResourceArns ec2 = mock(StoredResourceArns.class);
+        when(ec2.namespace()).thenReturn("ec2");
+        when(ec2.storedTags(anyString())).thenReturn(tags);
+        return ec2;
     }
 
     /** What a service answers about whether it holds a resource. */

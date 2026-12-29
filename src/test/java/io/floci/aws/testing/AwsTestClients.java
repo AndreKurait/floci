@@ -61,6 +61,12 @@ public final class AwsTestClients {
     }
 
     public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
+            B builder, String accessKey, String secretKey, Region region,
+            SdkHttpClient.Builder<?> httpClientBuilder) {
+        return create(builder, accessKey, secretKey, region, httpClientBuilder, endpoint());
+    }
+
+    public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
             B builder, String accessKey, String secretKey, Region region, URI endpoint) {
         return create(builder, accessKey, secretKey, region, UrlConnectionHttpClient.builder(), endpoint);
     }

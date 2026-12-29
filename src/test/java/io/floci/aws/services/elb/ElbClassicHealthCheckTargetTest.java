@@ -43,6 +43,11 @@ class ElbClassicHealthCheckTargetTest {
     }
 
     @Test
+    void sslTargetIsAConnectionProbeToo() {
+        assertNull(ElbClassicHealthChecker.Target.parse("SSL:443").path());
+    }
+
+    @Test
     void sslTargetRequiresTlsWithoutAnHttpPath() {
         ElbClassicHealthChecker.Target target = ElbClassicHealthChecker.Target.parse("SSL:443");
         assertEquals("ssl", target.scheme());

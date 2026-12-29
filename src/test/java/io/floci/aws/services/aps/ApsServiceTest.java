@@ -152,6 +152,34 @@ class ApsServiceTest {
         assertEquals(404, ex.getHttpStatus());
     }
 
+    // Catches: the tags of another account's workspace, which a Prometheus-compatible request reaches and IAM decides
+    // on, read as none, so a tag condition on it is skipped; or another account's namespace, which none reaches, read.
+    @Test
+    void storedTagsReadAnotherAccountsWorkspaceButNotItsNamespace() {
+        String owner = "111122223333";
+        PrometheusWorkspace workspace = service.createWorkspace(US_EAST_1, "shared", Map.of("team", "metrics"), null);
+        RuleGroupsNamespace namespace = service.createRuleGroupsNamespace(US_EAST_1, workspace.getWorkspaceId(),
+                "alerts", RULES, Map.of("team", "metrics"));
+        for (String file : List.of("aps-workspaces.json", "aps-rule-groups-namespaces.json")) {
+            @SuppressWarnings("unchecked")
+            StorageBackend<String, Object> stored = (StorageBackend<String, Object>) backendsByFile.get(file);
+            for (String key : stored.keys()) {
+                Object value = stored.get(key).orElseThrow();
+                if (value instanceof PrometheusWorkspace held) {
+                    held.setArn(held.getArn().replace(":000000000000:", ":" + owner + ":"));
+                } else if (value instanceof RuleGroupsNamespace held) {
+                    held.setArn(held.getArn().replace(":000000000000:", ":" + owner + ":"));
+                }
+                AccountAwareStorageBackend.putInAccount(stored, owner, key, value);
+                stored.delete(key);
+            }
+        }
+
+        assertEquals(Map.of("team", "metrics"),
+                service.storedTags(workspace.getArn().replace(":000000000000:", ":" + owner + ":")));
+        assertEquals(Map.of(), service.storedTags(namespace.getArn().replace(":000000000000:", ":" + owner + ":")));
+    }
+
     @Test
     void describeWorkspaceAfterDeleteThrowsResourceNotFound() {
         PrometheusWorkspace workspace = service.createWorkspace(US_EAST_1, "doomed", null, null);

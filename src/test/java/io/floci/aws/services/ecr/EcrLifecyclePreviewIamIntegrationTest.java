@@ -1,15 +1,18 @@
 package io.floci.aws.services.ecr;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecr.model.ImageMetadata;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
-import io.floci.aws.services.ecr.registry.RegistryHttpClient;
-import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.LegacyStorageProbe;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,211 +21,172 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
-import software.amazon.awssdk.services.ecr.model.EcrException;
-import software.amazon.awssdk.services.ecr.model.RepositoryNotFoundException;
+import software.amazon.awssdk.services.ecr.model.GetLifecyclePolicyPreviewResponse;
 import software.amazon.awssdk.services.ecr.model.Tag;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.*;
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class EcrLifecyclePreviewIamIntegrationTest {
+    private static final String DEFAULT_ACCOUNT = "000000000000";
 
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
     @TestHTTPResource("/")
     URI endpoint;
     @Inject
-    IamService iam;
-    @Inject
     StorageFactory storage;
-    @Inject
-    ObjectMapper mapper;
     @InjectMock
     EcrRegistryManager manager;
     private EcrLifecyclePreviewRegistry registry;
-    private String user;
-    private AccessKey access;
-    private final List<Owned> owned = new ArrayList<>();
+    private final List<Repo> repositories = new ArrayList<>();
+    private String policyText;
 
     @BeforeEach
-    void setup() throws Exception {
+    void startRegistry() throws Exception {
         registry = new EcrLifecyclePreviewRegistry();
-        when(manager.tryEnsureStarted()).thenReturn(true);
-        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential(registry.endpoint()));
-        when(manager.internalRepoName(anyString(), anyString(), anyString()))
-                .thenAnswer(call -> call.getArgument(0) + "/" + call.getArgument(1) + "/" + call.getArgument(2));
-        when(manager.getRepositoryUri(anyString(), anyString(), anyString()))
-                .thenAnswer(call -> registry.endpoint() + "/" + call.getArgument(0)
-                        + "/" + call.getArgument(1) + "/" + call.getArgument(2));
-        doAnswer(call -> {
-            registry.delete(call.getArgument(0));
-            return null;
-        }).when(manager).deleteRepositoryStorageByInternalName(anyString());
-        when(manager.heldManifestDigests(anyString()))
-                .thenAnswer(call -> registry.imageBodies(call.getArgument(0)).keySet());
-        user = "PreviewIam" + UUID.randomUUID().toString().substring(0, 10);
-        iam.createUser(user, "/");
-        access = iam.createAccessKey(user);
-        policy("ecr:DescribeRepositories", "*", null);
+        registry.runFor(manager);
+        policyText = EcrLifecyclePreviewSupport.countPolicy();
     }
 
     @AfterEach
-    void cleanup() {
-        try {
-            for (Owned value : owned.reversed()) {
-                value.close();
-            }
-            iam.deleteUserPolicy(user, "Preview");
-            iam.deleteAccessKey(user, access.getAccessKeyId());
-            iam.deleteUser(user);
-            assertTrue(registry.failures.isEmpty(), registry.failures.toString());
-        } finally {
-            owned.clear();
-            registry.close();
-        }
+    void deleteRepositories() {
+        repositories.forEach(repository -> repository.admin().deleteRepository(
+                request -> request.repositoryName(repository.name()).force(true)));
+        registry.close();
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "cn-north-1", "us-gov-west-1"})
-    void eachActionRequiresItsOwnGrantOnTheExactPartitionRepository(String region) throws Exception {
-        Owned one = owned(region);
-        Owned two = owned(region);
-        String policyText = EcrLifecyclePreviewSupport.countPolicy();
-        policy("ecr:StartLifecyclePolicyPreview", one.arn, null);
-        one.caller.startLifecyclePolicyPreview(r -> r.repositoryName(one.name).lifecyclePolicyText(policyText));
-        denied(() -> one.caller.getLifecyclePolicyPreview(r -> r.repositoryName(one.name)));
-        denied(() -> two.caller.startLifecyclePolicyPreview(r -> r.repositoryName(two.name).lifecyclePolicyText(policyText)));
-        policy("ecr:GetLifecyclePolicyPreview", one.arn, null);
-        assertEquals("COMPLETE", one.caller.getLifecyclePolicyPreview(r -> r.repositoryName(one.name)).statusAsString());
-        denied(() -> one.caller.startLifecyclePolicyPreview(r -> r.repositoryName(one.name).lifecyclePolicyText(policyText)));
-        denied(() -> two.caller.getLifecyclePolicyPreview(r -> r.repositoryName(two.name)));
+    void eachActionRequiresItsOwnGrantOnTheExactPartitionRepository(String region) {
+        Repo one = repository(account.client(EcrClient.builder(), Region.of(region)));
+        Repo two = repository(one.admin());
+        EcrClient starter = account.userClient(EcrClient.builder(), Region.of(region),
+                policyOf(statement("Allow", "ecr:StartLifecyclePolicyPreview", one.arn())));
+        start(starter, one);
+        assertDenied(() -> get(starter, one));
+        assertDenied(() -> start(starter, two));
+        EcrClient reader = account.userClient(EcrClient.builder(), Region.of(region),
+                policyOf(statement("Allow", "ecr:GetLifecyclePolicyPreview", one.arn())));
+        assertEquals("COMPLETE", get(reader, one).statusAsString());
+        assertDenied(() -> start(reader, one));
+        assertDenied(() -> get(reader, two));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"aws:ResourceTag/", "ecr:ResourceTag/"})
-    void resourceTagConditionsKeepEmptyValuesAndReadCurrentTags(String prefix) throws Exception {
-        Owned one = owned("us-east-1");
-        String policyText = EcrLifecyclePreviewSupport.countPolicy();
-        one.admin.tagResource(r -> r.resourceArn(one.arn).tags(Tag.builder().key("team").value("blue").build(),
-                Tag.builder().key("empty").value("").build()));
-        policy("ecr:*LifecyclePolicyPreview", one.arn,
-                Map.of("StringEquals", Map.of(prefix + "team", "blue", prefix + "empty", "")));
-        one.caller.startLifecyclePolicyPreview(r -> r.repositoryName(one.name).lifecyclePolicyText(policyText));
-        one.caller.getLifecyclePolicyPreview(r -> r.repositoryName(one.name));
-        one.admin.tagResource(r -> r.resourceArn(one.arn).tags(Tag.builder().key("team").value("red").build()));
+    void resourceTagConditionsKeepEmptyValuesAndReadCurrentTags(String prefix) {
+        Repo one = repository(account.client(EcrClient.builder()));
+        tag(one, "team", "blue");
+        tag(one, "empty", "");
+        EcrClient caller = account.userClient(EcrClient.builder(), onTags(one,
+                "\"%steam\":\"blue\",\"%sempty\":\"\"".formatted(prefix, prefix)));
+        start(caller, one);
+        get(caller, one);
+        tag(one, "team", "red");
         int traffic = registry.traffic.size();
-        denied(() -> one.caller.getLifecyclePolicyPreview(r -> r.repositoryName(one.name)));
-        denied(() -> one.caller.startLifecyclePolicyPreview(r -> r.repositoryName(one.name).lifecyclePolicyText(policyText)));
+        assertDenied(() -> get(caller, one));
+        assertDenied(() -> start(caller, one));
         assertEquals(traffic, registry.traffic.size());
-        assertEquals(policyText, one.admin.getLifecyclePolicyPreview(r -> r.repositoryName(one.name)).lifecyclePolicyText());
+        assertEquals(policyText, get(one.admin(), one).lifecyclePolicyText());
     }
 
+    /** A record without an account in its key is the default account's. */
     @Test
     void deniedNativeLegacyRequestsPreserveRawBytesKeysGenerationAndPreview() throws Exception {
-        Owned one = owned("us-east-1");
-        AccountAwareStorageBackend<Repository> repositories = storage.create("ecr", "repositories.json", new TypeReference<>() {});
-        AccountAwareStorageBackend<ImageMetadata> imageMetadata = storage.create("ecr", "image-metadata.json", new TypeReference<>() {});
-        LegacyStorageProbe<Repository> raw = raw(repositories);
-        String logical = "us-east-1::000000000000::" + one.name;
-        String scoped = "000000000000/" + logical;
+        EcrClient admin = AwsTestClients.create(EcrClient.builder(), DEFAULT_ACCOUNT, Region.US_EAST_1);
+        cleanup.register(admin::close);
+        Repo one = repository(admin);
+        AccountAwareStorageBackend<Repository> stored = storage.create("ecr", "repositories.json",
+                new TypeReference<>() {});
+        AccountAwareStorageBackend<ImageMetadata> images = storage.create("ecr", "image-metadata.json",
+                new TypeReference<>() {});
+        LegacyStorageProbe<Repository> raw = LegacyStorageProbe.of(stored);
+        String logical = "us-east-1::" + DEFAULT_ACCOUNT + "::" + one.name();
+        String scoped = DEFAULT_ACCOUNT + "/" + logical;
         Repository legacy = new Repository(raw.get(scoped).orElseThrow());
         legacy.setRepositoryGeneration(null);
         raw.put(logical, legacy);
         raw.delete(scoped);
         Set<String> keys = Set.copyOf(raw.keys());
-        byte[] before = mapper.writeValueAsBytes(legacy);
-        Map<String, ImageMetadata> oldImages = imageMetadata.scanAllAccountsWithRawKeys();
-        String policyText = EcrLifecyclePreviewSupport.countPolicy();
-        try {
-            policy("ecr:*LifecyclePolicyPreview", one.arn,
-                    Map.of("StringEquals", Map.of("ecr:ResourceTag/team", "denied")));
+        byte[] before = JacksonConfig.jsonMapper().writeValueAsBytes(legacy);
+        Map<String, ImageMetadata> oldImages = images.scanAllAccountsWithRawKeys();
+        String iam = auth(DEFAULT_ACCOUNT, "iam");
+        String user = EnforcementFixtures.uniqueName("preview-legacy");
+        UserCredentials key = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iam, user);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iam, user, "preview",
+                onTags(one, "\"ecr:ResourceTag/team\":\"denied\""));
+        try (EcrClient caller = AwsTestClients.create(EcrClient.builder(), key.accessKeyId(),
+                key.secretAccessKey(), Region.US_EAST_1)) {
             int requests = registry.traffic.size();
-            denied(() -> one.caller.getLifecyclePolicyPreview(r -> r.repositoryName(one.name)));
-            denied(() -> one.caller.startLifecyclePolicyPreview(r -> r.repositoryName(one.name).lifecyclePolicyText(policyText)));
+            assertDenied(() -> get(caller, one));
+            assertDenied(() -> start(caller, one));
             assertEquals(requests, registry.traffic.size());
             assertEquals(keys, raw.keys());
             assertSame(legacy, raw.get(logical).orElseThrow());
-            assertArrayEquals(before, mapper.writeValueAsBytes(legacy));
-            assertEquals(oldImages, imageMetadata.scanAllAccountsWithRawKeys());
+            assertArrayEquals(before, JacksonConfig.jsonMapper().writeValueAsBytes(legacy));
+            assertEquals(oldImages, images.scanAllAccountsWithRawKeys());
         } finally {
             raw.put(scoped, legacy);
             raw.delete(logical);
         }
     }
 
-    private Owned owned(String region) {
-        Owned result = new Owned(region);
-        owned.add(result);
-        return result;
+    private record Repo(EcrClient admin, String name, String arn) {
     }
 
-    private void policy(String action, String resource, Map<String, Object> condition) {
-        try {
-            Map<String, Object> statement = new LinkedHashMap<>();
-            statement.put("Effect", "Allow");
-            statement.put("Action", action);
-            statement.put("Resource", resource);
-            if (condition != null) {
-                statement.put("Condition", condition);
-            }
-            iam.putUserPolicy(user, "Preview", mapper.writeValueAsString(
-                    Map.of("Version", "2012-10-17", "Statement", List.of(statement))));
-        } catch (Exception failure) {
-            throw new AssertionError(failure);
-        }
+    private Repo repository(EcrClient admin) {
+        String name = EnforcementFixtures.uniqueName("preview-iam");
+        Repo repository = new Repo(admin, name,
+                admin.createRepository(request -> request.repositoryName(name)).repository().repositoryArn());
+        repositories.add(repository);
+        return repository;
     }
 
-    private static void denied(Runnable request) {
-        EcrException failure = assertThrows(EcrException.class, request::run);
-        assertEquals("AccessDeniedException", failure.awsErrorDetails().errorCode());
-        assertEquals(400, failure.statusCode());
+    /** A policy for both operations on {@code repository} while its tags equal {@code tags}. */
+    private static String onTags(Repo repository, String tags) {
+        return policyOf("""
+                {"Effect":"Allow","Action":"ecr:*LifecyclePolicyPreview","Resource":"%s",
+                "Condition":{"StringEquals":{%s}}}""".formatted(repository.arn(), tags));
     }
 
-    private static <T> LegacyStorageProbe<T> raw(AccountAwareStorageBackend<T> scoped) throws Exception {
-        return LegacyStorageProbe.of(scoped);
+    private static void tag(Repo repository, String key, String value) {
+        repository.admin().tagResource(request -> request.resourceArn(repository.arn())
+                .tags(Tag.builder().key(key).value(value).build()));
     }
 
-    private final class Owned implements AutoCloseable {
-        final String name = "preview-iam-" + UUID.randomUUID().toString().substring(0, 12);
-        final EcrClient admin;
-        final EcrClient caller;
-        final String arn;
+    private void start(EcrClient caller, Repo repository) {
+        caller.startLifecyclePolicyPreview(request -> request.repositoryName(repository.name())
+                .lifecyclePolicyText(policyText));
+    }
 
-        Owned(String region) {
-            admin = EcrClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                    .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
-            caller = EcrClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                    .credentialsProvider(StaticCredentialsProvider.create(
-                            AwsBasicCredentials.create(access.getAccessKeyId(), access.getSecretAccessKey()))).build();
-            arn = admin.createRepository(r -> r.repositoryName(name)).repository().repositoryArn();
-        }
+    private static GetLifecyclePolicyPreviewResponse get(EcrClient caller, Repo repository) {
+        return caller.getLifecyclePolicyPreview(request -> request.repositoryName(repository.name()));
+    }
 
-        @Override
-        public void close() {
-            try {
-                admin.deleteRepository(r -> r.repositoryName(name).force(true));
-                assertThrows(RepositoryNotFoundException.class, () -> admin.describeRepositories(r -> r.repositoryNames(name)));
-            } finally {
-                caller.close();
-                admin.close();
-            }
-        }
+    private static void assertDenied(Executable call) {
+        assertAwsError("AccessDeniedException", 400, call);
     }
 }

@@ -10,8 +10,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
-import static io.floci.aws.testing.ServiceCatalogRequests.call;
 import static io.floci.aws.testing.ServiceCatalogRequests.createProduct;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,6 +40,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class ServiceCatalogProvisionedProductPlanConsumerTest {
 
+    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
+    private static final String AUTH_HEADER =
+            "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/servicecatalog/aws4_request";
+
     @Inject
     ObjectMapper objectMapper;
 
@@ -49,6 +53,16 @@ class ServiceCatalogProvisionedProductPlanConsumerTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    private static Response call(String action, String body) {
+        return given()
+                .contentType(CONTENT_TYPE)
+                .header("X-Amz-Target", "AWS242ServiceCatalogService." + action)
+                .header("Authorization", AUTH_HEADER)
+                .body(body)
+            .when()
+                .post("/");
     }
 
     private static String firstArtifactId(String productId) {

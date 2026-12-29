@@ -1,17 +1,15 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
-import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.InjectMock;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
@@ -19,15 +17,11 @@ import software.amazon.awssdk.services.ecr.model.BatchCheckLayerAvailabilityResp
 import software.amazon.awssdk.services.ecr.model.InvalidLayerPartException;
 import software.amazon.awssdk.services.ecr.model.InvalidParameterException;
 
-import java.net.URI;
 import java.util.Arrays;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.when;
 
 /**
  * The parts of a layer as the AWS SDK sends them. ECR's model gives a part 0 to 20971520 bytes; AWS JSON carries them
@@ -39,37 +33,26 @@ class EcrLayerPartSdkIntegrationTest {
     private static final String REPOSITORY = "layer-part-it/app";
     private static final int MOST = 20 * 1024 * 1024;
 
-    @TestHTTPResource("/")
-    URI endpoint;
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    private final EcrClient ecr = account.client(EcrClient.builder(), Region.EU_WEST_3);
 
     @InjectMock
     EcrRegistryManager manager;
 
     private EcrLifecyclePreviewRegistry registry;
-    private EcrClient ecr;
 
     @BeforeEach
     void createRepository() throws Exception {
         registry = new EcrLifecyclePreviewRegistry();
-        when(manager.tryEnsureStarted()).thenReturn(true);
-        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential(registry.endpoint()));
-        when(manager.internalRepoName(anyString(), anyString(), anyString()))
-                .thenAnswer(call -> String.join("/", call.getArgument(0), call.getArgument(1), call.getArgument(2)));
-        ecr = EcrClient.builder().endpointOverride(endpoint).region(Region.EU_WEST_3)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        registry.runFor(manager);
         ecr.createRepository(r -> r.repositoryName(REPOSITORY));
     }
 
     @AfterEach
     void deleteRepository() {
-        try {
-            ecr.deleteRepository(r -> r.repositoryName(REPOSITORY).force(true));
-            assertTrue(registry.failures.isEmpty(), registry.failures.toString());
-        } finally {
-            ecr.close();
-            registry.close();
-        }
+        ecr.deleteRepository(r -> r.repositoryName(REPOSITORY).force(true));
+        registry.close();
     }
 
     /** One byte, a few, more than 64 KB, the part size ECR asks for and the most it takes. */

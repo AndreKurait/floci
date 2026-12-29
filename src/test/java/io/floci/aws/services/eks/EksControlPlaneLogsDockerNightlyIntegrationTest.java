@@ -12,7 +12,6 @@ import io.floci.aws.services.cloudwatch.logs.model.LogStream;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
-import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -59,7 +58,7 @@ class EksControlPlaneLogsDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        boolean dockerAvailable = DockerAvailability.answers(dockerClient);
+        boolean dockerAvailable = isDockerAvailable();
         if (!dockerAvailable) {
             LOG.warn("Docker daemon is not available; skipping EksControlPlaneLogsDockerNightlyIntegrationTest");
         }
@@ -362,5 +361,14 @@ class EksControlPlaneLogsDockerNightlyIntegrationTest {
 
         eksClusterManager.stopCluster(cluster);
         assertNull(eksClusterManager.getLogHandle(cluster));
+    }
+
+    private boolean isDockerAvailable() {
+        try {
+            dockerClient.pingCmd().exec();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 }

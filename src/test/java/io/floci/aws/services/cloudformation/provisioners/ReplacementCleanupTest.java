@@ -303,6 +303,18 @@ class ReplacementCleanupTest {
         assertFalse(ReplacementCleanup.hasReplacement(r));
     }
 
+    @Test
+    void rollingBackAReplacedEcrRepositoryPutsItsEmptyOnDeleteBack() {
+        StackResource r = resource("app-new");
+        r.getAttributes().put(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, "true");
+        ReplacementCleanup.record(r, update("app-old"), Map.of(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, "false"));
+
+        assertTrue(ReplacementCleanup.rollback(r, (type, id, region) -> { }));
+
+        assertEquals("app-old", r.getPhysicalId());
+        assertEquals("false", r.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR));
+    }
+
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
         AthenaCfnProvisioner.RECURSIVE_DELETE_ATTR,

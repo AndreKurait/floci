@@ -300,6 +300,28 @@ class SnsCfnProvisionerTest {
         verify(sns).deleteTopic(TOPIC_ARN, REGION);
     }
 
+    @Test
+    void topicCreationStatusAvoidsListThenCreateRace() {
+        Topic createdByAnotherCaller = topic(TOPIC_ARN);
+        createdByAnotherCaller.setName("events");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION)))
+                .thenReturn(createdByAnotherCaller);
+        when(sns.createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION)))
+                .thenReturn(new SnsService.TopicCreation(createdByAnotherCaller, false));
+        when(sns.subscribe(eq(TOPIC_ARN), eq("https"), eq("http://wrong"), eq(REGION), anyMap()))
+                .thenThrow(new AwsException("InvalidParameter", "Endpoint scheme mismatch", 400));
+        when(sns.subscribeWithStatus(eq(TOPIC_ARN), eq("https"), eq("http://wrong"), eq(REGION), anyMap()))
+                .thenThrow(new AwsException("InvalidParameter", "Endpoint scheme mismatch", 400));
+
+        assertThrows(AwsException.class, () -> provision("AWS::SNS::Topic", """
+                {"TopicName":"events","Subscription":[
+                  {"Protocol":"https","Endpoint":"http://wrong"}]}
+                """));
+
+        verify(sns, never()).deleteTopic(TOPIC_ARN, REGION);
+        verify(sns, never()).listTopics(REGION);
+    }
+
     // Catches: a create that goes on with the topic CreateTopic answered, which somebody else made.
     @Test
     void aTopicSomebodyElseMadeIsNotTakenOver() {
@@ -1165,6 +1187,24 @@ class SnsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
 
         verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "1024", REGION);
+    }
+
+    // A stack that an earlier version paused holds a snapshot without the endpoint, so the rollback has to
+    // report the topic as not rolled back.
+    @Test
+    void aStoredSnapshotThatNamesNoRemovedSubscriptionDoesNotCountAsRolledBack() {
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Topic");
+        resource.setResourceType("AWS::SNS::Topic");
+        resource.setPhysicalId(TOPIC_ARN);
+        resource.setAttributes(new HashMap<>(Map.of(CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR, """
+                {"removedSubscription":true,"topicArn":"%s","region":"%s","attributes":{"DisplayName":"before"}}
+                """.formatted(TOPIC_ARN, REGION))));
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "before", REGION);
     }
 
     // Catches: a subscriber the update added stayed after the rollback, as an update that changed no key,

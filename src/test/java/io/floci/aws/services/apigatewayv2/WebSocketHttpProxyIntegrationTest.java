@@ -316,6 +316,12 @@ class WebSocketHttpProxyIntegrationTest {
     }
 
     @Test
+    void connectRoutePropagatesBackendRejectionStatusCode() throws Exception {
+        assertEquals(401, rejectedUpgradeStatus("/ws/" + apiId + "/beta?token=reject"));
+        assertEquals(403, rejectedUpgradeStatus("/ws/" + apiId + "/beta?token=forbidden"));
+    }
+
+    @Test
     void connectRoutePropagatesBackendRejectionStatusCodeAndBody() throws Exception {
         UpgradeRejectedException unauthorized = rejectedUpgrade("/ws/" + apiId + "/beta?token=reject");
         assertEquals(401, unauthorized.getStatus());
@@ -404,6 +410,21 @@ class WebSocketHttpProxyIntegrationTest {
 
             assertEquals(500, rejectedUpgrade("/ws/" + badBackendApiId + "/beta").getStatus());
             serverThread.join(5000);
+        }
+    }
+
+    private int rejectedUpgradeStatus(String uri) throws Exception {
+        WebSocketClient client = vertx.createWebSocketClient();
+        try {
+            WebSocketConnectOptions options = new WebSocketConnectOptions()
+                    .setHost("127.0.0.1")
+                    .setPort(baseUri.getPort())
+                    .setURI(uri);
+            ExecutionException failure = assertThrows(ExecutionException.class, () ->
+                    client.connect(options).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS));
+            return assertInstanceOf(UpgradeRejectedException.class, failure.getCause()).getStatus();
+        } finally {
+            client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
     }
 

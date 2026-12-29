@@ -1,24 +1,14 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AllocateAddressResponse;
 import software.amazon.awssdk.services.ec2.model.CreateKeyPairResponse;
-import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.RunInstancesRequest;
-import software.amazon.awssdk.services.iam.IamClient;
 
-import java.net.URI;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -30,24 +20,9 @@ import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class Ec2NamedKeysIamIntegrationTest {
+class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
 
-    private static final String IMAGE = "ami-1234567890abcdef0";
     private static final String EQUALS = "StringEquals";
-
-    @TestHTTPResource("/")
-    URI endpoint;
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    private Ec2Client admin;
-
-    @BeforeEach
-    void open() {
-        admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
-        cleanup.register(admin::close);
-    }
 
     /** A key pair by the name and the type it has, a new one by the type its request gives, else {@code rsa}. */
     @Test
@@ -69,7 +44,7 @@ class Ec2NamedKeysIamIntegrationTest {
             refused(() -> caller.deleteKeyPair(r -> r.keyName(plain.keyName()).dryRun(true)));
             refused(() -> caller.deleteKeyPair(r -> r.keyPairId(plain.keyPairId()).dryRun(true)));
         });
-        as(policy(allow("ec2:CreateKeyPair", "*", null, null, null),
+        as(policy(allow("ec2:CreateKeyPair"),
                 deny("ec2:CreateKeyPair", "key-pair/*", EQUALS, type, "rsa")), caller -> {
             String name = "named-keys-" + UUID.randomUUID();
             allowed(() -> caller.createKeyPair(r -> r.keyName(name).keyType("ed25519").dryRun(true)));
@@ -99,11 +74,11 @@ class Ec2NamedKeysIamIntegrationTest {
     void anElasticIpAddressIsCheckedOnItsAllocationItsDomainAndItsAddress() throws Exception {
         AllocateAddressResponse own = address();
         AllocateAddressResponse other = address();
-        String instance = instance();
+        String instance = instance(launch -> { });
         for (int round = 0; round < 2; round++) {
             for (String[] condition : new String[][] {{"ec2:AllocationId", own.allocationId()},
                     {"ec2:PublicIpAddress", own.publicIp()}}) {
-                as(policy(allow("ec2:AssociateAddress", "*", null, null, null),
+                as(policy(allow("ec2:AssociateAddress"),
                         deny("ec2:AssociateAddress", "elastic-ip/*", EQUALS, condition[0], condition[1])), caller -> {
                     refused(() -> caller.associateAddress(r -> r.allocationId(own.allocationId())
                             .instanceId(instance).dryRun(true)));
@@ -138,12 +113,12 @@ class Ec2NamedKeysIamIntegrationTest {
     void anInstanceIsCheckedOnTheProfileTheRequestGivesIt() throws Exception {
         String web = profile("web");
         String other = profile("other");
-        String instance = instance();
-        String association = admin.associateIamInstanceProfile(r -> r.instanceId(instance())
+        String instance = instance(launch -> { });
+        String association = admin.associateIamInstanceProfile(r -> r.instanceId(instance(launch -> { }))
                 .iamInstanceProfile(profile -> profile.arn(other))).iamInstanceProfileAssociation().associationId();
         String associate = "ec2:AssociateIamInstanceProfile";
         String replace = "ec2:ReplaceIamInstanceProfileAssociation";
-        as(policy(allow("iam:PassRole", "*", null, null, null),
+        as(policy(allow("iam:PassRole"),
                 allow(associate, "instance/*", "ArnEquals", "ec2:NewInstanceProfile", web),
                 allow(replace, "instance/*", "ArnEquals", "ec2:NewInstanceProfile", web)), caller -> {
             caller.replaceIamInstanceProfileAssociation(r -> r.associationId(association)
@@ -166,40 +141,12 @@ class Ec2NamedKeysIamIntegrationTest {
     }
 
     private static void launch(Ec2Client caller, Consumer<RunInstancesRequest.Builder> with) {
-        caller.runInstances(r -> with.accept(r.imageId(IMAGE).instanceType(InstanceType.T3_MICRO).minCount(1)
-                .maxCount(1).dryRun(true)));
-    }
-
-    private void as(String policy, Consumer<Ec2Client> calls) throws Exception {
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "named-keys-", "named", policy);
-                Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
-                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
-            calls.accept(caller);
-        }
+        caller.runInstances(dryRun(with));
     }
 
     private static String launchAllowedBut(String resource, String operator, String key, String value) {
-        return policy(allow("ec2:RunInstances", "*", null, null, null),
+        return policy(allow("ec2:RunInstances"),
                 deny("ec2:RunInstances", resource, operator, key, value));
-    }
-
-    private static String policy(String... statements) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
-    }
-
-    private static String allow(String action, String resource, String operator, String key, String value) {
-        return statement("Allow", action, resource, operator, key, value);
-    }
-
-    private static String deny(String action, String resource, String operator, String key, String value) {
-        return statement("Deny", action, resource, operator, key, value);
-    }
-
-    private static String statement(String effect, String action, String resource, String operator, String key,
-                                    String value) {
-        return "{\"Effect\":\"" + effect + "\",\"Action\":\"" + action + "\",\"Resource\":\""
-                + ("*".equals(resource) ? "*" : "arn:aws:ec2:*:*:" + resource) + "\"" + (operator == null ? ""
-                : ",\"Condition\":{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}") + "}";
     }
 
     private CreateKeyPairResponse keyPair(String type) {
@@ -229,32 +176,5 @@ class Ec2NamedKeysIamIntegrationTest {
         admin.createPlacementGroup(r -> r.groupName(name).strategy("spread"));
         cleanup.register(() -> admin.deletePlacementGroup(r -> r.groupName(name)));
         return name;
-    }
-
-    private static String name(String profile) {
-        return profile.substring(profile.lastIndexOf('/') + 1);
-    }
-
-    /** An instance profile with a role EC2 may take, and its ARN. */
-    private String profile(String stem) {
-        String name = stem + "-" + UUID.randomUUID();
-        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint);
-        cleanup.register(iam::close);
-        iam.createRole(r -> r.roleName(name).assumeRolePolicyDocument("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},
-                "Action":"sts:AssumeRole"}]}"""));
-        cleanup.register(() -> iam.deleteRole(r -> r.roleName(name)));
-        String arn = iam.createInstanceProfile(r -> r.instanceProfileName(name)).instanceProfile().arn();
-        cleanup.register(() -> iam.deleteInstanceProfile(r -> r.instanceProfileName(name)));
-        iam.addRoleToInstanceProfile(r -> r.instanceProfileName(name).roleName(name));
-        cleanup.register(() -> iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(name).roleName(name)));
-        return arn;
-    }
-
-    private String instance() {
-        String instance = admin.runInstances(r -> r.imageId(IMAGE).instanceType(InstanceType.T3_MICRO).minCount(1)
-                .maxCount(1)).instances().getFirst().instanceId();
-        cleanup.register(() -> admin.terminateInstances(r -> r.instanceIds(instance)));
-        return instance;
     }
 }

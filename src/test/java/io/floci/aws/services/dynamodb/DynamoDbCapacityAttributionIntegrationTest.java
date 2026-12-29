@@ -1,9 +1,11 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
@@ -15,9 +17,9 @@ import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndex;
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes;
 import software.amazon.awssdk.services.dynamodb.model.PutRequest;
+import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -33,13 +35,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(45)
 class DynamoDbCapacityAttributionIntegrationTest {
-    final DynamoDbOwnedScope scope =
-            new DynamoDbOwnedScope("capacity-attribution-", "dynamodb-capacity-attribution-wire", false);
+    @RegisterExtension
+    final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("capacity-attribution-");
     private Instant start;
+    private TableDescription other;
 
     @BeforeEach
     void createOwnedProvisionedTableAndIndex() {
-        scope.open(null, false);
         start = Instant.ofEpochSecond(Instant.now().getEpochSecond() / 60 * 60 - 60);
         createProvisionedTable(scope.table);
     }
@@ -67,16 +69,14 @@ class DynamoDbCapacityAttributionIntegrationTest {
         if (selected.equals(scope.table)) {
             scope.createTable(request);
         } else {
-            scope.observations.put("otherTable", selected);
-            scope.createOtherTable(request);
+            other = scope.createActive(request);
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"gsi-identical", "gsi-key-change", "gsi-key-removal", "missing-delete",
             "gsi-scan", "lsi-query", "lsi-scan", "lsi-query-fetch", "multi-batch-write", "multi-batch-get"})
-    void tableIndexAndBatchAttributionRemainWithinTheRequestOwner(String operation) throws IOException {
-        scope.observations.put("operation", operation);
+    void tableIndexAndBatchAttributionRemainWithinTheRequestOwner(String operation) {
         Map<String, Totals> expected = new LinkedHashMap<>();
         switch (operation) {
             case "gsi-identical", "gsi-key-change", "gsi-key-removal" -> {
@@ -149,15 +149,15 @@ class DynamoDbCapacityAttributionIntegrationTest {
             }
             default -> throw new IllegalArgumentException(operation);
         }
-        scope.observations.put("measuredResponse", scope.wire.lastResponse());
-        scope.observations.put("expected", expected);
         assertEquals(configuration(scope.initialTable), configuration(scope.describe()));
-        scope.otherTables().forEach((name, initial) ->
-                assertEquals(configuration(initial), configuration(scope.describe(name))));
+        if (other != null) {
+            assertEquals(configuration(other), configuration(scope.describe(other.tableName())));
+        }
         expected.forEach(this::assertConsumption);
-        try (CloudWatchClient otherAccount = scope.client(CloudWatchClient.builder(),
-                Long.toString(Long.parseLong(scope.account) + 1), Region.US_EAST_1);
-             CloudWatchClient otherRegion = scope.client(CloudWatchClient.builder(), scope.account, Region.US_WEST_2)) {
+        try (CloudWatchClient otherAccount = AwsTestClients.create(CloudWatchClient.builder(),
+                TestAccounts.randomId(), Region.US_EAST_1);
+             CloudWatchClient otherRegion = AwsTestClients.create(CloudWatchClient.builder(),
+                     scope.account, Region.US_WEST_2)) {
             for (String selected : expected.keySet()) {
                 for (String metric : List.of("ConsumedReadCapacityUnits", "ConsumedWriteCapacityUnits")) {
                     for (boolean index : List.of(false, true)) {
@@ -186,7 +186,6 @@ class DynamoDbCapacityAttributionIntegrationTest {
             Totals actual = new Totals(sum(selected, "ConsumedReadCapacityUnits", false),
                     sum(selected, "ConsumedWriteCapacityUnits", false), sum(selected, "ConsumedReadCapacityUnits", true),
                     sum(selected, "ConsumedWriteCapacityUnits", true));
-            scope.observations.put("observed-" + selected, actual);
             assertEquals(expected, actual, "Each positive total must come from real SDK item requests");
         });
         assertTrue(scope.metrics.getMetricStatistics(request -> request.namespace("AWS/DynamoDB")
@@ -229,9 +228,4 @@ class DynamoDbCapacityAttributionIntegrationTest {
     }
 
     private record Totals(double tableRead, double tableWrite, double indexRead, double indexWrite) {}
-
-    @AfterEach
-    void removeOwnedTablesThenSaveCapture() throws IOException {
-        scope.independentlyRemoveOwnedResourcesThenSaveCapture();
-    }
 }
