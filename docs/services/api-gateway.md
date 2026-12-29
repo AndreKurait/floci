@@ -476,8 +476,15 @@ header at all, so Floci accepts any media type on this route and dispatches on `
 
 The CSV header row is addressed by name, not position. AWS's own column set is
 `Name,Key,Description,Enabled,UsagePlanIds`; a `Key` column is required, and a missing `Enabled`
-column defaults to `true`. Duplicate key values are reported in the `warnings` array, and
-`failonwarnings=true` turns those warnings into a `BadRequestException`.
+column defaults to `true`. A record whose key value an API key has already overwrites that key's name,
+description and `enabled`, as [AWS describes it](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-key-file-format.html),
+and answers its id; of two records with the same value the later one stands. A record AWS doesn't take, such as one
+whose value is shorter than 20 characters, is skipped with a line in the `warnings` array. `failonwarnings=true`
+answers such an import with a `BadRequestException` that lists the warnings, and keeps the keys it stored, as AWS does.
+`UsagePlanIds` is not applied: use `CreateUsagePlanKey`.
+
+`CreateApiKey` refuses a `value` shorter than 20 or longer than 128 characters, or with a space at either end, and a
+`name` longer than 1,024 characters, with AWS's texts. Keys stored before that rule keep working.
 
 #### `enabled` defaults to `false`
 
@@ -503,7 +510,7 @@ explicitly request values.
 
 `CreateApiKey` with the value of another key of the Region is refused with `ConflictException`
 ("API Key already exists"), and `CreateUsagePlanKey` for a key the plan already has with
-"API Key is already subscribed to Usage Plan". An import takes a value that a key already has.
+"API Key is already subscribed to Usage Plan". An import overwrites the key that has the value.
 
 #### Revocation
 

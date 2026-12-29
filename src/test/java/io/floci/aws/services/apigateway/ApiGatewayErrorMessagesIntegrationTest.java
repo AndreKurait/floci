@@ -194,7 +194,7 @@ class ApiGatewayErrorMessagesIntegrationTest {
                 400, "BadRequestException", "/domainName Invalid request input", "/domainnames/imm.example.com");
         given().contentType("text/csv").body("not,a,key,import\n").queryParam("format", "csv")
                 .post("/apikeys?mode=import").then().statusCode(400)
-                .body("message", equalTo("Invalid API Key import content specified for format: csv"));
+                .body("message", equalTo("Missing required column 'Name' "));
         given().contentType(JSON).body("{\"swagger\": \"2.0\", \"info\": {\"title\": \"broken\" ")
                 .post("/restapis?mode=import").then().statusCode(400)
                 .body("message", equalTo("Invalid OpenAPI input."));

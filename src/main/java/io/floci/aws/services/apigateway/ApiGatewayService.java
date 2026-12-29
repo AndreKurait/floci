@@ -102,6 +102,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -2489,9 +2490,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     // ──────────────────────────── API Keys ────────────────────────────
 
     public ApiKey createApiKey(String region, Map<String, Object> request) {
+        String supplied = (String) request.get("value");
+        String value = supplied == null || supplied.isBlank() ? null : supplied;
+        apiKeyRefusal((String) request.get("name"), value)
+                .ifPresent(refusal -> {
+                    throw new AwsException("BadRequestException", refusal, 400);
+                });
         synchronized (usagePlanLock) {
-            String value = (String) request.get("value");
-            if (value != null && !value.isBlank()
+            if (value != null
                     && getApiKeys(region).stream().anyMatch(key -> value.equals(key.getValue()))) {
                 throw new AwsException("ConflictException", "API Key already exists", 409);
             }
@@ -2537,70 +2543,136 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return apiKey;
     }
 
-    /** Result of ImportApiKeys: the generated key ids plus any non-fatal warnings raised for the CSV. */
+    /** Result of ImportApiKeys: the ids of the keys plus any non-fatal warnings raised for the CSV. */
     public record ImportApiKeysResult(List<String> ids, List<String> warnings) {}
+
+    /** One record of an imported file. */
+    private record ImportedApiKey(String name, String value, String description, boolean enabled) {}
 
     /**
      * Imports API keys from the AWS CSV format. AWS ships a TitleCase header
      * ({@code Name,Key,Description,Enabled,UsagePlanIds}); columns are addressed by name rather than
-     * position, and {@code value} is accepted as an alias for {@code Key}.
+     * position, and {@code value} is accepted as an alias for {@code Key}. A key whose value is there already
+     * is overwritten, not added a second time: the older one would stay usable however the file sets it. Of two
+     * records with one value the later stands. A record AWS can't take is skipped with a warning, and
+     * {@code failOnWarnings} refuses the call but keeps the keys it stored, as AWS does.
      */
-    public ImportApiKeysResult importApiKeys(String region, String csv) {
-        List<List<String>> rows;
-        try {
-            rows = ApiKeyCsvParser.parse(csv);
-        } catch (IllegalArgumentException e) {
-            throw new AwsException("BadRequestException", "Invalid CSV: " + e.getMessage(), 400);
+    public ImportApiKeysResult importApiKeys(String region, String csv, boolean failOnWarnings) {
+        List<String> warnings = new ArrayList<>();
+        List<ImportedApiKey> imported = readApiKeys(csv, warnings);
+        Set<String> ids = new LinkedHashSet<>();
+        synchronized (usagePlanLock) {
+            for (ImportedApiKey key : imported) {
+                storeImportedApiKey(region, key).forEach(stored -> ids.add(stored.getId()));
+            }
         }
-        if (rows.isEmpty()) {
-            throw new AwsException("BadRequestException", "CSV body is empty", 400);
+        if (failOnWarnings && !warnings.isEmpty()) {
+            throw new AwsException("BadRequestException",
+                    "Warnings found during import:\n\t" + String.join("\n\t", warnings), 400);
         }
+        return new ImportApiKeysResult(List.copyOf(ids), warnings);
+    }
+
+    private static List<ImportedApiKey> readApiKeys(String csv, List<String> warnings) {
+        if (csv == null || csv.isEmpty()) {
+            throw new AwsException("BadRequestException", "1 validation error detected: Value null at 'body' failed "
+                    + "to satisfy constraint: Member must not be null", 400);
+        }
+        List<List<String>> rows = csvRows(csv);
         List<String> header = rows.get(0);
         Map<String, Integer> columns = new HashMap<>();
         for (int i = 0; i < header.size(); i++) {
-            String column = header.get(i);
-            if (column == null) {
-                continue;
-            }
-            columns.putIfAbsent(column.trim().toLowerCase(Locale.ROOT), i);
+            columns.putIfAbsent(header.get(i).trim().toLowerCase(Locale.ROOT), i);
         }
         int nameIndex = columns.getOrDefault("name", -1);
         int keyIndex = columns.containsKey("key") ? columns.get("key") : columns.getOrDefault("value", -1);
-        if (nameIndex < 0 || keyIndex < 0) {
+        if (keyIndex < 0 || nameIndex < 0) {
             throw new AwsException("BadRequestException",
-                    "Invalid API Key import content specified for format: csv", 400);
+                    "Missing required column '" + (keyIndex < 0 ? "Key" : "Name") + "' ", 400);
         }
         int descriptionIndex = columns.getOrDefault("description", -1);
         int enabledIndex = columns.getOrDefault("enabled", -1);
 
-        List<String> ids = new ArrayList<>();
-        List<String> warnings = new ArrayList<>();
-        Set<String> seenValues = new HashSet<>();
+        Map<String, ImportedApiKey> imported = new LinkedHashMap<>();
         for (int i = 1; i < rows.size(); i++) {
             List<String> row = rows.get(i);
+            if (row.size() == 1 && row.get(0).isBlank()) {
+                continue;
+            }
             String name = csvCell(row, nameIndex);
             String value = csvCell(row, keyIndex);
-            if (name.isEmpty() || value.isEmpty()) {
-                throw new AwsException("BadRequestException", "Invalid CSV row", 400);
+            Optional<String> refusal = name.isEmpty() ? Optional.of("API Key name must be specified")
+                    : apiKeyRefusal(name, value);
+            if (refusal.isPresent()) {
+                warnings.add("Skipped invalid record: " + i + ". " + refusal.get());
+                continue;
             }
-            if (!seenValues.add(value)) {
-                warnings.add("Duplicate key value on row " + i + " for API key '" + name + "'");
-            }
+            String description = csvCell(row, descriptionIndex);
             String enabled = csvCell(row, enabledIndex);
-            Map<String, Object> request = new HashMap<>();
-            request.put("name", name);
-            request.put("value", value);
             // Absent or blank Enabled means enabled, matching the AWS default.
-            request.put("enabled", enabled.isEmpty() || Boolean.parseBoolean(enabled));
+            imported.put(value, new ImportedApiKey(name, value, description.isEmpty() ? null : description,
+                    enabled.isEmpty() || Boolean.parseBoolean(enabled)));
+        }
+        return List.copyOf(imported.values());
+    }
+
+    private static List<List<String>> csvRows(String csv) {
+        boolean text = csv.chars().noneMatch(c -> c < ' ' && c != '\n' && c != '\r' && c != '\t');
+        try {
+            if (text) {
+                return ApiKeyCsvParser.parse(csv);
+            }
+        } catch (IllegalArgumentException unclosedQuote) {
+            LOG.debugv("The imported API keys are no CSV: {0}", unclosedQuote.getMessage());
+        }
+        throw new AwsException("BadRequestException",
+                "Invalid API Key import content specified for format: csv", 400);
+    }
+
+    /**
+     * What AWS answers for a key's name or value it doesn't take, the same alone and in an imported file.
+     *
+     * @param value null for a key whose value is generated
+     */
+    private static Optional<String> apiKeyRefusal(String name, String value) {
+        if (name != null && name.length() > 1024) {
+            return Optional.of("Invalid API Key name, can be at most 1024 characters.");
+        }
+        if (value == null) {
+            return Optional.empty();
+        }
+        if (value.length() < 20) {
+            return Optional.of("API Key value should be at least 20 characters");
+        }
+        if (value.length() > 128) {
+            return Optional.of("API Key value exceeds maximum size of 128 characters");
+        }
+        return value.equals(value.strip()) ? Optional.empty()
+                : Optional.of("Invalid API Key value specified. Must not have leading or trailing space.");
+    }
+
+    /** The keys that have the record's value now: the new one, or each one that had it. Under the plan lock. */
+    private List<ApiKey> storeImportedApiKey(String region, ImportedApiKey imported) {
+        List<ApiKey> standing = getApiKeys(region).stream()
+                .filter(key -> imported.value().equals(key.getValue())).toList();
+        if (standing.isEmpty()) {
+            Map<String, Object> request = new HashMap<>();
+            request.put("name", imported.name());
+            request.put("value", imported.value());
+            request.put("enabled", imported.enabled());
             // The CSV Key column is the key VALUE; AWS generates a separate id for the key itself.
             request.put("generateDistinctId", true);
-            String description = csvCell(row, descriptionIndex);
-            if (!description.isEmpty()) {
-                request.put("description", description);
-            }
-            ids.add(storeApiKey(region, request).getId());
+            request.put("description", imported.description());
+            return List.of(storeApiKey(region, request));
         }
-        return new ImportApiKeysResult(ids, warnings);
+        for (ApiKey key : standing) {
+            key.setName(imported.name());
+            key.setDescription(imported.description());
+            key.setEnabled(imported.enabled());
+            key.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
+            apiKeyStore.put(apiKeyGlobalKey(region, key.getId()), key);
+        }
+        return standing;
     }
 
     /** Reads one CSV cell by column index, tolerating rows shorter than the header. */

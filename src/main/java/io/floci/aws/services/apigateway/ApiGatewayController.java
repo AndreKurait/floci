@@ -847,14 +847,15 @@ public class ApiGatewayController {
     }
 
     private Response importApiKeys(HttpHeaders headers, String mode, String format, boolean failOnWarnings, String body) {
-        if (!"import".equals(mode) || !"csv".equals(format)) {
+        if (format != null && !"csv".equals(format)) {
+            throw new AwsException("BadRequestException", "1 validation error detected: Value '" + format
+                    + "' at 'format' failed to satisfy constraint: Member must satisfy enum value set: [csv]", 400);
+        }
+        if (!"import".equals(mode) || format == null) {
             throw new AwsException("BadRequestException", "mode=import and format=csv are required", 400);
         }
         String region = regionResolver.resolveRegion(headers);
-        ApiGatewayService.ImportApiKeysResult result = service.importApiKeys(region, body);
-        if (failOnWarnings && !result.warnings().isEmpty()) {
-            throw new AwsException("BadRequestException", String.join("; ", result.warnings()), 400);
-        }
+        ApiGatewayService.ImportApiKeysResult result = service.importApiKeys(region, body, failOnWarnings);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode idArray = root.putArray("ids");
         result.ids().forEach(idArray::add);

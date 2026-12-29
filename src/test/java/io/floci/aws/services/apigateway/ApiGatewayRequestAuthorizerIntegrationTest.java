@@ -836,7 +836,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
 
         // Create API key + usage plan linked to this (apiId, stage)
         given().contentType(ContentType.JSON)
-                .body("{\"name\":\"test-key\",\"value\":\"my-secret-api-key\",\"enabled\":true}")
+                .body("{\"name\":\"test-key\",\"value\":\"my-secret-api-key-value\",\"enabled\":true}")
                 .when().post("/apikeys")
                 .then().statusCode(201);
 
@@ -849,7 +849,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
         // mistaken for its id: this guards against an implementation that assumes id == value.
         given().contentType(ContentType.JSON)
                 .body("""
-                        {"name":"test-key-distinct","value":"my-distinct-api-key","enabled":true,"generateDistinctId":true}
+                        {"name":"test-key-distinct","value":"my-distinct-api-key-value","enabled":true,"generateDistinctId":true}
                         """)
                 .when().post("/apikeys")
                 .then().statusCode(201);
@@ -858,7 +858,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
                 .when().get("/apikeys?limit=500")
                 .then().statusCode(200)
                 .extract().path("item.find { it.name == 'test-key-distinct' }.id");
-        assertNotEquals("my-distinct-api-key", apiKeyDistinctKeyId,
+        assertNotEquals("my-distinct-api-key-value", apiKeyDistinctKeyId,
                 "generateDistinctId must produce an id different from the key value");
 
         String planId = given().contentType(ContentType.JSON)
@@ -889,7 +889,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
     void apiKey_identityApiKeyPopulatedWhenHeaderMatches() throws Exception {
         String response = given()
                 .header("Authorization", "Bearer test")
-                .header("x-api-key", "my-secret-api-key")
+                .header("x-api-key", "my-secret-api-key-value")
                 .when().get("/execute-api/" + apiKeyApiId + "/prod/secure")
                 .then().statusCode(200)
                 .extract().asString();
@@ -899,7 +899,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
         assertNotNull(receivedEventStr);
         JsonNode event = OBJECT_MAPPER.readTree(receivedEventStr);
 
-        assertEquals("my-secret-api-key",
+        assertEquals("my-secret-api-key-value",
                 event.path("requestContext").path("identity").path("apiKey").asString(null),
                 "identity.apiKey must equal the matched usage plan key value");
         assertEquals(apiKeyKeyId,
@@ -912,7 +912,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
     void apiKey_identityApiKeyIdDiffersFromValueWhenGenerateDistinctId() throws Exception {
         String response = given()
                 .header("Authorization", "Bearer test")
-                .header("x-api-key", "my-distinct-api-key")
+                .header("x-api-key", "my-distinct-api-key-value")
                 .when().get("/execute-api/" + apiKeyApiId + "/prod/secure")
                 .then().statusCode(200)
                 .extract().asString();
@@ -923,7 +923,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
         JsonNode event = OBJECT_MAPPER.readTree(receivedEventStr);
         JsonNode identity = event.path("requestContext").path("identity");
 
-        assertEquals("my-distinct-api-key", identity.path("apiKey").asString(null),
+        assertEquals("my-distinct-api-key-value", identity.path("apiKey").asString(null),
                 "identity.apiKey must equal the matched usage plan key value");
         assertEquals(apiKeyDistinctKeyId, identity.path("apiKeyId").asString(null),
                 "identity.apiKeyId must equal the key's id even when it differs from its value");
