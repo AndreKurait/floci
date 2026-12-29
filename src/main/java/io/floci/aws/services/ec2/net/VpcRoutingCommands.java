@@ -204,6 +204,10 @@ final class VpcRoutingCommands {
      * dropped meanwhile sends it again only after a second. A command that fails ends the script, with those
      * destinations still closed.
      *
+     * <p>A namespace without a rule is closed, by its guard or because it is new. It has nothing to interrupt, so it gets
+     * its rules only once all routes are written, and stays closed when a command fails or the script is killed. One that
+     * does not say what it has is closed for that time as well, so that what a change withdraws is never left open.
+     *
      * @param chains makes the table and its chains where they are missing, each dropping what no rule accepts
      * @param exit the chain that everything leaving the namespace passes
      * @param routes for each destination, the rest of its route as {@code ip route} takes and prints it
@@ -216,11 +220,15 @@ final class VpcRoutingCommands {
         routes.forEach((destination, way) -> script.append(destination).append(' ').append(way).append('\n'));
         script.append("'\n").append(ROUTE_CHANGES)
                 // No pipe feeds nft: a shell takes no notice when what writes into one fails, and nft accepts nothing at all.
-                .append("rules='").append(chains).append(rules).append("'\n")
+                .append("guard='").append(chains).append("flush table ").append(exit, 0, exit.lastIndexOf(' '))
+                .append("\n'\nrules='").append(chains).append(rules).append("'\n")
+                // Every rule in this chain counts its packets.
+                .append("shut=\ncase \"$(nft list chain ").append(exit)
+                .append(" 2>/dev/null)\" in *counter*) first=$rules ;; *) first=$guard shut=1 ;; esac\n")
                 // Inserted last, so ahead of every rule that accepts.
-                .append("drop=\n[ -z \"$closed\" ] || drop=\"insert rule ").append(exit)
+                .append("drop=\n[ -n \"$shut\" ] || [ -z \"$closed\" ] || drop=\"insert rule ").append(exit)
                 .append(" ip daddr { ${closed%, } } counter drop\"\n")
-                .append("nft -f - <<FLOCI_RULES\n$rules$drop\nFLOCI_RULES\n")
+                .append("nft -f - <<FLOCI_RULES\n$first$drop\nFLOCI_RULES\n")
                 .append(forgetNeighbors(neighbors));
         if (commands.isEmpty()) {
             script.append("[ -z \"$changes\" ] || ");
@@ -228,7 +236,7 @@ final class VpcRoutingCommands {
         script.append("ip -4 -batch - <<FLOCI_ROUTES\n");
         commands.forEach(command -> script.append(command).append('\n'));
         return script.append("$changes\nFLOCI_ROUTES\n")
-                .append("[ -z \"$closed\" ] || nft -f - <<FLOCI_RULES\n$rules\nFLOCI_RULES\n").toString();
+                .append("[ -z \"$closed$shut\" ] || nft -f - <<FLOCI_RULES\n$rules\nFLOCI_RULES\n").toString();
     }
 
     private static void appendResolverEgress(StringBuilder rules, List<String> resolvers) {
