@@ -311,7 +311,10 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
         assertUnchanged(callerRoot, callersQueue);
     }
 
-    /** Another account's caller may name an event bus or a resource of the bus's account as the target. */
+    /**
+     * Another account's caller may name an event bus or a resource of the bus's account as the target. An event bus
+     * needs a role, which that caller may not pass, so it names one that is a target already and keeps its role.
+     */
     @Test
     void anotherAccountPutsNoTargetOutsideTheBussAccountButAnEventBus() {
         allowOnBus("\"events:*\"", "");
@@ -320,8 +323,11 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
                 .targets(Target.builder().id("mine").arn(callersQueue.arn()).build())));
         assertEquals(List.of("t"), targetIds(owner));
 
-        caller.putTargets(r -> r.rule(RULE).eventBusName(busArn)
-                .targets(Target.builder().id("bus").arn(busArn.replace(OWNER, CALLER)).build()));
+        Target anotherBus = Target.builder().id("bus").arn(busArn.replace(OWNER, CALLER)).build();
+        String ownersRole = roleOf(OWNER, "events.amazonaws.com");
+        owner.putTargets(r -> r.rule(RULE).eventBusName(bus)
+                .targets(anotherBus.toBuilder().roleArn(ownersRole).build()));
+        caller.putTargets(r -> r.rule(RULE).eventBusName(busArn).targets(anotherBus));
         owner.putTargets(r -> r.rule(RULE).eventBusName(bus)
                 .targets(Target.builder().id("theirs").arn(callersQueue.arn()).build()));
         assertEquals(List.of("bus", "t", "theirs"), targetIds(owner).stream().sorted().toList());
