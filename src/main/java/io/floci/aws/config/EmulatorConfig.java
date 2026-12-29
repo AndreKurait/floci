@@ -1753,6 +1753,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("0")
         long vpcAssociationControlPlaneDelayMs();
+
+        /**
+         * Whether an alias of a public zone may lead to a record of another public hosted zone, also one of another
+         * account. The documentation allows only the alias's own zone, so this is off by default. AWS's own services
+         * with a zone for each of their cells have such aliases.
+         */
+        @WithDefault("false")
+        boolean aliasesAcrossZones();
     }
 
     interface ConfigServiceConfig {
