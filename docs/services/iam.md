@@ -4317,7 +4317,8 @@ role each passes:
   ARN assumeRole at creation", "Runbook parameter supplied for AssumeRole when the automation is started"), and its
   troubleshooting page names the check at start ("The user attempting to start the automation doesn't have PassRole
   permission for the assume role"). The runbook is the one its `DocumentName` (a remediation's
-  `TargetId`) names at the version its `DocumentVersion` (`TargetVersion`) names, as Floci's SSM holds it. A runbook
+  `TargetId`) names at the version its `DocumentVersion` (`TargetVersion`) names, as Floci's SSM holds it, or at its
+  default version where the request names none or `$DEFAULT`, as an automation runs it. A runbook
   AWS owns, which Floci's SSM holds no copy of, passes the role the request gives the parameter its page in the
   Automation Runbook Reference describes as "the AWS Identity and Access Management (IAM) role that allows Systems
   Manager Automation to perform the actions on your behalf", the parameter the Automation variables page's example

@@ -29,15 +29,24 @@ class SsmServiceRunbookTest {
         ssmService.updateDocument("restart", SECOND, REGION);
     }
 
+    // Catches: a request without a version that is checked for the role of the newest version, while the default one,
+    // which an update leaves as it was, runs with another.
     @Test
-    void aRunbookIsReadAtTheVersionTheRequestNamesOrElseItsCurrentOne() {
-        for (String version : new String[] {null, "$DEFAULT", "$LATEST", "2"}) {
+    void aRunbookIsReadAtTheVersionTheRequestNamesOrElseItsDefaultOne() {
+        for (String version : new String[] {null, "$DEFAULT", "1"}) {
+            assertEquals(Optional.of(FIRST), ssmService.runbook("restart", version, REGION), version);
+        }
+        for (String version : new String[] {"$LATEST", "2"}) {
             assertEquals(Optional.of(SECOND), ssmService.runbook("restart", version, REGION), version);
         }
+        assertEquals(Optional.empty(), ssmService.runbook("restart", "9", REGION));
+
+        ssmService.updateDocumentDefaultVersion("restart", "2", REGION);
+
+        assertEquals(Optional.of(SECOND), ssmService.runbook("restart", null, REGION));
         assertEquals(Optional.of(SECOND), ssmService.runbook(
                 "arn:aws:ssm:us-east-1:000000000000:document/restart", null, REGION));
         assertEquals(Optional.of(FIRST), ssmService.runbook("restart", "1", REGION));
-        assertEquals(Optional.empty(), ssmService.runbook("restart", "9", REGION));
     }
 
     @Test

@@ -1918,7 +1918,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
 
     /**
      * The content of the Automation runbook an automation runs, by the name or ARN its request gives, at the version it
-     * gives (the document's current one for none, {@code $DEFAULT} or {@code $LATEST}), for the {@code iam:PassRole}
+     * gives (the document's default one for none, which an update leaves as it was), for the {@code iam:PassRole}
      * check of the role its {@code assumeRole} gives; empty for a document the caller cannot run, one of another type,
      * or a version whose content Floci did not keep.
      */
@@ -1934,11 +1934,9 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         if (!"Automation".equals(document.getDocumentType())) {
             return Optional.empty();
         }
-        if (version == null || "$DEFAULT".equals(version) || "$LATEST".equals(version)
-                || version.equals(String.valueOf(document.getDocumentVersion()))) {
-            return Optional.ofNullable(document.getContent());
-        }
-        return Optional.ofNullable(document.getContentForVersion(version));
+        String run = version == null || "$DEFAULT".equals(version) ? String.valueOf(document.getDefaultVersion())
+                : "$LATEST".equals(version) ? String.valueOf(document.getDocumentVersion()) : version;
+        return Optional.ofNullable(document.getContentForVersion(run));
     }
 
     public static String documentArn(String region, String accountId, String name) {
