@@ -11,6 +11,8 @@ The normal runtime starts with no landing zone. `ListLandingZones` returns an em
 
 Landing zones are isolated by caller account and Region. Create, update, reset, and delete operations create operation identifiers that are recorded per account and Region. Unknown or evicted operation identifiers return `ResourceNotFoundException`; Floci does not fabricate successful operation results for identifiers it never issued.
 
+`DeleteLandingZone` disables the Region's enabled controls and enabled baselines too, deregistering their organizational units, as [AWS's decommissioning](https://docs.aws.amazon.com/controltower/latest/userguide/decommissioning-process-overview.html) does; the units themselves stay.
+
 Landing-zone versions must match the AWS version shape `digit.digit`, with one or more digits on each side of the period. Duplicate create state returns `ConflictException`, and reads or mutations against an unknown landing-zone ARN return `ResourceNotFoundException`.
 
 ## Baselines
@@ -39,7 +41,7 @@ With IAM enforcement enabled, Control Tower uses generated SDK routes and reques
 | `GetLandingZone` | `POST /get-landingzone` | Returns the landing zone by ARN |
 | `CreateLandingZone` | `POST /create-landingzone` | Creates a landing zone and operation identifier |
 | `UpdateLandingZone` | `POST /update-landingzone` | Updates manifest, version, and remediation settings |
-| `DeleteLandingZone` | `POST /delete-landingzone` | Deletes the landing zone and records a delete operation |
+| `DeleteLandingZone` | `POST /delete-landingzone` | Deletes the landing zone with its enabled controls and baselines and records a delete operation |
 | `ResetLandingZone` | `POST /reset-landingzone` | Validates the landing zone and records a reset operation |
 | `GetLandingZoneOperation` | `POST /get-landingzone-operation` | Reads a previously issued operation |
 | `ListLandingZoneOperations` | `POST /list-landingzone-operations` | Lists recorded operations with filtering and pagination |

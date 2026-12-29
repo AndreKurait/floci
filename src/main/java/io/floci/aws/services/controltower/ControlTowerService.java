@@ -266,6 +266,12 @@ public class ControlTowerService {
         return opId;
     }
 
+    /**
+     * Decommissions the landing zone. Its enabled controls, its registered organizational units and what governs them
+     * go with it: Control Tower "disables each detective control [...] each preventive control by removing service
+     * control policies (SCPs)" and "deletes records related to customer-created OUs" (AWS Control Tower User Guide,
+     * Overview of the decommissioning process). They go first, so that a delete a store refuses can be sent again.
+     */
     public synchronized String deleteLandingZone(String accountId, String region, JsonNode request) {
         requireObject(request, "Request body");
         String landingZoneIdentifier = requireText(request, "landingZoneIdentifier");
@@ -276,6 +282,15 @@ public class ControlTowerService {
             throw new AwsException("ResourceNotFoundException",
                     "Landing zone not found: " + landingZoneIdentifier, 404);
         }
+        migrateLegacyEnabledBaselines(region);
+        for (EnabledBaseline baseline : enabledBaselineStore.scan(key -> key.startsWith(region + "::"))) {
+            if (isControlTowerOuBaseline(baseline.getBaselineIdentifier())) {
+                removeGovernance(accountId, region, baseline.getTargetIdentifier());
+            }
+            enabledBaselineStore.delete(
+                    enabledBaselineKey(region, baseline.getTargetIdentifier(), baseline.getBaselineIdentifier()));
+        }
+        controlService.removeFromRegion(region);
         landingZoneStore.delete(region);
 
         String opId = UUID.randomUUID().toString();
