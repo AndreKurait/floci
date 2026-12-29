@@ -144,7 +144,6 @@ MskClusterPolicy	both	msk-cluster-policies.currentVersion	every put gives the po
 MskConfiguration	both	msk-configurations.description	an update describes the new revision, not the configuration
 OpenSearchServiceDomain	ba	opensearch-domains.AccessPolicies	open: no AWS page says what dropping it does
 OpenSearchServiceDomain	ba	opensearch-domains.AdvancedOptions	open: no AWS page says what dropping it does
-OrganizationsPolicy	ba	organizations-policies.description	open: no AWS page says what dropping it does
 PaymentAlias	both	payment-cryptography-keys.keyCheckValue	the check value of key material made at random
 PaymentKey	both	payment-cryptography-keys.keyCheckValue	the check value of key material made at random
 Pipe	ba	pipes	open: no AWS page says what dropping it does
