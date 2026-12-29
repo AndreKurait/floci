@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.rum.RumDataService;
 import io.floci.aws.services.rum.RumService;
 import io.floci.aws.services.rum.model.AppMonitor;
+import io.floci.aws.services.rum.model.RumResourcePolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -17,7 +18,7 @@ import java.util.Set;
 
 /**
  * Provisions {@code AWS::RUM::AppMonitor}, whose physical ID is its name. A setting the template drops stays, as after
- * an UpdateAppMonitor without it.
+ * an UpdateAppMonitor without it. The resource policy goes, for which the handler asks for DeleteResourcePolicy.
  */
 @ApplicationScoped
 public class RumCfnProvisioner extends InPlaceCfnLifecycle {
@@ -25,6 +26,7 @@ public class RumCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String TYPE = "AWS::RUM::AppMonitor";
     /** The IDs of the app monitors the resource made, by their names. */
     private static final String MADE_ATTR = "__FlociAppMonitorIds";
+    private static final String POLICY = "ResourcePolicy";
 
     private final RumService rum;
     private final RumDataService data;
@@ -67,8 +69,22 @@ public class RumCfnProvisioner extends InPlaceCfnLifecycle {
             tags.forEach(request.putObject("Tags")::put);
             create(TYPE, name, "ConflictException", () -> rum.createAppMonitor(region, request));
             r.setPhysicalId(name);
+            if (values.hasNonNull(POLICY)) {
+                putPolicy(region, name, values);
+            }
         } else {
-            change(r, name, tags, ctx, () -> rum.updateAppMonitor(region, name, settings));
+            change(r, name, tags, ctx, () -> {
+                if (!ctx.leavesAllBut(TYPE, props, POLICY, "Tags")) {
+                    rum.updateAppMonitor(region, name, settings);
+                }
+                if (values.hasNonNull(POLICY)) {
+                    if (!ctx.leaves(TYPE, props, POLICY)) {
+                        putPolicy(region, name, values);
+                    }
+                } else if (ctx.changes(TYPE, props).written().contains(POLICY)) {
+                    data.replaceResourcePolicy(region, name, null);
+                }
+            });
         }
         String id = rum.getAppMonitor(region, name).getId();
         if (creates) {
@@ -78,14 +94,25 @@ public class RumCfnProvisioner extends InPlaceCfnLifecycle {
         settle(r, tags, digest);
     }
 
-    @Override
-    Object held(String resourceType, String physicalId, String region) {
-        return rum.getAppMonitor(region, physicalId);
+    private void putPolicy(String region, String name, JsonNode values) {
+        data.putResourcePolicy(region, name, take(values.path(POLICY), "PolicyDocument", "PolicyRevisionId"));
     }
 
     @Override
+    Object held(String resourceType, String physicalId, String region) {
+        ObjectNode held = MAPPER.valueToTree(rum.getAppMonitor(region, physicalId));
+        return held.set(POLICY, MAPPER.valueToTree(data.heldResourcePolicy(region, physicalId)));
+    }
+
+    /** What an earlier Floci held says nothing of the policy, which stays then. */
+    @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
-        rum.replaceAppMonitor(region, MAPPER.convertValue(held, AppMonitor.class));
+        ObjectNode monitor = held.deepCopy().asObject();
+        JsonNode policy = monitor.remove(POLICY);
+        rum.replaceAppMonitor(region, MAPPER.convertValue(monitor, AppMonitor.class));
+        if (policy != null) {
+            data.replaceResourcePolicy(region, physicalId, MAPPER.convertValue(policy, RumResourcePolicy.class));
+        }
     }
 
     @Override

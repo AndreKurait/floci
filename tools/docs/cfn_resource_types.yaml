@@ -523,7 +523,7 @@ notes:
   AWS::BCMDataExports::Export: '`Ref` returns the ARN; an update sends the whole definition'
   AWS::CUR::ReportDefinition: 'an update sends the whole definition'
   AWS::EMRContainers::JobTemplate: '`Ref` returns the ARN; every change makes another template'
-  AWS::RUM::AppMonitor: 'a dropped setting stays; `ResourcePolicy` and the `MetricDestinations` of `AppMonitorConfiguration` are ignored'
+  AWS::RUM::AppMonitor: 'a dropped setting stays, and a dropped `ResourcePolicy` is deleted; the `MetricDestinations` of `AppMonitorConfiguration` are ignored'
   AWS::Rekognition::Collection: 'only its tags update in place'
   AWS::Batch::ComputeEnvironment: 'see [Batch](batch.md#cloudformation) for what replaces it'
   AWS::Batch::ConsumableResource: '`Ref` returns the ARN; an update of the tags alone leaves the quantity that jobs have used up'

@@ -102,8 +102,10 @@ aws rum delete-app-monitor --name local-app
 ## CloudFormation
 
 A stack makes `AWS::RUM::AppMonitor`, whose `Ref` is the monitor's name. An update goes through `UpdateAppMonitor`,
-which leaves a setting the template no longer has; the tags become those of the template. `ResourcePolicy` and the
-`MetricDestinations` of `AppMonitorConfiguration` are accepted and ignored, as Floci has neither API.
+which leaves a setting the template no longer has; the tags become those of the template. `ResourcePolicy` goes through
+`PutResourcePolicy`, and an update that drops it deletes the policy. A stack that an earlier Floci made gets its policy
+with the next change of that property. The `MetricDestinations` of `AppMonitorConfiguration` are accepted and ignored:
+set them with `PutRumMetricsDestination` and `BatchCreateRumMetricDefinitions`.
 
 ## Current Scope
 
