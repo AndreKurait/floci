@@ -2134,8 +2134,20 @@ public class SecurityGroupFirewallManager
      * {@code hot-attach-across-address-spaces}; a failure leaves the namespace without the device's policy,
      * and the device closed.
      */
-    public synchronized void attachDevice(String primaryEniId, SecurityGroupNftCompiler.Endpoint attached,
-                                          String device, Map<String, List<String>> prefixLists) {
+    public void attachDevice(String primaryEniId, SecurityGroupNftCompiler.Endpoint attached, String device,
+                             Map<String, List<String>> prefixLists) {
+        Arrival arrival = new Arrival();
+        // Before it waits for the monitor, as register does, so a rule change meanwhile refreshes its policy.
+        registering.put(arrival, attached);
+        try {
+            enforceDevice(primaryEniId, attached, device, prefixLists);
+        } finally {
+            registering.remove(arrival);
+        }
+    }
+
+    private synchronized void enforceDevice(String primaryEniId, SecurityGroupNftCompiler.Endpoint attached,
+                                            String device, Map<String, List<String>> prefixLists) {
         if (!isolatedAddressSpaces() || !config.services().ec2().vpcNetworks().hotAttachAcrossAddressSpaces()) {
             throw new IllegalStateException("Hot attach across address spaces is not enabled");
         }

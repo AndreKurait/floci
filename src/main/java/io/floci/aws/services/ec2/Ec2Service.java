@@ -2129,6 +2129,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             containerManager.setGuestGivenUpHandler(this::stopGivenUpGuest);
             instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
                     () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
+            containerManager.setHeldGroups(this::whileGroupsHeld);
             containerManager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
                 @Override
                 public void namespaceReady(Instance instance, boolean mayHoldRoutes) {
@@ -9145,6 +9146,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Runs {@code enforce}, which builds the firewall of an interface of {@code instance}, with the security groups the
+     * interface holds. A change of its groups holds the first lock from the firewall to the store, and one of its IPv6
+     * addresses the second from the store to the firewall: each has ended, or it finds the policy that is built here.
+     */
+    private void whileGroupsHeld(Instance instance, InstanceNetworkInterface eni,
+                                 BiConsumer<List<SecurityGroup>, Map<String, List<String>>> enforce) {
+        String region = instance.getRegion();
+        String interfaceKey = key(region, eni.getNetworkInterfaceId());
+        String owner = eni.getOwnerId() != null ? eni.getOwnerId() : callerAccountId();
+        withResourceLock(instanceGroupLocks, callerAccountId() + "::" + key(region, instance.getInstanceId()), () ->
+                withResourceLock(instanceGroupLocks, ipv6LockKey(owner, region, eni.getNetworkInterfaceId()), () -> {
+                    List<GroupIdentifier> held;
+                    synchronized (attachmentTopologyLock(region)) {
+                        held = List.copyOf(eni.getDeviceIndex() == 0 ? instance.getSecurityGroups()
+                                : AccountAwareStorageBackend.getInAccount(networkInterfaces, owner, interfaceKey)
+                                        .map(NetworkInterface::getGroups).orElseGet(eni::getGroups));
+                    }
+                    List<SecurityGroup> groups = networkInterfacePolicyGroups(owner, region, held);
+                    if (groups.stream().anyMatch(Objects::isNull)) {
+                        throw new IllegalStateException("A security group of interface " + eni.getNetworkInterfaceId()
+                                + " is gone");
+                    }
+                    enforce.accept(groups, policyPrefixLists(owner, region, groups));
+                    return null;
+                }));
+    }
+
+    /**
      * Re-publishes host forwards for every running instance attached to the given security group,
      * so ports opened or closed via authorize/revoke ingress take effect on already-running
      * instances. No-op in mock mode or when publishing is disabled.
@@ -12691,9 +12720,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         try {
-            if (securityGroupEnforcementEnabled() && !config.services().ec2().mock()
-                    && inst.getState() != null && "running".equals(inst.getState().getName())
-                    && primary != null) {
+            // In every state: one that starts or stops can have its firewall, and one it gets later is built from the
+            // groups stored here.
+            if (securityGroupEnforcementEnabled() && !config.services().ec2().mock() && primary != null) {
                 List<SecurityGroup> current = securityGroups.scan(k -> k.startsWith(region + "::"));
                 Map<String, SecurityGroup> byId = current.stream().collect(Collectors.toMap(
                         SecurityGroup::getGroupId, Function.identity()));
@@ -34269,7 +34298,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * in the order they were stored.
      */
     private String ipv6LockKey(String region, String networkInterfaceId) {
-        return "ipv6::" + callerAccountId() + "::" + key(region, networkInterfaceId);
+        return ipv6LockKey(callerAccountId(), region, networkInterfaceId);
+    }
+
+    private String ipv6LockKey(String owner, String region, String networkInterfaceId) {
+        return "ipv6::" + owner + "::" + key(region, networkInterfaceId);
     }
 
     /** Puts back the addresses an interface held before a change its firewall refused; nothing if it is gone. */
