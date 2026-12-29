@@ -1,12 +1,9 @@
 package io.floci.aws.services.dsql;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,18 +12,14 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.kms.model.KeySpec;
-import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
-import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.KeyCaller.onlyWith;
+import static io.floci.aws.testing.KeyCaller.unless;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -53,24 +46,21 @@ class DsqlClusterKeyIamIntegrationTest {
     }
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller caller = new KeyCaller("dsql:*");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(780000000000L, 789999999999L));
-    private final String user = uniqueName("dsql-");
-    private String caller;
     private String cluster;
 
     @BeforeEach
     void open() {
-        caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user).accessKeyId();
-        cluster = send(account, "/cluster", Map.of("deletionProtectionEnabled", false)).statusCode(200)
+        cluster = send(caller.account(), "/cluster", Map.of("deletionProtectionEnabled", false)).statusCode(200)
                 .extract().path("identifier");
     }
 
     @AfterEach
     void close() {
-        send(account, "/cluster/" + cluster, Map.of("deletionProtectionEnabled", false)).statusCode(200);
-        given().header("Authorization", auth(account, "dsql")).delete("/cluster/" + cluster).then().statusCode(200);
+        send(caller.account(), "/cluster/" + cluster, Map.of("deletionProtectionEnabled", false)).statusCode(200);
+        given().header("Authorization", caller.rootAuth("dsql")).delete("/cluster/" + cluster).then()
+                .statusCode(200);
     }
 
     // Catches: a permission DSQL's requests need that is not asked for, one asked for that AWS's handlers don't have,
@@ -78,16 +68,16 @@ class DsqlClusterKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aClusterUnderAKeyNeedsThePermissionsOfItsRequests(Request request) {
-        String key = key(Region.US_EAST_1);
+        String key = caller.key(Region.US_EAST_1, "alias/clusters");
         for (String missing : NEEDED) {
-            allow(statement("Allow", NEEDED.stream().filter(action -> !action.equals(missing)).toList(), key));
+            caller.allow(statement("Allow", NEEDED.stream().filter(action -> !action.equals(missing)).toList(), key));
             assertRefused(request, key, missing);
         }
         String all = statement("Allow", NEEDED, key);
-        allow(all, unless("kms:ViaService", "dsql.us-west-2.amazonaws.com"));
+        caller.allow(all, unless("kms:ViaService", "dsql.us-west-2.amazonaws.com"));
         assertRefused(request, key, NEEDED.getFirst());
 
-        allow(all, unless("kms:ViaService", "dsql.us-east-1.amazonaws.com"));
+        caller.allow(all, unless("kms:ViaService", "dsql.us-east-1.amazonaws.com"));
         assertGiven(request, "alias/clusters", key);
     }
 
@@ -96,34 +86,34 @@ class DsqlClusterKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aPolicyMayNameTheClusterOfTheEncryptionContext(Request request) {
-        String key = key(Region.US_EAST_1);
+        String key = caller.key(Region.US_EAST_1, "alias/clusters");
         List<String> encrypting = NEEDED.subList(0, 3);
         String describing = statement("Allow", "kms:DescribeKey", key);
-        allow(describing, onlyWith(encrypting, CONTEXT, "arn:*"));
+        caller.allow(describing, onlyWith(encrypting, CONTEXT, "arn:*"));
         assertRefused(request, key, NEEDED.getFirst());
-        allow(describing, onlyWith(encrypting, "kms:EncryptionContextKeys", "aws:dsql:other"));
+        caller.allow(describing, onlyWith(encrypting, "kms:EncryptionContextKeys", "aws:dsql:other"));
         assertRefused(request, key, NEEDED.getFirst());
 
-        allow(describing, onlyWith(encrypting, CONTEXT, request == Request.UPDATE ? cluster : "?".repeat(26)));
+        caller.allow(describing, onlyWith(encrypting, CONTEXT, request == Request.UPDATE ? cluster : "?".repeat(26)));
         assertGiven(request, key, key);
     }
 
     // Catches: a condition on what the guide doesn't say of a request taken as met.
     @Test
     void aConditionOnWhatNoPageSaysOfTheRequestRefuses() {
-        String key = key(Region.US_EAST_1);
-        allow(statement("Allow", NEEDED.subList(0, 3), key),
-                onlyWith(List.of("kms:DescribeKey"), "kms:RequestAlias", "*"));
+        String key = caller.key(Region.US_EAST_1, "alias/clusters");
+        caller.allow(statement("Allow", NEEDED.subList(0, 3), key),
+                onlyWith("kms:DescribeKey", "kms:RequestAlias", "*"));
         assertRefused(Request.CREATE, key, "kms:DescribeKey");
     }
 
     // Catches: a permission asked for on AWS's own key, or for a request that names no key.
     @Test
     void theKeyOfAwsAndAnUpdateWithoutAKeyNeedNoPermission() {
-        String key = key(Region.US_EAST_1);
-        send(account, "/cluster/" + cluster, Map.of("kmsEncryptionKey", key)).statusCode(200);
-        allow();
-        send(caller, "/cluster/" + cluster, Map.of("deletionProtectionEnabled", true)).statusCode(200);
+        String key = caller.key(Region.US_EAST_1, "alias/clusters");
+        send(caller.account(), "/cluster/" + cluster, Map.of("kmsEncryptionKey", key)).statusCode(200);
+        caller.allow();
+        send(caller.accessKeyId(), "/cluster/" + cluster, Map.of("deletionProtectionEnabled", true)).statusCode(200);
         read().body("encryptionDetails.kmsKeyArn", equalTo(key)).body("deletionProtectionEnabled", equalTo(true));
 
         assertGiven(Request.UPDATE, "AWS_OWNED_KMS_KEY", null);
@@ -134,29 +124,21 @@ class DsqlClusterKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aKeyThatCannotEncryptAClusterIsRefused(Request request) {
-        String elsewhere = key(Region.US_WEST_2);
-        String disabled = key(Region.US_EAST_1);
-        allow(statement("Allow", "kms:*", "*"));
-        try (KmsClient kms = kms(Region.US_EAST_1)) {
-            kms.disableKey(disable -> disable.keyId(disabled));
-            String asymmetric = kms.createKey(create -> create.keyUsage(KeyUsageType.ENCRYPT_DECRYPT)
-                    .keySpec(KeySpec.RSA_2048)).keyMetadata().arn();
-            for (String key : List.of("alias/none", disabled, asymmetric, elsewhere)) {
-                send(request, key).statusCode(400).body("__type", equalTo("ValidationException"));
-            }
+        caller.allow(statement("Allow", "kms:*", "*"));
+        for (String key : caller.unusableKeys(Region.US_EAST_1)) {
+            send(request, key).statusCode(400).body("__type", equalTo("ValidationException"));
         }
         assertNothingChanged();
     }
 
     private void assertRefused(Request request, String key, String action) {
         send(request, key).statusCode(403).body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("user/" + user + " is not authorized to perform: " + action
-                        + " on resource: " + key));
+                .body("message", containsString(caller.refusal(action, key)));
         assertNothingChanged();
     }
 
     private void assertNothingChanged() {
-        given().header("Authorization", auth(account, "dsql")).get("/cluster").then().statusCode(200)
+        given().header("Authorization", caller.rootAuth("dsql")).get("/cluster").then().statusCode(200)
                 .body("clusters", hasSize(1));
         read().body("encryptionDetails.kmsKeyArn", nullValue()).body("deletionProtectionEnabled", equalTo(false));
     }
@@ -164,12 +146,12 @@ class DsqlClusterKeyIamIntegrationTest {
     /** Has the caller give a cluster the key {@code named} names, which then has {@code key}. */
     private void assertGiven(Request request, String named, String key) {
         String identifier = send(request, named).statusCode(200).extract().path("identifier");
-        given().header("Authorization", auth(account, "dsql")).get("/cluster/" + identifier).then().statusCode(200)
-                .body("encryptionDetails.kmsKeyArn", key == null ? nullValue() : equalTo(key));
+        given().header("Authorization", caller.rootAuth("dsql")).get("/cluster/" + identifier).then()
+                .statusCode(200).body("encryptionDetails.kmsKeyArn", key == null ? nullValue() : equalTo(key));
     }
 
     private ValidatableResponse send(Request request, String key) {
-        return send(caller, request == Request.CREATE ? "/cluster" : "/cluster/" + cluster,
+        return send(caller.accessKeyId(), request == Request.CREATE ? "/cluster" : "/cluster/" + cluster,
                 Map.of("kmsEncryptionKey", key, "deletionProtectionEnabled", true));
     }
 
@@ -179,39 +161,8 @@ class DsqlClusterKeyIamIntegrationTest {
     }
 
     private ValidatableResponse read() {
-        return given().header("Authorization", auth(account, "dsql")).get("/cluster/" + cluster).then()
+        return given().header("Authorization", caller.rootAuth("dsql")).get("/cluster/" + cluster).then()
                 .statusCode(200);
     }
 
-    /** A new key of the account, under the alias {@code alias/clusters}. */
-    private String key(Region region) {
-        try (KmsClient kms = kms(region)) {
-            String key = kms.createKey().keyMetadata().arn();
-            kms.createAlias(request -> request.aliasName("alias/clusters").targetKeyId(key));
-            return key;
-        }
-    }
-
-    private KmsClient kms(Region region) {
-        return AwsTestClients.create(KmsClient.builder(), account, region);
-    }
-
-    private static String unless(String conditionKey, String value) {
-        return """
-                {"Effect":"Deny","Action":"kms:*","Resource":"*","Condition":{"StringNotEquals":{"%s":"%s"}}}"""
-                .formatted(conditionKey, value);
-    }
-
-    private static String onlyWith(List<String> actions, String conditionKey, String value) {
-        String allowed = statement("Allow", actions, "*");
-        return allowed.substring(0, allowed.lastIndexOf('}')) + """
-                ,"Condition":{"ForAnyValue:StringLike":{"%s":"%s"}}}""".formatted(conditionKey, value);
-    }
-
-    /** Gives the calling user DSQL's own permissions and {@code statements}, replacing what it had. */
-    private void allow(String... statements) {
-        String own = statement("Allow", "dsql:*", "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "dsql",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
-    }
 }

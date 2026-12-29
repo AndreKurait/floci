@@ -1,14 +1,13 @@
 package io.floci.aws.services.appconfig;
 
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.regions.Region;
 
-import java.net.URI;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -34,15 +33,14 @@ class AppConfigTagOnCreateUnknownRegionIntegrationTest {
         }
     }
 
-    @TestHTTPResource("/")
-    URI endpoint;
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
 
     @ParameterizedTest
     @CsvSource({"CreateApplication,application", "CreateDeploymentStrategy,deploymentstrategy"})
-    void unknownRegionUsesTheConfiguredPartitionForTheExactTagScope(String operation, String type) throws Exception {
-        AppConfigTagOnCreateIntegrationTest fixture = new AppConfigTagOnCreateIntegrationTest();
-        fixture.endpoint = endpoint;
-        fixture.exerciseResourceScope(operation, type, Region.of("polygondwanaland-west-1"), partition());
+    void unknownRegionUsesTheConfiguredPartitionForTheExactTagScope(String operation, String type) {
+        AppConfigTagOnCreateIntegrationTest.grantUsesOnlyTheCreatedTypeInTheRequestScope(
+                account, operation, type, "polygondwanaland-west-1", partition());
     }
 
     String partition() {

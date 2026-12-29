@@ -2,6 +2,8 @@ package io.floci.aws.testing;
 
 import io.floci.aws.core.common.Totp;
 import io.restassured.path.xml.XmlPath;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.VirtualMFADevice;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -10,6 +12,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * The parts of a virtual MFA device a test needs after creating one: the seed its creation handed
@@ -41,6 +44,20 @@ public final class VirtualMfaFixtures {
                 new String(Base64.getDecoder()
                         .decode(created.getString(DEVICE_MEMBER + "Base32StringSeed").trim()),
                         StandardCharsets.UTF_8));
+    }
+
+    /** A new device, which no user has yet. */
+    public static Device create(IamClient iam) {
+        VirtualMFADevice device = iam.createVirtualMFADevice(request -> request
+                .virtualMFADeviceName("device-" + UUID.randomUUID())).virtualMFADevice();
+        return new Device(device.serialNumber(), device.base32StringSeed().asUtf8String());
+    }
+
+    /** Gives {@code user} the device, which then shows the {@link #nextCode}. */
+    public static void enable(IamClient iam, Device device, String user) {
+        List<String> codes = twoConsecutiveCodes(device.seed());
+        iam.enableMFADevice(request -> request.userName(user).serialNumber(device.serialNumber())
+                .authenticationCode1(codes.getFirst()).authenticationCode2(codes.getLast()));
     }
 
     /**

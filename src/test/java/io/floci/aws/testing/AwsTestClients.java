@@ -23,7 +23,7 @@ public final class AwsTestClients {
     }
 
     /** RestAssured has the port only while a test method runs. Clients in a test's fields are made before that. */
-    private static URI endpoint() {
+    public static URI endpoint() {
         int port = RestAssured.port == RestAssured.UNDEFINED_PORT
                 ? ConfigProvider.getConfig().getValue("quarkus.http.test-port", Integer.class) : RestAssured.port;
         return URI.create("http://localhost:" + port);
@@ -69,6 +69,12 @@ public final class AwsTestClients {
     public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
             B builder, String accessKey, String secretKey, Region region, URI endpoint) {
         return create(builder, accessKey, secretKey, region, UrlConnectionHttpClient.builder(), endpoint);
+    }
+
+    /** SDK credentials, including session tokens. */
+    public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
+            B builder, AwsCredentials credentials, Region region) {
+        return create(builder, credentials, region, endpoint());
     }
 
     /** SDK credentials, including session tokens, with an explicit endpoint. */

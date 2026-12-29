@@ -1,431 +1,274 @@
 package io.floci.aws.services.account;
 
-import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountRegionTransition;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.floci.aws.testing.SignedIamUsers.User;
+import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.AwsRequestSigner;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.core.retry.RetryPolicy;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.account.AccountClient;
-import software.amazon.awssdk.services.account.model.AccountException;
-import software.amazon.awssdk.services.account.model.ListRegionsRequest;
-import software.amazon.awssdk.services.account.model.ListRegionsResponse;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.Base64;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static io.floci.aws.services.account.AccountRegionViews.TARGET;
+import static io.floci.aws.services.account.AccountRegionViews.settled;
+import static io.floci.aws.services.account.AccountRegionViews.status;
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.allow;
+import static io.floci.aws.testing.IamTestPolicies.allowIf;
+import static io.floci.aws.testing.IamTestPolicies.both;
+import static io.floci.aws.testing.IamTestPolicies.deny;
+import static io.floci.aws.testing.IamTestPolicies.equal;
+import static io.floci.aws.testing.IamTestPolicies.on;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** Actual HTTP signatures and IAM evaluation, with full state comparisons around refusals. */
+/** The Region operations of Account Management, called with signatures that are checked and with IAM enforcement. */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-@Timeout(90)
 class AccountRegionIamIntegrationTest {
-    private static final Logger LOG = Logger.getLogger(AccountRegionIamIntegrationTest.class);
-    private static final String TARGET = "ap-southeast-7";
+
     private static final String BODY = "{\"RegionName\":\"" + TARGET + "\"}";
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
-    @TestHTTPResource("/")
-    URI endpoint;
+    private static final String EVERYTHING = "\"account:*\"";
+    /** Names another operation than the request's path does. */
+    private static final Map<String, String> SPOOFED = Map.of("Action", "ListRegions", "Operation", "ListRegions");
+    private static final TypeReference<Map<String, AccountRegionTransition>> TRANSITIONS = new TypeReference<>() {};
+
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+
     @Inject
     StorageFactory factory;
     @Inject
-    EmulatorConfig config;
-    @Inject
     MutableClock clock;
-    private AccountClient root;
-    private AccountAwareStorageBackend<AccountRegionTransition> store;
-    private Map<String, String> baseline;
-    private Map<String, AccountRegionTransition> storedBaseline;
-    private String marker;
-    private String arn;
 
-    @BeforeEach
-    void reserveTheDisabledTargetInThisTestApplication() {
-        marker = "account-iam-" + UUID.randomUUID();
-        arn = "arn:aws:account::" + config.defaultAccountId() + ":account";
-        root = AwsTestClients.create(AccountClient.builder().overrideConfiguration(c -> c
-                .apiCallTimeout(Duration.ofSeconds(10)).retryPolicy(RetryPolicy.none())),
-                "test", Region.US_EAST_1, endpoint);
-        store = factory.create("account", "account-region-transitions.json",
-                new TypeReference<Map<String, AccountRegionTransition>>() {});
-        baseline = projection();
-        assertEquals(36, baseline.size());
-        assertEquals("DISABLED", baseline.get(TARGET));
-        storedBaseline = snapshot();
-        LOG.infov("ACCOUNT_REGION_IAM_RESERVED marker={0} baseline={1} stored={2}", marker, baseline, storedBaseline);
-    }
+    private final AccountClient admin = account.client(AccountClient.builder());
+    private final String arn = "arn:aws:account::" + account.id() + ":account";
 
-    @AfterEach
-    void restoreOnlyTheReservedTargetAndVerifyAllSiblingState() {
-        try {
-            String current = settle();
-            if ("ENABLED".equals(current)) {
-                Map<String, String> enabled = new LinkedHashMap<>(baseline);
-                enabled.put(TARGET, "ENABLED");
-                assertEquals(enabled, projection());
-                LOG.infov("ACCOUNT_REGION_IAM_RESTORE_INTENT marker={0} target={1}", marker, TARGET);
-                assertEquals(200, root.disableRegion(r -> r.regionName(TARGET)).sdkHttpResponse().statusCode());
-                assertEquals("DISABLED", settle());
-            } else {
-                assertEquals("DISABLED", current);
-            }
-            assertEquals(baseline, projection());
-            Map<String, AccountRegionTransition> beforeSiblings = new LinkedHashMap<>(storedBaseline);
-            Map<String, AccountRegionTransition> afterSiblings = new LinkedHashMap<>(snapshot());
-            String ownedKey = config.defaultAccountId() + "/aws/" + TARGET;
-            beforeSiblings.remove(ownedKey);
-            afterSiblings.remove(ownedKey);
-            assertEquals(beforeSiblings, afterSiblings);
-            LOG.infov("ACCOUNT_REGION_IAM_RESTORED marker={0} projection={1} stored={2}",
-                    marker, projection(), snapshot());
-        } finally {
-            root.close();
-        }
+    @Test
+    void allFourActionsRequireGrantsAndExplicitDenialsPreserveTheWholeStore() {
+        assertNothingAllowed(EMPTY_POLICY_DOCUMENT);
+        assertNothingAllowed(both(allow(EVERYTHING, "*"), deny(allow(EVERYTHING, arn))));
     }
 
     @Test
-    void allFourActionsRequireGrantsAndExplicitDenialsPreserveTheWholeStore() throws Exception {
-        try (User user = SignedIamUsers.createUser(endpoint, "account-none-");
-             AccountClient caller = client(user)) {
-            Map<String, AccountRegionTransition> before = snapshot();
-            denied(() -> caller.listRegions(ListRegionsRequest.builder().build()));
-            denied(() -> caller.getRegionOptStatus(r -> r.regionName(TARGET)));
-            denied(() -> caller.enableRegion(r -> r.regionName(TARGET)));
-            denied(() -> caller.disableRegion(r -> r.regionName(TARGET)));
-            assertEquals(before, snapshot());
-        }
-        try (User user = user(allow("account:*", "*") + ","
-                + "{\"Effect\":\"Deny\",\"Action\":\"account:*\",\"Resource\":\"" + arn + "\"}");
-             AccountClient caller = client(user)) {
-            Map<String, AccountRegionTransition> before = snapshot();
-            denied(() -> caller.listRegions(ListRegionsRequest.builder().build()));
-            denied(() -> caller.getRegionOptStatus(r -> r.regionName(TARGET)));
-            denied(() -> caller.enableRegion(r -> r.regionName(TARGET)));
-            denied(() -> caller.disableRegion(r -> r.regionName(TARGET)));
-            assertEquals(before, snapshot());
-        }
-    }
-
-    @Test
-    void theExactOwnAccountArnAllowsAllFourTypedSdkOperations() throws Exception {
-        try (User user = user(allow("account:*", arn)); AccountClient caller = client(user)) {
-            assertEquals(36, caller.listRegions(ListRegionsRequest.builder().build()).regions().size());
-            assertEquals(TARGET, caller.getRegionOptStatus(r -> r.regionName(TARGET)).regionName());
-            assertEquals(200, caller.enableRegion(r -> r.regionName(TARGET)).sdkHttpResponse().statusCode());
-            assertEquals("ENABLED", settle());
-            assertEquals("ENABLED", caller.getRegionOptStatus(r -> r.regionName(TARGET)).regionOptStatusAsString());
-            assertEquals(200, caller.disableRegion(r -> r.regionName(TARGET)).sdkHttpResponse().statusCode());
-            assertEquals("DISABLED", settle());
-        }
+    void theExactOwnAccountArnAllowsAllFourTypedSdkOperations() {
+        AccountClient caller = account.userClient(AccountClient.builder(), allow(EVERYTHING, arn));
+        assertEquals(36, AccountRegionViews.of(caller).size());
+        assertEquals("DISABLED", status(caller, TARGET));
+        caller.enableRegion(request -> request.regionName(TARGET));
+        assertEquals("ENABLED", settled(admin, clock));
+        assertEquals("ENABLED", status(caller, TARGET));
+        caller.disableRegion(request -> request.regionName(TARGET));
+        assertEquals("DISABLED", settled(admin, clock));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"arn:aws:account::999988887777:account", "arn:aws-cn:account::000000000000:account"})
-    void anArnForAnotherOwnerOrPartitionCannotAuthorizeAnyRegionOperation(String wrongArn) throws Exception {
-        try (User user = user(allow("account:*", wrongArn)); AccountClient caller = client(user)) {
-            Map<String, AccountRegionTransition> before = snapshot();
-            denied(() -> caller.listRegions(ListRegionsRequest.builder().build()));
-            denied(() -> caller.getRegionOptStatus(r -> r.regionName(TARGET)));
-            denied(() -> caller.enableRegion(r -> r.regionName(TARGET)));
-            denied(() -> caller.disableRegion(r -> r.regionName(TARGET)));
-            assertEquals(before, snapshot());
-        }
+    @ValueSource(strings = {"arn:aws:account::999988887777:account", "arn:aws-cn:account::%s:account"})
+    void anArnForAnotherOwnerOrPartitionCannotAuthorizeAnyRegionOperation(String wrongArn) {
+        assertNothingAllowed(allow(EVERYTHING, wrongArn.formatted(account.id())));
     }
 
     @Test
-    void targetRegionConditionsReadTheActualUncachedBodyBeforeEachNamedAction() throws Exception {
-        try (User user = user(condition("account:*", arn, TARGET)); AccountClient caller = client(user)) {
-            Map<String, AccountRegionTransition> before = snapshot();
-            denied(() -> caller.getRegionOptStatus(r -> r.regionName("ap-east-2")));
-            denied(() -> caller.enableRegion(r -> r.regionName("ap-east-2")));
-            denied(() -> caller.disableRegion(r -> r.regionName("ap-east-2")));
-            assertEquals(before, snapshot());
-            assertEquals("DISABLED", caller.getRegionOptStatus(r -> r.regionName(TARGET)).regionOptStatusAsString());
-            assertEquals(200, caller.enableRegion(r -> r.regionName(TARGET)).sdkHttpResponse().statusCode());
-            assertEquals("ENABLED", settle());
-            policy(user, condition("account:*", arn, "ap-east-2"));
-            before = snapshot();
-            denied(() -> caller.disableRegion(r -> r.regionName(TARGET)));
-            assertEquals(before, snapshot());
-            policy(user, condition("account:*", arn, TARGET));
-            assertEquals(200, caller.disableRegion(r -> r.regionName(TARGET)).sdkHttpResponse().statusCode());
-        }
+    void targetRegionConditionsReadTheActualUncachedBodyBeforeEachNamedAction() {
+        AccessKey user = account.user(forRegion(EVERYTHING, TARGET));
+        AccountClient caller = account.client(AccountClient.builder(), user);
+        assertRegionDenied(caller, "ap-east-2");
+        assertEquals("DISABLED", status(caller, TARGET));
+        caller.enableRegion(request -> request.regionName(TARGET));
+        assertEquals("ENABLED", settled(admin, clock));
+
+        account.setPolicy(user, forRegion(EVERYTHING, "ap-east-2"));
+        assertRegionDenied(caller, TARGET);
+        account.setPolicy(user, forRegion(EVERYTHING, TARGET));
+        caller.disableRegion(request -> request.regionName(TARGET));
+        assertEquals("DISABLED", settled(admin, clock));
     }
 
     @Test
     void blankAuthorizationPresignedRequestsStillCheckExactResourceAndTargetRegion() throws Exception {
-        try (User user = user(condition("account:EnableRegion", arn, "ap-east-2"))) {
-            Map<String, AccountRegionTransition> before = snapshot();
-            assertEquals(403, presigned(user, "/enableRegion", BODY).statusCode());
-            assertEquals(before, snapshot());
-            policy(user, condition("account:EnableRegion", "arn:aws:account::999988887777:account", TARGET));
-            assertEquals(403, presigned(user, "/enableRegion", BODY).statusCode());
-            assertEquals(before, snapshot());
-            policy(user, condition("account:EnableRegion", arn, TARGET));
-            HttpResponse<String> accepted = presigned(user, "/enableRegion", BODY);
-            assertEquals(200, accepted.statusCode(), accepted.body());
-            assertEquals("", accepted.body());
-            assertEquals("ENABLED", settle());
-        }
+        String enable = "\"account:EnableRegion\"";
+        AccessKey user = account.user(forRegion(enable, "ap-east-2"));
+        Map<String, AccountRegionTransition> before = stored();
+        presigned(signer(user), "/enableRegion", BODY, Map.of()).statusCode(403);
+        account.setPolicy(user, forRegion(enable, TARGET).replace(arn, "arn:aws:account::999988887777:account"));
+        presigned(signer(user), "/enableRegion", BODY, Map.of()).statusCode(403);
+        assertEquals(before, stored());
+
+        account.setPolicy(user, forRegion(enable, TARGET));
+        presigned(signer(user), "/enableRegion", BODY, Map.of()).statusCode(200).body(emptyString());
+        assertEquals("ENABLED", settled(admin, clock));
     }
 
     @Test
     void listDoesNotAcquireATargetRegionConditionFromAnInjectedBodyMember() throws Exception {
-        String missingCondition = "{\"Effect\":\"Allow\",\"Action\":\"account:ListRegions\",\"Resource\":\""
-                + arn + "\",\"Condition\":{\"Null\":{\"account:TargetRegion\":\"true\"}}}";
-        try (User user = user(missingCondition)) {
-            HttpResponse<String> response = signed(user.signer("account"), "/listRegions", BODY, Map.of());
-            assertEquals(200, response.statusCode(), response.body());
-            assertEquals(36, JSON.readTree(response.body()).path("Regions").size());
-            policy(user, condition("account:ListRegions", arn, TARGET));
-            Map<String, AccountRegionTransition> before = snapshot();
-            assertEquals(403, signed(user.signer("account"), "/listRegions", BODY, Map.of()).statusCode());
-            assertEquals(before, snapshot());
-        }
+        String list = "\"account:ListRegions\"";
+        AccessKey user = account.user(on(arn, allowIf("{\"Null\":{\"account:TargetRegion\":\"true\"}}", list)));
+        signed(signer(user), "/listRegions", BODY, Map.of()).statusCode(200).body("Regions", hasSize(36));
+        account.setPolicy(user, forRegion(list, TARGET));
+        signed(signer(user), "/listRegions", BODY, Map.of()).statusCode(403);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"plain", "encoded", "trailing", "matrix"})
     void matchedHandlersKeepTheirActionsDespiteEncodedPathsAndOperationSpoofing(String variant) throws Exception {
-        try (User user = user(allow("account:ListRegions", arn) + ","
-                + "{\"Effect\":\"Deny\",\"Action\":[\"account:GetRegionOptStatus\",\"account:EnableRegion\","
-                + "\"account:DisableRegion\"],\"Resource\":\"" + arn + "\"}")) {
-            Map<String, AccountRegionTransition> before = snapshot();
-            for (String operation : List.of("getRegionOptStatus", "enableRegion", "disableRegion")) {
-                String path = "/" + (variant.equals("encoded") ? "%" + Integer.toHexString(operation.charAt(0))
-                        + operation.substring(1) : operation);
-                path += variant.equals("trailing") ? "/" : variant.equals("matrix") ? ";ignored=1" : "";
-                path += "?Action=ListRegions&Operation=ListRegions";
-                String body = "{\"RegionName\":\"us-east-1\",\"Action\":\"ListRegions\"}";
-                HttpResponse<String> rootResponse = signed(AwsRequestSigner.signedAs("test", "test", "account"),
-                        path, body, Map.of("x-amz-target", "Account.ListRegions"));
-                assertEquals(operation.equals("getRegionOptStatus") ? 200 : 400,
-                        rootResponse.statusCode(), rootResponse.body());
-                HttpResponse<String> response = signed(user.signer("account"), path, body,
-                        Map.of("x-amz-target", "Account.ListRegions"));
-                assertEquals(403, response.statusCode(), response.body());
-            }
-            assertEquals(before, snapshot());
+        AwsRequestSigner full = signer(account.user(allow(EVERYTHING, "*")));
+        AwsRequestSigner lister = signer(account.user(both(allow("\"account:ListRegions\"", arn), deny(allow("""
+                ["account:GetRegionOptStatus","account:EnableRegion","account:DisableRegion"]""", arn)))));
+        Map<String, AccountRegionTransition> before = stored();
+        for (String operation : List.of("getRegionOptStatus", "enableRegion", "disableRegion")) {
+            String path = path(operation, variant);
+            String body = "{\"RegionName\":\"us-east-1\",\"Action\":\"ListRegions\"}";
+            spoofed(full, path, body, false).statusCode(operation.equals("getRegionOptStatus") ? 200 : 400);
+            spoofed(lister, path, body, false).statusCode(403);
         }
+        assertEquals(before, stored());
     }
 
     @Test
     void malformedBodiesAndAValidlySignedWrongServiceCannotMutateRegionState() throws Exception {
-        Map<String, AccountRegionTransition> before = snapshot();
+        AccessKey user = account.user(allow("\"account:EnableRegion\"", arn));
+        Map<String, AccountRegionTransition> before = stored();
         for (String body : List.of(BODY + " {}", "[]", "{\"RegionName\":3}")) {
-            HttpResponse<String> response = signed(AwsRequestSigner.signedAs("test", "test", "account"),
-                    "/enableRegion", body, Map.of());
-            assertEquals(400, response.statusCode(), response.body());
-            assertTrue(response.body().contains("SerializationException"));
-            assertEquals(before, snapshot());
+            signed(signer(user), "/enableRegion", body, Map.of()).statusCode(400)
+                    .body(containsString("SerializationException"));
         }
-        try (User user = user(allow("account:EnableRegion", arn))) {
-            assertEquals(403, signed(user.signer("account").withSecret("not-the-issued-secret"),
-                    "/enableRegion", BODY, Map.of()).statusCode());
-            assertEquals(403, signed(user.signer("s3"), "/enableRegion", BODY, Map.of()).statusCode());
-            assertEquals(before, snapshot());
-        }
+        signed(signer(user).withSecret("not-the-issued-secret"), "/enableRegion", BODY, Map.of()).statusCode(403);
+        signed(signer(user, "s3"), "/enableRegion", BODY, Map.of()).statusCode(403);
+        assertEquals(before, stored());
     }
 
     @Test
     void actualSignedEastAndWestRequestsShareOneAccountRegionState() throws Exception {
-        try (User user = user(condition("account:*", arn, TARGET))) {
-            HttpResponse<String> westBefore = signed(user.signer("account").inRegion("us-west-2"),
-                    "/getRegionOptStatus", BODY, Map.of());
-            assertEquals(200, westBefore.statusCode(), westBefore.body());
-            assertEquals("DISABLED", JSON.readTree(westBefore.body()).path("RegionOptStatus").asString());
-            assertEquals(200, signed(user.signer("account").inRegion("us-east-1"),
-                    "/enableRegion", BODY, Map.of()).statusCode());
-            assertEquals("ENABLED", settle());
-            HttpResponse<String> westAfter = signed(user.signer("account").inRegion("us-west-2"),
-                    "/getRegionOptStatus", BODY, Map.of());
-            assertEquals(200, westAfter.statusCode(), westAfter.body());
-            assertEquals(TARGET, JSON.readTree(westAfter.body()).path("RegionName").asString());
-            assertEquals("ENABLED", JSON.readTree(westAfter.body()).path("RegionOptStatus").asString());
-        }
+        AwsRequestSigner east = signer(account.user(forRegion(EVERYTHING, TARGET)));
+        AwsRequestSigner west = east.inRegion("us-west-2");
+        signed(west, "/getRegionOptStatus", BODY, Map.of()).statusCode(200)
+                .body("RegionOptStatus", equalTo("DISABLED"));
+        signed(east.inRegion("us-east-1"), "/enableRegion", BODY, Map.of()).statusCode(200);
+        assertEquals("ENABLED", settled(admin, clock));
+        signed(west, "/getRegionOptStatus", BODY, Map.of()).statusCode(200).body("RegionName", equalTo(TARGET))
+                .body("RegionOptStatus", equalTo("ENABLED"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"plain", "encoded", "trailing", "matrix"})
     void everyMatchedRegionMethodRequiresAccountScopeForHeaderAndQueryCredentials(String variant) throws Exception {
-        try (User user = user(allow("account:*", arn))) {
-            for (boolean query : List.of(false, true)) {
-                for (String operation : List.of("listRegions", "getRegionOptStatus", "enableRegion", "disableRegion")) {
-                    String path = "/" + (variant.equals("encoded") ? "%"
-                            + Integer.toHexString(operation.charAt(0)) + operation.substring(1) : operation);
-                    path += variant.equals("trailing") ? "/" : variant.equals("matrix") ? ";ignored=1" : "";
-                    String body = operation.equals("listRegions") ? "{}" : BODY;
-                    Map<String, AccountRegionTransition> before = snapshot();
-                    HttpResponse<String> refused = scopedRequest(user.signer("s3"), path, body, query);
-                    assertEquals(403, refused.statusCode(), refused.body());
-                    assertEquals("InvalidSignatureException", JSON.readTree(refused.body()).path("__type").asString());
-                    assertTrue(refused.body().contains("Credential should be scoped to correct service: 'account'"));
-                    assertEquals(before, snapshot());
-                    HttpResponse<String> accepted = scopedRequest(user.signer("account"), path, body, query);
-                    assertEquals(200, accepted.statusCode(), accepted.body());
-                    if (operation.equals("listRegions")) {
-                        assertEquals(36, JSON.readTree(accepted.body()).path("Regions").size());
-                        assertFalse(JSON.readTree(accepted.body()).has("NextToken"));
-                        assertEquals(before, snapshot());
-                    } else if (operation.equals("getRegionOptStatus")) {
-                        assertEquals(TARGET, JSON.readTree(accepted.body()).path("RegionName").asString());
-                        assertEquals("DISABLED", JSON.readTree(accepted.body()).path("RegionOptStatus").asString());
-                        assertEquals(before, snapshot());
-                    } else {
-                        assertEquals("", accepted.body());
-                        String expected = operation.equals("enableRegion") ? "ENABLED" : "DISABLED";
-                        assertEquals(expected, settle());
-                        Map<String, String> complete = new LinkedHashMap<>(baseline);
-                        complete.put(TARGET, expected);
-                        assertEquals(complete, projection());
-                    }
+        AccessKey user = account.user(allow(EVERYTHING, arn));
+        Map<String, String> regions = new HashMap<>(AccountRegionViews.of(admin));
+        for (boolean presigned : List.of(false, true)) {
+            for (String operation : List.of("listRegions", "getRegionOptStatus", "enableRegion", "disableRegion")) {
+                String path = path(operation, variant);
+                String body = operation.equals("listRegions") ? "{}" : BODY;
+                Map<String, AccountRegionTransition> before = stored();
+                spoofed(signer(user, "s3"), path, body, presigned).statusCode(403)
+                        .body("__type", equalTo("InvalidSignatureException"))
+                        .body(containsString("Credential should be scoped to correct service: 'account'"));
+                assertEquals(before, stored());
+
+                ValidatableResponse accepted = spoofed(signer(user), path, body, presigned).statusCode(200);
+                if (operation.equals("enableRegion") || operation.equals("disableRegion")) {
+                    accepted.body(emptyString());
+                    regions.put(TARGET, operation.equals("enableRegion") ? "ENABLED" : "DISABLED");
+                    assertEquals(regions.get(TARGET), settled(admin, clock));
+                    assertEquals(regions, AccountRegionViews.of(admin));
+                } else if (operation.equals("getRegionOptStatus")) {
+                    accepted.body("RegionName", equalTo(TARGET)).body("RegionOptStatus", equalTo("DISABLED"));
+                    assertEquals(before, stored());
+                } else {
+                    accepted.body("Regions", hasSize(36)).body("NextToken", nullValue());
+                    assertEquals(before, stored());
                 }
             }
         }
     }
 
-    private HttpResponse<String> scopedRequest(AwsRequestSigner signer, String path, String body,
-                                               boolean query) throws Exception {
-        return query
-                ? presigned(signer, path, body, Map.of("Action", "ListRegions", "Operation", "ListRegions"))
+    /** {@code actions} on the account, where the request is for {@code region}. */
+    private String forRegion(String actions, String region) {
+        return on(arn, allowIf(equal("account:TargetRegion", region), actions));
+    }
+
+    private void assertNothingAllowed(String policy) {
+        AccountClient caller = account.userClient(AccountClient.builder(), policy);
+        assertDenied(() -> AccountRegionViews.of(caller));
+        assertRegionDenied(caller, TARGET);
+    }
+
+    private void assertRegionDenied(AccountClient caller, String region) {
+        Map<String, AccountRegionTransition> before = stored();
+        assertDenied(() -> status(caller, region));
+        assertDenied(() -> caller.enableRegion(request -> request.regionName(region)));
+        assertDenied(() -> caller.disableRegion(request -> request.regionName(region)));
+        assertEquals(before, stored());
+    }
+
+    private static void assertDenied(Runnable call) {
+        assertAwsError("AccessDeniedException", 403, call::run);
+    }
+
+    /** What is stored of the Regions of every account. */
+    private Map<String, AccountRegionTransition> stored() {
+        return Map.copyOf(factory.create("account", "account-region-transitions.json", TRANSITIONS)
+                .scanAllAccountsWithRawKeys());
+    }
+
+    private static AwsRequestSigner signer(AccessKey user) {
+        return signer(user, "account");
+    }
+
+    private static AwsRequestSigner signer(AccessKey user, String service) {
+        return AwsRequestSigner.signedAs(user.accessKeyId(), user.secretAccessKey(), service);
+    }
+
+    /** The path of {@code operation} in one of the forms the same route takes. */
+    private static String path(String operation, String variant) {
+        return switch (variant) {
+            case "encoded" -> "/%" + Integer.toHexString(operation.charAt(0)) + operation.substring(1);
+            case "trailing" -> "/" + operation + "/";
+            case "matrix" -> "/" + operation + ";ignored=1";
+            default -> "/" + operation;
+        };
+    }
+
+    private static ValidatableResponse spoofed(AwsRequestSigner signer, String path, String body, boolean presigned)
+            throws Exception {
+        return presigned ? presigned(signer, path, body, SPOOFED)
                 : signed(signer, path + "?Action=ListRegions&Operation=ListRegions", body,
                         Map.of("x-amz-target", "Account.ListRegions"));
     }
 
-    private AccountClient client(User user) {
-        return AwsTestClients.create(AccountClient.builder().overrideConfiguration(c -> c
-                .apiCallTimeout(Duration.ofSeconds(10)).retryPolicy(RetryPolicy.none())),
-                user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1, endpoint);
+    private static ValidatableResponse signed(AwsRequestSigner signer, String path, String body,
+                                              Map<String, String> headers) throws Exception {
+        return SignedRestRequests.send(AwsTestClients.endpoint(), signer, "POST", path, body, "application/json",
+                headers).then();
     }
 
-    private HttpResponse<String> presigned(User user, String path, String body) throws Exception {
-        return presigned(user.signer("account"), path, body, Map.of());
-    }
-
-    private HttpResponse<String> presigned(AwsRequestSigner signer, String path, String body,
-                                           Map<String, String> extraQuery) throws Exception {
-        URI signed = signer.presignedUri("POST", endpoint.resolve(path), extraQuery,
-                body.getBytes(StandardCharsets.UTF_8));
-        assertTrue(signed.getRawQuery().contains("X-Amz-Signature="));
-        return send(HttpRequest.newBuilder(signed).timeout(Duration.ofSeconds(10))
-                .header("Authorization", "").header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), path, body);
-    }
-
-    private HttpResponse<String> signed(AwsRequestSigner signer, String path, String body,
-                                        Map<String, String> extra) throws Exception {
-        URI uri = endpoint.resolve(path);
-        Map<String, String> headers = signer.headersFor("POST", uri, extra, body.getBytes(StandardCharsets.UTF_8));
-        HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
-                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
-        extra.forEach(request::header);
-        headers.forEach((key, value) -> {
-            if (!key.equalsIgnoreCase("host")) {
-                request.header(key, value);
-            }
-        });
-        String authorization = headers.get("Authorization");
-        if (authorization == null) {
-            authorization = headers.get("authorization");
-        }
-        assertNotNull(authorization);
-        assertTrue(authorization.contains("/aws4_request"));
-        return send(request.build(), path, body);
-    }
-
-    private HttpResponse<String> send(HttpRequest request, String path, String body) throws Exception {
-        LOG.infov("ACCOUNT_REGION_IAM_HTTP_SIGNED marker={0} uri={1} headers64={2}", marker,
-                request.uri().toASCIIString(), Base64.getEncoder().encodeToString(
-                        JSON.writeValueAsBytes(request.headers().map())));
-        LOG.infov("ACCOUNT_REGION_IAM_HTTP_REQUEST marker={0} path={1} body64={2}", marker, path,
-                Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
-        try (HttpClient http = HttpClient.newHttpClient()) {
-            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            LOG.infov("ACCOUNT_REGION_IAM_HTTP_RESPONSE marker={0} status={1} headers={2} body64={3}",
-                    marker, response.statusCode(), response.headers().map(),
-                    Base64.getEncoder().encodeToString(response.body().getBytes(StandardCharsets.UTF_8)));
-            return response;
-        }
-    }
-
-    private Map<String, String> projection() {
-        ListRegionsResponse response = root.listRegions(r -> r.maxResults(50));
-        assertNull(response.nextToken());
-        Map<String, String> rows = new LinkedHashMap<>();
-        response.regions().forEach(region -> assertNull(rows.put(region.regionName(), region.regionOptStatusAsString())));
-        return Map.copyOf(rows);
-    }
-
-    private String settle() {
-        for (int attempt = 0; attempt < 100; attempt++) {
-            String state = root.getRegionOptStatus(r -> r.regionName(TARGET)).regionOptStatusAsString();
-            if (!List.of("ENABLING", "DISABLING").contains(state)) {
-                return state;
-            }
-            clock.advance(Duration.ofMillis(25));
-        }
-        throw new AssertionError("Reserved Region did not settle");
-    }
-
-    private Map<String, AccountRegionTransition> snapshot() {
-        return Map.copyOf(store.scanAllAccountsWithRawKeys());
-    }
-
-    private User user(String statements) throws Exception {
-        return SignedIamUsers.createUser(endpoint, "account-region-", "regions", document(statements));
-    }
-
-    private void policy(User user, String statements) throws Exception {
-        SignedIamUsers.iam(endpoint, "PutUserPolicy", Map.of("UserName", user.name(), "PolicyName", "regions",
-                "PolicyDocument", document(statements))).then().statusCode(200);
-    }
-
-    private static String document(String statements) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
-    }
-
-    private static String allow(String action, String resource) {
-        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource + "\"}";
-    }
-
-    private static String condition(String action, String resource, String target) {
-        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource
-                + "\",\"Condition\":{\"StringEquals\":{\"account:TargetRegion\":\"" + target + "\"}}}";
-    }
-
-    private static void denied(Runnable action) {
-        AccountException failure = assertThrows(AccountException.class, action::run);
-        assertEquals(403, failure.statusCode());
-        assertTrue(failure.awsErrorDetails().errorCode().contains("AccessDenied"));
+    /** Signed in the query alone, with an Authorization header that is empty. */
+    private static ValidatableResponse presigned(AwsRequestSigner signer, String path, String body,
+                                                 Map<String, String> query) throws Exception {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        return given().urlEncodingEnabled(false).header("Authorization", "").contentType("application/json")
+                .body(bytes).post(signer.presignedUri("POST", AwsTestClients.endpoint().resolve(path), query, bytes))
+                .then();
     }
 }

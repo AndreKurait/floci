@@ -1,310 +1,160 @@
 package io.floci.aws.services.account;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.MutableClock;
-import io.floci.aws.testing.TestAccounts;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
-import software.amazon.awssdk.regions.Region;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.account.AccountClient;
-import software.amazon.awssdk.services.account.model.AccountException;
-import software.amazon.awssdk.services.account.model.ListRegionsResponse;
-import software.amazon.awssdk.services.iam.IamClient;
-import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.organizations.OrganizationsClient;
-import software.amazon.awssdk.services.organizations.model.Organization;
-import software.amazon.awssdk.services.organizations.model.OrganizationsException;
 
-import java.net.URI;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
-import java.util.stream.Collectors;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static io.floci.aws.services.account.AccountRegionViews.TARGET;
+import static io.floci.aws.services.account.AccountRegionViews.settled;
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** Real Organizations membership and Account IAM evaluation in fresh local numeric-account scopes. */
+/** What the management account and a delegated administrator need to see and change a member's Regions. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
-@Timeout(90)
 class AccountRegionOrganizationIamIntegrationTest {
-    private static final Logger LOG = Logger.getLogger(AccountRegionOrganizationIamIntegrationTest.class);
-    private static final String TARGET = "ap-southeast-7";
+
     private static final String PRINCIPAL = "account.amazonaws.com";
-    @TestHTTPResource("/")
-    URI endpoint;
+
+    @RegisterExtension
+    final TestAccount management = new TestAccount();
+    @RegisterExtension
+    final TestAccount delegate = new TestAccount();
+    @RegisterExtension
+    final TestAccount target = new TestAccount();
+
     @Inject
     MutableClock clock;
-    private final List<IamUserFixture> users = new ArrayList<>();
-    private final Map<String, AccountClient> accounts = new LinkedHashMap<>();
-    private final Map<String, Map<String, String>> baselines = new LinkedHashMap<>();
-    private String management;
-    private String delegate;
-    private String target;
-    private OrganizationsClient organizations;
-    private Organization ownedOrganization;
-    private boolean organizationAttempted;
+
+    private final OrganizationsClient organizations = management.client(OrganizationsClient.builder());
+    private final AccountClient member = target.client(AccountClient.builder());
+    private String organization;
+    private Map<String, String> before;
 
     @BeforeEach
-    void createAnOwnedOrganizationAndInviteOnlyFreshFixtureAccounts() {
-        management = TestAccounts.randomId();
-        delegate = TestAccounts.randomId();
-        target = TestAccounts.randomId();
-        assertEquals(3, Set.of(management, delegate, target).size());
-        organizations = AwsTestClients.create(OrganizationsClient.builder(), management, Region.US_EAST_1, endpoint);
-        OrganizationsException absent = assertThrows(OrganizationsException.class, organizations::describeOrganization);
-        assertEquals("AWSOrganizationsNotInUseException", absent.awsErrorDetails().errorCode());
-        organizationAttempted = true;
-        ownedOrganization = organizations.createOrganization(r -> r.featureSet("ALL")).organization();
-        assertEquals(management, ownedOrganization.masterAccountId());
-        assertNotNull(ownedOrganization.id());
-        for (String member : List.of(delegate, target)) {
-            String handshake = organizations.inviteAccountToOrganization(r -> r
-                    .target(t -> t.id(member).type("ACCOUNT"))).handshake().id();
-            try (OrganizationsClient invitee = AwsTestClients.create(OrganizationsClient.builder(),
-                    member, Region.US_EAST_1, endpoint)) {
-                assertEquals("ACCEPTED", invitee.acceptHandshake(r -> r.handshakeId(handshake)).handshake().stateAsString());
-            }
+    void createOrganization() {
+        organization = organizations.createOrganization(request -> request.featureSet("ALL")).organization().id();
+        for (TestAccount invited : List.of(delegate, target)) {
+            String handshake = organizations.inviteAccountToOrganization(request -> request
+                    .target(party -> party.id(invited.id()).type("ACCOUNT"))).handshake().id();
+            invited.client(OrganizationsClient.builder()).acceptHandshake(request -> request.handshakeId(handshake));
         }
-        organizations.enableAWSServiceAccess(r -> r.servicePrincipal(PRINCIPAL));
-        for (String owner : List.of(management, delegate, target)) {
-            AccountClient client = AwsTestClients.create(AccountClient.builder(), owner, Region.US_EAST_1, endpoint);
-            accounts.put(owner, client);
-            Map<String, String> baseline = projection(client);
-            assertEquals(36, baseline.size());
-            assertEquals("DISABLED", baseline.get(TARGET));
-            baselines.put(owner, baseline);
-        }
-        LOG.infov("ACCOUNT_REGION_ORG_RESERVED org={0} management={1} members={2} baselines={3}",
-                ownedOrganization.id(), management, List.of(delegate, target), baselines);
-    }
-
-    @AfterEach
-    void restoreOwnedRegionViewsThenRemoveOnlyTheExactOrganizationAndIamFixtures() throws Exception {
-        List<Throwable> failures = new ArrayList<>();
-        try {
-            for (Map.Entry<String, Map<String, String>> entry : baselines.entrySet()) {
-                try {
-                    AccountClient client = accounts.get(entry.getKey());
-                    String state = settle(client);
-                    if ("ENABLED".equals(state)) {
-                        Map<String, String> enabled = new LinkedHashMap<>(entry.getValue());
-                        enabled.put(TARGET, "ENABLED");
-                        assertEquals(enabled, projection(client));
-                        LOG.infov("ACCOUNT_REGION_ORG_RESTORE_INTENT account={0} target={1}", entry.getKey(), TARGET);
-                        assertEquals(200, client.disableRegion(r -> r.regionName(TARGET)).sdkHttpResponse().statusCode());
-                        assertEquals("DISABLED", settle(client));
-                    } else {
-                        assertEquals("DISABLED", state);
-                    }
-                    assertEquals(entry.getValue(), projection(client));
-                } catch (Throwable failure) {
-                    failures.add(failure);
-                }
-            }
-            for (IamUserFixture user : users.reversed()) {
-                try {
-                    user.close();
-                } catch (Throwable failure) {
-                    failures.add(failure);
-                }
-            }
-            if (organizationAttempted) {
-                try {
-                    Organization current = organizations.describeOrganization().organization();
-                    assertNotNull(ownedOrganization, "Unknown create acceptance remains visible for manual review");
-                    assertTrue(ownedOrganization.equalsBySdkFields(current));
-                    Set<String> actual = organizations.listAccounts().accounts().stream()
-                            .map(account -> account.id()).collect(Collectors.toSet());
-                    assertTrue(Set.of(management, delegate, target).containsAll(actual));
-                    for (String member : List.of(delegate, target)) {
-                        if (actual.contains(member)) {
-                            organizations.removeAccountFromOrganization(r -> r.accountId(member));
-                        }
-                    }
-                    organizations.deleteOrganization();
-                    assertEquals("AWSOrganizationsNotInUseException",
-                            assertThrows(OrganizationsException.class, organizations::describeOrganization)
-                                    .awsErrorDetails().errorCode());
-                } catch (Throwable failure) {
-                    failures.add(failure);
-                }
-            }
-        } finally {
-            accounts.values().forEach(AccountClient::close);
-            if (organizations != null) {
-                organizations.close();
-            }
-        }
-        assertAll("Every owned Account and Organizations fixture is accounted for",
-                failures.stream().map(failure -> () -> { throw failure; }));
+        organizations.enableAWSServiceAccess(request -> request.servicePrincipal(PRINCIPAL));
+        before = AccountRegionViews.of(member);
+        assertEquals(36, before.size());
+        assertEquals("DISABLED", before.get(TARGET));
     }
 
     @Test
     void anExactManagementOrganizationMemberArnAuthorizesTheTargetsWholeRegionView() {
-        IamUserFixture user = user(management, memberArn(target));
-        try (AccountClient caller = user.accountClient()) {
-            assertEquals(36, caller.listRegions(r -> r.accountId(target)).regions().size());
-            assertEquals("DISABLED", caller.getRegionOptStatus(r -> r.accountId(target).regionName(TARGET))
-                    .regionOptStatusAsString());
-            assertEquals(200, caller.enableRegion(r -> r.accountId(target).regionName(TARGET))
-                    .sdkHttpResponse().statusCode());
-            assertEquals("ENABLED", settle(accounts.get(target)));
-            assertEquals(baselines.get(management), projection(accounts.get(management)));
-            assertEquals(baselines.get(delegate), projection(accounts.get(delegate)));
-            denied(() -> caller.getRegionOptStatus(r -> r.accountId(delegate).regionName(TARGET)));
-            denied(() -> caller.disableRegion(r -> r.accountId(delegate).regionName(TARGET)));
-            assertEquals(200, caller.disableRegion(r -> r.accountId(target).regionName(TARGET))
-                    .sdkHttpResponse().statusCode());
+        AccountClient caller = user(management, memberArn());
+        assertEquals(36, caller.listRegions(request -> request.accountId(target.id())).regions().size());
+        assertEquals("DISABLED", status(caller, target.id()));
+        enable(caller, target.id());
+        assertEquals("ENABLED", settled(member, clock));
+        for (TestAccount sibling : List.of(management, delegate)) {
+            assertEquals(before, AccountRegionViews.of(sibling.client(AccountClient.builder())));
         }
+        assertDenied(() -> status(caller, delegate.id()));
+        assertDenied(() -> disable(caller, delegate.id()));
+        disable(caller, target.id());
+        assertEquals("DISABLED", settled(member, clock));
     }
 
     @Test
     void aGrantWithAnotherOrganizationManagementAccountOrPartitionCannotAdmitTheTarget() {
         for (String arn : List.of(
-                memberArn(target).replace(ownedOrganization.id(), "o-abcdefghij"),
-                memberArn(target).replace(management, "999988887777"),
-                memberArn(target).replace("arn:aws:", "arn:aws-cn:"))) {
-            IamUserFixture user = user(management, arn);
-            try (AccountClient caller = user.accountClient()) {
-                denied(() -> caller.listRegions(r -> r.accountId(target)));
-                denied(() -> caller.getRegionOptStatus(r -> r.accountId(target).regionName(TARGET)));
-                denied(() -> caller.enableRegion(r -> r.accountId(target).regionName(TARGET)));
-                denied(() -> caller.disableRegion(r -> r.accountId(target).regionName(TARGET)));
-            }
-            assertEquals(baselines.get(target), projection(accounts.get(target)));
+                memberArn().replace(organization, "o-abcdefghij"),
+                memberArn().replace(management.id(), "999988887777"),
+                memberArn().replace("arn:aws:", "arn:aws-cn:"))) {
+            AccountClient caller = user(management, arn);
+            assertDenied(() -> caller.listRegions(request -> request.accountId(target.id())));
+            assertDenied(() -> status(caller, target.id()));
+            assertDenied(() -> enable(caller, target.id()));
+            assertDenied(() -> disable(caller, target.id()));
         }
+        assertEquals(before, AccountRegionViews.of(member));
     }
 
     @Test
     void trustedAccessAndDelegatedAdministratorChecksStillApplyAfterTheIamResourceGrant() {
-        IamUserFixture user = user(delegate, memberArn(target));
-        IamUserFixture manager = user(management, memberArn(target));
-        try (AccountClient caller = user.accountClient();
-             AccountClient managementCaller = manager.accountClient()) {
-            denied(() -> caller.getRegionOptStatus(r -> r.accountId(target).regionName(TARGET)));
-            denied(() -> caller.enableRegion(r -> r.accountId(target).regionName(TARGET)));
-            organizations.registerDelegatedAdministrator(r -> r.accountId(delegate).servicePrincipal(PRINCIPAL));
-            assertEquals("DISABLED", caller.getRegionOptStatus(r -> r.accountId(target).regionName(TARGET))
-                    .regionOptStatusAsString());
-            assertEquals(200, caller.enableRegion(r -> r.accountId(target).regionName(TARGET))
-                    .sdkHttpResponse().statusCode());
-            assertEquals("ENABLED", settle(accounts.get(target)));
-            organizations.deregisterDelegatedAdministrator(r -> r.accountId(delegate).servicePrincipal(PRINCIPAL));
-            organizations.disableAWSServiceAccess(r -> r.servicePrincipal(PRINCIPAL));
-            denied(() -> caller.disableRegion(r -> r.accountId(target).regionName(TARGET)));
-            denied(() -> managementCaller.disableRegion(r -> r.accountId(target).regionName(TARGET)));
-            assertEquals("ENABLED", settle(accounts.get(target)));
-            organizations.enableAWSServiceAccess(r -> r.servicePrincipal(PRINCIPAL));
-            organizations.registerDelegatedAdministrator(r -> r.accountId(delegate).servicePrincipal(PRINCIPAL));
-            assertEquals("ENABLED", caller.getRegionOptStatus(r -> r.accountId(target).regionName(TARGET))
-                    .regionOptStatusAsString());
-            organizations.deregisterDelegatedAdministrator(r -> r.accountId(delegate).servicePrincipal(PRINCIPAL));
-            denied(() -> caller.disableRegion(r -> r.accountId(target).regionName(TARGET)));
-        }
+        AccountClient caller = user(delegate, memberArn());
+        AccountClient manager = user(management, memberArn());
+        assertDenied(() -> status(caller, target.id()));
+        assertDenied(() -> enable(caller, target.id()));
+        registerDelegate();
+        assertEquals("DISABLED", status(caller, target.id()));
+        enable(caller, target.id());
+        assertEquals("ENABLED", settled(member, clock));
+
+        deregisterDelegate();
+        organizations.disableAWSServiceAccess(request -> request.servicePrincipal(PRINCIPAL));
+        assertDenied(() -> disable(caller, target.id()));
+        assertDenied(() -> disable(manager, target.id()));
+        assertEquals("ENABLED", settled(member, clock));
+
+        organizations.enableAWSServiceAccess(request -> request.servicePrincipal(PRINCIPAL));
+        registerDelegate();
+        assertEquals("ENABLED", status(caller, target.id()));
+        deregisterDelegate();
+        assertDenied(() -> disable(caller, target.id()));
     }
 
     @Test
     void managementSelfAccountIdAndTargetsOutsideTheOrganizationRemainRejected() {
-        IamUserFixture user = user(management, "*");
-        try (AccountClient caller = user.accountClient()) {
-            AccountException own = assertThrows(AccountException.class,
-                    () -> caller.listRegions(r -> r.accountId(management)));
-            assertEquals(400, own.statusCode());
-            assertEquals("ValidationException", own.awsErrorDetails().errorCode());
-            denied(() -> caller.getRegionOptStatus(r -> r.accountId("999988887777").regionName(TARGET)));
-            denied(() -> caller.enableRegion(r -> r.accountId("999988887777").regionName(TARGET)));
-            assertEquals(baselines.get(target), projection(accounts.get(target)));
-        }
+        AccountClient caller = user(management, "*");
+        assertAwsError("ValidationException", 400,
+                () -> caller.listRegions(request -> request.accountId(management.id())));
+        assertDenied(() -> status(caller, "999988887777"));
+        assertDenied(() -> enable(caller, "999988887777"));
+        assertEquals(before, AccountRegionViews.of(member));
     }
 
-    private String memberArn(String member) {
-        return "arn:aws:account::" + management + ":account/" + ownedOrganization.id() + "/" + member;
+    private String memberArn() {
+        return "arn:aws:account::" + management.id() + ":account/" + organization + "/" + target.id();
     }
 
-    private IamUserFixture user(String owner, String resource) {
-        IamClient iam = AwsTestClients.create(IamClient.builder(), owner, Region.US_EAST_1, endpoint);
-        String name = "account-regions-" + UUID.randomUUID();
-        iam.createUser(r -> r.userName(name));
-        IamUserFixture fixture = new IamUserFixture(iam, name);
-        users.add(fixture);
-        fixture.key = iam.createAccessKey(r -> r.userName(name)).accessKey();
-        iam.putUserPolicy(r -> r.userName(name).policyName("regions").policyDocument(
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"account:*\","
-                        + "\"Resource\":\"" + resource + "\"}]}"));
-        fixture.policy = true;
-        return fixture;
+    /** A user of {@code account} who may do everything of Account Management on {@code resource}. */
+    private static AccountClient user(TestAccount account, String resource) {
+        return account.userClient(AccountClient.builder(), IamTestPolicies.allow("\"account:*\"", resource));
     }
 
-    private Map<String, String> projection(AccountClient client) {
-        ListRegionsResponse response = client.listRegions(r -> r.maxResults(50));
-        assertNull(response.nextToken());
-        Map<String, String> values = new LinkedHashMap<>();
-        response.regions().forEach(region -> assertNull(values.put(region.regionName(), region.regionOptStatusAsString())));
-        return Map.copyOf(values);
+    private static String status(AccountClient caller, String account) {
+        return caller.getRegionOptStatus(request -> request.accountId(account).regionName(TARGET))
+                .regionOptStatusAsString();
     }
 
-    private String settle(AccountClient client) {
-        for (int i = 0; i < 100; i++) {
-            String state = client.getRegionOptStatus(r -> r.regionName(TARGET)).regionOptStatusAsString();
-            if (!Set.of("ENABLING", "DISABLING").contains(state)) {
-                return state;
-            }
-            clock.advance(Duration.ofMillis(25));
-        }
-        throw new AssertionError("Owned Region did not settle");
+    private static void enable(AccountClient caller, String account) {
+        caller.enableRegion(request -> request.accountId(account).regionName(TARGET));
     }
 
-    private static void denied(Runnable call) {
-        AccountException failure = assertThrows(AccountException.class, call::run);
-        assertEquals(403, failure.statusCode());
-        assertTrue(failure.awsErrorDetails().errorCode().contains("AccessDenied"));
+    private static void disable(AccountClient caller, String account) {
+        caller.disableRegion(request -> request.accountId(account).regionName(TARGET));
     }
 
-    private final class IamUserFixture implements AutoCloseable {
-        private final IamClient iam;
-        private final String name;
-        private AccessKey key;
-        private boolean policy;
+    private void registerDelegate() {
+        organizations.registerDelegatedAdministrator(
+                request -> request.accountId(delegate.id()).servicePrincipal(PRINCIPAL));
+    }
 
-        private IamUserFixture(IamClient iam, String name) {
-            this.iam = iam;
-            this.name = name;
-        }
+    private void deregisterDelegate() {
+        organizations.deregisterDelegatedAdministrator(
+                request -> request.accountId(delegate.id()).servicePrincipal(PRINCIPAL));
+    }
 
-        private AccountClient accountClient() {
-            return AwsTestClients.create(AccountClient.builder(), key.accessKeyId(), key.secretAccessKey(),
-                    Region.US_EAST_1, endpoint);
-        }
-
-        @Override
-        public void close() {
-            try {
-                assertEquals(name, iam.getUser(r -> r.userName(name)).user().userName());
-                if (policy) {
-                    iam.deleteUserPolicy(r -> r.userName(name).policyName("regions"));
-                }
-                if (key != null) {
-                    assertTrue(iam.listAccessKeys(r -> r.userName(name)).accessKeyMetadata().stream()
-                            .anyMatch(value -> key.accessKeyId().equals(value.accessKeyId())));
-                    iam.deleteAccessKey(r -> r.userName(name).accessKeyId(key.accessKeyId()));
-                }
-                iam.deleteUser(r -> r.userName(name));
-            } finally {
-                iam.close();
-            }
-        }
+    private static void assertDenied(Runnable call) {
+        assertAwsError("AccessDeniedException", 403, call::run);
     }
 }

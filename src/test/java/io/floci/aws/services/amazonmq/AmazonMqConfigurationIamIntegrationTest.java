@@ -3,31 +3,29 @@ package io.floci.aws.services.amazonmq;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.floci.aws.testing.SignedIamUsers.User;
+import io.floci.aws.testing.TestAccount;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
-import software.amazon.awssdk.regions.Region;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.mq.MqClient;
-import software.amazon.awssdk.services.mq.model.CreateConfigurationResponse;
+import software.amazon.awssdk.services.mq.model.Configuration;
 import software.amazon.awssdk.services.mq.model.DescribeConfigurationResponse;
 import software.amazon.awssdk.services.mq.model.EngineType;
 import software.amazon.awssdk.services.mq.model.MqException;
 import software.amazon.awssdk.services.sts.StsClient;
-import software.amazon.awssdk.services.sts.model.Credentials;
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
@@ -36,17 +34,15 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
 
-import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,497 +53,313 @@ class AmazonMqConfigurationIamIntegrationTest {
 
     private static final String CONFIG_ACTIONS = "[\"mq:DescribeConfiguration\",\"mq:UpdateConfiguration\","
             + "\"mq:DeleteConfiguration\",\"mq:DescribeConfigurationRevision\",\"mq:ListConfigurationRevisions\"]";
+    private static final String CREATE = "\"mq:CreateConfiguration\"";
+    private static final String TAG = "\"mq:CreateTags\"";
+    private static final String ALL = IamTestPolicies.allow("\"mq:*\"", "*");
+    private static final String CREATES = IamTestPolicies.allow(CREATE, "*");
+    private static final Map<String, String> TAGS = Map.of("owner", "own");
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     /** {@code heartbeat = 60} and {@code heartbeat = 120}. */
     private static final String DATA = "aGVhcnRiZWF0ID0gNjA=";
     private static final String OTHER_DATA = "aGVhcnRiZWF0ID0gMTIw";
+
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    private final MqClient root = account.client(MqClient.builder());
+    private final AccessKey user = account.user(IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+    private final MqClient caller = account.client(MqClient.builder(), user);
+    private final AtomicLong sequence = new AtomicLong();
     @Inject
     StorageFactory storageFactory;
     @Inject
     RegionResolver regionResolver;
     @TestHTTPResource("/")
     URI endpoint;
-    private final List<Owned> owned = new ArrayList<>();
-    private MqClient root;
-    private String configurationPrefix;
-    private String marker;
-    private AtomicLong sequence;
-
-    private record Owned(String id, String arn, String name, Map<String, String> tags) {}
 
     @BeforeEach
-    void setup() {
-        configurationPrefix = regionResolver.buildArn("mq", "us-east-1", "000000000000", "configuration:");
-        marker = "mq-iam-" + UUID.randomUUID().toString().substring(0, 8);
-        sequence = new AtomicLong(UUID.randomUUID().getLeastSignificantBits() & Long.MAX_VALUE);
-        AmazonMqConfigurationService deterministic = new AmazonMqConfigurationService(
+    void countTheIds() {
+        QuarkusMock.installMockForType(new AmazonMqConfigurationService(
                 new AmazonMqConfigurationStore(storageFactory), regionResolver, Clock.systemUTC(),
-                () -> "c-" + new UUID(0, sequence.incrementAndGet()));
-        QuarkusMock.installMockForType(deterministic, AmazonMqConfigurationService.class);
-        root = AwsTestClients.create(MqClient.builder(), "test", Region.US_EAST_1, endpoint);
+                () -> id(sequence.incrementAndGet())), AmazonMqConfigurationService.class);
     }
 
-    @AfterEach
-    void cleanup() {
-        List<AssertionError> failures = cleanupOwned();
-        root.close();
-        assertAll(failures.stream().map(failure -> () -> { throw failure; }));
-    }
-
-    private List<AssertionError> cleanupOwned() {
-        List<AssertionError> failures = new ArrayList<>();
-        for (Owned row : owned.reversed()) {
-            try {
-                DescribeConfigurationResponse current;
-                try {
-                    current = root.describeConfiguration(request -> request.configurationId(row.id()));
-                } catch (MqException missing) {
-                    assertEquals(404, missing.statusCode());
-                    continue;
-                }
-                assertEquals(row.arn(), current.arn());
-                assertEquals(row.name(), current.name());
-                try {
-                    assertEquals(row.tags(), current.tags());
-                } catch (AssertionError mismatch) {
-                    failures.add(mismatch);
-                }
-                root.deleteConfiguration(request -> request.configurationId(row.id()));
-                assertEquals(404, assertThrows(MqException.class,
-                        () -> root.describeConfiguration(request -> request.configurationId(row.id()))).statusCode());
-            } catch (RuntimeException | AssertionError failure) {
-                failures.add(new AssertionError("Owned configuration cleanup failed: " + row.id(), failure));
-            }
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void allSevenActionsRequireIdentityGrantAndDenialsLeaveExistingStateUnchanged(boolean explicit) {
+        String id = create(root, "existing", TAGS);
+        DescribeConfigurationResponse before = describe(root, id);
+        if (explicit) {
+            account.setPolicy(user, IamTestPolicies.both(ALL, IamTestPolicies.deny(ALL)));
         }
-        return failures;
-    }
-
-    @Test
-    void unexpectedSuccessfulDenialAttemptRemainsOwnedAndIsDeleted() {
-        assertThrows(AssertionError.class, () -> denied(() -> create(root, "unexpected", Map.of())));
-        assertEquals(1, owned.size());
-        String id = owned.getFirst().id();
-        assertTrue(cleanupOwned().isEmpty());
-        assertEquals(404, assertThrows(MqException.class,
-                () -> root.describeConfiguration(request -> request.configurationId(id))).statusCode());
-    }
-
-    @Test
-    void tagMismatchIsReportedAfterOwnedConfigurationIsDeleted() {
-        Owned created = create(root, "mismatched-tags", Map.of("owner", marker));
-        owned.set(0, new Owned(created.id(), created.arn(), created.name(), Map.of("owner", "wrong")));
-        try {
-            assertEquals(1, cleanupOwned().size());
-            assertEquals(404, assertThrows(MqException.class,
-                    () -> root.describeConfiguration(request -> request.configurationId(created.id()))).statusCode());
-        } finally {
-            owned.set(0, created);
-        }
-    }
-
-    @Test
-    void identityMismatchPreventsCleanupDeletion() {
-        Owned created = create(root, "identity", Map.of());
-        owned.set(0, new Owned(created.id(), created.arn(), "not-owned", created.tags()));
-        try {
-            assertEquals(1, cleanupOwned().size());
-            assertEquals(created.name(), describe(root, created).name());
-        } finally {
-            owned.set(0, created);
-        }
-    }
-
-    @Test
-    void allSevenActionsRequireIdentityGrantAndDenialsLeaveExistingStateUnchanged() throws Exception {
-        Owned a = create(root, "existing", Map.of("owner", marker));
-        DescribeConfigurationResponse before = describe(root, a);
-        try (User user = SignedIamUsers.createUser(endpoint, "mq-none-"); MqClient caller = client(user)) {
-            denied(() -> create(caller, "denied", Map.of()));
-            denied(() -> caller.listConfigurations(request -> request.maxResults(100)));
-            denied(() -> caller.describeConfiguration(request -> request.configurationId(a.id())));
-            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data(DATA)));
-            denied(() -> caller.deleteConfiguration(request -> request.configurationId(a.id())));
-            denied(() -> caller.describeConfigurationRevision(request -> request.configurationId(a.id())
-                    .configurationRevision("1")));
-            denied(() -> caller.listConfigurationRevisions(request -> request.configurationId(a.id())));
-            assertTrue(before.equalsBySdkFields(describe(root, a)));
-            assertNoName(marker + "-denied");
-        }
+        assertDenied(() -> create(caller, "denied", Map.of()));
+        assertDenied(() -> caller.listConfigurations(request -> request.maxResults(100)));
+        assertDeniedOn(id);
+        assertDenied(() -> caller.deleteConfiguration(request -> request.configurationId(id)));
+        assertUnchanged(before);
+        assertEquals(Set.of("existing"), names());
     }
 
     @Test
     void blankAuthorizationPresignedCreateRequiresExactCandidateTagGrantBeforePublication() throws Exception {
-        String name = marker + "-presigned";
-        String body = JSON.writeValueAsString(Map.of("name", name, "engineType", "RABBITMQ",
-                "engineVersion", "3.13", "tags", Map.of("owner", marker)));
-        try (User user = user(allow("mq:CreateConfiguration", "*"))) {
-            HttpResponse<String> denied = presigned(user, body);
-            assertEquals(403, denied.statusCode());
-            assertTrue(denied.body().contains("AccessDenied"));
-            assertNoName(name);
-            policy(user, allow("mq:CreateConfiguration", "*") + "," + allow("mq:CreateTags", configurationPrefix + "c-"
-                    + new UUID(0, sequence.get() + 99)));
-            assertEquals(403, presigned(user, body).statusCode());
-            assertNoName(name);
-            String exactArn = nextArn();
-            policy(user, allow("mq:CreateConfiguration", "*") + "," + allow("mq:CreateTags", exactArn));
-            HttpResponse<String> accepted = presigned(user, body);
-            JsonNode receipt = JSON.readTree(accepted.body());
-            assertEquals(200, accepted.statusCode(), accepted.body());
-            assertEquals(exactArn, receipt.path("arn").asString());
-            // presigned() registers a created configuration, so cleanup re-checks and deletes it.
-            assertEquals(List.of(new Owned(receipt.path("id").asString(), exactArn, name, Map.of("owner", marker))),
-                    owned, "the accepted configuration must be registered for cleanup");
-            assertEquals(Map.of("owner", marker), root.describeConfiguration(request -> request
-                    .configurationId(receipt.path("id").asString())).tags());
-        }
+        String body = "{\"name\":\"presigned\",\"engineType\":\"RABBITMQ\",\"engineVersion\":\"3.13\","
+                + "\"tags\":{\"owner\":\"own\"}}";
+        account.setPolicy(user, CREATES);
+        HttpResponse<String> denied = presigned(body);
+        assertEquals(403, denied.statusCode());
+        assertTrue(denied.body().contains("AccessDenied"));
+        account.setPolicy(user, IamTestPolicies.both(CREATES,
+                IamTestPolicies.allow(TAG, arn(id(sequence.get() + 99)))));
+        assertEquals(403, presigned(body).statusCode());
+        assertEquals(Set.of(), names());
+        String next = id(sequence.get() + 1);
+        account.setPolicy(user, IamTestPolicies.both(CREATES, IamTestPolicies.allow(TAG, arn(next))));
+        HttpResponse<String> accepted = presigned(body);
+        assertEquals(200, accepted.statusCode(), accepted.body());
+        assertEquals(arn(next), JSON.readTree(accepted.body()).path("arn").asString());
+        assertEquals("presigned", describe(root, next).name());
+        assertEquals(TAGS, describe(root, next).tags());
     }
 
     @Test
-    void taglessCreateNeedsNoTagPermissionAndTaggedCreateCannotReplacePrimaryGrant() throws Exception {
-        try (User user = user(allow("mq:CreateConfiguration", "*")); MqClient caller = client(user)) {
-            Owned a = create(caller, "tagless", Map.of());
-            assertTrue(describe(root, a).tags().isEmpty());
-            policy(user, allow("mq:CreateTags", "*"));
-            denied(() -> create(caller, "missing-primary", Map.of("owner", marker)));
-            assertNoName(marker + "-missing-primary");
-        }
+    void taglessCreateNeedsNoTagPermissionAndTaggedCreateCannotReplacePrimaryGrant() {
+        account.setPolicy(user, CREATES);
+        assertEquals(Map.of(), describe(root, create(caller, "tagless", Map.of())).tags());
+        account.setPolicy(user, IamTestPolicies.allow(TAG, "*"));
+        assertDenied(() -> create(caller, "missing-primary", TAGS));
+        assertEquals(Set.of("tagless"), names());
     }
 
     @Test
-    void requestTagsAndStoredResourceTagsUseOnlyActualConfigurationFacts() throws Exception {
-        String conditions = "\"StringEquals\":{\"aws:RequestTag/owner\":\"" + marker + "\"},"
-                + "\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}";
-        try (User user = user(allowWithCondition("\"mq:CreateConfiguration\"", "*", conditions)
-                + "," + allowWithCondition("\"mq:CreateTags\"", "*", conditions)); MqClient caller = client(user)) {
-            denied(() -> create(caller, "wrong-tag", Map.of("owner", "wrong")));
-            assertNoName(marker + "-wrong-tag");
-            Owned a = create(caller, "conditioned", Map.of("owner", marker));
-            policy(user, allowWithCondition(CONFIG_ACTIONS, a.arn(),
-                    "\"StringEquals\":{\"aws:ResourceTag/owner\":\"" + marker + "\"}"));
-            assertEquals(a.id(), describe(caller, a).id());
-            caller.updateConfiguration(request -> request.configurationId(a.id()).data(DATA).description("second"));
-            assertEquals(2, caller.listConfigurationRevisions(request -> request.configurationId(a.id())).revisions().size());
-            assertEquals(DATA, caller.describeConfigurationRevision(request -> request.configurationId(a.id())
-                    .configurationRevision("2")).data());
-            DescribeConfigurationResponse before = describe(root, a);
-            policy(user, allowWithCondition(CONFIG_ACTIONS, a.arn(),
-                    "\"StringEquals\":{\"aws:ResourceTag/owner\":\"wrong\"}"));
-            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data(OTHER_DATA)));
-            assertTrue(before.equalsBySdkFields(describe(root, a)));
-        }
+    void requestTagsAndStoredResourceTagsUseOnlyActualConfigurationFacts() {
+        account.setPolicy(user, IamTestPolicies.allowIf("{\"StringEquals\":{\"aws:RequestTag/owner\":\"own\"},"
+                + "\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}", "[" + CREATE + "," + TAG + "]"));
+        assertDenied(() -> create(caller, "wrong-tag", Map.of("owner", "wrong")));
+        String id = create(caller, "conditioned", TAGS);
+        assertEquals(Set.of("conditioned"), names());
+        account.setPolicy(user, IamTestPolicies.on(arn(id), IamTestPolicies.allowIf(owned("own"), CONFIG_ACTIONS)));
+        assertEquals(id, describe(caller, id).id());
+        caller.updateConfiguration(request -> request.configurationId(id).data(DATA).description("second"));
+        assertEquals(2, caller.listConfigurationRevisions(request -> request.configurationId(id)).revisions().size());
+        assertEquals(DATA, caller.describeConfigurationRevision(request -> request.configurationId(id)
+                .configurationRevision("2")).data());
+        DescribeConfigurationResponse before = describe(root, id);
+        account.setPolicy(user, IamTestPolicies.on(arn(id),
+                IamTestPolicies.allowIf(owned("wrong"), CONFIG_ACTIONS)));
+        assertDenied(() -> caller.updateConfiguration(request -> request.configurationId(id).data(OTHER_DATA)));
+        assertUnchanged(before);
     }
 
     /** A new configuration has the tags of its create as its own where its tags are checked. */
     @Test
-    void aTaggedCreateIsCheckedWithItsTagsAsTheConfigurationsOwn() throws Exception {
-        String tag = "\"StringEquals\":{\"aws:ResourceTag/owner\":\"%s\"}";
-        String create = allow("mq:CreateConfiguration", "*") + ",";
-        try (User user = user(create + allowWithCondition("\"mq:CreateTags\"", "*", tag.formatted(marker)));
-                MqClient caller = client(user)) {
-            denied(() -> create(caller, "other-tag", Map.of("owner", "other")));
-            assertNoName(marker + "-other-tag");
-            create(caller, "own-tag", Map.of("owner", marker));
-
-            policy(user, create + allow("mq:CreateTags", "*") + ","
-                    + allowWithCondition("\"mq:CreateTags\"", "*", tag.formatted("other"))
-                            .replace("\"Allow\"", "\"Deny\""));
-            denied(() -> create(caller, "refused-tag", Map.of("owner", "other")));
-            assertNoName(marker + "-refused-tag");
-            create(caller, "another-tag", Map.of("owner", marker));
-        }
+    void aTaggedCreateIsCheckedWithItsTagsAsTheConfigurationsOwn() {
+        account.setPolicy(user, IamTestPolicies.both(CREATES, IamTestPolicies.allowIf(owned("own"), TAG)));
+        assertDenied(() -> create(caller, "other-tag", Map.of("owner", "other")));
+        create(caller, "own-tag", TAGS);
+        account.setPolicy(user, IamTestPolicies.both(ALL,
+                IamTestPolicies.deny(IamTestPolicies.allowIf(owned("other"), TAG))));
+        assertDenied(() -> create(caller, "refused-tag", Map.of("owner", "other")));
+        create(caller, "another-tag", TAGS);
+        assertEquals(Set.of("own-tag", "another-tag"), names());
     }
 
     @Test
-    void storedCaseVariantTagValuesBothReachSignedIamDenials() throws Exception {
-        Owned configuration = create(root, "case-variants", Map.of("Owner", "one", "owner", "two"));
-        try (User user = user(allow("mq:DescribeConfiguration", configuration.arn())); MqClient caller = client(user)) {
-            assertEquals(configuration.id(), describe(caller, configuration).id());
-            for (String value : List.of("one", "two")) {
-                String deny = """
-                        {"Effect":"Deny","Action":"mq:DescribeConfiguration","Resource":"%s",
-                        "Condition":{"ForAnyValue:StringEquals":{"aws:ResourceTag/owner":"%s"}}}
-                        """.formatted(configuration.arn(), value);
-                policy(user, allow("mq:DescribeConfiguration", configuration.arn()) + "," + deny);
-                denied(() -> describe(caller, configuration));
-                assertEquals(configuration.tags(), describe(root, configuration).tags());
-            }
-            policy(user, allow("mq:DescribeConfiguration", configuration.arn()));
-            assertEquals(configuration.id(), describe(caller, configuration).id());
+    void storedCaseVariantTagValuesBothReachSignedIamDenials() {
+        Map<String, String> tags = Map.of("Owner", "one", "owner", "two");
+        String id = create(root, "case-variants", tags);
+        String describes = IamTestPolicies.allow("\"mq:DescribeConfiguration\"", arn(id));
+        account.setPolicy(user, describes);
+        assertEquals(id, describe(caller, id).id());
+        for (String value : List.of("one", "two")) {
+            account.setPolicy(user, IamTestPolicies.both(describes, IamTestPolicies.deny(IamTestPolicies.allowIf(
+                    "{\"ForAnyValue:StringEquals\":{\"aws:ResourceTag/owner\":\"" + value + "\"}}",
+                    "\"mq:DescribeConfiguration\""))));
+            assertDenied(() -> describe(caller, id));
+            assertEquals(tags, describe(root, id).tags());
         }
+        account.setPolicy(user, describes);
+        assertEquals(id, describe(caller, id).id());
     }
 
     @Test
-    void exactResourceGrantCannotReadMutateOrDeleteSibling() throws Exception {
-        Owned a = create(root, "allowed", Map.of("owner", marker));
-        Owned b = create(root, "sibling", Map.of("owner", marker));
-        DescribeConfigurationResponse siblingBefore = describe(root, b);
-        try (User user = user("{\"Effect\":\"Allow\",\"Action\":" + CONFIG_ACTIONS
-                + ",\"Resource\":\"" + a.arn() + "\"}"); MqClient caller = client(user)) {
-            assertEquals(a.id(), describe(caller, a).id());
-            denied(() -> caller.describeConfiguration(request -> request.configurationId(b.id())));
-            denied(() -> caller.updateConfiguration(request -> request.configurationId(b.id()).data(DATA)));
-            denied(() -> caller.deleteConfiguration(request -> request.configurationId(b.id())));
-            denied(() -> caller.describeConfigurationRevision(request -> request.configurationId(b.id())
-                    .configurationRevision("1")));
-            denied(() -> caller.listConfigurationRevisions(request -> request.configurationId(b.id())));
-            caller.deleteConfiguration(request -> request.configurationId(a.id()));
-            assertTrue(siblingBefore.equalsBySdkFields(describe(root, b)));
-        }
+    void exactResourceGrantCannotReadMutateOrDeleteSibling() {
+        String allowed = create(root, "allowed", TAGS);
+        String sibling = create(root, "sibling", TAGS);
+        DescribeConfigurationResponse before = describe(root, sibling);
+        account.setPolicy(user, IamTestPolicies.allow(CONFIG_ACTIONS, arn(allowed)));
+        assertEquals(allowed, describe(caller, allowed).id());
+        assertDeniedOn(sibling);
+        assertDenied(() -> caller.deleteConfiguration(request -> request.configurationId(sibling)));
+        caller.deleteConfiguration(request -> request.configurationId(allowed));
+        assertEquals(Set.of("sibling"), names());
+        assertUnchanged(before);
     }
 
     @Test
-    void explicitTagDenyOverridesAllowAndNoCandidateIsPublished() throws Exception {
-        try (User user = user(allow("mq:*", "*") + ","
-                + "{\"Effect\":\"Deny\",\"Action\":\"mq:CreateTags\",\"Resource\":\"*\"}");
-                MqClient caller = client(user)) {
-            denied(() -> create(caller, "explicit", Map.of("owner", marker)));
-            assertNoName(marker + "-explicit");
-        }
+    void explicitTagDenyOverridesAllowAndNoCandidateIsPublished() {
+        account.setPolicy(user, IamTestPolicies.both(ALL, IamTestPolicies.deny(IamTestPolicies.allow(TAG, "*"))));
+        assertDenied(() -> create(caller, "explicit", TAGS));
+        assertEquals(Set.of(), names());
     }
 
     @Test
     void misleadingOperationHeadersCannotChangeTheMatchedCreateAuthorization() throws Exception {
-        try (User user = user(allow("mq:ListConfigurations", "*"))) {
-            String body = JSON.writeValueAsString(Map.of("name", marker + "-header", "engineType", "RABBITMQ",
-                    "engineVersion", "3.13"));
-            URI uri = endpoint.resolve("v1/configurations?Action=ListConfigurations&Operation=ListConfigurations");
-            Map<String, String> headers = user.signer("mq").headersFor("POST", uri,
-                    Map.of("x-amz-target", "AmazonMQ.ListConfigurations"), body.getBytes(StandardCharsets.UTF_8));
-            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
-                    .header("Content-Type", "application/json").header("X-Amz-Target", "AmazonMQ.ListConfigurations")
-                    .POST(HttpRequest.BodyPublishers.ofString(body));
-            headers.forEach((name, value) -> { if (!name.equalsIgnoreCase("host")) { request.header(name, value); } });
-            try (HttpClient http = HttpClient.newHttpClient()) {
-                HttpResponse<String> response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
-                rememberHttpCreate(response, body);
-                assertEquals(403, response.statusCode(), response.body());
-                assertTrue(response.body().contains("AccessDenied"), response.body());
-                assertTrue(response.body().contains("mq:CreateConfiguration"), response.body());
-                assertNoName(marker + "-header");
-            }
+        account.setPolicy(user, IamTestPolicies.allow("\"mq:ListConfigurations\"", "*"));
+        String body = "{\"name\":\"header\",\"engineType\":\"RABBITMQ\",\"engineVersion\":\"3.13\"}";
+        URI uri = endpoint.resolve("v1/configurations?Action=ListConfigurations&Operation=ListConfigurations");
+        Map<String, String> target = Map.of("x-amz-target", "AmazonMQ.ListConfigurations");
+        HttpRequest.Builder request = HttpRequest.newBuilder(uri).header("Content-Type", "application/json")
+                .header("X-Amz-Target", "AmazonMQ.ListConfigurations").POST(HttpRequest.BodyPublishers.ofString(body));
+        assertRefused("mq:CreateConfiguration", send(request,
+                signer("mq").headersFor("POST", uri, target, body.getBytes(StandardCharsets.UTF_8))));
+        assertEquals(Set.of(), names());
+    }
+
+    /** What caps the caller's permissions caps the additional tag grant too. */
+    @ParameterizedTest
+    @ValueSource(strings = {"permissions boundary", "session policy"})
+    void theCapOnTheCallersPermissionsCapsTheAdditionalTagGrantBeforePublication(String cap) {
+        MqClient capped = caller;
+        if ("session policy".equals(cap)) {
+            String role = account.role(IamTestPolicies.trust(account.id(), "\"sts:AssumeRole\""), ALL).arn();
+            capped = account.client(MqClient.builder(), account.client(StsClient.builder()).assumeRole(request ->
+                    request.roleArn(role).roleSessionName("mq-test").policy(CREATES)).credentials());
+        } else {
+            account.setPolicy(user, ALL);
+            IamClient iam = account.client(IamClient.builder());
+            String boundary = iam.createPolicy(request -> request.policyName("boundary").policyDocument(CREATES))
+                    .policy().arn();
+            iam.putUserPermissionsBoundary(request -> request.userName(user.userName())
+                    .permissionsBoundary(boundary));
         }
+        MqClient client = capped;
+        assertDenied(() -> create(client, "denied", TAGS));
+        create(client, "tagless", Map.of());
+        assertEquals(Set.of("tagless"), names());
     }
 
     @Test
-    void permissionsBoundaryCapsTheAdditionalTagGrantBeforePublication() throws Exception {
-        try (User user = user(allow("mq:*", "*")); MqClient caller = client(user)) {
-            String boundary = SignedIamUsers.iam(endpoint, "CreatePolicy", Map.of("PolicyName", marker + "-boundary",
-                    "PolicyDocument", policyDocument(allow("mq:CreateConfiguration", "*")))).then().statusCode(200)
-                    .extract().xmlPath().getString("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
-            assertNotNull(boundary);
-            try {
-                SignedIamUsers.iam(endpoint, "PutUserPermissionsBoundary", Map.of("UserName", user.name(),
-                        "PermissionsBoundary", boundary)).then().statusCode(200);
-                denied(() -> create(caller, "boundary-denied", Map.of("owner", marker)));
-                assertNoName(marker + "-boundary-denied");
-                create(caller, "boundary-tagless", Map.of());
-            } finally {
-                SignedIamUsers.iam(endpoint, "DeleteUserPermissionsBoundary", Map.of("UserName", user.name()))
-                        .then().statusCode(200);
-                SignedIamUsers.iam(endpoint, "DeletePolicy", Map.of("PolicyArn", boundary)).then().statusCode(200);
-            }
-        }
-    }
-
-    @Test
-    void assumedRoleSessionPolicyCapsTheAdditionalTagGrant() throws Exception {
-        String roleName = marker + "-role";
-        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", "000000000000", "root")
-                + "\"},\"Action\":\"sts:AssumeRole\"}]}";
-        String roleArn = SignedIamUsers.iam(endpoint, "CreateRole", Map.of("RoleName", roleName,
-                "AssumeRolePolicyDocument", trust)).then().statusCode(200).extract().xmlPath()
-                .getString("CreateRoleResponse.CreateRoleResult.Role.Arn");
-        assertNotNull(roleArn);
-        try {
-            SignedIamUsers.iam(endpoint, "PutRolePolicy", Map.of("RoleName", roleName, "PolicyName", "mq",
-                    "PolicyDocument", policyDocument(allow("mq:*", "*")))).then().statusCode(200);
-            try (StsClient sts = AwsTestClients.create(StsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-                Credentials credentials = sts.assumeRole(request -> request.roleArn(roleArn).roleSessionName("mq-test")
-                        .policy(policyDocument(allow("mq:CreateConfiguration", "*")))).credentials();
-                try (MqClient caller = MqClient.builder().endpointOverride(endpoint)
-                        .httpClientBuilder(UrlConnectionHttpClient.builder()).region(Region.US_EAST_1)
-                        .credentialsProvider(StaticCredentialsProvider.create(AwsSessionCredentials.create(
-                                credentials.accessKeyId(), credentials.secretAccessKey(), credentials.sessionToken())))
-                        .build()) {
-                    denied(() -> create(caller, "session-denied", Map.of("owner", marker)));
-                    assertNoName(marker + "-session-denied");
-                    create(caller, "session-tagless", Map.of());
-                }
-            }
-        } finally {
-            SignedIamUsers.iam(endpoint, "DeleteRolePolicy", Map.of("RoleName", roleName, "PolicyName", "mq"));
-            SignedIamUsers.iam(endpoint, "DeleteRole", Map.of("RoleName", roleName)).then().statusCode(200);
-        }
-    }
-
-    @Test
-    void additionalGrantUsesActualHttpTransportContext() throws Exception {
-        String context = "\"Bool\":{\"aws:SecureTransport\":\"false\"}";
-        try (User user = user(allow("mq:CreateConfiguration", "*") + ","
-                + allowWithCondition("\"mq:CreateTags\"", "*", context)); MqClient caller = client(user)) {
-            create(caller, "http-context", Map.of("owner", marker));
-            policy(user, allow("mq:CreateConfiguration", "*") + ","
-                    + allowWithCondition("\"mq:CreateTags\"", "*",
-                    "\"Bool\":{\"aws:SecureTransport\":\"true\"}"));
-            denied(() -> caller.createConfiguration(request -> request.name(marker + "-https-condition")
-                    .engineType(EngineType.RABBITMQ).engineVersion("3.13").tags(Map.of("owner", marker))));
-            assertNoName(marker + "-https-condition");
-        }
+    void additionalGrantUsesActualHttpTransportContext() {
+        String secure = "{\"Bool\":{\"aws:SecureTransport\":\"%s\"}}";
+        account.setPolicy(user, IamTestPolicies.both(CREATES,
+                IamTestPolicies.allowIf(secure.formatted("false"), TAG)));
+        create(caller, "http-context", TAGS);
+        account.setPolicy(user, IamTestPolicies.both(CREATES,
+                IamTestPolicies.allowIf(secure.formatted("true"), TAG)));
+        assertDenied(() -> create(caller, "https-condition", TAGS));
+        assertEquals(Set.of("http-context"), names());
     }
 
     @Test
     void encodedTrailingAndInternalPathsRetainExactMatchedResourceAuthorization() throws Exception {
-        Owned a = create(root, "path", Map.of("owner", marker));
-        DescribeConfigurationResponse before = describe(root, a);
-        List<String> paths = List.of("v1/configurations/%63" + a.id().substring(1),
-                "v1/configurations/" + a.id() + "/", "_amazonmq/v1/configurations/" + a.id());
-        try (User user = user(allow("mq:DescribeConfiguration", a.arn()))) {
-            for (String path : paths) {
-                HttpResponse<String> accepted = signedGet(user, "mq", path);
-                assertEquals(200, accepted.statusCode(), path + ": " + accepted.body());
-                assertEquals(a.id(), JSON.readTree(accepted.body()).path("id").asString());
-                assertEquals(a.arn(), JSON.readTree(accepted.body()).path("arn").asString());
-            }
-            policy(user, allow("mq:ListConfigurations", "*"));
-            for (String path : paths) {
-                HttpResponse<String> refused = signedGet(user, "mq", path);
-                assertEquals(403, refused.statusCode(), path + ": " + refused.body());
-                assertTrue(refused.body().contains("AccessDenied"), refused.body());
-                assertTrue(refused.body().contains("mq:DescribeConfiguration"), refused.body());
-            }
-            assertTrue(before.equalsBySdkFields(describe(root, a)));
+        String id = create(root, "path", TAGS);
+        DescribeConfigurationResponse before = describe(root, id);
+        List<String> paths = List.of("v1/configurations/%63" + id.substring(1), "v1/configurations/" + id + "/",
+                "_amazonmq/v1/configurations/" + id);
+        account.setPolicy(user, IamTestPolicies.allow("\"mq:DescribeConfiguration\"", arn(id)));
+        for (String path : paths) {
+            HttpResponse<String> accepted = signedGet("mq", path);
+            assertEquals(200, accepted.statusCode(), path + ": " + accepted.body());
+            assertEquals(id, JSON.readTree(accepted.body()).path("id").asString());
+            assertEquals(arn(id), JSON.readTree(accepted.body()).path("arn").asString());
         }
+        account.setPolicy(user, IamTestPolicies.allow("\"mq:ListConfigurations\"", "*"));
+        for (String path : paths) {
+            assertRefused("mq:DescribeConfiguration", signedGet("mq", path));
+        }
+        assertUnchanged(before);
     }
 
     @Test
     void directInternalPathRejectsOtherSigningServicesWithoutReadingTheConfiguration() throws Exception {
-        Owned a = create(root, "scope", Map.of("owner", marker));
-        DescribeConfigurationResponse before = describe(root, a);
-        try (User user = user(allow("*", "*"))) {
-            for (String scope : List.of("kafka", "s3", "unknown")) {
-                HttpResponse<String> refused = signedGet(user, scope, "_amazonmq/v1/configurations/" + a.id());
-                assertEquals(400, refused.statusCode(), scope + ": " + refused.body());
-                assertTrue(refused.body().contains("InvalidBucketName"), refused.body());
-                assertFalse(refused.body().contains(a.arn()), refused.body());
-            }
-            assertTrue(before.equalsBySdkFields(describe(root, a)));
+        String id = create(root, "scope", TAGS);
+        DescribeConfigurationResponse before = describe(root, id);
+        account.setPolicy(user, IamTestPolicies.allow("\"*\"", "*"));
+        for (String scope : List.of("kafka", "s3", "unknown")) {
+            HttpResponse<String> refused = signedGet(scope, "_amazonmq/v1/configurations/" + id);
+            assertEquals(400, refused.statusCode(), scope + ": " + refused.body());
+            assertTrue(refused.body().contains("InvalidBucketName"), refused.body());
+            assertFalse(refused.body().contains(arn(id)), refused.body());
         }
+        assertUnchanged(before);
     }
 
-    @Test
-    void explicitDenyBlocksAllSevenActionsDespiteBroadAllow() throws Exception {
-        Owned a = create(root, "explicit-all", Map.of("owner", marker));
-        DescribeConfigurationResponse before = describe(root, a);
-        try (User user = user(allow("mq:*", "*") + ","
-                + "{\"Effect\":\"Deny\",\"Action\":\"mq:*\",\"Resource\":\"*\"}");
-                MqClient caller = client(user)) {
-            denied(() -> create(caller, "explicit-all-denied", Map.of()));
-            denied(() -> caller.listConfigurations(request -> request.maxResults(100)));
-            denied(() -> caller.describeConfiguration(request -> request.configurationId(a.id())));
-            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data(DATA)));
-            denied(() -> caller.deleteConfiguration(request -> request.configurationId(a.id())));
-            denied(() -> caller.describeConfigurationRevision(request -> request.configurationId(a.id())
-                    .configurationRevision("1")));
-            denied(() -> caller.listConfigurationRevisions(request -> request.configurationId(a.id())));
-            assertTrue(before.equalsBySdkFields(describe(root, a)));
-            assertNoName(marker + "-explicit-all-denied");
-        }
+    private AwsRequestSigner signer(String service) {
+        return AwsRequestSigner.signedAs(user.accessKeyId(), user.secretAccessKey(), service);
     }
 
-    private HttpResponse<String> signedGet(User user, String scope, String path) throws Exception {
+    private HttpResponse<String> signedGet(String scope, String path) throws Exception {
         URI uri = endpoint.resolve(path);
-        Map<String, String> headers = user.signer(scope).headersFor("GET", uri, Map.of(), new byte[0]);
-        HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).GET();
-        headers.forEach((name, value) -> { if (!name.equalsIgnoreCase("host")) { request.header(name, value); } });
+        return send(HttpRequest.newBuilder(uri), signer(scope).headersFor("GET", uri, Map.of(), new byte[0]));
+    }
+
+    private HttpResponse<String> presigned(String body) throws Exception {
+        URI signed = signer("mq").presignedUri("POST", endpoint.resolve("v1/configurations"), Map.of(),
+                body.getBytes(StandardCharsets.UTF_8));
+        return send(HttpRequest.newBuilder(signed).header("Authorization", "")
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)), Map.of());
+    }
+
+    private static HttpResponse<String> send(HttpRequest.Builder request, Map<String, String> headers)
+            throws Exception {
+        headers.forEach((name, value) -> {
+            if (!name.equalsIgnoreCase("host")) {
+                request.header(name, value);
+            }
+        });
         try (HttpClient http = HttpClient.newHttpClient()) {
             return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
         }
     }
 
-    private HttpResponse<String> presigned(User user, String body) throws Exception {
-        URI signed = user.signer("mq").presignedUri("POST", endpoint.resolve("v1/configurations"), Map.of(),
-                body.getBytes(StandardCharsets.UTF_8));
-        assertTrue(signed.getRawQuery().contains("X-Amz-Signature="));
-        HttpRequest request = HttpRequest.newBuilder(signed).timeout(Duration.ofSeconds(10))
-                .header("Authorization", "").header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
-        try (HttpClient http = HttpClient.newHttpClient()) {
-            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            rememberHttpCreate(response, body);
-            return response;
-        }
+    private static String create(MqClient client, String name, Map<String, String> tags) {
+        return client.createConfiguration(request -> request.name(name).engineType(EngineType.RABBITMQ)
+                .engineVersion("3.13").tags(tags)).id();
     }
 
-    private void rememberHttpCreate(HttpResponse<String> response, String requestBody) throws Exception {
-        if (response.statusCode() != 200) {
-            return;
-        }
-        JsonNode receipt = JSON.readTree(response.body());
-        JsonNode request = JSON.readTree(requestBody);
-        Map<String, String> tags = request.has("tags")
-                ? JSON.convertValue(request.get("tags"), new TypeReference<Map<String, String>>() {}) : Map.of();
-        if (receipt.path("id").isString() && receipt.path("arn").isString()) {
-            owned.add(new Owned(receipt.path("id").asString(), receipt.path("arn").asString(),
-                    request.path("name").asString(), tags));
-        }
+    private static DescribeConfigurationResponse describe(MqClient client, String id) {
+        return client.describeConfiguration(request -> request.configurationId(id));
     }
 
-    private Owned create(MqClient client, String suffix, Map<String, String> tags) {
-        String name = marker + "-" + suffix;
-        CreateConfigurationResponse created = client.createConfiguration(request -> request.name(name)
-                .engineType(EngineType.RABBITMQ).engineVersion("3.13").tags(tags));
-        Owned receipt = new Owned(created.id(), created.arn(), name, tags);
-        owned.add(receipt);
-        assertNotNull(created.id());
-        assertNotNull(created.arn());
-        assertEquals(name, created.name());
-        return receipt;
+    /** The names of the account's configurations. */
+    private Set<String> names() {
+        return root.listConfigurations(request -> request.maxResults(100)).configurations().stream()
+                .map(Configuration::name).collect(Collectors.toSet());
     }
 
-    private User user(String statements) throws Exception {
-        return SignedIamUsers.createUser(endpoint, "mq-policy-", "mq", policyDocument(statements));
+    private static String id(long number) {
+        return "c-" + new UUID(0, number);
     }
 
-    private void policy(User user, String statements) throws Exception {
-        SignedIamUsers.iam(endpoint, "PutUserPolicy", Map.of("UserName", user.name(), "PolicyName", "mq",
-                "PolicyDocument", policyDocument(statements))).then().statusCode(200);
+    private String arn(String id) {
+        return "arn:aws:mq:us-east-1:" + account.id() + ":configuration:" + id;
     }
 
-    private MqClient client(User user) {
-        return AwsTestClients.create(MqClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1, endpoint);
+    private static String owned(String owner) {
+        return IamTestPolicies.equal("aws:ResourceTag/owner", owner);
     }
 
-    private static DescribeConfigurationResponse describe(MqClient client, Owned row) {
-        return client.describeConfiguration(request -> request.configurationId(row.id()));
+    private void assertUnchanged(DescribeConfigurationResponse before) {
+        assertTrue(before.equalsBySdkFields(describe(root, before.id())));
     }
 
-    private void assertNoName(String name) {
-        assertFalse(root.listConfigurations(request -> request.maxResults(100)).configurations().stream()
-                .anyMatch(row -> name.equals(row.name())));
+    /** The caller may neither read nor change the configuration. */
+    private void assertDeniedOn(String id) {
+        assertDenied(() -> describe(caller, id));
+        assertDenied(() -> caller.updateConfiguration(request -> request.configurationId(id).data(DATA)));
+        assertDenied(() -> caller.describeConfigurationRevision(request -> request.configurationId(id)
+                .configurationRevision("1")));
+        assertDenied(() -> caller.listConfigurationRevisions(request -> request.configurationId(id)));
     }
 
-    private String nextArn() {
-        return configurationPrefix + "c-" + new UUID(0, sequence.get() + 1);
-    }
-
-    private static String policyDocument(String statements) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
-    }
-
-    private static String allow(String action, String resource) {
-        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource + "\"}";
-    }
-
-    private static String allowWithCondition(String action, String resource, String condition) {
-        return "{\"Effect\":\"Allow\",\"Action\":" + action + ",\"Resource\":\"" + resource
-                + "\",\"Condition\":{" + condition + "}}";
-    }
-
-    private static void denied(Runnable operation) {
-        MqException denied = assertThrows(MqException.class, operation::run);
+    private static void assertDenied(Executable operation) {
+        MqException denied = assertThrows(MqException.class, operation);
         assertEquals(403, denied.statusCode());
         assertTrue(denied.awsErrorDetails().errorCode().contains("AccessDenied"));
+    }
+
+    private static void assertRefused(String action, HttpResponse<String> response) {
+        assertEquals(403, response.statusCode(), response.body());
+        assertTrue(response.body().contains("AccessDenied"), response.body());
+        assertTrue(response.body().contains(action), response.body());
     }
 }

@@ -2,12 +2,11 @@ package io.floci.aws.services.firehose;
 
 import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,12 +23,10 @@ import software.amazon.awssdk.services.firehose.model.Record;
 import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
-import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.KeyCaller.onlyWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,7 +39,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class FirehoseKeyIamIntegrationTest {
 
-    private static final Region REGION = Region.US_EAST_1;
     private static final String STREAM = "orders";
     private static final String UNUSABLE = "InvalidKMSResourceException";
     /** AWS's answer for a key that allows no grant, which its evaluation suite recorded for both operations. */
@@ -69,30 +65,22 @@ class FirehoseKeyIamIntegrationTest {
     }
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller user = new KeyCaller("firehose:*", "iam:PassRole");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(780000000000L, 789999999999L));
-    private final String user = uniqueName("firehose-");
     private FirehoseClient root;
     private FirehoseClient caller;
     private KmsClient kms;
 
     @BeforeEach
     void open() {
-        root = AwsTestClients.create(FirehoseClient.builder(), account, REGION);
-        kms = AwsTestClients.create(KmsClient.builder(), account, REGION);
-        EnforcementFixtures.UserCredentials credentials =
-                EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user);
-        caller = AwsTestClients.create(FirehoseClient.builder(), credentials.accessKeyId(),
-                credentials.secretAccessKey(), REGION);
+        root = user.admin(FirehoseClient.builder());
+        kms = user.admin(KmsClient.builder());
+        caller = user.client(FirehoseClient.builder());
     }
 
     @AfterEach
     void close() {
         streams().forEach(name -> root.deleteDeliveryStream(request -> request.deliveryStreamName(name)));
-        root.close();
-        caller.close();
-        kms.close();
     }
 
     // Catches: a stream made, or its encryption started, under a key its caller may have no grant made on, one that
@@ -100,17 +88,17 @@ class FirehoseKeyIamIntegrationTest {
     @ParameterizedTest
     @CsvSource({"true", "false"})
     void turningTheEncryptionOnNeedsTheRightToCreateAGrant(boolean start) {
-        String key = key();
+        String key = user.key();
         if (start) {
             create(root, null);
         }
-        allow(statement("Allow", List.of("kms:GenerateDataKey", "kms:Decrypt", "kms:DescribeKey"), key));
+        user.allow(statement("Allow", List.of("kms:GenerateDataKey", "kms:Decrypt", "kms:DescribeKey"), key));
         assertNoGrant(() -> encrypt(caller, start, key));
-        allow(createGrantThrough("firehose.us-west-2.amazonaws.com"));
+        user.allow(onlyWith("kms:CreateGrant", "kms:ViaService", "firehose.us-west-2.amazonaws.com"));
         assertNoGrant(() -> encrypt(caller, start, key));
         assertEquals(start ? "DISABLED null" : "no stream", stored());
 
-        allow(createGrantThrough("firehose.us-east-1.amazonaws.com"));
+        user.allow(onlyWith("kms:CreateGrant", "kms:ViaService", "firehose.us-east-1.amazonaws.com"));
         encrypt(caller, start, key);
         assertEquals("ENABLED " + key, stored());
     }
@@ -118,11 +106,11 @@ class FirehoseKeyIamIntegrationTest {
     // Catches: the key's own policy left out of the decision, for a caller whose policies allow everything on it.
     @Test
     void theKeysPolicyHasToAllowItToo() {
-        String key = key();
-        allow(statement("Allow", "kms:*", "*"));
-        kms.putKeyPolicy(request -> request.keyId(key).policyName("default").policy(policyOf(own() + """
-                ,{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
-                 "Action":["kms:CreateGrant","kms:Decrypt"],"Resource":"*"}""".formatted(account, user))));
+        String key = user.key();
+        user.allow(statement("Allow", "kms:*", "*"));
+        user.setKeyPolicy(key, """
+                {"Effect":"Deny","Principal":{"AWS":"%s"},"Action":["kms:CreateGrant","kms:Decrypt"],"Resource":"*"}"""
+                .formatted(user.userArn()));
         assertNoGrant(() -> encrypt(caller, false, key));
 
         encrypt(root, false, key);
@@ -134,17 +122,17 @@ class FirehoseKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void puttingRecordsNeedsBothPermissionsOnTheStreamsKey(Put put) {
-        String key = key();
+        String key = user.key();
         encrypt(root, false, key);
-        allow(statement("Allow", List.of("kms:Decrypt", "kms:CreateGrant"), key));
+        user.allow(statement("Allow", List.of("kms:Decrypt", "kms:CreateGrant"), key));
         assertRefused("kms:GenerateDataKey", () -> put.send(caller));
-        allow(statement("Allow", List.of("kms:GenerateDataKey", "kms:CreateGrant"), key));
+        user.allow(statement("Allow", List.of("kms:GenerateDataKey", "kms:CreateGrant"), key));
         assertRefused("kms:Decrypt", () -> put.send(caller));
         List<String> both = List.of("kms:GenerateDataKey", "kms:Decrypt");
-        allow(statement("Allow", both, key()));
+        user.allow(statement("Allow", both, user.key()));
         assertRefused("kms:GenerateDataKey", () -> put.send(caller));
 
-        allow(statement("Allow", both, key));
+        user.allow(statement("Allow", both, key));
         assertTrue(put.send(caller));
     }
 
@@ -152,10 +140,9 @@ class FirehoseKeyIamIntegrationTest {
     // counts as given.
     @Test
     void aPermissionLimitedToAnEncryptionContextIsNotOneForThePut() {
-        encrypt(root, false, key());
-        allow("""
-                {"Effect":"Allow","Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"*","Condition":{
-                 "StringLike":{"kms:EncryptionContext:aws:firehose:arn":"*"}}}""");
+        encrypt(root, false, user.key());
+        user.allow(onlyWith(List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                "kms:EncryptionContext:aws:firehose:arn", "*"));
         assertRefused("kms:GenerateDataKey", () -> Put.RECORD.send(caller));
     }
 
@@ -163,13 +150,13 @@ class FirehoseKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aStreamWithoutACustomersKeyNeedsNone(Put put) {
-        allow();
+        user.allow();
         create(caller, null);
         assertEquals(false, put.send(caller));
         caller.startDeliveryStreamEncryption(request -> request.deliveryStreamName(STREAM));
         assertTrue(put.send(caller));
 
-        encrypt(root, true, key());
+        encrypt(root, true, user.key());
         assertRefused("kms:GenerateDataKey", () -> put.send(caller));
         caller.stopDeliveryStreamEncryption(request -> request.deliveryStreamName(STREAM));
         assertEquals(false, put.send(caller));
@@ -179,19 +166,19 @@ class FirehoseKeyIamIntegrationTest {
     // one in.
     @Test
     void aKeyThatIsNotThereOrAnotherAccountsIsRefused() {
-        allow(statement("Allow", "kms:*", "*"));
-        String other = Long.toString(Long.parseLong(account) - 20_000_000_000L);
-        String none = "arn:aws:kms:us-east-1:" + account + ":key/11111111-2222-3333-4444-555555555555";
+        user.allow(statement("Allow", "kms:*", "*"));
+        String other = TestAccounts.randomId();
+        String none = "arn:aws:kms:us-east-1:" + user.account() + ":key/11111111-2222-3333-4444-555555555555";
         assertRefused("Key '" + none + "' does not exist", () -> encrypt(caller, false, none));
-        assertNoGrant(() -> encrypt(caller, false, none.replace(account, other)));
-        try (KmsClient theirs = AwsTestClients.create(KmsClient.builder(), other, REGION)) {
+        assertNoGrant(() -> encrypt(caller, false, none.replace(user.account(), other)));
+        try (KmsClient theirs = AwsTestClients.create(KmsClient.builder(), other, Region.US_EAST_1)) {
             String key = theirs.createKey().keyMetadata().arn();
             assertNoGrant(() -> encrypt(caller, false, key));
             assertEquals("no stream", stored());
 
             theirs.putKeyPolicy(request -> request.keyId(key).policyName("default").policy(policyOf("""
                     {"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::%s:root","arn:aws:iam::%s:root"]},
-                     "Action":"kms:*","Resource":"*"}""".formatted(other, account))));
+                     "Action":"kms:*","Resource":"*"}""".formatted(other, user.account()))));
             encrypt(caller, false, key);
             assertTrue(Put.RECORD.send(caller));
         }
@@ -201,9 +188,9 @@ class FirehoseKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aDisabledKeyRefusesWhatNeedsIt(Put put) {
-        String key = key();
+        String key = user.key();
         encrypt(root, false, key);
-        allow(statement("Allow", "kms:*", key));
+        user.allow(statement("Allow", "kms:*", key));
         kms.disableKey(request -> request.keyId(key));
         assertRefused(key + " is disabled.", () -> put.send(caller));
         assertRefused(key + " is disabled.", () -> encrypt(caller, true, key));
@@ -237,7 +224,7 @@ class FirehoseKeyIamIntegrationTest {
         client.createDeliveryStream(request -> request.deliveryStreamName(STREAM)
                 .deliveryStreamEncryptionConfigurationInput(encryption)
                 .extendedS3DestinationConfiguration(s3 -> s3.bucketARN("arn:aws:s3:::delivery")
-                        .roleARN("arn:aws:iam::" + account + ":role/delivery")));
+                        .roleARN("arn:aws:iam::" + user.account() + ":role/delivery")));
     }
 
     private static Record record() {
@@ -255,28 +242,5 @@ class FirehoseKeyIamIntegrationTest {
         DeliveryStreamEncryptionConfiguration encryption = root.describeDeliveryStream(request -> request
                 .deliveryStreamName(STREAM)).deliveryStreamDescription().deliveryStreamEncryptionConfiguration();
         return encryption.statusAsString() + " " + encryption.keyARN();
-    }
-
-    private String key() {
-        return kms.createKey().keyMetadata().arn();
-    }
-
-    private String own() {
-        return """
-                {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"}"""
-                .formatted(account);
-    }
-
-    private static String createGrantThrough(String service) {
-        return """
-                {"Effect":"Allow","Action":"kms:CreateGrant","Resource":"*",
-                 "Condition":{"StringEquals":{"kms:ViaService":"%s"}}}""".formatted(service);
-    }
-
-    /** Gives the calling user Firehose's own permissions and {@code statements}, replacing what it had. */
-    private void allow(String... statements) {
-        String own = statement("Allow", List.of("firehose:*", "iam:PassRole"), "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "firehose",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
     }
 }
