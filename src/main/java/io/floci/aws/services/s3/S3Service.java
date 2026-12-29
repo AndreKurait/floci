@@ -3598,7 +3598,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * Whether another service keeps its data in the bucket, as S3 Tables keeps a table's in its warehouse
-     * ({@link IamConditionContextResolver#heldData}).
+     * ({@link IamConditionContextResolver#heldData}): S3 serves such a bucket's objects, but not every operation.
      */
     public boolean holdsAnotherServicesData(String bucketName) {
         return conditionContexts != null && fixedAcl(S3ResourceArns.object(

@@ -1014,6 +1014,12 @@ public class S3Controller {
 
             int max = resolveMaxKeys(maxKeys);
             boolean v1 = !"2".equals(listType);
+            // AWS's evaluation suite records both this and DeleteObject's refusal for an S3 Tables table's warehouse
+            // (table-warehouse-bucket-refuses-listing-and-object-delete).
+            if (!v1 && s3Service.holdsAnotherServicesData(bucket)) {
+                throw new AwsException("MethodNotAllowed",
+                        "The specified method is not allowed against this resource.", 405);
+            }
             String effectiveStartAfter = v1 && marker != null ? marker : startAfter;
             String effectiveContinuationToken = v1 ? null : continuationToken;
             S3Service.ListObjectsResult result = s3Service.listObjectsWithPrefixes(
@@ -1905,6 +1911,9 @@ public class S3Controller {
                     httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
             String ifMatch = httpHeaders.getHeaderString("If-Match");
             s3Service.authorizeDeleteObject(bucket, key, versionId, authorization);
+            if (s3Service.holdsAnotherServicesData(bucket)) {
+                throw new AwsException("AccessDenied", "Access Denied", 403);
+            }
             authorizePreconditionReads("s3:DeleteObject", bucket, key, httpHeaders, uriInfo, authorization);
             // The bypass is needed only for a delete that removes a version under a governance lock.
             boolean overrides = bypass && s3Service.deleteOverridesGovernanceRetention(bucket, key, versionId);

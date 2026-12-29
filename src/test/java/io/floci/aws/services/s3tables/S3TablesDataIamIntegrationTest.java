@@ -162,10 +162,9 @@ class S3TablesDataIamIntegrationTest {
     void anOperationTheGuideGivesNoActionIsPermittedToNobody() {
         userMay(statement("Allow", "*", "*"));
         assertEquals("rows", read(caller));
-        assertRefused("s3:DeleteObject", () -> caller.deleteObject(delete -> delete.bucket(warehouse).key(FILE)));
-        assertEquals("AccessDenied", errorCode(() -> root.deleteObject(delete -> delete.bucket(warehouse)
-                .key(FILE))));
-        assertRefused("s3:PutObjectTagging", () -> caller.putObjectTagging(put -> put.bucket(warehouse).key(FILE)
+        assertAccessDeniedAlone(() -> caller.deleteObject(delete -> delete.bucket(warehouse).key(FILE)));
+        assertAccessDeniedAlone(() -> root.deleteObject(delete -> delete.bucket(warehouse).key(FILE)));
+        assertAccessDeniedAlone(() -> caller.putObjectTagging(put -> put.bucket(warehouse).key(FILE)
                 .tagging(with -> with.tagSet(Tag.builder().key("a").value("b").build()))));
         assertEquals("rows", read(root));
     }
@@ -187,13 +186,13 @@ class S3TablesDataIamIntegrationTest {
                 .destinationKey("copied").acl("bucket-owner-full-control"));
         assertEquals("owned", read(root));
 
-        assertRefused("s3:PutObjectAcl", () -> caller.putObject(put -> put.bucket(warehouse).key(FILE)
-                .acl("public-read"), RequestBody.fromString("open")));
-        assertRefused("s3:PutObjectAcl", () -> caller.putObject(put -> put.bucket(warehouse).key(FILE)
+        assertAccessDeniedAlone(() -> caller.putObject(put -> put.bucket(warehouse).key(FILE).acl("public-read"),
+                RequestBody.fromString("open")));
+        assertAccessDeniedAlone(() -> caller.putObject(put -> put.bucket(warehouse).key(FILE)
                 .acl("bucket-owner-full-control").grantRead("id=" + "0".repeat(64)), RequestBody.fromString("open")));
-        assertRefused("s3:PutObjectAcl", () -> caller.createMultipartUpload(create -> create.bucket(warehouse)
-                .key(FILE).acl("public-read")));
-        assertRefused("s3:PutObjectAcl", () -> caller.putObjectAcl(put -> put.bucket(warehouse).key(FILE)
+        assertAccessDeniedAlone(() -> caller.createMultipartUpload(create -> create.bucket(warehouse).key(FILE)
+                .acl("public-read")));
+        assertAccessDeniedAlone(() -> caller.putObjectAcl(put -> put.bucket(warehouse).key(FILE)
                 .acl("bucket-owner-full-control")));
         assertEquals("owned", read(root));
 
@@ -343,6 +342,13 @@ class S3TablesDataIamIntegrationTest {
         String message = refused.awsErrorDetails().errorMessage();
         assertThat(message, startsWith("User: " + userArn() + " is not authorized to perform: " + action + " on "));
         return message;
+    }
+
+    /** The answer AWS's evaluation suite records for a delete of a table's file by a caller who may do everything. */
+    private static void assertAccessDeniedAlone(Executable request) {
+        S3Exception refused = assertThrows(S3Exception.class, request);
+        assertEquals("AccessDenied", refused.awsErrorDetails().errorCode());
+        assertEquals("Access Denied", refused.awsErrorDetails().errorMessage());
     }
 
     private static String errorCode(Executable request) {

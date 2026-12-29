@@ -2482,9 +2482,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 && !IamActionRegistry.isS3ControlRequest(credentialScope, ctx);
         String s3Message = null;
         if (s3Request) {
-            String reason = refusalReason(denial.decided(), caller, akid, action);
-            s3Message = refusalMessage(callerArn, accountId, denial.resourceOwnerAccountId(), action, resource,
-                    reason);
+            // What no policy could permit names none, as AWS's evaluation suite records it for a table's file
+            // (table-warehouse-bucket-refuses-listing-and-object-delete).
+            s3Message = denial.decided() == NO_ACTION_PERMITS ? "Access Denied"
+                    : refusalMessage(callerArn, accountId, denial.resourceOwnerAccountId(), action, resource,
+                            refusalReason(denial.decided(), caller, akid, action));
             emitS3DenialIfApplicable(akid, denial.named(), ctx, region, s3Message);
         }
         abortIamAware(ctx, s3Message != null
