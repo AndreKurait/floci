@@ -8,7 +8,7 @@
     ],
     "fetcher": "tools/aws/fetch_lambda_permissions.py",
     "retrieved": "2026-12-29",
-    "note": "Each sentence of the adding-layers page asking for permission to call an API, copied as it stands with its paragraph, with the action it names and the resource it names it on; and each action the customer-managed runtimes page lists, copied as its item stands, with the resource it names and each request the page checks it on, copied as its item stands with the operations it names; and each row of the policies page's table of the actions a function, version or alias ARN restricts, copied as it stands with the operations, the permission it names for each it names one for, and the resources it names; and the policies page's paragraph naming the members a request gives a version or alias in, copied as it stands with each member; and every paragraph of every page the guide's table of contents lists that names an action of Lambda's in code, copied as it stands with its page, section, actions and the items of the list it leads into; and each of those saying Lambda authorizes actions against the function ARN from the request, with the actions and the rules it gives."
+    "note": "Each sentence of the adding-layers page asking for permission to call an API, copied as it stands with its paragraph, with the action it names and the resource it names it on; and each action the customer-managed runtimes page lists, copied as its item stands, with the resource it names and each request the page checks it on, copied as its item stands with the operations it names; and each row of the policies page's table of the actions a function, version or alias ARN restricts, copied as it stands with the operations, the permission it names for each it names one for, and the resources it names; and the policies page's paragraph naming the members a request gives a version or alias in, copied as it stands with each member; and the policies page's item on the condition key restricting actions on a resource by what it is associated with, copied as it stands with the key, the resource and what it is associated with; and every paragraph of every page the guide's table of contents lists that names an action of Lambda's in code, copied as it stands with its page, section, actions and the items of the list it leads into; and each of those saying Lambda authorizes actions against the function ARN from the request, with the actions and the rules it gives."
   },
   "apiPermissions": [
     {
@@ -131,6 +131,14 @@
     "named": "FunctionName",
     "qualifier": "Qualifier"
   },
+  "keys": [
+    {
+      "key": "lambda:FunctionArn",
+      "resource": "event source mapping",
+      "associated": "function",
+      "paragraph": "Event source mappings\u2013Actions can be restricted to specific event source mapping resources by ARN. Event source mappings are always associated with a function. You can also use the lambda:FunctionArn condition to restrict actions by associated function."
+    }
+  ],
   "statements": [
     {
       "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-releases.html",
