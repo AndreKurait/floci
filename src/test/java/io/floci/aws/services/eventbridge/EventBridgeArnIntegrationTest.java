@@ -220,11 +220,19 @@ class EventBridgeArnIntegrationTest {
 
     @Test
     @Order(10)
-    void deleteEventBus_withArn() {
+    void deleteEventBus_takesAName() {
         given()
                 .contentType(EVENT_BRIDGE_CONTENT_TYPE)
                 .header("X-Amz-Target", "AWSEvents.DeleteEventBus")
                 .body("{\"Name\":\"" + customBusArn + "\"}")
+                .when().post("/")
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        given()
+                .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+                .header("X-Amz-Target", "AWSEvents.DeleteEventBus")
+                .body("{\"Name\":\"" + customBusName + "\"}")
                 .when().post("/")
                 .then()
                 .statusCode(200);

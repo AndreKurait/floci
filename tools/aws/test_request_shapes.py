@@ -69,6 +69,7 @@ import regen_servicequotas_shapes
 import regen_ssm_shapes
 import regen_sqs_shapes
 import regen_emr_containers_shapes
+import regen_eventbridge_shapes
 import regen_eventbridgev2_shapes
 import regen_emr_serverless_shapes
 import regen_iam_shapes
@@ -830,6 +831,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_kinesisanalytics_shapes,
     regen_textract_shapes,
     regen_kinesisvideo_shapes,
+    regen_eventbridge_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,
     regen_cloudwatch_shapes,
@@ -981,6 +983,20 @@ def test_bedrock_runtime_prepare_refuses_a_trace_enum_the_model_changed():
 
     with pytest.raises(SystemExit):
         regen_bedrock_runtime_shapes.prepare(model)
+
+
+def test_eventbridge_shapes_order_enums_and_requests_and_keep_the_order_of_a_quoted_structure():
+    shapes = json.loads(regen_eventbridge_shapes.OUTPUT.read_text(encoding="utf-8"))["shapes"]
+
+    for name, values in regen_eventbridge_shapes.ENUM_ORDER.items():
+        assert shapes[name]["enum"] == values
+    assert list(shapes["UpdateApiDestinationRequest"]["members"])[:3] == ["ConnectionArn", "Name", "Description"]
+    assert list(shapes["ConnectionBodyParameter"]["members"]) == ["Key", "Value", "IsValueSecret"]
+    assert "Time" not in shapes["PutEventsRequestEntry"]["members"]
+    assert shapes["Sqls"]["sensitive"] and "sensitive" not in shapes[shapes["Sqls"]["member"]]
+    assert shapes["HeaderKey"]["min"] == 0 and shapes["HeaderValue"] == {"type": "string"}
+    assert "min" not in shapes[shapes["EventBusDeadLetterConfig"]["members"]["Arn"]]
+    assert shapes[shapes["DeadLetterConfig"]["members"]["Arn"]]["min"] == 1
 
 
 def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():

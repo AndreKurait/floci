@@ -48,6 +48,11 @@ public final class RequestConstraintCheck {
         /** {@code value} at {@code path} is not of the shape's JSON {@code type}. */
         AwsException type(String path, String type);
 
+        /** As {@link #type(String, String)}, for a service that says what it was given instead: {@code value}. */
+        default AwsException type(String path, String type, JsonNode value) {
+            return type(path, type);
+        }
+
         /** {@code size} (a length, a count or a number's value) is outside {@code min}..{@code max}. */
         AwsException bounds(String path, String type, Long min, Long max, Number size);
 
@@ -398,7 +403,7 @@ public final class RequestConstraintCheck {
             default -> false;
         };
         if (!validType) {
-            throw messages.type(path, type);
+            throw messages.type(path, type, value);
         }
         Number size = switch (type) {
             case "string" -> value.stringValue(null).codePointCount(0, value.stringValue(null).length());
@@ -653,7 +658,7 @@ public final class RequestConstraintCheck {
     private void collectStructure(String name, JsonNode value, String path, String errorPath, List<String> found) {
         JsonNode shape = model.path("shapes").path(name);
         if (!value.isObject()) {
-            throw messages.type(errorPath, "structure");
+            throw messages.type(errorPath, "structure", value);
         }
         if (JsonNodes.asBoolean(shape.path("union"), false)) {
             int set = 0;
@@ -695,7 +700,7 @@ public final class RequestConstraintCheck {
             case "structure" -> collectStructure(name, value, path, errorPath, found);
             case "string" -> {
                 if (!value.isString()) {
-                    throw messages.type(errorPath, type);
+                    throw messages.type(errorPath, type, value);
                 }
                 if (!SystemTags.given(value.stringValue(null))) {
                     found.addAll(VendoredShapes.stringViolations(shape, patterns.get(name), value.stringValue(null), path,
@@ -705,7 +710,7 @@ public final class RequestConstraintCheck {
             case "integer", "long" -> collectInteger(shape, type, value, path, errorPath, form, found);
             case "float", "double" -> {
                 if (!value.isNumber()) {
-                    throw messages.type(errorPath, type);
+                    throw messages.type(errorPath, type, value);
                 }
                 BigDecimal number = JsonNodes.decimalValue(value);
                 if (shape.has("min") && number.compareTo(BigDecimal.valueOf(JsonNodes.asLong(shape.get("min"), 0L))) < 0) {
@@ -716,12 +721,12 @@ public final class RequestConstraintCheck {
             }
             case "boolean" -> {
                 if (!value.isBoolean()) {
-                    throw messages.type(errorPath, type);
+                    throw messages.type(errorPath, type, value);
                 }
             }
             case "blob" -> {
                 if (!value.isBinary()) {
-                    throw messages.type(errorPath, type);
+                    throw messages.type(errorPath, type, value);
                 }
             }
             case "list" -> collectList(name, shape, value, path, errorPath, collectionFormOf(shape), found);
@@ -735,7 +740,7 @@ public final class RequestConstraintCheck {
         boolean fits = "integer".equals(type) ? value.isIntegralNumber() && JsonNodes.canConvertToInt(value)
                 : value.isIntegralNumber() && JsonNodes.canConvertToLong(value);
         if (!fits) {
-            throw messages.type(errorPath, type);
+            throw messages.type(errorPath, type, value);
         }
         long number = JsonNodes.longValue(value);
         if (shape.has("min") && number < JsonNodes.asLong(shape.get("min"), 0L)) {
@@ -748,7 +753,7 @@ public final class RequestConstraintCheck {
     private void collectList(String name, JsonNode shape, JsonNode value, String path, String errorPath,
                              SmithyValidationErrors.Violations form, List<String> found) {
         if (!value.isArray()) {
-            throw messages.type(errorPath, "list");
+            throw messages.type(errorPath, "list", value);
         }
         String memberName = JsonNodes.asText(shape.path("member"));
         String memberType = JsonNodes.asText(model.path("shapes").path(memberName).path("type"));
@@ -828,7 +833,7 @@ public final class RequestConstraintCheck {
     private void collectMap(JsonNode shape, JsonNode value, String path, String errorPath,
                             SmithyValidationErrors.Violations form, List<String> found) {
         if (!value.isObject()) {
-            throw messages.type(errorPath, "map");
+            throw messages.type(errorPath, "map", value);
         }
         String mapText = mapText(value);
         String size = sizeViolation(shape, counted(shape, value));
@@ -869,7 +874,7 @@ public final class RequestConstraintCheck {
             default -> item.isNumber();
         };
         if (!fits) {
-            throw messages.type(errorPath, type);
+            throw messages.type(errorPath, type, item);
         }
         if (!"string".equals(type) || SystemTags.given(item.stringValue(null))) {
             return false;

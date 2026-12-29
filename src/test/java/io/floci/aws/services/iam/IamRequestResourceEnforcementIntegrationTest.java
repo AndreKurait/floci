@@ -590,8 +590,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Resource\":[\"" + custom + "\",\"" + onDefault + "\"]}");
         refusedJson(describeRule(user, name, noAccount), "events:DescribeRule");
         refusedJson(describeRule(user, name, ",\"EventBusName\":null"), "events:DescribeRule");
-        describeRule(user, name + "-other", noAccount).statusCode(400)
-                .body(containsString("ResourceNotFoundException"));
+        describeRule(user, name + "-other", noAccount).statusCode(400).body(containsString("ValidationException"));
         describeRule(user, name + "-other", ",\"EventBusName\":null").statusCode(400)
                 .body(containsString("ResourceNotFoundException"));
     }

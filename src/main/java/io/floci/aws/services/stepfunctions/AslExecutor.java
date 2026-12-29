@@ -2621,6 +2621,9 @@ public class AslExecutor {
         } catch (AwsException e) {
             throw new FailStateException(sdkExceptionName("EventBridge", e.getErrorCode()), e.getMessage());
         }
+        if (response.getEntity() instanceof AwsErrorResponse refused) {
+            throw new FailStateException("EventBridge.AmazonEventBridgeException", refused.message());
+        }
         if (!(response.getEntity() instanceof JsonNode result)) {
             throw new FailStateException("EventBridge.SdkClientException", "PutEvents returned no response body");
         }

@@ -421,6 +421,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         validateEventBusDescription(description);
         validateKeyIdentifier(kmsKeyIdentifier);
+        String deadLetterArn = deadLetterArn(deadLetterConfig);
+        if (deadLetterArn != null && !AwsArnUtils.isArn(deadLetterArn)) {
+            throw EventBridgeErrors.malformedArn(deadLetterArn);
+        }
         String key = busKey(region, name);
         String arn = regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.prefix() + name);
         if (busStore.get(key).isPresent()) {
@@ -555,10 +559,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             bus.setKmsKeyIdentifier(busKey);
             dirty = true;
         }
-        if (deadLetterConfig != null && !deadLetterConfig.isBlank()
-                && !deadLetterConfig.equals(bus.getDeadLetterConfig())) {
-            bus.setDeadLetterConfig(deadLetterConfig);
-            dirty = true;
+        if (deadLetterConfig != null && !deadLetterConfig.isBlank()) {
+            // An empty ARN takes the dead-letter queue away.
+            String kept = "".equals(deadLetterArn(deadLetterConfig)) ? null : deadLetterConfig;
+            if (!Objects.equals(kept, bus.getDeadLetterConfig())) {
+                bus.setDeadLetterConfig(kept);
+                dirty = true;
+            }
         }
         if (logConfig != null && !logConfig.isBlank()
                 && !logConfig.equals(bus.getLogConfig())) {
@@ -854,6 +861,24 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (!legacyRuleOfBus) {
             validateRuleName(member, name);
         }
+    }
+
+    /**
+     * Whether a request that gives {@code name} in its member {@code member} names a rule, a target of the rule
+     * {@code ruleName}, an archive or a replay that is stored under exactly that name.
+     */
+    boolean isStored(String member, String name, String ruleName, String busName, String region) {
+        return switch (member) {
+            case "Name", "Rule" -> {
+                String bus = busNameHere(busName, region);
+                yield ruleOfBus(ruleKey(region, bus, name), bus).isPresent();
+            }
+            case "Ids" -> ruleName != null && targetStore.get(ruleKey(region, busNameHere(busName, region), ruleName))
+                    .orElse(List.of()).stream().anyMatch(target -> name.equals(target.getId()));
+            case "ArchiveName" -> archiveStore.get(archiveKey(region, name)).isPresent();
+            case "ReplayName" -> replayStore.get(replayKey(region, name)).isPresent();
+            default -> false;
+        };
     }
 
     private static List<String> nameViolations(String path, String value, int maxLength, Pattern pattern) {
@@ -1249,8 +1274,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 return;
             }
         }
-        throw new AwsException("ValidationException",
-                "Parameter " + arn + " is not valid. Reason: Provided Arn is not in correct format.", 400);
+        throw EventBridgeErrors.malformedArn(arn);
     }
 
     public record RemoveTargetsResult(int successfulCount, int failedCount) {}
@@ -1962,7 +1986,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String queueArn = null;
         if (bus.getDeadLetterConfig() != null && !bus.getDeadLetterConfig().isBlank()) {
             try {
-                queueArn = JsonNodes.asText(objectMapper.readTree(bus.getDeadLetterConfig()).path("Arn"), null);
+                queueArn = deadLetterArn(bus.getDeadLetterConfig());
             } catch (JacksonException e) {
                 LOG.warnv("Event bus {0} has a dead-letter configuration that cannot be read: {1}",
                         bus.getArn(), e.getMessage());
@@ -1970,6 +1994,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         dispatcher.deadLetterBusEvent(bus.getArn(), AwsArnUtils.parse(bus.getArn()).accountId(), queueArn, eventJson,
                 region, "EVENT_ENCRYPTION_FAILURE", refusal.error().getMessage());
+    }
+
+    /** The ARN in a bus's dead-letter configuration, or null where it gives none. */
+    private String deadLetterArn(String deadLetterConfig) {
+        return deadLetterConfig == null || deadLetterConfig.isBlank() ? null
+                : JsonNodes.asText(objectMapper.readTree(deadLetterConfig).path("Arn"), null);
     }
 
     private boolean isValidDetailJson(Map<String, Object> detail) {

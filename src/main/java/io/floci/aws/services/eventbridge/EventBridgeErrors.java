@@ -119,6 +119,10 @@ final class EventBridgeErrors {
         return validation("Parameter Destination.Arn is not valid. Reason: " + reason);
     }
 
+    static AwsException malformedArn(String arn) {
+        return validation("Parameter " + arn + " is not valid. Reason: Provided Arn is not in correct format.");
+    }
+
     private static AwsException managed(String message) {
         return new AwsException("ManagedRuleException", message, 400);
     }
