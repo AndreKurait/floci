@@ -110,6 +110,7 @@ class ApiGatewayV2AlbIntegrationTest {
                 .formParam("Protocol", "HTTP")
                 .formParam("Port", String.valueOf(stubPort))
                 .formParam("TargetType", "ip")
+            .formParam("VpcId", "vpc-0a1b2c3d4e5f60718")
                 .formParam("HealthCheckPath", "/")
                 .header("Authorization", AUTH)
             .when()

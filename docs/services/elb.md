@@ -293,6 +293,13 @@ no blank lines, and its comments start with `#` and hold no `-`.
   Network Load Balancer can have the same name.
 - `CreateTargetGroup` with the name and settings of a target group returns that one, with or
   without its tags. Other settings return `DuplicateTargetGroupName`.
+- `CreateTargetGroup` needs a `Port` and a `VpcId`, as on
+  [AWS](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_CreateTargetGroup.html), and
+  for the target type `lambda` it takes none of `Port`, `Protocol` and `VpcId`. A group of the target type
+  `alb` has the protocol TCP, and only HTTP and HTTPS groups have a `ProtocolVersion`. A health check path
+  begins with `/` and has no spaces, and `ModifyTargetGroup` refuses a health check timeout that is longer
+  than the interval. A target group that has such settings from an earlier version keeps them, also when a
+  request or a stack's update repeats them with another change.
 - A stack resource whose `Name` a load balancer or target group outside of it has fails with
   `DuplicateLoadBalancerName` or `DuplicateTargetGroupName`, whatever the settings, and leaves that one as it is.
 - A stack update that changes the `Scheme`, `Type` or `Name` of a load balancer, or the `Port`,
@@ -854,6 +861,7 @@ aws elbv2 create-target-group \
   --name my-targets \
   --protocol HTTP \
   --port 80 \
+  --vpc-id "$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)" \
   --target-type instance
 
 # Register targets

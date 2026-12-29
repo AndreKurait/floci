@@ -2311,9 +2311,10 @@ class ElbV2ServiceTest {
 
     @ParameterizedTest
     @ValueSource(ints = {1, 65535})
-    void lambdaTargetsDoNotInheritGroupPort(int port) {
-        TargetGroup group = service.createTargetGroup(REGION, "lambda-group-port", null, null, port,
+    void lambdaTargetsDoNotInheritAPortTheirGroupHasFromBefore(int port) {
+        TargetGroup group = service.createTargetGroup(REGION, "lambda-group-port", null, null, null,
                 null, "lambda", null, null, false, null, null, null, null, null, null, null, Map.of());
+        group.setPort(port);
         String arn = group.getTargetGroupArn();
         String id = "arn:aws:lambda:us-west-2:000000000000:function:target";
         service.registerTargets(REGION, arn, List.of(target(id, null)));
@@ -2353,7 +2354,7 @@ class ElbV2ServiceTest {
     @ValueSource(strings = {"instance", "ip", "alb"})
     void nonLambdaHealthChecksCannotBeDisabledAtCreate(String targetType) {
         AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(
-                REGION, "network-disabled", "HTTP", "HTTP1", 80, "vpc-a", targetType,
+                REGION, "network-disabled", "alb".equals(targetType) ? "TCP" : "HTTP", null, 80, "vpc-a", targetType,
                 "HTTP", "traffic-port", false, "/", 30, 5, 5, 2, "200", "ipv4", Map.of()));
         assertEquals("InvalidConfigurationRequest", error.getErrorCode());
         assertEquals("Health check enabled must be true for target groups with target type '"
@@ -2366,8 +2367,8 @@ class ElbV2ServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"instance", "ip", "alb"})
     void nonLambdaDisableRejectsAllChangesBeforeMutation(String targetType) {
-        TargetGroup group = service.createTargetGroup(REGION, "network-enabled", "HTTP", "HTTP1", 80,
-                "vpc-a", targetType, "HTTP", "traffic-port", null, "/", 30, 5, 5, 2,
+        TargetGroup group = service.createTargetGroup(REGION, "network-enabled",
+                "alb".equals(targetType) ? "TCP" : "HTTP", null, 80, "vpc-a", targetType, "HTTP", "traffic-port", null, "/", 30, 5, 5, 2,
                 "200", "ipv4", Map.of());
         assertTrue(group.getHealthCheckEnabled());
         clearInvocations(healthChecker);
@@ -2492,7 +2493,7 @@ class ElbV2ServiceTest {
     @ValueSource(ints = {2, 120})
     void healthTimeoutBoundariesAndOmittedUpdateRemainValid(int timeout) {
         TargetGroup group = service.createTargetGroup(REGION, "timeout-boundary", "HTTP", "HTTP1", 80,
-                "vpc-a", "ip", "HTTP", "traffic-port", true, "/", 30, timeout, 5, 2,
+                "vpc-a", "ip", "HTTP", "traffic-port", true, "/", 120, timeout, 5, 2,
                 "200", "ipv4", Map.of());
         assertEquals(timeout, group.getHealthCheckTimeoutSeconds());
         service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, null,

@@ -909,6 +909,7 @@ class ElbV2IntegrationTest {
         given()
                 .formParam("Action", "CreateTargetGroup")
                 .formParam("Name", "bad-hc-port-tg")
+                .formParam("VpcId", "vpc-0a1b2c3d4e5f60718")
                 .formParam("Protocol", "HTTP")
                 .formParam("Port", "80")
                 .formParam("HealthCheckPort", "70000")

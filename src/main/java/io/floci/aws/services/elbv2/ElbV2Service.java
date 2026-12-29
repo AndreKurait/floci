@@ -2087,16 +2087,17 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         validatePort(port, "port");
         validatePort(targetControlPort, "targetControlPort");
         validateName(name, "target group");
-        if (port == null && !"lambda".equals(targetType)) {
-            throw new AwsException("ValidationError", "A port must be specified", 400);
-        }
         validateHealthCheckPort(healthCheckPort);
+        ElbV2TargetGroupRules.requireHealthCheckPath(healthCheckPath);
         String groupProtocol = protocol != null ? protocol : "HTTP";
         String groupTargetType = targetType != null ? targetType : "instance";
         if (!TARGET_TYPES.contains(groupTargetType)) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(groupTargetType, "targetType",
                     TARGET_TYPES));
         }
+        ElbV2TargetGroupRules.requireNetwork(groupTargetType, protocol, port, vpcId);
+        String version = protocolVersion == null || protocolVersion.isEmpty() ? null : protocolVersion;
+        ElbV2TargetGroupRules.requireProtocol(groupProtocol, version, groupTargetType);
         validateHealthCheckProtocol(healthCheckProtocol, groupProtocol, groupTargetType);
         String checkProtocol = healthCheckProtocol != null ? healthCheckProtocol
                 : defaultHealthCheckProtocol(groupProtocol, groupTargetType);
@@ -2111,7 +2112,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         tg.setTargetGroupArn(arn);
         tg.setTargetGroupName(name);
         tg.setProtocol(groupProtocol);
-        tg.setProtocolVersion(protocolVersion != null ? protocolVersion : "HTTP1");
+        tg.setProtocolVersion(version != null ? version : "HTTP1");
         tg.setPort(port);
         tg.setVpcId(vpcId);
         tg.setTargetType(groupTargetType);
@@ -2119,7 +2120,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         tg.setTargetControlPort(targetControlPort);
         tg.setRegion(region);
 
-        TargetGroup defaults = defaultHealthCheck(groupProtocol, protocolVersion, groupTargetType, checkProtocol);
+        TargetGroup defaults = defaultHealthCheck(groupProtocol, version, groupTargetType, checkProtocol);
         tg.setHealthCheckEnabled(healthCheckEnabled != null ? healthCheckEnabled : defaults.getHealthCheckEnabled());
         tg.setHealthCheckProtocol(checkProtocol);
         tg.setHealthCheckPort(healthCheckPort != null ? healthCheckPort : defaults.getHealthCheckPort());
@@ -2202,8 +2203,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
             Set<String> lbRefs = tgToLbs.getOrDefault(arn, Set.of());
             if (!lbRefs.isEmpty()) {
-                throw new AwsException("ResourceInUse", "Target group '" + tg.getTargetGroupName()
-                        + "' is currently in use by a listener or rule.", 400);
+                throw new AwsException("ResourceInUse", "Target group '" + arn
+                        + "' is currently in use by a listener or a rule", 400);
             }
             targetGroups.getOrDefault(region, Map.of()).remove(arn);
             persistRegion(targetGroups, region);
@@ -2236,12 +2237,15 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                    String healthCheckPath, Integer healthCheckInterval,
                                    Integer healthCheckTimeout, Integer healthyThreshold,
                                    Integer unhealthyThreshold, String matcher, String grpcMatcher,
-                                   boolean enforceIntervalRange) {
+                                   boolean requested) {
         validateHealthCheckTimeout(healthCheckTimeout);
-        if (enforceIntervalRange) {
+        if (requested) {
             validateHealthCheckInterval(healthCheckInterval);
         }
         TargetGroup tg = requireTargetGroup(region, arn);
+        if (requested) {
+            requireHealthCheckChange(tg, healthCheckPath, healthCheckInterval, healthCheckTimeout);
+        }
         validateHealthCheckPort(healthCheckPort);
         validateHealthCheckEnabled(tg.getTargetType(), healthCheckEnabled);
         validateHealthCheckProtocol(healthCheckProtocol, tg.getProtocol(), tg.getTargetType());
@@ -2272,10 +2276,25 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         healthChecker.startMonitoring(tg);
     }
 
+    /** Checks the path and the times a request leaves the group with, as {@link KeptMembers} holds it to them. */
+    private static void requireHealthCheckChange(TargetGroup tg, String path, Integer interval, Integer timeout) {
+        String pathBefore = tg.getHealthCheckPath();
+        KeptMembers.check(Objects.equals(path, pathBefore), () -> ElbV2TargetGroupRules.requireHealthCheckPath(path),
+                () -> ElbV2TargetGroupRules.requireHealthCheckPath(pathBefore));
+        Integer intervalBefore = tg.getHealthCheckIntervalSeconds();
+        Integer timeoutBefore = tg.getHealthCheckTimeoutSeconds();
+        Integer nextInterval = interval != null ? interval : intervalBefore;
+        Integer nextTimeout = timeout != null ? timeout : timeoutBefore;
+        KeptMembers.check(Objects.equals(nextInterval, intervalBefore) && Objects.equals(nextTimeout, timeoutBefore),
+                () -> ElbV2TargetGroupRules.requireTimeoutWithinInterval(nextInterval, nextTimeout),
+                () -> ElbV2TargetGroupRules.requireTimeoutWithinInterval(intervalBefore, timeoutBefore));
+    }
+
     /**
      * Puts back the health check {@code prior} holds, as a CloudFormation rollback does. A TCP check has no path or
-     * matcher, so the ones a target group saved before TCP checks dropped them still holds are not put back. The
-     * interval range is not enforced here: a group saved before the range was validated must still roll back.
+     * matcher, so the ones a target group saved before TCP checks dropped them still holds are not put back. The path,
+     * the interval's range and the timeout within it are not checked here: what a group had from before they were must
+     * still roll back.
      */
     public void restoreHealthCheck(String region, String arn, TargetGroup prior) {
         boolean layer7Check = isHttpProtocol(prior.getHealthCheckProtocol());
@@ -4382,7 +4401,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         if (ElbV2HealthChecker.parsePort(healthCheckPort) == null) {
             throw new AwsException("ValidationError",
-                    "Health check port '" + healthCheckPort + "' must be 'traffic-port' or a port number from 1 to 65535.", 400);
+                    "Health check port '" + healthCheckPort + "' must be within '1-65535' or 'traffic-port'", 400);
         }
     }
 
@@ -4391,8 +4410,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             throw new AwsException("ValidationError", "Name is required for " + resource + ".", 400);
         }
         if (name.length() > 32) {
-            throw new AwsException("ValidationError",
-                    "Name '" + name + "' exceeds 32 characters.", 400);
+            throw new AwsException("ValidationError", ("target group".equals(resource) ? "Target group"
+                    : "The " + resource) + " name '" + name + "' cannot be longer than '32' characters", 400);
         }
         if (!name.matches("[a-zA-Z0-9-]+")) {
             throw new AwsException("ValidationError",

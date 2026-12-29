@@ -805,7 +805,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String declaredRecord = MAPPER.valueToTree(targets).toString();
 
         TargetGroup prior = ctx.isUpdate() ? elbV2Service.getTargetGroup(ctx.region(), ctx.priorPhysicalId()) : null;
-        if (prior == null || replaces || !name.equals(prior.getTargetGroupName())) {
+        boolean stays = prior != null && !replaces && name.equals(prior.getTargetGroupName());
+        if (!stays) {
             ctx.requireCreate(r, props, prior != null);
         } else if (!ctx.leaves(TARGET_GROUP, props, "Targets")) {
             List<TargetDescription> dropped = droppedTargets(r, prior, targets);
@@ -817,36 +818,22 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 ctx.requireMove(r, REGISTER_TARGETS, DEREGISTER_TARGETS, targetsRequest(prior, given));
             }
         }
-        TargetGroup tg;
-        boolean created;
-        try {
-            tg = elbV2Service.createTargetGroup(ctx.region(), name, protocol, protocolVersion, port, vpcId, targetType,
-                    declaredHealth.protocol(), declaredHealth.port(), declaredHealth.enabled(), declaredHealth.path(),
-                    declaredHealth.interval(), declaredHealth.timeout(), declaredHealth.healthyThreshold(),
-                    declaredHealth.unhealthyThreshold(), declaredHealth.httpCode(), declaredHealth.grpcCode(),
-                    ipAddressType, tags);
-            created = true;
-        } catch (AwsException e) {
-            if (replaces || !"DuplicateTargetGroupName".equals(e.getErrorCode())) {
-                throw e;
-            }
-            tg = elbV2Service.describeTargetGroups(ctx.region(), null, null, List.of(name)).stream()
-                    .filter(found -> ctx.reusesPriorEntity(found.getTargetGroupArn())).findFirst()
-                    .orElseThrow(() -> e);
-            created = false;
-        }
+        TargetGroup group = stays ? prior : elbV2Service.createTargetGroup(ctx.region(), name, protocol,
+                protocolVersion, port, vpcId, targetType, declaredHealth.protocol(), declaredHealth.port(),
+                declaredHealth.enabled(), declaredHealth.path(), declaredHealth.interval(), declaredHealth.timeout(),
+                declaredHealth.healthyThreshold(), declaredHealth.unhealthyThreshold(), declaredHealth.httpCode(),
+                declaredHealth.grpcCode(), ipAddressType, tags);
+        boolean created = !stays;
 
-        r.setPhysicalId(tg.getTargetGroupArn());
-        r.getAttributes().put("TargetGroupArn", tg.getTargetGroupArn());
-        r.getAttributes().put("TargetGroupName", tg.getTargetGroupName());
-        r.getAttributes().put("TargetGroupFullName", targetGroupFullName(tg.getTargetGroupArn()));
+        r.setPhysicalId(group.getTargetGroupArn());
+        r.getAttributes().put("TargetGroupArn", group.getTargetGroupArn());
+        r.getAttributes().put("TargetGroupName", group.getTargetGroupName());
+        r.getAttributes().put("TargetGroupFullName", targetGroupFullName(group.getTargetGroupArn()));
         // A list-valued attribute, joined the way Route53's NameServers is. Empty until a listener
         // forwards to the group, as on AWS.
-        r.getAttributes().put("LoadBalancerArns", String.join(",", tg.getLoadBalancerArns()));
-        TargetGroup group = tg;
-        boolean createdGroup = created;
+        r.getAttributes().put("LoadBalancerArns", String.join(",", group.getLoadBalancerArns()));
         // Each of these has actions of its own, so one the update leaves is not written.
-        Predicate<String> left = property -> !createdGroup && ctx.leaves(TARGET_GROUP, props, property);
+        Predicate<String> left = property -> !created && ctx.leaves(TARGET_GROUP, props, property);
         CfnRollback.guarded(r, ctx, created,
                 () -> elbV2Service.deleteTargetGroup(ctx.region(), group.getTargetGroupArn()),
                 () -> {
@@ -864,10 +851,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                                 health.grpcCode());
                     }
                     if (!left.test("TargetGroupAttributes")) {
-                        targetGroupAttributes.apply(r, declaredAttributes, ctx, createdGroup);
+                        targetGroupAttributes.apply(r, declaredAttributes, ctx, created);
                     }
                     if (!left.test("TargetControlPort")) {
-                        targetGroupControlPort.apply(r, declaredControlPort, ctx, createdGroup);
+                        targetGroupControlPort.apply(r, declaredControlPort, ctx, created);
                     }
                     if (!left.test("Targets")) {
                         reconcileTargets(r, group, targets, ctx);

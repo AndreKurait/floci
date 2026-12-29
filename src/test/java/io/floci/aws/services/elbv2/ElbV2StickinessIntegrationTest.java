@@ -62,8 +62,9 @@ class ElbV2StickinessIntegrationTest {
         listenerPort = FreePorts.anyInterfacePort();
         loadBalancerArn = createLoadBalancer("sticky-lb");
         targetGroupArn = query("CreateTargetGroup", "Name", "sticky-tg", "Protocol", "HTTP",
-                "Port", first.actualPort(), "TargetType", "ip", "HealthCheckPath", "/health",
-                "HealthCheckIntervalSeconds", 5, "HealthyThresholdCount", 2, "UnhealthyThresholdCount", 2)
+                "Port", first.actualPort(), "TargetType", "ip", "VpcId", "vpc-0a1b2c3d4e5f60718",
+                "HealthCheckPath", "/health", "HealthCheckIntervalSeconds", 5,
+                "HealthyThresholdCount", 2, "UnhealthyThresholdCount", 2)
                 .xmlPath().getString("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
         registerTarget(targetGroupArn, "127.0.0.1", first.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", second.actualPort());
