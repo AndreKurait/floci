@@ -1,8 +1,10 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
@@ -20,7 +22,10 @@ import io.floci.aws.services.ec2.net.AttachedDeviceUnconfirmedException;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.DockerHostResolver;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
@@ -29,6 +34,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +51,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
@@ -503,6 +515,152 @@ class Ec2HotAttachInterfaceTest {
         assertEquals(Optional.of("Security-group policies did not converge"), manager.plugNetworkInterface(
                 protectedInstance(attached), attached, List.of(customerGroup()), Map.of()));
         verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(REGION, "vpc-customer", "helper-1", "172.31.5.9", MAC, "222222222222");
+    }
+
+    private CopyArchiveFromContainerCmd inGuest(String path) {
+        CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
+        when(docker.copyArchiveFromContainerCmd("guest-1", path)).thenReturn(copy);
+        return copy;
+    }
+
+    private void guestEnables(boolean enabled) {
+        when(inGuest(GuestIptables.ENABLED.get(0)).exec()).thenThrow(new NotFoundException("no such file"));
+        CopyArchiveFromContainerCmd link = inGuest(GuestIptables.ENABLED.get(1));
+        if (enabled) {
+            when(link.exec()).thenReturn(new ByteArrayInputStream(new byte[0]));
+        } else {
+            when(link.exec()).thenThrow(new NotFoundException("no such file"));
+        }
+    }
+
+    private void guestHolds(String rules) {
+        guestEnables(true);
+        when(managerConfig.services().ec2().vpcNetworks().guestIptablesForAttached()).thenReturn(true);
+        CopyArchiveFromContainerCmd copy = inGuest(GuestIptables.FILE);
+        if (rules == null) {
+            when(copy.exec()).thenThrow(new NotFoundException("no such file"));
+            return;
+        }
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(archive)) {
+            TarArchiveEntry entry = new TarArchiveEntry("iptables");
+            byte[] content = rules.getBytes(StandardCharsets.UTF_8);
+            entry.setSize(content.length);
+            tar.putArchiveEntry(entry);
+            tar.write(content);
+            tar.closeArchiveEntry();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        when(copy.exec()).thenAnswer(asked -> new ByteArrayInputStream(archive.toByteArray()));
+    }
+
+    private Optional<String> plug(Ec2ContainerManager manager) {
+        InstanceNetworkInterface attached = customer();
+        when(vpcNetworks.attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of("eth3"));
+        return manager.plugNetworkInterface(protectedInstance(attached), attached, List.of(customerGroup()), Map.of());
+    }
+
+    @Test
+    void theGuestsOwnRulesAreLoadedForTheDeviceBeforeItOpens() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        guestHolds("*filter\n-A INPUT -i eth1 -p tcp -m tcp --dport 443 -j ACCEPT\n-A INPUT -i eth1 -j DROP\nCOMMIT\n");
+        when(firewall.runInNamespace(eq("helper-1"), anyString(), anyInt()))
+                .thenReturn(new ContainerExec.Result(0, "", "", false));
+
+        assertEquals(Optional.empty(), plug(manager));
+
+        InOrder order = inOrder(firewall);
+        ArgumentCaptor<String> script = ArgumentCaptor.forClass(String.class);
+        order.verify(firewall).expectDevice("eni-0primary", "eni-0customer");
+        order.verify(firewall).runInNamespace(eq("helper-1"), script.capture(), anyInt());
+        order.verify(firewall).attachDevice(any(), any(), eq("eth3"), any());
+        assertTrue(script.getValue().contains("-A guest-in-eth3 -j DROP\n"), script.getValue());
+    }
+
+    @Test
+    void aDeviceWhoseRulesCannotBeLoadedDoesNotOpen() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        guestHolds("*filter\n-A INPUT -i eth1 -j DROP\nCOMMIT\n");
+        when(firewall.runInNamespace(any(), anyString(), anyInt()))
+                .thenReturn(new ContainerExec.Result(1, "", "no such chain", false));
+
+        assertTrue(plug(manager).orElseThrow().contains("could not be loaded"));
+
+        verify(firewall, never()).attachDevice(any(), any(), any(), any());
+        verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void theRulesOfADeviceGoAfterIt() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        guestHolds("*filter\n-A INPUT -i eth1 -j DROP\nCOMMIT\n");
+        when(firewall.runInNamespace(any(), anyString(), anyInt())).thenReturn(new ContainerExec.Result(0, "", "", false));
+        when(firewall.attachedDevice("eni-0primary", "eni-0customer")).thenReturn(Optional.of("eth2"));
+        InstanceNetworkInterface attached = customer();
+
+        manager.unplugNetworkInterface(protectedInstance(attached), attached);
+
+        InOrder order = inOrder(firewall, vpcNetworks);
+        order.verify(firewall).detachDevice("eni-0primary", "eni-0customer");
+        order.verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+        order.verify(firewall).runInNamespace("helper-1", GuestIptables.unload("eth2"), 60);
+    }
+
+    @Test
+    void afterARestartTheGuestsRulesAreLoadedAgainBeforeTheDeviceOpens() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        guestHolds("*filter\n-A INPUT -i eth1 -j DROP\nCOMMIT\n");
+        when(firewall.runInNamespace(eq("helper-1"), anyString(), anyInt()))
+                .thenReturn(new ContainerExec.Result(0, "", "", false), new ContainerExec.Result(1, "", "locked", false));
+        InstanceNetworkInterface attached = customer();
+        Instance instance = protectedInstance(attached);
+        when(vpcNetworks.restoreInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of("eth2"));
+
+        manager.restoreAttachedInterface(instance, attached, List.of(customerGroup()), Map.of());
+
+        InOrder order = inOrder(firewall);
+        order.verify(firewall).runInNamespace(eq("helper-1"), contains("-A guest-in-eth2 -j DROP\n"), anyInt());
+        order.verify(firewall).attachDevice(any(), any(), eq("eth2"), any());
+
+        manager.restoreAttachedInterface(instance, attached, List.of(customerGroup()), Map.of());
+
+        verify(firewall).attachDevice(any(), any(), any(), any());
+        verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aGuestWithoutTheServiceOrWithTheSettingOffHasNoneLoaded() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        assertEquals(Optional.empty(), plug(manager));
+        verify(docker, never()).copyArchiveFromContainerCmd(any(), any());
+        guestHolds("*filter\n-A INPUT -i eth1 -j DROP\nCOMMIT\n");
+        verify(firewall, never()).runInNamespace(any(), any(), anyInt());
+        guestEnables(false);
+        when(firewall.runInNamespace(any(), anyString(), anyInt())).thenReturn(new ContainerExec.Result(0, "", "", false));
+        assertEquals(Optional.empty(), plug(manager));
+        verify(firewall).runInNamespace("helper-1", GuestIptables.unload("eth3"), 60);
+        verify(firewall, never()).runInNamespace(any(), contains("iptables-restore"), anyInt());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "*filter\n-A INPUT -i eth1 -p tcp -j ACCEPT\n"})
+    void anEnabledServiceWithoutAWholeFileFailsTheAttachmentAndNothingOpens(String rules) {
+        Ec2ContainerManager manager = isolatedManager(true);
+        guestHolds(rules);
+        when(firewall.runInNamespace(any(), anyString(), anyInt())).thenReturn(new ContainerExec.Result(0, "", "", false));
+        InstanceNetworkInterface attached = customer();
+        when(vpcNetworks.attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of("eth3"));
+
+        assertThrows(IllegalStateException.class, () -> manager.plugNetworkInterfaceOrFail(protectedInstance(attached), attached,
+                List.of(customerGroup()), Map.of()));
+
+        verify(firewall, never()).attachDevice(any(), any(), any(), any());
+        verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
     }
 
     @Test
