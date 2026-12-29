@@ -15,7 +15,7 @@ The handler also accepts Elastic Beanstalk's documented `Operation=` parameter a
 | `UpdateApplication` | Updates application description |
 | `UpdateApplicationResourceLifecycle` | Changes the parts of the version lifecycle that the request gives |
 | `DeleteApplication` | Deletes an application with its versions and configuration templates; `TerminateEnvByForce=true` terminates active environments first |
-| `CreateApplicationVersion` | Stores version metadata and optional `SourceBundle.S3Bucket` / `SourceBundle.S3Key` |
+| `CreateApplicationVersion` | Stores version metadata and optional `SourceBundle.S3Bucket` / `SourceBundle.S3Key`, a [bundle the caller may read](#source-bundles) |
 | `DescribeApplicationVersions` | Lists versions, optionally filtered by application and version labels |
 | `UpdateApplicationVersion` | Updates the description |
 | `DeleteApplicationVersion` | Removes a stored application version, and with `DeleteSourceBundle=true` its source bundle in S3; a label that names no version is no error, and a version that a running environment uses is refused |
@@ -67,6 +67,15 @@ With IAM enforcement on:
   Beanstalk is accepted.
 
 Settings that an earlier version of Floci stored without a valid `ServiceRole`, or with a limit below 1, delete nothing.
+
+### Source bundles
+
+With IAM enforcement on, a version is created only for who may read its source bundle: the signer of a
+`CreateApplicationVersion`, or the identity a CloudFormation stack acts as, needs `s3:GetObject` on the object, and the
+bucket's policy decides beside its own policies. Otherwise the answer is the one AWS gives,
+`InvalidParameterCombination` with "Unable to download from S3 location" and "Reason: Forbidden", and neither the
+version nor the application of `AutoCreateApplication` is made. A bundle that is not there is accepted, which AWS
+refuses with "Reason: Not Found".
 
 ### Deleting a version
 
