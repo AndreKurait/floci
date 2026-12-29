@@ -1,22 +1,33 @@
 package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sns.SnsMessageArchive.Replay;
 import io.floci.aws.services.sns.model.ArchivedMessage;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,6 +86,55 @@ class SnsMessageArchiveTest {
         assertEquals(2, store.keys().size(), "the next message takes the old one out of the archive");
         assertEquals(List.of("b", "c"), replayed(START, null, later));
         assertEquals(Optional.of(later.minus(Duration.ofDays(2))), SnsMessageArchive.beginning(topic, later));
+    }
+
+    /** An image from before the numbers fails on a record with a member it doesn't know, and reads the key in order. */
+    @Test
+    void theNumberOfAMessageIsStoredBehindTheKeyAndNotInTheRecord(@TempDir Path directory) throws Exception {
+        Path file = directory.resolve("archive.json");
+        SnsMessageArchive stored = persistent(file);
+        for (String text : List.of("a", "b")) {
+            stored.add(topic, message(TOPIC, text, START, null).withSequenceNumber("1000" + text), START);
+        }
+        stored.add(topic, message(TOPIC, "c", START.plusSeconds(1), null), START);
+
+        JsonNode records = JacksonConfig.jsonMapper().readTree(Files.readString(file));
+        assertEquals(3, records.size());
+        for (JsonNode record : records) {
+            assertEquals(Set.of("topicArn", "messageId", "publishedAt", "message", "attributes", "messageGroupId",
+                    "deduplicationId"), Set.copyOf(record.propertyNames()));
+        }
+        List<String> keys = List.copyOf(new TreeSet<>(records.propertyNames()));
+        String first = "message::" + TOPIC + "::001772359200250::0000000000000000001";
+        assertEquals(first + "::1000a", keys.getFirst());
+        assertEquals("message::" + TOPIC + "::001772359201250::0000000000000000003", keys.getLast());
+
+        for (SnsMessageArchive reader : List.of(stored, persistent(file))) {
+            List<ArchivedMessage> replayed = reader.replayed(topic, new Replay(START, null), START.plusSeconds(9));
+            assertEquals(List.of("a", "b", "c"), replayed.stream().map(ArchivedMessage::message).toList());
+            assertEquals(Arrays.asList("1000a", "1000b", null),
+                    replayed.stream().map(ArchivedMessage::sequenceNumber).toList());
+        }
+    }
+
+    @Test
+    void aRecordWithItsNumberInItIsReadAndKeepsIt(@TempDir Path directory) throws Exception {
+        Path file = directory.resolve("archive.json");
+        persistent(file).add(topic, message(TOPIC, "a", START, null), START);
+        ObjectNode records = (ObjectNode) JacksonConfig.jsonMapper().readTree(Files.readString(file));
+        ((ObjectNode) records.iterator().next()).put("sequenceNumber", "10001").put("addedLater", true);
+        Files.writeString(file, records.toString());
+
+        persistent(file).add(topic, message(TOPIC, "b", START.plusSeconds(1), null).withSequenceNumber("10002"), START);
+
+        assertEquals(List.of("10001", "10002"), persistent(file).replayed(topic, new Replay(START, null),
+                START.plusSeconds(9)).stream().map(ArchivedMessage::sequenceNumber).toList());
+    }
+
+    private static SnsMessageArchive persistent(Path file) {
+        PersistentStorage<String, ArchivedMessage> store = new PersistentStorage<>(file, new TypeReference<>() { });
+        store.load();
+        return new SnsMessageArchive(store, (topicArn, key) -> Optional.empty());
     }
 
     @Test

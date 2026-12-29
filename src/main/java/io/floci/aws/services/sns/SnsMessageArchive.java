@@ -41,6 +41,8 @@ public class SnsMessageArchive {
     static final String FAILED = "Failed";
     static final String PENDING = "Pending";
     private static final String RETENTION_PERIOD = "MessageRetentionPeriod";
+    /** Between the parts of a key: topic, time, count and, where the message has one, sequence number. */
+    private static final String SEPARATOR = "::";
     /** "Messages can be archived for a minimum of one day to a maximum of 365 days." */
     private static final int LONGEST_RETENTION = 365;
 
@@ -124,10 +126,15 @@ public class SnsMessageArchive {
         });
     }
 
-    /** Archives a message of the topic and drops those it no longer keeps. */
+    /**
+     * Archives a message of the topic and drops those it no longer keeps. Its sequence number goes behind the key: an
+     * image from before the numbers reads no record with a member it doesn't know, and of the key only the beginning.
+     */
     void add(Topic topic, ArchivedMessage message, Instant now) {
         beginning(topic, now).ifPresent(oldest -> {
-            messages.put(key(message.topicArn(), message.publishedAt(), sequence.incrementAndGet()), message);
+            String number = message.sequenceNumber() == null ? "" : SEPARATOR + message.sequenceNumber();
+            messages.put(key(message.topicArn(), message.publishedAt(), sequence.incrementAndGet()) + number,
+                    message.withSequenceNumber(null));
             String firstKept = key(message.topicArn(), oldest, 0);
             keys(message.topicArn()).stream().filter(key -> key.compareTo(firstKept) < 0).forEach(messages::delete);
         });
@@ -145,15 +152,22 @@ public class SnsMessageArchive {
 
     /** The topic's messages in the order they were published. */
     private List<ArchivedMessage> of(String topicArn) {
-        return keys(topicArn).stream().map(messages::get).flatMap(Optional::stream).toList();
+        return keys(topicArn).stream().flatMap(key -> messages.get(key).map(message -> numbered(key, message)).stream())
+                .toList();
+    }
+
+    /** The message with the number behind its key; one that has none there keeps the number stored with it, if any. */
+    private static ArchivedMessage numbered(String key, ArchivedMessage message) {
+        int end = key(message.topicArn(), message.publishedAt(), 0).length();
+        return key.length() == end ? message : message.withSequenceNumber(key.substring(end + SEPARATOR.length()));
     }
 
     private static String prefix(String topicArn) {
-        return "message::" + topicArn + "::";
+        return "message" + SEPARATOR + topicArn + SEPARATOR;
     }
 
     private static String key(String topicArn, Instant publishedAt, long number) {
-        return prefix(topicArn) + String.format("%015d::%019d", publishedAt.toEpochMilli(), number);
+        return prefix(topicArn) + String.format("%015d" + SEPARATOR + "%019d", publishedAt.toEpochMilli(), number);
     }
 
     /**
