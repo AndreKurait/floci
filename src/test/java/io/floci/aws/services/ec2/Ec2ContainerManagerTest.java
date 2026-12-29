@@ -2766,6 +2766,30 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void aGuestThatRebootsItselfIsStartedAgainAndNotShutDown() throws Exception {
+        LaunchHarness harness = launchHarness();
+        List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
+        List<Instance> shutDown = new CopyOnWriteArrayList<>();
+        harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+        RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        when(restart.exec()).thenAnswer(invocation -> {
+            liveness.set(ContainerLiveness.RUNNING);
+            return null;
+        });
+        Instance instance = launchRunningInstance(harness, "i-guestreboot", exitWatches);
+
+        liveness.set(ContainerLiveness.NOT_RUNNING);
+        exitWatches.getLast().onNext(exitStatus(129));
+        awaitUntil(() -> exitWatches.size() == 2, Duration.ofSeconds(5));
+
+        verify(restart).exec();
+        assertEquals("running", instance.getState().getName());
+        assertEquals(List.of(), shutDown);
+    }
+
+    @Test
     void aGuestShutdownIsReportedWhenDockerAnswersOnlyOnASecondCheck() throws Exception {
         LaunchHarness harness = launchHarness();
         List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);

@@ -157,6 +157,8 @@ user data trusted for that host. Security-group enforcement disables privileged 
 
 A guest that shuts itself down (`shutdown -h now` or `poweroff` under the `systemd` guest runtime) exits its container. Floci then applies the instance's `InstanceInitiatedShutdownBehavior`, from `RunInstances`, its launch template or `ModifyInstanceAttribute`: `stop` (the default) moves it to `stopped`, and `terminate` to `terminated`, deleting its `DeleteOnTermination` volumes as `TerminateInstances` does. Either way `DescribeInstances` reports the state reason `Client.InstanceInitiatedShutdown`, until the instance is started again. An instance launched through CloudFormation, Auto Scaling or `CreateFleet` always stops, whatever shutdown behavior it was given. A reboot, or Floci stopping its containers when it shuts down, is not a guest shutdown. An instance whose container kept running across a Floci restart is watched again once it is next started.
 
+A guest that reboots itself exits its container, too, with code 129: Linux ends the first process of a PID namespace as `SIGHUP` would when the guest calls `reboot`. Floci then starts the same container again, and the instance stays `running` with its addresses and volumes. A guest whose first process is no init can ask for the same by exiting with 129. As on AWS, the guest's role needs no permission for it.
+
 Terminated instances normally remain queryable for 1 hour before being pruned.
 Instances retained by a successful `RunInstances` client token remain available for replay until storage is reset.
 
