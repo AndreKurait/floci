@@ -132,7 +132,7 @@ class CognitoRecreatedUserIntegrationTest {
                 """.formatted(clientId, username, code))
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("CodeMismatchException"));
+                .body("__type", equalTo("ExpiredCodeException"));
         cognitoAction("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}

@@ -116,7 +116,7 @@ public final class VerificationCodeService {
                                       VerificationCode.Purpose purpose, Duration ttl, String destination,
                                       String subject) {
         Optional<VerificationCode> existing = store.get(key);
-        if (existing.isPresent() && !existing.get().isConsumed()) {
+        if (existing.isPresent() && !existing.get().isConsumed() && existing.get().getAttemptsRemaining() > 0) {
             Duration since = Duration.between(existing.get().getIssuedAt(), clock.instant());
             if (since.compareTo(RATE_LIMIT_WINDOW) < 0) {
                 throw new VerificationCodeException(
@@ -144,14 +144,10 @@ public final class VerificationCodeService {
 
     /**
      * Validate a code. On success, marks it consumed. For the attribute-verification
-     * purposes, retains the tombstone until it expires or a new code replaces it, so a
-     * reused code answers {@code EXPIRED} rather than {@code NOT_FOUND}, validated against
-     * a real Cognito pool for {@code VerifyUserAttribute} (see CognitoServiceTest /
-     * CognitoAttributeVerificationIntegrationTest). {@link VerificationCode.Purpose#SIGNUP_CONFIRMATION}
-     * and {@link VerificationCode.Purpose#PASSWORD_RESET} keep the original delete-on-consume
-     * behavior instead, since that reuse case was never validated against real Cognito for
-     * {@code ConfirmSignUp} or {@code ConfirmForgotPassword}. On any failure, throws
-     * {@link VerificationCodeException} with the specific {@link VerificationCodeException.Kind}.
+     * purposes, retains the tombstone until it expires or a new code replaces it. A code of
+     * another purpose is deleted once it is used, and answers {@code NOT_FOUND} afterwards.
+     * On any failure, throws {@link VerificationCodeException} with the specific
+     * {@link VerificationCodeException.Kind}.
      *
      * <p>Concurrent calls for the same (poolId, username, purpose) key take turns, so a code
      * is redeemed once however many requests present it at the same moment, and every wrong
@@ -216,10 +212,7 @@ public final class VerificationCodeService {
                 "Invalid code provided, please request a code again");
         }
         if (vc.getAttemptsRemaining() <= 0) {
-            store.delete(key);
-            // AWS returns the generic invalid-code message here too, never the
-            // attempt counter (anti-enumeration). Matches the spec's
-            // observation: same message as a wrong-code below.
+            // Wrong codes used it up, so even the real one is a wrong code until a new one is sent.
             throw new VerificationCodeException(
                 VerificationCodeException.Kind.MISMATCH,
                 "Invalid verification code provided, please try again");
@@ -228,11 +221,7 @@ public final class VerificationCodeService {
         String expectedHash = Digests.sha256Hex(code + vc.getSalt());
         if (!constantTimeEquals(expectedHash, vc.getCodeHash())) {
             vc.decrementAttempts();
-            if (vc.getAttemptsRemaining() <= 0) {
-                store.delete(key); // exhausted — invalidate so even the real code fails
-            } else {
-                store.put(key, vc);
-            }
+            store.put(key, vc);
             throw new VerificationCodeException(
                 VerificationCodeException.Kind.MISMATCH,
                 "Invalid verification code provided, please try again");

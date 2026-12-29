@@ -147,6 +147,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /** The policy AWS gives a pool created without one. How long a temporary password lasts isn't chosen in it. */
     public static final Map<String, Object> DEFAULT_PASSWORD_POLICY = Map.of("MinimumLength", 8,
             "RequireUppercase", true, "RequireLowercase", true, "RequireNumbers", true, "RequireSymbols", true);
+    private static final Duration RESET_CODE_VALIDITY = Duration.ofHours(1);
     private static final String PASSWORD_REFUSED = "Password does not conform to policy: ";
     private static final String SIGN_UP_PASSWORD_REFUSED = "Password did not conform with policy: ";
     private static final String CREATED_PASSWORD_REFUSED = "Password did not conform with password policy: ";
@@ -3882,7 +3883,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         VerificationCodeService.IssuedCode issued;
         try {
             issued = verificationCodeService.issueTrackedFor(userPoolId, user.getUsername(),
-                    VerificationCode.Purpose.PASSWORD_RESET, Duration.ofHours(1), subjectOf(user));
+                    VerificationCode.Purpose.PASSWORD_RESET, RESET_CODE_VALIDITY, subjectOf(user));
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
@@ -5146,8 +5147,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         });
             } catch (VerificationCodeException e) {
                 // Who was sent no code is confirmed by an administrator or the pre sign-up function.
-                throw e.getKind() == VerificationCodeException.Kind.NOT_FOUND
-                        ? expiredCode() : mapVerificationCodeException(e);
+                throw mapVerificationCodeException(e);
             }
 
             if (target != null) {
@@ -6113,6 +6113,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         if (user == null) {
             deliveryTarget = simulatedPasswordResetDeliveryTarget(pool, username);
+            holdSimulatedResetCode(pool, username);
         } else {
             requireResettablePassword(user);
             deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
@@ -6152,8 +6153,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * errors. AWS returns "CodeDeliveryDetails with a simulated delivery medium", which "is determined by the
      * input username format and verification settings of the user pool": an email address or a phone number
      * names its own medium, and any other username takes the pool's first recovery mechanism. An invented
-     * address keeps the username's first character, as AWS's does. No code is issued and no message or
-     * trigger is sent. The destination is stable for the same username.
+     * address keeps the username's first character, as AWS's does. No message or trigger is sent. The
+     * destination is stable for the same username.
      */
     private DeliveryTarget simulatedPasswordResetDeliveryTarget(UserPool pool, String username) {
         if (username.matches("[^@]+@[^@]+")) {
@@ -6205,13 +6206,45 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return new UUID(buffer.getLong(), buffer.getLong());
     }
 
+    /**
+     * Keeps a code that nobody was told for an unknown user, so that ConfirmForgotPassword and the next
+     * ForgotPassword answer as for a user who was sent one.
+     */
+    private void holdSimulatedResetCode(UserPool pool, String username) {
+        if (verificationCodeService == null) {
+            return;
+        }
+        try {
+            verificationCodeService.issue(pool.getId(), simulatedCodeHolder(pool, username),
+                    VerificationCode.Purpose.PASSWORD_RESET, RESET_CODE_VALIDITY);
+        } catch (VerificationCodeException e) {
+            throw mapVerificationCodeException(e);
+        }
+    }
+
+    /** What ConfirmForgotPassword answers for an unknown user: the same as for a known one with a wrong code. */
+    private AwsException simulatedResetCodeRefusal(UserPool pool, String username, String code) {
+        try {
+            verificationCodeService.consume(pool.getId(), simulatedCodeHolder(pool, username),
+                    VerificationCode.Purpose.PASSWORD_RESET, code);
+            return codeMismatch();
+        } catch (VerificationCodeException e) {
+            return mapVerificationCodeException(e);
+        }
+    }
+
+    /** The name a simulated code is kept under, which no user has. */
+    private String simulatedCodeHolder(UserPool pool, String username) {
+        return "\0" + signInKey(pool, username);
+    }
+
     private void sendPasswordResetCode(UserPool pool, UserPoolClient client, CognitoUser user,
             DeliveryTarget deliveryTarget, Map<String, String> clientMetadata) {
         ensureVerificationWiring();
         VerificationCodeService.IssuedCode issued;
         try {
             issued = verificationCodeService.issueTrackedFor(pool.getId(), user.getUsername(),
-                    VerificationCode.Purpose.PASSWORD_RESET, Duration.ofHours(1), subjectOf(user));
+                    VerificationCode.Purpose.PASSWORD_RESET, RESET_CODE_VALIDITY, subjectOf(user));
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
@@ -6248,32 +6281,31 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public void confirmForgotPassword(String clientId, String username, String confirmationCode, String newPassword,
                                       Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
+        UserPool pool = describeUserPool(client.getUserPoolId());
+        ensureVerificationWiring();
         CognitoUser user;
         try {
             user = adminGetUserForClient(client.getUserPoolId(), username);
         } catch (AwsException e) {
-            // AWS "returns the CodeMismatchException error for users that don't exist" when the client
-            // prevents user existence errors, the answer a wrong code gets.
             if (blankToNull(username) != null && CognitoErrors.hidesUnknownUser(client, e)) {
-                throw mapVerificationCodeException(new VerificationCodeException(
-                        VerificationCodeException.Kind.MISMATCH, "unknown user"));
+                throw simulatedResetCodeRefusal(pool, username, confirmationCode);
             }
             throw e;
         }
-        ensureVerificationWiring();
-        // A code issued to a deleted user of the same name is withdrawn, and answered as a wrong code.
+        // A code issued to a deleted user of the same name is withdrawn, and is no code of this user.
         Optional<VerificationCode> held = verificationCodeService.peek(client.getUserPoolId(), user.getUsername(),
                 VerificationCode.Purpose.PASSWORD_RESET);
         if (held.isPresent() && issuedToAnotherUser(client.getUserPoolId(), user.getUsername(),
                 held.get().getSubject(), held.get().getIssuedAt())) {
             verificationCodeService.invalidatePrevious(client.getUserPoolId(), user.getUsername(),
                     VerificationCode.Purpose.PASSWORD_RESET);
-            throw mapVerificationCodeException(new VerificationCodeException(
-                    VerificationCodeException.Kind.MISMATCH, "unknown user"));
+            throw expiredCode();
         }
         try {
+            // A password that is refused leaves the code usable.
             verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
-                    VerificationCode.Purpose.PASSWORD_RESET, confirmationCode);
+                    VerificationCode.Purpose.PASSWORD_RESET, confirmationCode,
+                    sentTo -> validatePasswordAgainstPolicy(pool, user, newPassword, PASSWORD_REFUSED));
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
@@ -6426,13 +6458,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             ensureAliasAvailable(pool, user, attributeName, pendingValue);
         }
         ensureVerificationWiring();
-        // A code issued to a deleted user of the same name is withdrawn, and answered as a wrong code.
+        // A code issued to a deleted user of the same name is withdrawn, and is no code of this user.
         Optional<VerificationCode> held = verificationCodeService.peek(poolId, user.getUsername(), purpose);
         if (held.isPresent() && issuedToAnotherUser(poolId, user.getUsername(), held.get().getSubject(),
                 held.get().getIssuedAt())) {
             verificationCodeService.invalidatePrevious(poolId, user.getUsername(), purpose);
-            throw mapVerificationCodeException(new VerificationCodeException(
-                    VerificationCodeException.Kind.MISMATCH, "unknown user"));
+            throw expiredCode();
         }
         try {
             // A value held back until it is verified does not take another user's alias; one that applied at once
@@ -8934,6 +8965,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return new AwsException("ExpiredCodeException", "Invalid code provided, please request a code again.", 400);
     }
 
+    private static AwsException codeMismatch() {
+        return new AwsException("CodeMismatchException",
+                "Invalid verification code provided, please try again.", 400);
+    }
+
     private boolean isSignUpConfirmationEnabled(UserPool pool) {
         return pool.getAutoVerifiedAttributes() != null
                 && !pool.getAutoVerifiedAttributes().isEmpty();
@@ -8986,9 +9022,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private AwsException mapVerificationCodeException(VerificationCodeException e) {
         return switch (e.getKind()) {
-            case MISMATCH, NOT_FOUND -> new AwsException("CodeMismatchException",
-                    "Invalid verification code provided, please try again.", 400);
-            case EXPIRED -> expiredCode();
+            case MISMATCH -> codeMismatch();
+            case EXPIRED, NOT_FOUND -> expiredCode();
             case RATE_LIMIT -> new AwsException("LimitExceededException",
                     "Attempt limit exceeded, please try again later", 400);
         };
@@ -9056,13 +9091,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (held.isPresent() && issuedToAnotherUser(userPoolId, username, held.get().getSubject(),
                 held.get().getIssuedAt())) {
             verificationCodeService.invalidatePrevious(userPoolId, username, purpose);
-            throw mapVerificationCodeException(new VerificationCodeException(
-                    VerificationCodeException.Kind.MISMATCH, "unknown user"));
+            throw codeMismatch();
         }
         try {
             return verificationCodeService.consume(userPoolId, username, purpose, code);
         } catch (VerificationCodeException e) {
-            throw mapVerificationCodeException(e);
+            throw e.getKind() == VerificationCodeException.Kind.NOT_FOUND
+                    ? codeMismatch() : mapVerificationCodeException(e);
         }
     }
 

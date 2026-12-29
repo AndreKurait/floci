@@ -343,6 +343,7 @@ class CognitoManagedLoginIntegrationTest {
         }
         Response weak = post(null, replacement, Map.of("code", second, "new_password", "x"));
         weak.then().statusCode(400).body(containsString("Password rejected"));
+        redirectPage(null, post(null, weak, Map.of("code", second, "new_password", PASSWORD)));
         post(null, weak, Map.of("code", second, "new_password", PASSWORD)).then().statusCode(400);
         Response retry = redirectPage(null, post(null, weak, resend));
         clock.advance(Duration.ofHours(2));

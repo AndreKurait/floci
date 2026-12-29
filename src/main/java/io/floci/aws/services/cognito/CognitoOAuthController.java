@@ -1282,7 +1282,7 @@ public class CognitoOAuthController {
                 } catch (AwsException e) {
                     error = switch (e.getErrorCode()) {
                         case "InvalidPasswordException", "PasswordHistoryPolicyViolationException" ->
-                                "Password rejected. Request a new code and choose a different password.";
+                                "Password rejected. Choose a different password.";
                         case "LimitExceededException" -> "Too many attempts. Try again later.";
                         default -> "Could not reset the password. Check the code or request a new one.";
                     };

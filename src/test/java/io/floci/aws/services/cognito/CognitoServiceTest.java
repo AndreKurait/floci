@@ -9429,6 +9429,64 @@ class CognitoServiceTest {
                 VerificationCode.Purpose.EMAIL_OTP, sentCode.get()));
     }
 
+    @Test
+    void aResetCodeOutlivesARefusedPasswordAndIsUsedOnce() throws Exception {
+        MutableClock clock = new MutableClock();
+        AtomicReference<String> sentCode = new AtomicReference<>();
+        CognitoService svc = serviceWithSlowCodeStore(clock, sentCode);
+        UserPool pool = svc.createUserPool(Map.of("PoolName", "ResetPool", "Policies", Map.of(
+                "PasswordPolicy", Map.of("MinimumLength", 8, "PasswordHistorySize", 2))), "us-east-1");
+        UserPoolClient client = openClient(svc, pool.getId(), "c", false);
+        createUserWithVerifiedEmail(svc, pool, "first-password");
+        svc.adminSetUserPassword(pool.getId(), "alice", "second-password", true);
+
+        assertResetRefused(svc, client, "123456", "short", "ExpiredCodeException",
+                "Invalid code provided, please request a code again.");
+        svc.forgotPassword(client.getClientId(), "alice");
+        String code = sentCode.get();
+        assertResetRefused(svc, client, code + "0", "short", "CodeMismatchException",
+                "Invalid verification code provided, please try again.");
+        // More refused passwords than a code has attempts: only a wrong code counts as one.
+        for (int refused = 0; refused < 6; refused++) {
+            assertResetRefused(svc, client, code, "short", "InvalidPasswordException",
+                    "Password does not conform to policy: Password not long enough");
+        }
+        assertResetRefused(svc, client, code, "first-password", "PasswordHistoryPolicyViolationException",
+                "Password matches a previously used password and does not comply with the password history policy.");
+        svc.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "second-password"));
+
+        svc.confirmForgotPassword(client.getClientId(), "alice", code, "third-password");
+        svc.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "third-password"));
+        assertResetRefused(svc, client, code, "fourth-password", "ExpiredCodeException",
+                "Invalid code provided, please request a code again.");
+    }
+
+    private static void assertResetRefused(CognitoService service, UserPoolClient client, String code,
+                                           String password, String type, String message) {
+        AwsRefusals.assertRefused(type, 400, message,
+                () -> service.confirmForgotPassword(client.getClientId(), "alice", code, password));
+    }
+
+    @Test
+    void anAttributeWithoutACodeOutstandingIsNotVerified() {
+        AtomicReference<String> sentCode = new AtomicReference<>();
+        CognitoService svc = serviceWithSlowCodeStore(new MutableClock(), sentCode);
+        UserPool pool = svc.createUserPool(Map.of("PoolName", "AttributePool"), "us-east-1");
+        UserPoolClient client = openClient(svc, pool.getId(), "c", false);
+        CognitoUser alice = svc.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+        String token = svc.generateSignedJwt(alice, pool, "access", client, null);
+
+        AwsRefusals.assertRefused("ExpiredCodeException", 400, "Invalid code provided, please request a code again.",
+                () -> svc.verifyUserAttribute(token, "email", "246810"));
+        svc.getUserAttributeVerificationCode(token, "email");
+        AwsRefusals.assertRefused("CodeMismatchException", 400,
+                "Invalid verification code provided, please try again.",
+                () -> svc.verifyUserAttribute(token, "email", sentCode.get() + "0"));
+        assertNull(svc.adminGetUser(pool.getId(), "alice").getAttributes().get("email_verified"));
+    }
+
     /** An attribute code a deleted user was sent is withdrawn with the user: it does not verify the new user. */
     @Test
     void anAttributeCodeOfADeletedUserDoesNotVerifyTheUserOfTheSameName() throws Exception {
@@ -9448,7 +9506,7 @@ class CognitoServiceTest {
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> svc.verifyUserAttribute(newToken, "email", oldCode));
-        assertEquals("CodeMismatchException", refused.getErrorCode());
+        assertEquals("ExpiredCodeException", refused.getErrorCode());
         assertNotEquals("true", svc.adminGetUser(pool.getId(), "alice").getAttributes().get("email_verified"));
     }
 
@@ -9469,7 +9527,7 @@ class CognitoServiceTest {
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> svc.verifyUserAttribute(token, "email", "123456"));
-        assertEquals("CodeMismatchException", refused.getErrorCode());
+        assertEquals("ExpiredCodeException", refused.getErrorCode());
         verify(codes).invalidatePrevious(pool.getId(), "alice", VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION);
         verify(codes, never()).consume(any(), any(), any(), any(), any());
     }

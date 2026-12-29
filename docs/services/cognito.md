@@ -573,7 +573,7 @@ passwordless pool generates a password.
 | GetUser | Returns attributes for the authenticated access-token user, filtered by the app client's `ReadAttributes` (`sub` is always returned; an unset or empty list returns every attribute; AdminGetUser and ListUsers return every attribute), and the MFA settings (`UserMFASettingList`, `PreferredMfaSetting`) once any is turned on. |
 | GetUserAuthFactors | Returns the authenticated access-token user's sign-in factors: `PASSWORD` when the user has a password, `EMAIL_OTP` and `SMS_OTP` when the email or phone number is verified, whatever the pool's `AllowedFirstAuthFactors` allows, as on AWS, `WEB_AUTHN` once the user has registered a passkey, and `SOFTWARE_TOKEN` once `VerifySoftwareToken` has confirmed an authenticator. The access token must carry the `aws.cognito.signin.user.admin` scope. `UserMFASettingList` and `PreferredMfaSetting` report the SMS, email and software-token MFA preferences set with `SetUserMFAPreference`. |
 | GetUserAttributeVerificationCode | Issues a verification code for the authenticated user's email or phone_number attribute. The CustomMessage trigger shapes its message, with triggerSource `CustomMessage_VerifyUserAttribute` and the request's `ClientMetadata`. |
-| VerifyUserAttribute | Verifies an email or phone_number attribute with its issued verification code. |
+| VerifyUserAttribute | Verifies an email or phone_number attribute with its issued verification code. Without a code outstanding it fails with `ExpiredCodeException`, as on AWS. |
 | UpdateUserAttributes | Updates attributes for the authenticated access-token user. A changed email or phone_number gets a verification code once the update is stored. The CustomMessage trigger shapes its message, with triggerSource `CustomMessage_UpdateUserAttribute`, the request's `ClientMetadata` and the user as stored. A message that cannot be sent fails the request with `CodeDeliveryFailureException` and leaves the update in place, as on AWS. |
 | DeleteUserAttributes | Deletes the named attributes from the authenticated access-token user. |
 | DeleteUser | Deletes the authenticated access-token user and removes them from their groups. An API Gateway Cognito authorizer rejects the user's existing tokens afterwards. |
@@ -586,7 +586,7 @@ passwordless pool generates a password.
 | ListWebAuthnCredentials | Lists the authenticated access-token user's passkeys, oldest first, up to 20 per page. `NextToken` is a cursor on the last passkey listed, so deleting a passkey between two pages skips none. |
 | DeleteWebAuthnCredential | Deletes one of the authenticated access-token user's passkeys. |
 | ForgotPassword | Starts the local forgot-password flow for a user. The message stays a code even when the pool's verification type is `CONFIRM_WITH_LINK`. Refused with `NotAuthorizedException` for a user still in `FORCE_CHANGE_PASSWORD`, as `AdminResetUserPassword` is. |
-| ConfirmForgotPassword | Completes the forgot-password flow by setting a replacement password. |
+| ConfirmForgotPassword | Completes the forgot-password flow by setting a replacement password. Without a code outstanding, or with one already used, it fails with `ExpiredCodeException`. A new password that the pool's policy refuses leaves the code usable, as on AWS. |
 
 For an app client with a secret, `SignUp`, `ConfirmSignUp`, `ResendConfirmationCode`,
 `ForgotPassword` and `ConfirmForgotPassword` need `SecretHash`:
@@ -865,7 +865,8 @@ call for that username until Floci restarts, and the password proof then fails w
 `ForgotPassword` answers an unknown username with simulated `CodeDeliveryDetails` and sends no code:
 an email address or a `+`-prefixed phone number picks its own medium, and any other username the
 pool's first recovery mechanism, or email when the pool sets none. `ConfirmForgotPassword` answers an
-unknown username with `CodeMismatchException`, as a wrong code. With `LEGACY`, or when the setting is
+unknown username as it answers a known one: with `ExpiredCodeException` until `ForgotPassword` was
+called for it, and with `CodeMismatchException` afterwards. With `LEGACY`, or when the setting is
 omitted, an unknown username returns
 `UserNotFoundException`. See [AWS's user-existence error behavior](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-managing-errors.html).
 
