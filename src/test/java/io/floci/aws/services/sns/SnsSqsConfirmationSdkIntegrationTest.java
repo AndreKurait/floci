@@ -253,7 +253,7 @@ class SnsSqsConfirmationSdkIntegrationTest {
             String arn = queueArn(recipient, queue);
             SqsException denied = assertThrows(SqsException.class, () -> sender.sendMessage(
                     request -> request.queueUrl(queue).messageBody("denied")));
-            assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
+            assertEquals("AccessDenied", denied.awsErrorDetails().errorCode());
             assertTrue(denied.awsErrorDetails().errorMessage().contains("sqs:SendMessage"));
             recipient.setQueueAttributes(request -> request.queueUrl(queue).attributes(Map.of(
                     QueueAttributeName.POLICY, """

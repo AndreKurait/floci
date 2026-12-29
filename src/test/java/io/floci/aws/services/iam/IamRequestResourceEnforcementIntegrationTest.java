@@ -1403,11 +1403,11 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .statusCode(200);
         refused(user.query("sqs", "SendMessage").formParam("QueueUrl", other).formParam("MessageBody", "x")
                 .post("/").then(), "sqs:SendMessage");
-        refusedJson(user.json("sqs", "AmazonSQS.SendMessage", "1.0").body("{\"QueueUrl\":\"" + other
+        refusedSqs(user.json("sqs", "AmazonSQS.SendMessage", "1.0").body("{\"QueueUrl\":\"" + other
                 + "\",\"MessageBody\":\"x\"}").post("/").then(), "sqs:SendMessage");
         user.json("sqs", "AmazonSQS.GetQueueAttributes", "1.0").body("{\"QueueUrl\":\"" + tagged + "\"}").post("/")
                 .then().statusCode(200);
-        refusedJson(user.json("sqs", "AmazonSQS.GetQueueAttributes", "1.0").body("{\"QueueUrl\":\"" + other + "\"}")
+        refusedSqs(user.json("sqs", "AmazonSQS.GetQueueAttributes", "1.0").body("{\"QueueUrl\":\"" + other + "\"}")
                 .post("/").then(), "sqs:GetQueueAttributes");
         refused(user.query("sqs", "GetQueueAttributes").formParam("QueueUrl", other).post("/").then(),
                 "sqs:GetQueueAttributes");
@@ -8037,6 +8037,12 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400. */
+    /** SQS answers its JSON protocol with the status of its Query protocol. */
+    private static void refusedSqs(ValidatableResponse response, String action) {
+        response.statusCode(403).body(containsString("com.amazon.coral.service#AccessDeniedException"))
+                .body(containsString("not authorized to perform: " + action));
+    }
+
     private static void refusedJson(ValidatableResponse response, String action) {
         response.statusCode(400).body(containsString("AccessDeniedException"))
                 .body(containsString("not authorized to perform: " + action)).body(not(containsString("NotFound")));

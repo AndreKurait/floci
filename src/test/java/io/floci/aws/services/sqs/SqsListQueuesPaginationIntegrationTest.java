@@ -154,7 +154,7 @@ class SqsListQueuesPaginationIntegrationTest {
         jsonListQueues("{\"MaxResults\":1001}")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"));
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
     }
 
     @Test
@@ -162,7 +162,7 @@ class SqsListQueuesPaginationIntegrationTest {
         jsonListQueues("{\"MaxResults\":1,\"NextToken\":\"garbage-token!\"}")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"));
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
     }
 
     private static Response queryListQueues(String maxResults, String nextToken) {

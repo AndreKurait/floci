@@ -166,7 +166,7 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
         List<Executable> checks = new ArrayList<>();
         for (Route route : Route.values()) {
             SqsClient sqs = client(SqsClient.builder(), credentials, route);
-            checks.add(() -> check(route, "SendMessage", 400,
+            checks.add(() -> check(route, "SendMessage", 403,
                     () -> sqs.sendMessage(request -> request.queueUrl(queue).messageBody("hello"))));
         }
         assertAll(checks);

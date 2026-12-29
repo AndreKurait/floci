@@ -5228,9 +5228,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 || ProtocolErrorResponses.isFormEncoded(requestMediaType)) {
             return queryXmlError(queryAccessDeniedCode(credentialScope), message);
         }
-        int status = protocol == WireProtocol.AWS_JSON_1_0 || protocol == WireProtocol.AWS_JSON_1_1
-                ? 400 : restStatus;
-        return jsonAccessDenied(message, status);
+        if (protocol == WireProtocol.AWS_JSON_1_0 || protocol == WireProtocol.AWS_JSON_1_1) {
+            // SQS answers its JSON protocol with the 403 of its Query protocol, the other services with 400.
+            return jsonAccessDenied(message, "sqs".equals(credentialScope) ? 403 : 400);
+        }
+        return jsonAccessDenied(message, restStatus);
     }
 
     /**

@@ -6,6 +6,8 @@ import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.*;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -441,8 +443,26 @@ class IamEnforcementTest {
 
     @Test
     @Order(9)
-    @DisplayName("AWS JSON 1.0 SQS authorization denial returns HTTP 400")
+    @DisplayName("AWS JSON 1.0 DynamoDB authorization denial returns HTTP 400")
     void json10AccessDeniedReturns400() {
+        assumeEnforcementEnabled();
+        try (DynamoDbClient dynamoDb = DynamoDbClient.builder()
+                .endpointOverride(TestFixtures.endpoint())
+                .region(Region.US_EAST_1)
+                .credentialsProvider(userCredentials())
+                .build()) {
+            assertThatThrownBy(dynamoDb::listTables)
+                    .isInstanceOfSatisfying(DynamoDbException.class, error -> {
+                        assertThat(error.statusCode()).isEqualTo(400);
+                        assertThat(error.awsErrorDetails().errorCode()).isEqualTo("AccessDeniedException");
+                    });
+        }
+    }
+
+    @Test
+    @Order(9)
+    @DisplayName("SQS authorization denial returns HTTP 403 and its Query protocol's code")
+    void sqsAccessDeniedReturns403() {
         assumeEnforcementEnabled();
         try (SqsClient sqs = SqsClient.builder()
                 .endpointOverride(TestFixtures.endpoint())
@@ -451,8 +471,8 @@ class IamEnforcementTest {
                 .build()) {
             assertThatThrownBy(sqs::listQueues)
                     .isInstanceOfSatisfying(SqsException.class, error -> {
-                        assertThat(error.statusCode()).isEqualTo(400);
-                        assertThat(error.awsErrorDetails().errorCode()).isEqualTo("AccessDeniedException");
+                        assertThat(error.statusCode()).isEqualTo(403);
+                        assertThat(error.awsErrorDetails().errorCode()).isEqualTo("AccessDenied");
                     });
         }
     }

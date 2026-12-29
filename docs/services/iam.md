@@ -2904,7 +2904,8 @@ format, so only a body that may still be read as JSON is refused there. IAM read
 CloudWatch's OTLP endpoint, which is OpenTelemetry's, and refuses none for its body.
 
 IAM authorization denials return HTTP 400 `AccessDeniedException` for AWS JSON 1.0/1.1
-requests, SSM's and KMS's included. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
+requests, SSM's and KMS's included. SQS answers them with HTTP 403, and SDKs read the code `AccessDenied` from its
+`x-amzn-query-error` header. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
 requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which return HTTP 403
 `AuthorizationError`, the error every SNS operation lists for a caller denied access, whichever
 action is denied, and EC2's, which return HTTP 403 `UnauthorizedOperation` in EC2's own

@@ -131,7 +131,7 @@ class SqsListDeadLetterSourceQueuesPaginationIntegrationTest {
         jsonList("{\"QueueUrl\":\"" + dlqUrl + "\",\"MaxResults\":0}")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"));
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
     }
 
     private static String createQueue(String name, String redrivePolicy) {

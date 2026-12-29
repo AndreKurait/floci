@@ -89,7 +89,7 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
         cleanup.register(() -> sqs(OWNER, "DeleteQueue", "{\"QueueUrl\":\"" + url + "\"}").statusCode(200));
         String send = "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"hello\"}";
 
-        sqs(OTHER, "SendMessage", send).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        sqsDenied(sqs(OTHER, "SendMessage", send));
         sqs(OWNER, "SendMessage", send).statusCode(200);
 
         sqs(OWNER, "AddPermission", """
@@ -97,8 +97,7 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
                 .formatted(url, OTHER)).statusCode(200);
 
         sqs(OTHER, "SendMessage", send).statusCode(200);
-        sqs(OTHER, "ReceiveMessage", "{\"QueueUrl\":\"" + url + "\"}")
-                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        sqsDenied(sqs(OTHER, "ReceiveMessage", "{\"QueueUrl\":\"" + url + "\"}"));
     }
 
     @Test
@@ -190,11 +189,11 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
                 .statusCode(200);
 
         for (String caller : new String[] {OWNER, user}) {
-            sqs(caller, "SendMessage", send).statusCode(400).body("__type", equalTo("AccessDeniedException"));
-            sqs(caller, "DeleteQueue", itself).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+            sqsDenied(sqs(caller, "SendMessage", send));
+            sqsDenied(sqs(caller, "DeleteQueue", itself));
         }
-        sqs(user, "SetQueueAttributes", unlock).statusCode(400).body("__type", equalTo("AccessDeniedException"));
-        sqs(OTHER, "SetQueueAttributes", unlock).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        sqsDenied(sqs(user, "SetQueueAttributes", unlock));
+        sqsDenied(sqs(OTHER, "SetQueueAttributes", unlock));
         assertThat(sqs(OWNER, "GetQueueAttributes", itself).statusCode(200).extract().asString(),
                 containsString("Deny"));
 
@@ -297,6 +296,10 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
     private ValidatableResponse putKeyPolicy(String caller, String key, String statements) {
         return kms(caller, "PutKeyPolicy", "{\"KeyId\":\"" + key + "\",\"PolicyName\":\"default\",\"Policy\":\""
                 + quoted(statements) + "\"}");
+    }
+
+    private static void sqsDenied(ValidatableResponse response) {
+        response.statusCode(403).body("__type", equalTo("com.amazon.coral.service#AccessDeniedException"));
     }
 
     private static void denied(ValidatableResponse response) {

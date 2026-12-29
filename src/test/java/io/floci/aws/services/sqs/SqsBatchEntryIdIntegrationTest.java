@@ -60,7 +60,7 @@ class SqsBatchEntryIdIntegrationTest {
                 .body(entries(queueUrl, "same", "same", "unused"))
                 .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("BatchEntryIdsNotDistinct"));
+                .body("__type", equalTo("com.amazonaws.sqs#BatchEntryIdsNotDistinct"));
         assertMessageCounts(queueUrl, "0", "0");
     }
 
@@ -75,7 +75,7 @@ class SqsBatchEntryIdIntegrationTest {
                 .body(entries(queueUrl, "same", "same", receiptHandle))
                 .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("BatchEntryIdsNotDistinct"));
+                .body("__type", equalTo("com.amazonaws.sqs#BatchEntryIdsNotDistinct"));
         assertMessageCounts(queueUrl, "0", "1");
     }
 
@@ -87,7 +87,7 @@ class SqsBatchEntryIdIntegrationTest {
                         + "{\"Id\":\"ok\",\"MessageBody\":\"one\"},{\"MessageBody\":\"two\"}]}")
                 .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("MissingParameter"));
+                .body("__type", equalTo("com.amazon.coral.service#MissingRequiredParameterException"));
         assertMessageCounts(queueUrl, "0", "0");
     }
 
@@ -100,7 +100,7 @@ class SqsBatchEntryIdIntegrationTest {
                 .body(entries(queueUrl, "ok", id, "unused"))
                 .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidBatchEntryId"));
+                .body("__type", equalTo("com.amazonaws.sqs#InvalidBatchEntryId"));
         assertMessageCounts(queueUrl, "0", "0");
     }
 

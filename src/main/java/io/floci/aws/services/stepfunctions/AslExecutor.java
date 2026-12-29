@@ -3598,10 +3598,12 @@ public class AslExecutor {
     }
 
     private String normalizeSqsErrorCode(String errorCode, boolean awsSdkStyleErrors) {
-        if (!awsSdkStyleErrors || errorCode == null || errorCode.isBlank()) {
-            return errorCode;
+        // A body SQS cannot read is refused with the error's whole shape ID.
+        String name = errorCode == null ? null : errorCode.substring(errorCode.lastIndexOf('#') + 1);
+        if (!awsSdkStyleErrors || name == null || name.isBlank()) {
+            return name;
         }
-        return switch (errorCode) {
+        return switch (name) {
             case "AWS.SimpleQueueService.NonExistentQueue" -> "QueueDoesNotExistException";
             case "UnsupportedOperation", "AWS.SimpleQueueService.UnsupportedOperation" -> "UnsupportedOperationException";
             case "AWS.SimpleQueueService.BatchRequestTooLong" -> "BatchRequestTooLongException";
@@ -3612,7 +3614,7 @@ public class AslExecutor {
             case "InvalidMessageContents" -> "InvalidMessageContentsException";
             case "OverLimit" -> "OverLimitException";
             case "RequestThrottled" -> "RequestThrottledException";
-            default -> errorCode;
+            default -> name;
         };
     }
 

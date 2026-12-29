@@ -36,6 +36,8 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -97,7 +99,12 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         ownerRequest(allowed, queue, "").statusCode(200).body(containsString(queue.url()));
         jsonOwnerRequest(allowed, queueName(queue), "").statusCode(200).body("QueueUrl", is(queue.url()));
         ownerRequest(denied, queue, "").statusCode(403);
-        jsonOwnerRequest(denied, queueName(queue), "").statusCode(400).body("__type", is("AccessDeniedException"));
+        jsonOwnerRequest(denied, queueName(queue), "").statusCode(403)
+                .header("Content-Length", notNullValue())
+                .header("x-amzn-query-error", "AccessDenied;Sender")
+                .body("__type", is("com.amazon.coral.service#AccessDeniedException"))
+                .body("Message", containsString("is not authorized to perform: sqs:"))
+                .body("message", nullValue());
     }
 
     @Test
@@ -107,7 +114,7 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         ownerRequest(allowed, queue, "not-an-account").statusCode(400)
                 .body(containsString("AWS.SimpleQueueService.NonExistentQueue"));
         jsonOwnerRequest(allowed, queueName(queue), "not-an-account").statusCode(400)
-                .body("__type", is("QueueDoesNotExist"));
+                .body("__type", is("com.amazonaws.sqs#QueueDoesNotExist"));
     }
 
     @ParameterizedTest
@@ -126,7 +133,8 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         String caller = user(OTHER, READ_ONLY);
         String name = OWNER + "/" + queueName(queue);
         if (json) {
-            jsonOwnerRequest(caller, name, OTHER).statusCode(400).body("__type", is("QueueDoesNotExist"));
+            jsonOwnerRequest(caller, name, OTHER).statusCode(400)
+                    .body("__type", is("com.amazonaws.sqs#QueueDoesNotExist"));
         } else {
             given().port(baseUri.getPort()).header("Authorization", auth(caller, "sqs"))
                     .contentType("application/x-www-form-urlencoded")
@@ -148,6 +156,7 @@ class SqsQueuePolicyEnforcementIntegrationTest {
                     .body("__type", is("com.amazon.coral.service#SerializationException"));
         }
         jsonOwnerRequest(caller, queueName(queue), 451).statusCode(400)
+                .header("x-amzn-query-error", "MalformedInput;Sender")
                 .body("Message", is("NUMBER_VALUE cannot be converted to String"));
         jsonOwnerRequest(caller, queueName(queue), Map.of()).statusCode(400)
                 .body("Message", is("Start of structure or map found where not expected"));
@@ -341,8 +350,9 @@ class SqsQueuePolicyEnforcementIntegrationTest {
     }
 
     private static void assertDenied(SqsException error) {
-        assertEquals(400, error.statusCode()); // JSON's existing authorization error differs from Query's 403.
-        assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
+        assertEquals(403, error.statusCode());
+        // The SDK takes the Query code of the x-amzn-query-error header, as with AWS.
+        assertEquals("AccessDenied", error.awsErrorDetails().errorCode());
     }
 
     private static String identityPolicy(String effect, String operation, String arn) {

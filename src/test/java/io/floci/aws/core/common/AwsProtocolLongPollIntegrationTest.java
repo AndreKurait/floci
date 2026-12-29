@@ -120,7 +120,9 @@ class AwsProtocolLongPollIntegrationTest {
                         "ReceiveMessage", Map.of("QueueUrl", queues.get(SCOPES.getFirst()), "WaitTimeSeconds", 21)),
                         invalid -> {
                             assertEquals(400, invalid.statusCode());
-                            assertEquals("InvalidParameterValue", errorCode(invalid, protocol));
+                            assertEquals("json".equals(protocol)
+                                    ? "com.amazon.coral.service#InvalidParameterValueException"
+                                    : "InvalidParameterValue", errorCode(invalid, protocol));
                         }));
                 HeldWorkerProbes.assertServed(probes);
                 for (CompletableFuture<HttpResponse<byte[]>> receive : receives) {

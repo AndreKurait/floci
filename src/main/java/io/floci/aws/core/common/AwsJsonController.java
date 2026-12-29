@@ -214,7 +214,8 @@ public class AwsJsonController {
             }
             return DynamoDbResponses.withCrc32(response, objectMapper);
         }
-        if ("sqs".equals(serviceKey) && response.getEntity() != null
+        // SqsErrorBodyFilter writes the errors, also those of a request that never comes here.
+        if ("sqs".equals(serviceKey) && response.getStatus() < 400 && response.getEntity() != null
                 && !(response.getEntity() instanceof byte[])) {
             byte[] bodyBytes = JsonResponseBytes.serializeOrNull(response.getEntity(), objectMapper,
                     LOG, "Failed to serialize SQS JSON response");
