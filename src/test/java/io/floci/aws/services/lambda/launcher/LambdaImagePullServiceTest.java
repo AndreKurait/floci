@@ -84,6 +84,7 @@ class LambdaImagePullServiceTest {
         repository = new Repository();
         repository.setRepositoryName("image");
         when(ecr.registryRepository(eq("image"), anyString(), eq(REGION))).thenReturn(Optional.of(repository));
+        when(ecr.shownRepositoryPolicy(any())).thenCallRealMethod();
         function = new LambdaFunction();
         function.setAccountId(ACCOUNT);
         function.setFunctionArn(SOURCE);

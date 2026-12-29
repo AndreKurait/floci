@@ -38,14 +38,17 @@ final class OpenSearchDeploymentTypes {
     /**
      * {@link #BLUE_GREEN} when any change the request makes is on the guide's blue/green list, {@link #DYNAMIC_UPDATE}
      * when it makes only other changes, {@link #NONE} when it changes nothing. Members are read as the update applies
-     * them: one the request leaves out, or sets to the value the domain has, changes nothing.
+     * them: one the request leaves out, or sets to the value the domain has, changes nothing. {@code shownPolicies} is
+     * the domain's access policy as it is shown.
      */
-    static String of(ObjectMapper mapper, Domain domain, String engineVersion, ClusterConfig clusterConfig, EbsOptions ebsOptions,
-                     String accessPolicies, OpenSearchService.DomainOptions options) {
+    static String of(ObjectMapper mapper, Domain domain, String shownPolicies, String engineVersion,
+                     ClusterConfig clusterConfig, EbsOptions ebsOptions, String accessPolicies,
+                     OpenSearchService.DomainOptions options) {
         if (needsBlueGreen(domain, engineVersion, clusterConfig, ebsOptions, options)) {
             return BLUE_GREEN;
         }
-        return changesAnything(mapper, domain, clusterConfig, ebsOptions, accessPolicies, options) ? DYNAMIC_UPDATE : NONE;
+        return changes(accessPolicies, shownPolicies)
+                || changesAnything(mapper, domain, clusterConfig, ebsOptions, options) ? DYNAMIC_UPDATE : NONE;
     }
 
     private static boolean needsBlueGreen(Domain domain, String engineVersion, ClusterConfig clusterConfig,
@@ -88,7 +91,7 @@ final class OpenSearchDeploymentTypes {
     }
 
     private static boolean changesAnything(ObjectMapper mapper, Domain domain, ClusterConfig clusterConfig, EbsOptions ebsOptions,
-                                           String accessPolicies, OpenSearchService.DomainOptions options) {
+                                           OpenSearchService.DomainOptions options) {
         ClusterConfig cluster = domain.getClusterConfig();
         if (clusterConfig != null
                 && ((positive(clusterConfig.getInstanceCount())
@@ -102,9 +105,6 @@ final class OpenSearchDeploymentTypes {
                 && ((positive(ebsOptions.getVolumeSize()) && changes(ebsOptions.getVolumeSize(), ebs.getVolumeSize()))
                     || changes(ebsOptions.getIops(), ebs.getIops())
                     || changes(ebsOptions.getThroughput(), ebs.getThroughput()))) {
-            return true;
-        }
-        if (changes(accessPolicies, domain.getAccessPolicies())) {
             return true;
         }
         if (options == null) {

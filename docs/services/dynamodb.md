@@ -46,6 +46,12 @@ table of that name, the one DynamoDB acts on.
   is checked on that index, `table/<name>/index/<index>`, and not on its table, as the developer guide's
   [policy for queries on a secondary index](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html#FGAC_DDB.Examples.QueryProjectedAttributes)
   grants it. A grant on the table alone does not allow it, and one on the index alone does not allow reading the table.
+- The resource-based policy of a table or a stream keeps each role, user or role session its `Principal` elements name
+  by the principal's unique ID, as [a queue's policy does](sqs.md#queue-policies-under-iam-enforcement).
+  `GetResourcePolicy` shows the ID once IAM holds the principal no more, under the same `RevisionId`, as AWS's
+  [evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/dynamodb/check_ddb_rbp_deleted_principal_is_lazily_rewritten_to_its_unique_id_without_revoking_the_grant.py)
+  records it, and a role or user made again under the same name is neither granted nor denied by what the policy said of
+  the one before. A policy set by an earlier Floci version names its principals by their ARNs until it is set again.
 - `BatchGetItem` and `BatchWriteItem` are checked on every table their `RequestItems` keys.
 - Each item of a `TransactWriteItems` or `TransactGetItems` is checked on its own table as the action the
   developer guide's [transactions page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)

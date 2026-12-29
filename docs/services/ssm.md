@@ -931,8 +931,9 @@ policy takes both, and a hash that is no longer current fails with
 `MalformedResourcePolicyDocumentException`. An overwriting `PutParameter` keeps the policy, and
 is refused with `ResourcePolicyInvalidParameterException` when it would leave the policy on a
 parameter that could not take one; deleting the parameter removes it. With IAM enforcement on, the three actions are checked against
-the parameter `ResourceArn` names. Floci stores the policy but does not evaluate it against callers
-or create the AWS RAM resource share AWS makes for a shared parameter.
+the parameter `ResourceArn` names, and the policy decides together with the caller's own policies, as
+[Resource-based policies](iam.md#resource-based-policies) says. Floci does not create the AWS RAM
+resource share AWS makes for a shared parameter.
 
 They also take the Region's OpsItem group, `arn:aws:ssm:<region>:<account>:opsitemgroup/default`, whose policy
 [lets other accounts work with OpsItems](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutResourcePolicy.html).

@@ -10,6 +10,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.oam.model.OamLink;
 import io.floci.aws.services.oam.model.OamSink;
 import io.floci.core.storage.StorageBackend;
@@ -47,6 +48,7 @@ public class OamService implements StoredResourceArns {
     private final ObjectMapper objectMapper;
     private final boolean acceptExternalSinks;
     private final SinkPolicyAuthorizer sinkPolicies;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public OamService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper,
@@ -65,6 +67,11 @@ public class OamService implements StoredResourceArns {
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.sinkPolicies = sinkPolicies;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     public OamSink createSink(String name, Map<String, String> tags, String region) {
@@ -109,6 +116,7 @@ public class OamService implements StoredResourceArns {
         OamSink sink = getOwnedSink(sinkIdentifier);
         sink.setPolicy(policy);
         sinks.put(sink.getArn(), sink);
+        policyPrincipals.keep(sink.getArn(), policy);
     }
 
     public OamLink createLink(String sinkIdentifier, String labelTemplate, List<String> resourceTypes,
@@ -186,6 +194,7 @@ public class OamService implements StoredResourceArns {
         OamSink sink = getOwnedSink(earlier.getArn());
         sink.setPolicy(earlier.getPolicy());
         sinks.put(sink.getArn(), sink);
+        policyPrincipals.keep(sink.getArn(), earlier.getPolicy());
     }
 
     /** Gives a link what {@code earlier} shares, one read before an update, which its sink's policy let it have. */
@@ -207,6 +216,7 @@ public class OamService implements StoredResourceArns {
             throw new AwsException("ConflictException", "The sink still has attached links.", 409);
         }
         sinks.delete(sink.getArn());
+        policyPrincipals.keep(sink.getArn(), null);
     }
 
     public Map<String, String> tags(String arn) { return new LinkedHashMap<>(resourceTags(arn)); }
@@ -250,7 +260,12 @@ public class OamService implements StoredResourceArns {
             return Optional.empty();
         }
         Optional<OamSink> sink = sinkAcrossAccounts(arn);
-        return sink.isEmpty() && isElsewhere(arn) ? Optional.of(EXTERNAL_SINK_POLICY) : sink.map(OamSink::getPolicy);
+        return sink.isEmpty() && isElsewhere(arn) ? Optional.of(EXTERNAL_SINK_POLICY) : sink.map(this::policyOf);
+    }
+
+    /** The sink's policy as it is shown and evaluated, null for none. */
+    public String policyOf(OamSink sink) {
+        return policyPrincipals.shown(sink.getArn(), sink.getPolicy());
     }
 
     /** Whether links are accepted to a sink that Floci does not hold, and {@code arn} may be one of another account. */
@@ -347,7 +362,8 @@ public class OamService implements StoredResourceArns {
 
     private void authorizeLinkAction(OamSink sink, List<String> resourceTypes, Map<String, String> tags, String region,
                                      String operation) {
-        switch (sinkPolicies.decide(sink, regionResolver.getAccountId(), region, operation, resourceTypes, tags)) {
+        switch (sinkPolicies.decide(sink, policyOf(sink), regionResolver.getAccountId(), region, operation,
+                resourceTypes, tags)) {
             case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT -> { }
             case EXPLICIT_DENY -> throw invalid("The sink policy explicitly denies this source account from performing "
                     + SinkPolicyAuthorizer.action(operation) + ".");

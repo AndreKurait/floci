@@ -13,6 +13,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.PrincipalOrganization;
 import io.floci.aws.services.iam.RootAccessOrganization;
 import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
 import io.floci.aws.services.organizations.model.Handshake;
 import io.floci.aws.services.organizations.model.HandshakeParty;
@@ -187,6 +188,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private final String managementAccountEmail;
     private final AccountAccessRoleProvisioner accountAccessRoleProvisioner;
     private final Iterable<AccountPlacementListener> placementListeners;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public OrganizationsService(StorageFactory storageFactory, ObjectMapper objectMapper,
@@ -418,6 +420,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         createAccountStatusesIn(organization)
                 .forEach(status -> createAccountStatuses.deleteForAccount(master, status.getId()));
         organizations.deleteForAccount(master, organization.getId());
+        if (organization.getResourcePolicyArn() != null) {
+            policyPrincipals.keep(organization.getResourcePolicyArn(), null);
+        }
 
         LOG.infov("Deleted organization {0}", organization.getId());
     }
@@ -1719,6 +1724,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     // ──────────────────────────── Resource policy ────────────────────────────
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     public ResourcePolicyView putResourcePolicy(String callerAccountId, String content, Map<String, String> tags) {
         Organization organization = requireManagementAccount(callerAccountId);
         if (content == null || content.isBlank()) {
@@ -1741,6 +1751,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         }
         organization.setResourcePolicyContent(content);
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
+        policyPrincipals.keep(organization.getResourcePolicyArn(), content);
         return resourcePolicyView(organization);
     }
 
@@ -1758,7 +1769,12 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         String management = AwsArnUtils.parse(arn).accountId();
         return organizations.getForAccount(management, path[1])
                 .filter(organization -> management.equals(organization.getMasterAccountId()))
-                .map(Organization::getResourcePolicyContent);
+                .map(this::resourcePolicyOf);
+    }
+
+    /** The organization's resource policy as it is shown and evaluated, null for none. */
+    String resourcePolicyOf(Organization organization) {
+        return policyPrincipals.shown(organization.getResourcePolicyArn(), organization.getResourcePolicyContent());
     }
 
     /**
@@ -1800,11 +1816,13 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             throw new AwsException("ResourcePolicyNotFoundException",
                     "The organization doesn't have a resource policy.", 400);
         }
+        String arn = organization.getResourcePolicyArn();
         organization.setResourcePolicyId(null);
         organization.setResourcePolicyArn(null);
         organization.setResourcePolicyContent(null);
         organization.getResourcePolicyTags().clear();
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
+        policyPrincipals.keep(arn, null);
     }
 
     // ──────────────────────────── Handshakes ────────────────────────────
@@ -2536,7 +2554,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return new ResourcePolicyView(
                 organization.getResourcePolicyId(),
                 organization.getResourcePolicyArn(),
-                organization.getResourcePolicyContent(),
+                resourcePolicyOf(organization),
                 new LinkedHashMap<>(organization.getResourcePolicyTags()));
     }
 

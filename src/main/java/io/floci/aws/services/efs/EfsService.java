@@ -54,6 +54,7 @@ import io.floci.aws.services.efs.model.TagResourceRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemProtectionRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemRequest;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -100,6 +101,7 @@ public class EfsService implements Resettable {
     private final RegionResolver regionResolver;
     private final Ec2Service ec2Service;
     private final EfsFileSystemKeys keys;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
     private final SignedMarkers pageMarkers = new SignedMarkers(128);
 
     private Object lockFor(String key) {
@@ -126,6 +128,11 @@ public class EfsService implements Resettable {
                 new TypeReference<Map<String, List<LifecyclePolicy>>>() {});
         this.replicationStore = storageFactory.create("efs", "efs-replications.json",
                 new TypeReference<Map<String, ReplicationConfigurationDescription>>() {});
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     @Override
@@ -319,7 +326,8 @@ public class EfsService implements Resettable {
     /** The policy put on the file system the ARN names, read in its account; empty while it has the default one. */
     Optional<String> storedFileSystemPolicy(AwsArnUtils.Arn fileSystem) {
         return AccountAwareStorageBackend.readInAccount(fileSystemPolicyStore, fileSystem.accountId(),
-                regionKey(fileSystem.region(), fileSystem.resourceId()));
+                regionKey(fileSystem.region(), fileSystem.resourceId()))
+                .map(policy -> policyPrincipals.shown(fileSystem.toString(), policy));
     }
 
     public FileSystem getFileSystem(String region, String fileSystemId) {
@@ -401,9 +409,8 @@ public class EfsService implements Resettable {
     private void deleteFileSystemLocked(String region, String fileSystemId) {
         String key = regionKey(region, fileSystemId);
         synchronized (lockFor(key)) {
-            if (fileSystemStore.get(key).isEmpty()) {
-                throw EfsException.fileSystemNotFound(fileSystemId);
-            }
+            FileSystem fileSystem = fileSystemStore.get(key)
+                    .orElseThrow(() -> EfsException.fileSystemNotFound(fileSystemId));
 
         DescribeMountTargetsRequest descReq = new DescribeMountTargetsRequest();
         descReq.setFileSystemId(fileSystemId);
@@ -423,6 +430,7 @@ public class EfsService implements Resettable {
 
         // Clean up policies
         fileSystemPolicyStore.delete(key);
+        policyPrincipals.keep(fileSystem.getFileSystemArn(), null);
         backupPolicyStore.delete(key);
         lifecycleConfigurationStore.delete(key);
 
@@ -991,24 +999,26 @@ public class EfsService implements Resettable {
 
     public void putFileSystemPolicy(String region, String fileSystemId, String policy) {
         synchronized (lockFor(regionKey(region, fileSystemId))) {
-            getFileSystem(region, fileSystemId); // check exists
+            FileSystem fileSystem = getFileSystem(region, fileSystemId);
             fileSystemPolicyStore.put(regionKey(region, fileSystemId), policy);
+            policyPrincipals.keep(fileSystem.getFileSystemArn(), policy);
         }
     }
 
     public String getFileSystemPolicy(String region, String fileSystemId) {
-        getFileSystem(region, fileSystemId);
+        FileSystem fileSystem = getFileSystem(region, fileSystemId);
         String policy = fileSystemPolicyStore.get(regionKey(region, fileSystemId)).orElse(null);
         if (policy == null) {
             throw EfsException.policyNotFound(fileSystemId);
         }
-        return policy;
+        return policyPrincipals.shown(fileSystem.getFileSystemArn(), policy);
     }
 
     public void deleteFileSystemPolicy(String region, String fileSystemId) {
         synchronized (lockFor(regionKey(region, fileSystemId))) {
-            getFileSystem(region, fileSystemId);
+            FileSystem fileSystem = getFileSystem(region, fileSystemId);
             fileSystemPolicyStore.delete(regionKey(region, fileSystemId));
+            policyPrincipals.keep(fileSystem.getFileSystemArn(), null);
         }
     }
 

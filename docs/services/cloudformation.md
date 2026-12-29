@@ -1489,7 +1489,7 @@ cross-resource references.
 | Service | Resource types |
 |---|---|
 | AppConfig | `Application`, `Environment` (`DeletionProtectionCheck` is accepted and not stored), `ConfigurationProfile` (`DeletionProtectionCheck` is accepted and not stored), `DeploymentStrategy` (`ReplicateTo: SSM_DOCUMENT` writes no SSM document), `Deployment` (`Ref` and public physical IDs return the deployment number as a string; waits through rollout and bake; deletion reverts when eligible; KMS, dynamic extensions and tags are rejected; respects `floci.services.appconfig.enabled`), `HostedConfigurationVersion` (`Ref` returns the version number as a string; `LatestVersionNumber` and `VersionLabel` are replacement properties). `Ref` returns the AppConfig ID, or the hosted version number. See [AppConfig](appconfig.md#cloudformation) for updates and replacement. |
-| S3 | `Bucket`, `BucketPolicy` (document stored on the bucket; S3 does not evaluate it) |
+| S3 | `Bucket`, `BucketPolicy` (document stored on the bucket; it decides its requests with IAM enforcement on) |
 | S3 Tables | `TableBucket`, `Namespace`, `Table` (`Ref` returns the table's name; a changed `TableName` or `Namespace` renames the table, which keeps its ARN and its data, and dropped maintenance settings stay), `TableBucketPolicy` (`Ref` returns the ARN of the table bucket; it fails when the table bucket has a policy already), `TablePolicy` (`Ref` returns the ARN of the table; it fails when the table has a policy already) |
 | S3 Vectors | `VectorBucket`, `Index`, `VectorBucketPolicy` |
 | SQS | `Queue`, `QueuePolicy` (applies policies to queues; reconciles targets on update, restores policies on rollback, and detaches on delete), `QueueInlinePolicy` |

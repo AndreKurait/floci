@@ -177,7 +177,7 @@ public class DsqlController {
     public Response getClusterPolicy(@Context HttpHeaders headers, @PathParam("identifier") String identifier) {
         DsqlCluster cluster = service.getClusterPolicy(regionResolver.resolveRegion(headers), identifier);
         Map<String, Object> response = new LinkedHashMap<>();
-        response.put("policy", cluster.getPolicy());
+        response.put("policy", service.policyOf(cluster));
         response.put("policyVersion", cluster.getPolicyVersion());
         return Response.ok(response).build();
     }

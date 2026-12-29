@@ -20,6 +20,7 @@ import io.floci.aws.services.backup.model.BackupVaultNotifications;
 import io.floci.aws.services.backup.model.Lifecycle;
 import io.floci.aws.services.backup.model.RecoveryPoint;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.core.storage.StorageBackend;
@@ -96,6 +97,12 @@ public class BackupService {
 
     private final Clock clock;
     private final ScheduledExecutorService scheduler;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
 
     @Inject
     public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -330,6 +337,7 @@ public class BackupService {
         // so these two deletes cannot reach a configuration belonging to a later vault that
         // has taken the same name -- which is what made the previous order lose data.
         accessPolicyStore.delete(subResourceKey(region, vault));
+        policyPrincipals.keep(vault.getBackupVaultArn(), null);
         notificationStore.delete(subResourceKey(region, vault));
         vaultStore.delete(vaultKey(region, vaultName));
     }
@@ -421,6 +429,7 @@ public class BackupService {
         BackupVault vault = describeBackupVault(vaultName, region);
         if (policy == null) {
             accessPolicyStore.delete(subResourceKey(region, vault));
+            policyPrincipals.keep(vault.getBackupVaultArn(), null);
             return;
         }
         if (policy.isBlank()) {
@@ -429,6 +438,7 @@ public class BackupService {
         }
         requireJsonObject(policy);
         accessPolicyStore.put(subResourceKey(region, vault), policy);
+        policyPrincipals.keep(vault.getBackupVaultArn(), policy);
     }
 
     /**
@@ -439,8 +449,7 @@ public class BackupService {
      * emulator being more permissive than AWS, which is the one direction that costs a user real
      * time -- the configuration passes locally and the deploy is where they find out.
      *
-     * <p>Syntax only. Floci does not evaluate whether the document grants or denies anything, and
-     * PutBackupVaultAccessPolicy does not list MalformedPolicyDocumentException among its errors,
+     * <p>Syntax only. PutBackupVaultAccessPolicy does not list MalformedPolicyDocumentException among its errors,
      * so a bad document is reported as the invalid parameter value it is.
      */
     private void requireJsonObject(String policy) {
@@ -458,6 +467,7 @@ public class BackupService {
     public String getBackupVaultAccessPolicy(String vaultName, String region) {
         BackupVault vault = describeBackupVault(vaultName, region);
         return accessPolicyStore.get(subResourceKey(region, vault))
+                .map(policy -> policyPrincipals.shown(vault.getBackupVaultArn(), policy))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "No access policy found for backup vault: " + vaultName, 400));
     }
@@ -471,6 +481,7 @@ public class BackupService {
     public void deleteBackupVaultAccessPolicy(String vaultName, String region) {
         BackupVault vault = describeBackupVault(vaultName, region);
         accessPolicyStore.delete(subResourceKey(region, vault));
+        policyPrincipals.keep(vault.getBackupVaultArn(), null);
     }
 
     public void putBackupVaultNotifications(String vaultName, String region,
@@ -1295,7 +1306,8 @@ public class BackupService {
                                     vaultKey(region, resource.substring(BackupResourceType.BACKUP_VAULT.prefix().length())))
                             .filter(vault -> arn.equals(vault.getBackupVaultArn()))
                             .flatMap(vault -> AccountAwareStorageBackend.readInAccount(accessPolicyStore,
-                                    parsed.accountId(), subResourceKey(region, vault)));
+                                    parsed.accountId(), subResourceKey(region, vault)))
+                            .map(policy -> policyPrincipals.shown(arn, policy));
                 });
     }
 

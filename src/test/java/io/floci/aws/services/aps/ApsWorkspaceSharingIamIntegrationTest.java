@@ -1,6 +1,7 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.PartitionCleanup;
@@ -209,6 +210,28 @@ class ApsWorkspaceSharingIamIntegrationTest {
         send(named, "GET", data(workspace, "query?query=up"), null, null, Map.of()).then().statusCode(200);
         verify(cortex).forward(any(), eq(ApsService.tenant(owner, workspace)), eq("GET"), eq("api/v1/query"),
                 eq("query=up"), any(), any());
+    }
+
+    /**
+     * A policy names a user by its unique ID once it is saved: "The policy no longer applies, even if you recreate the
+     * user" (IAM User Guide, "AWS JSON policy elements: Principal").
+     */
+    @Test
+    void aUserMadeAgainUnderItsNameIsNotGrantedWhatThePolicyGrantedTheOneBefore() throws Exception {
+        AwsRequestSigner ownerAdmin = user(owner, "owner-admin", allow("\"aps:*\"", "*"));
+        String workspace = workspace(ownerAdmin);
+        String principal = "arn:aws:iam::" + owner + ":user/named";
+        String id = RequestScopes.callAs(owner, () -> iam.createUser("named", "/")).getUserId();
+        share(ownerAdmin, workspace, principal, "\"aps:QueryMetrics\"");
+
+        RequestScopes.runAs(owner, () -> iam.deleteUser("named"));
+        AwsRequestSigner again = user(owner, "named", EMPTY_POLICY_DOCUMENT);
+
+        send(ownerAdmin, "GET", "/workspaces/" + workspace + "/policy", null, null, Map.of()).then().statusCode(200)
+                .body(containsString(id));
+        denied(send(again, "GET", data(workspace, "query?query=up"), null, null, Map.of()), "aps:QueryMetrics");
+        share(ownerAdmin, workspace, principal, "\"aps:QueryMetrics\"");
+        send(again, "GET", data(workspace, "query?query=up"), null, null, Map.of()).then().statusCode(200);
     }
 
     @Test

@@ -104,7 +104,7 @@ class CloudFormationKeysAndViewsIamIntegrationTest extends CloudFormationEnforce
         return RequestScopes.callAs(account, "us-east-1", () -> {
             PaymentCryptographyKey key = keys.findKey("us-east-1", arn);
             return JacksonConfig.jsonMapper().createObjectNode().put("enabled", key.isEnabled())
-                    .put("policy", key.getResourcePolicy()).put("regions", key.getReplicationRegions().toString());
+                    .put("policy", keys.policyOf(key)).put("regions", key.getReplicationRegions().toString());
         });
     }
 

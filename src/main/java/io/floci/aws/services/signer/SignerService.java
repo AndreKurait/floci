@@ -16,6 +16,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.acm.AcmResourceType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
 import io.floci.core.lifecycle.Resettable;
@@ -97,6 +98,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private final boolean mockSigningJobs;
     private final NotationSigner notationSigner;
     private final SecureRandom random = new SecureRandom();
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public SignerService(StorageFactory storageFactory, EmulatorConfig config, NotationSigner notationSigner) {
@@ -114,6 +116,11 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         this.jobs = jobs;
         this.mockSigningJobs = mockSigningJobs;
         this.notationSigner = notationSigner;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     /** A page of results, with the token a caller passes back to continue. */
@@ -367,13 +374,16 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
                 action, principal, statementId, profile.getProfileVersion()));
         profile.setRevisionId(newRevisionId());
         profiles.put(storageKey(region, profileName), profile);
+        policyPrincipals.keepPrincipal(null, grantKey(region, profileName, statementId), principal);
         return profile.getRevisionId();
     }
 
     public List<SigningProfile.ProfilePermission> listProfilePermissions(String profileName,
                                                                          String region) {
         validateProfileName(profileName);
-        return requireProfile(profileName, region).getPermissions();
+        return requireProfile(profileName, region).getPermissions().stream()
+                .map(permission -> shown(null, region, profileName, permission))
+                .toList();
     }
 
     public synchronized String removeProfilePermission(String profileName, String statementId, String revisionId,
@@ -394,7 +404,21 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         }
         profile.setRevisionId(newRevisionId());
         profiles.put(storageKey(region, profileName), profile);
+        policyPrincipals.keep(null, grantKey(region, profileName, statementId), null);
         return profile.getRevisionId();
+    }
+
+    /** The permission with its principal as it is shown and evaluated, {@code account} null for the request's. */
+    private SigningProfile.ProfilePermission shown(String account, String region, String profileName,
+                                                   SigningProfile.ProfilePermission stored) {
+        String principal = policyPrincipals.shownPrincipal(account,
+                grantKey(region, profileName, stored.getStatementId()), stored.getPrincipal());
+        return new SigningProfile.ProfilePermission(stored.getAction(), principal, stored.getStatementId(),
+                stored.getProfileVersion());
+    }
+
+    private static String grantKey(String region, String profileName, String statementId) {
+        return SERVICE + ":" + region + ":" + profileName + ":" + statementId;
     }
 
     // ------------------------------------------------------------------- jobs
@@ -784,6 +808,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
                     return profile.getPermissions().stream()
                             .filter(permission -> permission.getProfileVersion() == null
                                     || permission.getProfileVersion().equals(held))
+                            .map(permission -> shown(arn.accountId(), arn.region(), profileName, permission))
                             .toList();
                 })
                 .orElse(List.of());

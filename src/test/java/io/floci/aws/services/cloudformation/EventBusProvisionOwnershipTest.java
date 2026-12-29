@@ -56,6 +56,7 @@ class EventBusProvisionOwnershipTest {
     @BeforeEach
     void setUp() {
         eventBridgeService = mock(EventBridgeService.class);
+        when(eventBridgeService.policyOf(any())).thenAnswer(call -> call.<EventBus>getArgument(0).getPolicy());
         provisioner = CfnProvisionerFixture.builder()
                 .eventBridge(eventBridgeService)
                 .objectMapper(MAPPER)
@@ -164,6 +165,31 @@ class EventBusProvisionOwnershipTest {
         assertTrue(provisioner.rollbackUpdate(r));
         verify(eventBridgeService).restoreEventBusPolicy(BUS, "{\"Version\":\"2008-10-17\"}", REGION);
         assertEquals("{\"Version\":\"2008-10-17\"}", r.getAttributes().get(MANAGED_POLICY_ATTR));
+    }
+
+    /**
+     * Another statement put on the bus after the first principal had been deleted stores the stack's own with that
+     * principal's unique ID. The one that is left still names its two.
+     */
+    @Test
+    void aDroppedPolicyLeavesTheBusThoughOneOfItsPrincipalsIsStoredByItsUniqueId() {
+        when(eventBridgeService.createEventBus(eq(BUS), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
+        String statements = """
+                {"Statement":[{"Sid":"stack","Effect":"Allow","Action":"events:PutEvents",
+                 "Principal":{"AWS":["%s","arn:aws:iam::111122223333:user/b"]}}%s]}""";
+        String other = """
+                {"Sid":"other","Effect":"Allow","Principal":"*","Action":"events:PutRule"}""";
+        EventBus existingBus = bus(Instant.parse("2026-01-01T00:00:00Z"));
+        existingBus.setPolicy(statements.formatted("AIDAIOSFODNN7EXAMPLE", "," + other));
+        when(eventBridgeService.describeEventBus(BUS, REGION)).thenReturn(existingBus);
+
+        StackResource r = provisionExisting(Map.of(MANAGED_POLICY_ATTR,
+                statements.formatted("arn:aws:iam::111122223333:user/a", "")), props(false));
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(eventBridgeService).putPermission(BUS, null, null, null, null, "{\"Statement\":[" + other + "]}",
+                REGION);
     }
 
     /** The update that then drops the policy takes the statement of the skipped rollback off by this record. */

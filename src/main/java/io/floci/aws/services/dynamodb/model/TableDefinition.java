@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.dynamodb.DynamoDbResourceType;
@@ -84,6 +85,8 @@ public class TableDefinition {
     // attached. The revision id outlives a delete, so the next policy never reuses it.
     private volatile String resourcePolicy;
     private volatile String resourcePolicyRevisionId;
+    // The unique id of each role, user and role session the policy names, by the ARN it names it by.
+    private volatile Map<String, String> resourcePolicyPrincipalIds;
     // Keyed by stream label, null in tables stored before streams kept a policy.
     private volatile Map<String, StreamResourcePolicy> streamResourcePolicies;
     // Null until the first UpdateContributorInsights call on the table itself.
@@ -438,6 +441,12 @@ public class TableDefinition {
 
     public String getResourcePolicyRevisionId() { return resourcePolicyRevisionId; }
     public void setResourcePolicyRevisionId(String resourcePolicyRevisionId) { this.resourcePolicyRevisionId = resourcePolicyRevisionId; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    }
 
     public ContributorInsights getContributorInsights() { return contributorInsights; }
     public void setContributorInsights(ContributorInsights contributorInsights) {

@@ -407,6 +407,12 @@ public final class EnforcementFixtures {
         iam(port, authorization, "DeletePolicy", "PolicyArn", policyArn).statusCode(200);
     }
 
+    /** The unique ID of a role, which another one made under its name does not have. */
+    public static String roleId(int port, String authorization, String roleName) {
+        return iam(port, authorization, "GetRole", "RoleName", roleName).statusCode(200).extract().xmlPath()
+                .getString("GetRoleResponse.GetRoleResult.Role.RoleId");
+    }
+
     /**
      * Deletes a role, and first what IAM wants gone before it will: any instance profile holding
      * it, then its managed attachments and its inline policies. Each of those is refused with its

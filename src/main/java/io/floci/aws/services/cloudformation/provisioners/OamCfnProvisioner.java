@@ -8,6 +8,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -69,7 +70,7 @@ public class OamCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     private void putPolicy(StackResource r, String policy, ProvisionContext ctx) {
-        if (policy != null && !policy.equals(oam.getSink(r.getPhysicalId()).getPolicy())) {
+        if (policy != null && !policy.equals(oam.policyOf(oam.getSink(r.getPhysicalId())))) {
             ctx.requireCall(r, "oam:PutSinkPolicy", MAPPER.createObjectNode()
                     .put("SinkIdentifier", r.getPhysicalId()).put("Policy", policy));
             oam.putSinkPolicy(r.getPhysicalId(), policy);
@@ -94,7 +95,11 @@ public class OamCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     Object held(String resourceType, String physicalId, String region) {
-        return SINK.equals(resourceType) ? oam.getSink(physicalId) : oam.getLink(physicalId);
+        if (!SINK.equals(resourceType)) {
+            return oam.getLink(physicalId);
+        }
+        OamSink sink = oam.getSink(physicalId);
+        return MAPPER.<ObjectNode>valueToTree(sink).put("policy", oam.policyOf(sink));
     }
 
     @Override

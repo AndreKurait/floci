@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,6 +17,8 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Identity sending-authorization policies (the {@code policyStore}), extracted from
@@ -39,6 +42,7 @@ public class SesPolicyService {
     // Serializes the per-identity policy count check-then-put so concurrent creates can't both pass.
     private final Object policyMutationLock = new Object();
     private final ObjectMapper objectMapper;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public SesPolicyService(StorageFactory storageFactory, ObjectMapper objectMapper) {
@@ -52,6 +56,11 @@ public class SesPolicyService {
         this.objectMapper = objectMapper;
     }
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     // v1 PutIdentityPolicy: upsert (create or overwrite); v1 does not require the identity to exist.
     public void putIdentityPolicy(String identity, String policyName, String policy, String region) {
         validatePolicyName(policyName);
@@ -61,7 +70,7 @@ public class SesPolicyService {
             if (policyStore.get(key).isEmpty()) {
                 enforcePolicyLimit(region, identity, false);
             }
-            policyStore.put(key, normalized);
+            store(key, normalized);
         }
         LOG.infov("SES PutIdentityPolicy: {0} on {1} (region {2})", policyName, identity, region);
     }
@@ -78,7 +87,7 @@ public class SesPolicyService {
                         "Policy <" + policyName + "> already exists", 400);
             }
             enforcePolicyLimit(region, identity, true);
-            policyStore.put(key, normalized);
+            store(key, normalized);
         }
         LOG.infov("SES v2 CreateEmailIdentityPolicy: {0} on {1} (region {2})", policyName, identity, region);
     }
@@ -92,7 +101,7 @@ public class SesPolicyService {
             if (policyStore.get(key).isEmpty()) {
                 throw policyNotFound(policyName);
             }
-            policyStore.put(key, normalized);
+            store(key, normalized);
         }
         LOG.infov("SES v2 UpdateEmailIdentityPolicy: {0} on {1} (region {2})", policyName, identity, region);
     }
@@ -101,7 +110,7 @@ public class SesPolicyService {
     public Map<String, String> getIdentityPolicies(String identity, List<String> policyNames, String region) {
         Map<String, String> out = new LinkedHashMap<>();
         for (String name : policyNames) {
-            policyStore.get(policyKey(region, identity, name)).ifPresent(doc -> out.put(name, doc));
+            stored(null, policyKey(region, identity, name)).ifPresent(doc -> out.put(name, doc));
         }
         return out;
     }
@@ -112,7 +121,7 @@ public class SesPolicyService {
         Map<String, String> out = new LinkedHashMap<>();
         for (String key : policyStore.keys()) {
             if (key.startsWith(prefix)) {
-                policyStore.get(key).ifPresent(doc -> out.put(key.substring(prefix.length()), doc));
+                stored(null, key).ifPresent(doc -> out.put(key.substring(prefix.length()), doc));
             }
         }
         return out;
@@ -130,14 +139,14 @@ public class SesPolicyService {
             if (policyStore.get(key).isEmpty()) {
                 throw policyNotFound(policyName);
             }
-            policyStore.delete(key);
+            delete(key);
         }
         LOG.infov("SES v2 DeleteEmailIdentityPolicy: {0} on {1} (region {2})", policyName, identity, region);
     }
 
     // v1 DeleteIdentityPolicy: idempotent; no identity check, no error on a missing policy.
     public void deleteIdentityPolicy(String identity, String policyName, String region) {
-        policyStore.delete(policyKey(region, identity, policyName));
+        delete(policyKey(region, identity, policyName));
         LOG.infov("SES DeleteIdentityPolicy: {0} on {1} (region {2})", policyName, identity, region);
     }
 
@@ -151,10 +160,30 @@ public class SesPolicyService {
             String prefix = policyPrefix(region, identity);
             for (String key : List.copyOf(policyStore.keys())) {
                 if (key.startsWith(prefix)) {
-                    policyStore.delete(key);
+                    delete(key);
                 }
             }
         }
+    }
+
+    private void store(String key, String policy) {
+        policyStore.put(key, policy);
+        policyPrincipals.keep(null, principalsKey(key), policy);
+    }
+
+    /** The policy under {@code key} as it is shown and evaluated, in {@code account} or, for null, the request's. */
+    private Optional<String> stored(String account, String key) {
+        return AccountAwareStorageBackend.getInAccount(policyStore, account, key)
+                .map(policy -> policyPrincipals.shown(account, principalsKey(key), policy));
+    }
+
+    private void delete(String key) {
+        policyStore.delete(key);
+        policyPrincipals.keep(null, principalsKey(key), null);
+    }
+
+    private static String principalsKey(String key) {
+        return "ses:" + key;
     }
 
     private void enforcePolicyLimit(String region, String identity, boolean v2) {
@@ -215,9 +244,11 @@ public class SesPolicyService {
                 .map(resource -> {
                     AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
                     String prefix = policyPrefix(parsed.region(), resource.substring(SesResourceType.IDENTITY.prefix().length()));
-                    return policyStore instanceof AccountAwareStorageBackend<String> aware
-                            ? aware.scanForAccount(parsed.accountId(), key -> key.startsWith(prefix))
-                            : policyStore.scan(key -> key.startsWith(prefix));
+                    String account = parsed.accountId();
+                    Set<String> keys = policyStore instanceof AccountAwareStorageBackend<String> aware
+                            ? aware.keysForAccount(account) : policyStore.keys();
+                    return keys.stream().filter(key -> key.startsWith(prefix))
+                            .flatMap(key -> stored(account, key).stream()).toList();
                 })
                 .orElse(List.of());
     }

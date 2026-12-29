@@ -29,6 +29,7 @@ import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
@@ -174,6 +175,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
 
     /** Keyed {@code region/functionName}. The backend adds the caller's account to every key. */
     private StorageBackend<String, WebFunction> functions;
+    private StoredPolicyPrincipals storedPrincipals = StoredPolicyPrincipals.NONE;
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
     /** Every endpoint domain, filled from storage at start and kept by the create and delete paths. */
     private final ConcurrentHashMap<String, EndpointLocator> domains = new ConcurrentHashMap<>();
@@ -198,6 +200,11 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
         this.microvmsService = microvmsService;
         this.policyPrincipals = policyPrincipals;
         this.revisionKeys = revisionKeys;
+    }
+
+    @Inject
+    void storedPrincipals(StoredPolicyPrincipals storedPrincipals) {
+        this.storedPrincipals = storedPrincipals;
     }
 
     @PostConstruct
@@ -264,6 +271,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
                     return Optional.empty();
                 }
                 WebFunction fn = copy(stored.get(), WebFunction.class);
+                fn.policy = policyOf(fn);
                 return Optional.of(new WebFunctionTarget(locator.accountId(), locator.region(), fn,
                         fn.endpoints.get(locator.endpointName()), locator.servingRegion()));
             }
@@ -484,6 +492,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
             WebFunction fn = function(region, functionName);
             fn.endpoints.values().forEach(this::unindexDomains);
             functions.delete(key(region, functionName));
+            storedPrincipals.keep(fn.functionArn, null);
             code.deleteFunction(AwsArnUtils.parse(fn.functionArn).accountId(), region, functionName);
         }
         LOG.infov("Deleted web function {0}", functionName);
@@ -1422,7 +1431,12 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
      * names, whichever account asks; empty for an ARN naming nothing stored, or a function with no policy.
      */
     public Optional<String> storedPolicy(String arn) {
-        return readStored(arn, fn -> fn.policy);
+        return readStored(arn, this::policyOf);
+    }
+
+    /** The function's resource policy as it is shown and evaluated, null for none. */
+    private String policyOf(WebFunction fn) {
+        return storedPrincipals.shown(fn.functionArn, fn.policy);
     }
 
     /** What {@code read} gives of the function {@code arn} names, as {@link #storedTags} finds it, under its lock. */
@@ -1539,6 +1553,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
             fn.policyRevisionId = UUID.randomUUID().toString();
             fn.updatedAt = now();
             persist(region, fn);
+            storedPrincipals.keep(fn.functionArn, fn.policy);
             return new ResourcePolicy(fn.policy, fn.policyRevisionId);
         }
     }
@@ -1550,7 +1565,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
             throw noPolicy();
         }
         String partition = regionResolver.partitionForRegion(region);
-        return new ResourcePolicy(LambdaWebPolicyText.read(objectMapper, fn.policy, partition), fn.policyRevisionId);
+        return new ResourcePolicy(LambdaWebPolicyText.read(objectMapper, policyOf(fn), partition), fn.policyRevisionId);
     }
 
     public void deleteResourcePolicy(String region, String resourceArn, String revisionId) {
@@ -1570,6 +1585,7 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
             fn.policyRevisionId = null;
             fn.updatedAt = now();
             persist(region, fn);
+            storedPrincipals.keep(fn.functionArn, null);
         }
     }
 

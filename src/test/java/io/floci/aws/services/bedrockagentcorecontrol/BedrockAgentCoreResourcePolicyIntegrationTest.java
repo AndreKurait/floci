@@ -153,4 +153,16 @@ class BedrockAgentCoreResourcePolicyIntegrationTest {
                 .body("__type", equalTo("ResourceNotFoundException"))
                 .body("message", containsString(UNKNOWN_ARN));
     }
+
+    /** A policy's name is checked by its length alone. */
+    @Test
+    @Order(10)
+    void aNameThatIsNoArnKeepsItsPolicy() {
+        String name = "a-gateway-named-without-an-arn";
+        given().contentType("application/json").body(putBody(POLICY)).when().put(path(name)).then().statusCode(201);
+
+        given().when().get(path(name)).then().statusCode(200).body("policy", equalTo(POLICY));
+        given().when().delete(path(name)).then().statusCode(204);
+        given().when().get(path(name)).then().statusCode(404);
+    }
 }
