@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnPropertyValues;
+import io.floci.aws.services.cloudformation.CfnRequestTags;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnUpdatedValues;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -61,6 +62,8 @@ public final class CfnHandlerWork {
     static final String GRANTS_ATTR = "__FlociHandlerGrants";
     /** What the rollback puts back of the values condition keys read, a JSON object, until the update is done. */
     static final String VALUES_ATTR = "__FlociHandlerValues";
+    /** The tags that the rollback gives and takes ({@link CfnRequestTags#recorded}), until the update is done. */
+    static final String TAGS_ATTR = "__FlociHandlerTags";
     /** The requests the provisioner asked for in it, a JSON list. */
     static final String CALLS_ATTR = "__FlociHandlerCalls";
     /** The digest of the definition the resource was last imported from, with how it was. */
@@ -74,7 +77,7 @@ public final class CfnHandlerWork {
     /** The resource as the update found it, a JSON object, where that left what undoes an earlier one. */
     static final String EARLIER_ATTR = "__FlociHandlerEarlier";
     private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, WRITTEN_ATTR, GRANTS_ATTR, VALUES_ATTR,
-            CALLS_ATTR, MovedTags.SNAPSHOT_ATTR, ChangedMembers.CHANGED_ATTR, RECORDS_ATTR, EARLIER_ATTR);
+            TAGS_ATTR, CALLS_ATTR, MovedTags.SNAPSHOT_ATTR, ChangedMembers.CHANGED_ATTR, RECORDS_ATTR, EARLIER_ATTR);
     /** The update left the resource as it was. */
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
@@ -186,7 +189,8 @@ public final class CfnHandlerWork {
                 resource.getAttributes(), updated, ctx.region());
         handlers.requireWritten(type, done.writes(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), updated, ctx.region());
-        handlers.requireChange(type, done.works(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+        handlers.requireChange(type, done.works(), requestTags(type, changes, prior, current,
+                ctx.engine().stackTagKeys()), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
         // The rollback writes what the previous deployment gave, and not what a parameter holds by now.
         Side former = new Side(PropertyChange::prior, ctx.deployedEngine(), given);
@@ -196,6 +200,7 @@ public final class CfnHandlerWork {
         remember(resource, GRANTS_ATTR, recorded(undone.grants()));
         remember(resource, WRITTEN_ATTR, recorded(undone.writes()));
         remember(resource, VALUES_ATTR, Optional.ofNullable(replaced.undo(type)).stream().toList());
+        remember(resource, TAGS_ATTR, requestTags(type, changes, current, former, null).recorded().stream().toList());
         remember(resource, WORK_ATTR, undone.works().stream().map(Work::name).toList());
         return true;
     }
@@ -370,6 +375,17 @@ public final class CfnHandlerWork {
             }
         }
         return works;
+    }
+
+    /** The tags the change gives and takes, unknown where it changes none. */
+    private static CfnRequestTags requestTags(String resourceType, PropertyChanges changes, Side from, Side to,
+                                              Set<String> stackTagKeys) {
+        String tags = CfnHandlerRequests.tagPointer(resourceType);
+        PropertyChange change = tags == null ? null : changes.byName().get(tags.split("/")[1]);
+        if (change == null || !changes.written().contains(change.name())) {
+            return CfnRequestTags.UNKNOWN;
+        }
+        return CfnRequestTags.between(tags(resourceType, change, from), tags(resourceType, change, to), stackTagKeys);
     }
 
     /**
@@ -776,8 +792,8 @@ public final class CfnHandlerWork {
         String works = resource.getAttributes().get(WORK_ATTR);
         if (works != null && !NONE.equals(works)) {
             handlers.requireChange(resource.getResourceType(), Arrays.stream(works.split(",")).map(Work::valueOf)
-                    .toList(), null, UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(),
-                    region);
+                    .toList(), CfnRequestTags.undoing(resource.getAttributes().get(TAGS_ATTR)), null,
+                    UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), region);
         }
         CfnUpdatedValues undone = CfnUpdatedValues.undoing(resource.getAttributes().get(VALUES_ATTR));
         String written = resource.getAttributes().get(WRITTEN_ATTR);
@@ -981,7 +997,7 @@ public final class CfnHandlerWork {
     /** The update is done, so nothing of it is undone any more. */
     static void done(StackResource resource) {
         resource.getAttributes().keySet().removeAll(
-                List.of(VALUES_ATTR, MovedTags.SNAPSHOT_ATTR, ChangedMembers.CHANGED_ATTR, OWED_BEFORE_ATTR,
+                List.of(VALUES_ATTR, TAGS_ATTR, MovedTags.SNAPSHOT_ATTR, ChangedMembers.CHANGED_ATTR, OWED_BEFORE_ATTR,
                         RECORDS_ATTR, EARLIER_ATTR));
     }
 

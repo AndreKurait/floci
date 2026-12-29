@@ -1127,6 +1127,16 @@ are all it may need, more than one request takes, so Floci asks for less:
   `aws:cloudformation:` tags decide nothing and ask for no action, since
   [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
   "varies by resource type".
+- An update is checked with the tags it gives and takes. One that is new or has another value is an
+  [`aws:RequestTag/<key>`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-requesttag)
+  of the tagging action, and its key is one of its `aws:TagKeys`, as that of a tag the update takes away is one of the
+  untagging action's: a `Deny` of `sqs:TagQueue` on `aws:RequestTag/team` with the value `red` refuses the update that
+  gives a queue that tag, and one of `sqs:UntagQueue` where any of `aws:TagKeys` is `team` the update that takes it
+  away. A tag that the update leaves as it is may be in the request too, so a condition on it refuses nothing, and
+  neither does one on `aws:TagKeys` that another key could change. A tag that neither the template nor the stack has is
+  missing. The rollback is checked with the tags it gives back and takes away again. An action for which the
+  [Service Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html) lists
+  none of these keys, as `s3:PutBucketTagging`, decides nothing by them.
 - What a create makes has those tags as its own `aws:ResourceTag/<key>` too, as for
   [the request made directly](iam.md): a `Deny` on `aws:ResourceTag/team` refuses a queue whose template gives it that
   tag, and an `Allow` that requires the tag allows no queue without it. What a create is checked on beside that and
