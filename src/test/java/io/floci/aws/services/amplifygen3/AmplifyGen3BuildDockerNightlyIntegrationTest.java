@@ -372,7 +372,8 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                     .queryParam("to", inLink("https://other.example.com/")).redirects().follow(false).when()
                     .get("/auth/ui/return").then().statusCode(302)
                     .header("Location", equalTo("https://app.example.com/notes"));
-            anEmailedCodeIsNoSecondStepAfterAnEmail(client);
+            anEmailedCodeIsNoSecondStepAfterAnEmail(new RequestSpecBuilder().addRequestSpecification(client)
+                    .addHeader("Origin", "https://app.example.com").build());
         }
     }
 
