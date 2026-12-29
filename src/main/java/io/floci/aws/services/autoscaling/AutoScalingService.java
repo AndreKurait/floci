@@ -114,6 +114,7 @@ public class AutoScalingService implements PassedRoleLookup {
     // Not final: only the CDI constructor has the configuration.
     private boolean forceDeleteAwaitsInstances;
     private boolean updateAwaitsInstances;
+    private List<String> additionalScalingProcesses = List.of();
 
     public AutoScalingService() {
         this((Event<AutoScalingGroupChanged>) null, null);
@@ -143,6 +144,8 @@ public class AutoScalingService implements PassedRoleLookup {
                 elbClassicService, Clock.systemUTC(), eventPublisher, lifecycleNotifier);
         this.forceDeleteAwaitsInstances = config.services().autoscaling().forceDeleteAwaitsInstances();
         this.updateAwaitsInstances = config.services().autoscaling().updateAwaitsInstances();
+        this.additionalScalingProcesses = config.services().autoscaling().additionalScalingProcesses()
+                .orElse(List.of()).stream().map(String::trim).filter(process -> !process.isEmpty()).toList();
     }
 
     AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service) {
@@ -1473,8 +1476,9 @@ public class AutoScalingService implements PassedRoleLookup {
             "Launch", "Terminate", "AddToLoadBalancer", "AlarmNotification", "AZRebalance",
             "HealthCheck", "InstanceRefresh", "ReplaceUnhealthy", "ScheduledActions");
 
-    private static void requireScalingProcesses(List<String> processes) {
-        List<String> unknown = processes.stream().filter(process -> !ALL_SCALING_PROCESSES.contains(process)).toList();
+    private void requireScalingProcesses(List<String> processes) {
+        List<String> unknown = processes.stream().filter(process -> !ALL_SCALING_PROCESSES.contains(process)
+                && !additionalScalingProcesses.contains(process)).toList();
         if (!unknown.isEmpty()) {
             throw new AwsException("ValidationError", "Request contained illegal suspendable process names: " + unknown
                     + ".Valid names are :[AZRebalance, AddToLoadBalancer, AlarmNotification, HealthCheck, "
