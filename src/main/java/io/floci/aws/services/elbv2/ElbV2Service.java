@@ -801,7 +801,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 .orElse(null);
         if (existing != null) {
             if (returnMatching) {
-                if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)
+                if (sameCreateSettings(region, existing, lbType, lbScheme, ipType, subnets, securityGroups,
+                                initialTags)
                         && ElbV2MappedAddresses.of(existing.getAvailabilityZones()).equals(addresses)
                         && Objects.equals(existing.getIpv4IpamPoolId(), ipv4IpamPoolId)
                         && Objects.equals(prefixForIpv6SourceNat(existing), enablePrefixForIpv6SourceNat == null
@@ -859,7 +860,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return lb;
     }
 
-    private boolean sameCreateSettings(LoadBalancer existing, String type, String scheme,
+    private boolean sameCreateSettings(String region, LoadBalancer existing, String type, String scheme,
                                        String ipAddressType, List<String> subnets,
                                        List<String> securityGroups, Map<String, String> requestedTags) {
         Set<String> existingSubnets = existing.getAvailabilityZones() == null ? Set.of()
@@ -875,9 +876,18 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 && scheme.equals(existing.getScheme())
                 && ipAddressType.equals(existing.getIpAddressType())
                 && existingSubnets.equals(new HashSet<>(requestedSubnets))
-                && existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups))
+                && (existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups))
+                        || (securityGroups == null || securityGroups.isEmpty())
+                                && hasOnlyDefaultGroup(region, existing, existingGroups))
                 && tags.getOrDefault(existing.getLoadBalancerArn(), Map.of())
                         .equals(requestedTags == null ? Map.of() : requestedTags);
+    }
+
+    /** Whether it has the group {@link ElbV2VpcNetworkManager} gives an Application Load Balancer made without one. */
+    private boolean hasOnlyDefaultGroup(String region, LoadBalancer lb, Set<String> groups) {
+        return "application".equals(lb.getType()) && lb.getVpcId() != null
+                && ec2Service.defaultSecurityGroupOf(region, lb.getVpcId())
+                        .filter(group -> groups.equals(Set.of(group.getGroupId()))).isPresent();
     }
 
     /**

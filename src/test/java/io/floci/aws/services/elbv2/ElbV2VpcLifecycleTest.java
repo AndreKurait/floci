@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
@@ -17,6 +18,7 @@ import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -179,8 +181,31 @@ class ElbV2VpcLifecycleTest {
     }
 
     private LoadBalancer request() {
+        return request(List.of("sg-original"));
+    }
+
+    private LoadBalancer request(List<String> securityGroups) {
         return service.createLoadBalancerRequest(REGION, "requested", "internal", "application", "ipv4",
-                List.of("subnet-a", "subnet-b"), List.of("sg-original"), Map.of());
+                List.of("subnet-a", "subnet-b"), securityGroups, Map.of());
+    }
+
+    // Catches: a client that retries its request and is told that its own load balancer has other settings.
+    @Test
+    void aRepeatedRequestWithoutSecurityGroupsFindsTheLoadBalancerThatTookTheDefaultGroup() {
+        startsInTheBackground();
+        SecurityGroup byDefault = new SecurityGroup();
+        byDefault.setGroupId("sg-default");
+        when(ec2.defaultSecurityGroupOf(REGION, "vpc-native")).thenReturn(Optional.of(byDefault));
+        LoadBalancer balancer = request(List.of());
+        // As ElbV2VpcNetworkManager does once the load balancer's interfaces are there.
+        balancer.setSecurityGroups(List.of("sg-default"));
+
+        assertSame(balancer, request(List.of()));
+        assertSame(balancer, request(List.of("sg-default")));
+
+        balancer.setSecurityGroups(List.of("sg-default", "sg-other"));
+        assertEquals("DuplicateLoadBalancerName",
+                assertThrows(AwsException.class, () -> request(List.of())).getErrorCode());
     }
 
     @Test
