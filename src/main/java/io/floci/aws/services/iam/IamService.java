@@ -7741,16 +7741,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         putNewSession(sessionAccessKeyId, session);
     }
 
-    /** Authenticates supplied MFA for this request without attaching it to the resulting role session. */
-    public CallerArns authenticateRequestMfa(CallerArns caller, String serialNumber, String tokenCode,
-                                            Instant authenticationTime) {
-        if (serialNumber == null && tokenCode == null) {
-            return caller;
-        }
-        verifyMfa(caller.principalArn(), caller.userId(), serialNumber, tokenCode, authenticationTime);
-        return caller.withMultiFactorAuthPresent(true).withMultiFactorAuthAge(0L);
-    }
-
     private void verifyMfa(String issuerArn, String issuerUserId, String serialNumber, String tokenCode,
                            Instant authenticationTime) {
         if (serialNumber != null) {

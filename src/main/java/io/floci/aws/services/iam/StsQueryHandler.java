@@ -665,10 +665,6 @@ public class StsQueryHandler {
             logStsRefusal(callerArn, null, iamAction, "role", roleArn, unmatchedRole(role));
             return notAuthorized(callerArn, iamAction, roleArn);
         }
-        if (params.containsKey("SerialNumber") || params.containsKey("TokenCode")) {
-            caller = iamService.authenticateRequestMfa(caller, params.getFirst("SerialNumber"),
-                    params.getFirst("TokenCode"), clock.instant());
-        }
         if (!config.services().iam().enforcementEnabled()) {
             return null;
         }

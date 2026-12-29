@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
@@ -121,6 +122,25 @@ class StsRequestConstraintsIntegrationTest {
                 iam.deleteAccessKey(userName, accessKey.getAccessKeyId());
             }
             iam.deleteUser(userName);
+        }
+    }
+
+    /** The CLI's {@code mfa_serial} profile assumes a role with a device, also on the default credentials. */
+    @Test
+    void anMfaClaimOfTheDefaultCredentialsAssumesARole() {
+        String roleName = "mfa-constraints-" + UUID.randomUUID();
+        String roleArn = iam.createRole(roleName, "/",
+                EnforcementFixtures.trustPolicy("{\"AWS\":\"000000000000\"}"), null, 3600, Map.of()).getArn();
+        try {
+            sts("AssumeRole")
+                .formParam("RoleArn", roleArn)
+                .formParam("RoleSessionName", "with-device")
+                .formParam("SerialNumber", "arn:aws:iam::000000000000:mfa/user")
+                .formParam("TokenCode", "123456")
+            .when().post("/").then().statusCode(200)
+                .body("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId", containsString("ASIA"));
+        } finally {
+            iam.deleteRole(roleName);
         }
     }
 
