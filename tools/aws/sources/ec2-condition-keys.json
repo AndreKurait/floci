@@ -2,11 +2,12 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
-      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html"
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html",
+      "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-transition-to-version-2.html"
     ],
     "fetcher": "tools/aws/fetch_ec2_conditions.py",
-    "retrieved": "2026-12-28",
-    "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a request uses, with the thing, on whether users are able to override resources a thing specifies, with the thing, on one of a few aliases or an AWS account ID, with the aliases, on one of a few values, with the values, or on what it describes, with that past the article, each with the row; and each action whose description in the page's table of actions says the resources a thing specifies are checked under another action's statement, with the thing and that action, each with the description; and each sentence of the second page listing the resources a thing specifies, with the thing and the resources, each with the sentence; copied as they stand."
+    "retrieved": "2026-12-29",
+    "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a request uses, with the thing, on whether users are able to override resources a thing specifies, with the thing, on one of a few aliases or an AWS account ID, with the aliases, on the name of the AWS Region, on one of a few values, with the values, or on what it describes, with that past the article, each with the row; and each key read from a member none of its names gives, with the resource type, botocore's shape and member, the value where the member has none, the row and botocore's sentence on the member; and each key holding what a request gives, with the request's member and the actions, the row and botocore's sentence; and the keys the third page says hold a parameter of the call, with the actions and its sentences; and each action whose description in the page's table of actions says the resources a thing specifies are checked under another action's statement, with the thing and that action, each with the description; and each sentence of the second page listing the resources a thing specifies, with the thing and the resources, each with the sentence; copied as they stand."
   },
   "keys": [
     {
@@ -372,7 +373,7 @@
     },
     {
       "key": "ec2:Region",
-      "describes": "name of the AWS Region",
+      "regionCalled": true,
       "row": "Filters access by the name of the AWS Region"
     },
     {
@@ -646,6 +647,140 @@
       "key": "ec2:transitGatewayRouteTableId",
       "describes": "ID of a transit gateway route table",
       "row": "Filters access by the ID of a transit gateway route table"
+    }
+  ],
+  "members": [
+    {
+      "key": "ec2:AllocationId",
+      "type": "elastic-ip",
+      "shape": "Address",
+      "member": "AllocationId",
+      "row": "Filters access by the allocation ID of the Elastic IP address",
+      "sentence": "The ID representing the allocation of the address."
+    },
+    {
+      "key": "ec2:AssociatePublicIpAddress",
+      "type": "network-interface",
+      "shape": "InstanceNetworkInterfaceSpecification",
+      "member": "AssociatePublicIpAddress",
+      "row": "Filters access by whether the user wants to associate a public IP address with the instance",
+      "sentence": "Indicates whether to assign a public IPv4 address to an instance you launch in a VPC."
+    },
+    {
+      "key": "ec2:CpuOptionsAmdSevSnp",
+      "type": "instance",
+      "shape": "Instance",
+      "member": "CpuOptions.AmdSevSnp",
+      "row": "Filters access by the state of AMD SEV-SNP CPU Options. Currently, only US East (Ohio) and Europe (Ireland) are supported",
+      "sentence": "Indicates whether the instance is enabled for AMD SEV-SNP."
+    },
+    {
+      "key": "ec2:Domain",
+      "type": "elastic-ip",
+      "shape": "Address",
+      "member": "Domain",
+      "row": "Filters access by the domain of the Elastic IP address",
+      "sentence": "The network (vpc)."
+    },
+    {
+      "key": "ec2:InstanceAutoRecovery",
+      "type": "instance",
+      "shape": "Instance",
+      "member": "MaintenanceOptions.AutoRecovery",
+      "row": "Filters access by whether the instance type supports auto recovery",
+      "sentence": "Provides information on the current automatic recovery behavior of your instance."
+    },
+    {
+      "key": "ec2:InstanceBandwidthWeighting",
+      "type": "instance",
+      "shape": "Instance",
+      "member": "NetworkPerformanceOptions.BandwidthWeighting",
+      "row": "Filters access by the bandwidth weighting of an instance",
+      "sentence": "When you configure network bandwidth weighting, you can boost your baseline bandwidth for either networking or EBS by up to 25%."
+    },
+    {
+      "key": "ec2:InstanceMarketType",
+      "type": "instance",
+      "shape": "Instance",
+      "member": "InstanceLifecycle",
+      "unset": "on-demand",
+      "row": "Filters access by the market or purchasing option of an instance (capacity-block, on-demand, or spot)",
+      "sentence": "Indicates whether this is a Spot Instance or a Scheduled Instance."
+    },
+    {
+      "key": "ec2:InstanceProfile",
+      "type": "instance",
+      "shape": "Instance",
+      "member": "IamInstanceProfile.Arn",
+      "row": "Filters access by the ARN of an instance profile",
+      "sentence": "The Amazon Resource Name (ARN) of the instance profile."
+    },
+    {
+      "key": "ec2:KeyPairType",
+      "type": "key-pair",
+      "shape": "KeyPairInfo",
+      "member": "KeyType",
+      "row": "Filters access by the type of a key pair",
+      "sentence": "The type of key pair."
+    },
+    {
+      "key": "ec2:MetadataHttpEndpoint",
+      "type": "instance",
+      "shape": "Instance",
+      "member": "MetadataOptions.HttpEndpoint",
+      "row": "Filters access by whether the HTTP endpoint is enabled for the instance metadata service",
+      "sentence": "Indicates whether the HTTP metadata endpoint on your instances is enabled or disabled."
+    },
+    {
+      "key": "ec2:MetadataHttpPutResponseHopLimit",
+      "type": "instance",
+      "shape": "Instance",
+      "member": "MetadataOptions.HttpPutResponseHopLimit",
+      "row": "Filters access by the allowed number of hops when calling the instance metadata service",
+      "sentence": "The maximum number of hops that the metadata token can travel."
+    },
+    {
+      "key": "ec2:MetadataHttpTokens",
+      "type": "instance",
+      "shape": "Instance",
+      "member": "MetadataOptions.HttpTokens",
+      "row": "Filters access by whether tokens are required when calling the instance metadata service (optional or required)",
+      "sentence": "Indicates whether IMDSv2 is required."
+    },
+    {
+      "key": "ec2:PublicIpAddress",
+      "type": "elastic-ip",
+      "shape": "Address",
+      "member": "PublicIp",
+      "row": "Filters access by a public IP address",
+      "sentence": "The Elastic IP address."
+    }
+  ],
+  "requested": [
+    {
+      "key": "ec2:NewInstanceProfile",
+      "type": "instance",
+      "member": "IamInstanceProfile",
+      "actions": [
+        "AssociateIamInstanceProfile",
+        "ReplaceIamInstanceProfileAssociation"
+      ],
+      "row": "Filters access by the ARN of the instance profile being attached",
+      "sentence": "The IAM instance profile."
+    }
+  ],
+  "asked": [
+    {
+      "keys": [
+        "ec2:MetadataHttpEndpoint",
+        "ec2:MetadataHttpPutResponseHopLimit",
+        "ec2:MetadataHttpTokens"
+      ],
+      "actions": [
+        "ModifyInstanceMetadataOptions",
+        "RunInstances"
+      ],
+      "row": "These condition keys control the use of the RunInstances and the ModifyInstanceMetadataOptions APIs and corresponding CLIs. If a policy is created, and a parameter in the API call does not match the state specified in the policy using the condition key, the API or CLI call fails with an UnauthorizedOperation response."
     }
   ],
   "actions": [

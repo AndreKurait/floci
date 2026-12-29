@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.tags;
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -212,6 +214,7 @@ class EmrServerlessCfnProvisionerTest {
         stubTags(tags("team", "data", "owner", "ops"), tags());
         StackResource r = provisioned();
 
+        TagFixtures.gave(r, "team", "owner");
         provisioner.provision(r, json(UPDATED), ctx(ID, PRIOR));
 
         ArgumentCaptor<UpdateApplicationRequest> updated = ArgumentCaptor.forClass(UpdateApplicationRequest.class);
@@ -221,7 +224,8 @@ class EmrServerlessCfnProvisionerTest {
         assertEquals(Map.of(), request.getInitialCapacity());
         assertNull(request.getReleaseLabel());
         assertNull(request.getArchitecture());
-        verify(applications).untagResource(RESOURCE, List.of("team", "owner"));
+        verify(applications).untagResource(eq(RESOURCE),
+                argThat(keys -> Set.of("team", "owner").equals(Set.copyOf(keys))));
         verify(applications).tagResource(RESOURCE, Map.of("stage", "prod"));
         verify(applications, never()).createApplication(any());
         assertEquals(ID, r.getPhysicalId());

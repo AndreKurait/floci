@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,7 +77,8 @@ class ProvisionContextTest {
                 props("{\"A\":1}"), props("{\"A\":2}"));
         ProvisionContext original = new ProvisionContext(engine, "eu-west-1", "123456789012", "stack",
                 "old-id", event -> {}, props("{\"A\":1}"), changes, "boundary-arn",
-                mock(CloudFormationTemplateEngine.class));
+                mock(CloudFormationTemplateEngine.class), props("{\"current\":true}"), props("{\"prior\":true}"),
+                new CfnPassedRoles(null, false), new CfnHandlerWork(null, null, null, false));
 
         for (String replacement : new String[] {"new-id", null}) {
             ProvisionContext copy = original.withPriorPhysicalId(replacement);
@@ -90,8 +93,36 @@ class ProvisionContextTest {
     }
 
     @Test
+    void updatePolicyConstructorRetainsBothPoliciesAndDefaultsThePreviousEngine() {
+        JsonNode current = props("{\"AutoScalingRollingUpdate\":{\"MaxBatchSize\":2}}");
+        JsonNode prior = props("{\"AutoScalingRollingUpdate\":{\"MaxBatchSize\":1}}");
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack",
+                "old-id", event -> {}, props("{}"), current, prior);
+        assertSame(current, context.updatePolicy());
+        assertSame(prior, context.priorUpdatePolicy());
+        assertSame(engine, context.priorEngine());
+        assertNull(context.changes());
+        assertNull(context.delegatedRoleBoundaryArn());
+        assertSame(current, context.withPriorPhysicalId("new-id").updatePolicy());
+        assertSame(prior, context.withPriorPhysicalId("new-id").priorUpdatePolicy());
+    }
+
+    @Test
     void aContextWithoutThePreviousDeploymentsEngineResolvesThePreviousPropertiesWithItsOwn() {
         assertSame(engine, contextWithPriorProperties("{}").priorEngine());
+    }
+
+    @Test
+    void aContextSaysItRestoresThePreviousPropertiesOnlyWhenARollbackMadeIt() {
+        ProvisionContext forward = new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", "prior-id",
+                event -> { }, null, null, null, null, null, null, new CfnPassedRoles(null, false), null);
+        ProvisionContext rollback = new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", "prior-id",
+                event -> { }, null, null, null, null, null, null, new CfnPassedRoles(null, true), null);
+
+        assertFalse(context("prior-id").restoresPrevious());
+        assertFalse(forward.restoresPrevious());
+        assertTrue(rollback.restoresPrevious());
+        assertTrue(rollback.withPriorPhysicalId("other-id").restoresPrevious());
     }
 
     @Test
@@ -556,6 +587,8 @@ class ProvisionContextTest {
         String truncated = longStack.generatePhysicalName(longLogicalId, 64, false);
         assertEquals(64, truncated.length(), truncated);
         assertTrue(longStack.isGeneratedPhysicalName(truncated, longLogicalId, 64, false), truncated);
+        assertTrue(longStack.isGeneratedPhysicalName("a-stack-name-long-enough-to-force-truncation-AVeryL-0123456789ab",
+                longLogicalId, 64, false), "a name from before both parts were shortened");
 
         assertFalse(ctx.isGeneratedPhysicalName("admin", "AdminGroup", 128, false), "an explicit name");
         assertFalse(ctx.isGeneratedPhysicalName(ctx.generatePhysicalName("OtherGroup", 128, false),
@@ -563,6 +596,50 @@ class ProvisionContextTest {
         assertFalse(ctx.isGeneratedPhysicalName("my-stack-AdminGroup-0123456789zz", "AdminGroup", 128, false),
                 "a suffix that is not hex");
         assertFalse(ctx.isGeneratedPhysicalName(null, "AdminGroup", 128, false));
+    }
+
+    /** Shapes of role names that AWS CloudFormation generates, with 64 characters as the limit. */
+    @Test
+    void aLongGeneratedNameKeepsBothTheStackAndTheResourceRecognizable() {
+        assertShortened("an-orders-cluster-infrastructure-stack-in-west", "InstanceRole",
+                "an-orders-cluster-infrastructure-stack-InstanceRole-");
+        assertShortened("Network-west-staging-shared-part", "SandboxCodeBuildServiceRole",
+                "Network-west-staging-shar-SandboxCodeBuildServiceRo-");
+        assertShortened("a-stack-name-long-enough-to-force-truncation", "SandboxCodeBuildServiceRole",
+                "a-stack-name-long-enough--SandboxCodeBuildServiceRo-");
+        assertShortened("orders", "ServiceTaskDefinitionExecutionRoleForTheWholeFleet",
+                "orders-ServiceTaskDefinitionExecutionRoleForTheWhol-");
+        assertShortened("orders-eu-west-1-gamma-ap-", "SandboxCodeBuildServiceRole",
+                "orders-eu-west-1-gamma-ap-SandboxCodeBuildServiceRo-");
+    }
+
+    /** A name fits the limit whatever is long. A stack from before both parts were shortened keeps the one it has. */
+    @Test
+    void aGeneratedNameFitsItsLimitAndIsRecognizedAsOne() {
+        for (int limit = 12; limit <= 256; limit++) {
+            for (int stack : List.of(1, 12, 31, 64, 128)) {
+                for (int resource : List.of(1, 12, 31, 64, 255)) {
+                    assertFits("s-".repeat(stack).substring(0, stack), "Resource".repeat(32).substring(0, resource),
+                            limit);
+                }
+            }
+        }
+        String former = "a-stack-name-long-enough-to-force-truncation-Sandbo-0123456789ab";
+        assertEquals(former, context(former).stablePhysicalName(null, "SandboxCodeBuildServiceRole", 64, false));
+    }
+
+    private static void assertFits(String stack, String logicalId, int limit) {
+        for (boolean lowercase : List.of(true, false)) {
+            String name = ProvisionContext.generatePhysicalName(stack, logicalId, limit, lowercase);
+            assertTrue(name.length() <= limit, limit + ": " + name);
+            assertTrue(name.matches("([sS].*-)?[0-9a-f]{12}"), limit + ": " + name);
+            assertTrue(ProvisionContext.isGeneratedPhysicalName(name, stack, logicalId, limit, lowercase), name);
+        }
+    }
+
+    private static void assertShortened(String stack, String logicalId, String prefix) {
+        String name = ProvisionContext.generatePhysicalName(stack, logicalId, 64, false);
+        assertTrue(name.matches(Pattern.quote(prefix) + "[0-9a-f]{12}"), name);
     }
 
 
@@ -610,5 +687,29 @@ class ProvisionContextTest {
                 "no stored tags means nothing to untag");
         assertEquals(List.of("Keep", "Old", "Gone"), ProvisionContext.staleTagKeys(current, Map.of()),
                 "a template with no Tags leaves the resource untagged");
+    }
+
+    /** The replacement has nothing yet, so what the template leaves as it was is written to it too. */
+    @Test
+    void anUpdateThatReplacesTheResourceLeavesNothing() {
+        String type = "AWS::CloudWatch::Alarm";
+        String tags = ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"kept\"}]}";
+        JsonNode before = props("{\"AlarmName\": \"first\", \"Threshold\": 5" + tags);
+        JsonNode renamed = props("{\"AlarmName\": \"second\", \"Threshold\": 5" + tags);
+        JsonNode raised = props("{\"AlarmName\": \"first\", \"Threshold\": 6" + tags);
+        StackResource alarm = ProvisionContexts.resource(type, "Alarm");
+        alarm.setPhysicalId("first");
+
+        ProvisionContext replacing = ProvisionContexts.changing(type, "first", before, renamed);
+        assertFalse(replacing.leavesTags(alarm));
+        assertFalse(replacing.leaves(type, renamed, "Threshold"));
+        assertFalse(replacing.leavesAllBut(type, renamed, "AlarmName"));
+        assertEquals(renamed, replacing.written(type, renamed));
+
+        ProvisionContext inPlace = ProvisionContexts.changing(type, "first", before, raised);
+        assertTrue(inPlace.leavesTags(alarm));
+        assertTrue(inPlace.leaves(type, raised, "AlarmName"));
+        assertTrue(inPlace.leavesAllBut(type, raised, "Threshold"));
+        assertEquals(props("{\"Threshold\": 6}"), inPlace.written(type, raised));
     }
 }

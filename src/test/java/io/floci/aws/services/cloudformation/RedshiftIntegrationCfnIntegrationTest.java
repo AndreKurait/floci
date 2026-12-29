@@ -4,6 +4,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -98,7 +99,8 @@ class RedshiftIntegrationCfnIntegrationTest {
                 .filter(other -> ("arn:aws:s3:::" + lake).equals(other.sourceArn())).count());
 
         // SourceArn is create-only: a new one makes a new integration, and the commit deletes the old one.
-        Stack replaced = stack.update(template(name + "-2", archive, namespaceArn, "prod", null, false), "UPDATE_COMPLETE");
+        Stack replaced = stack.update(template(name + "-2", archive, namespaceArn, "prod", null, false),
+                "UPDATE_COMPLETE");
         String replacement = output(replaced, "Ref");
         assertNotEquals(arn, replacement);
         assertEquals(replacement, output(replaced, "IntegrationArn"));
@@ -117,8 +119,10 @@ class RedshiftIntegrationCfnIntegrationTest {
         return redshift.describeIntegrations(request -> request.integrationArn(arn)).integrations().getFirst();
     }
 
-    private static Map<String, String> tags(Integration integration) {
-        return integration.tags().stream().collect(Collectors.toMap(Tag::key, Tag::value));
+    /** The tags beside the three CloudFormation gives the resource itself. */
+    private Map<String, String> tags(Integration integration) {
+        return StackTags.besideOwn(stack.name(), "Orders",
+                integration.tags().stream().collect(Collectors.toMap(Tag::key, Tag::value)));
     }
 
     private static String template(String name, String bucket, String namespaceArn, String env, String kmsKeyId,

@@ -11,21 +11,23 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.tags;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -49,7 +51,7 @@ class RedshiftIntegrationCfnProvisionerTest {
             + "11111111-1111-4111-8111-111111111111";
     private static final String NEW_ARN = "arn:aws:redshift:us-east-1:000000000000:integration:"
             + "22222222-2222-4222-8222-222222222222";
-    private static final String SNAPSHOT = RedshiftIntegrationCfnProvisioner.SNAPSHOT_ATTR;
+    private static final String SNAPSHOT = InPlaceCfnLifecycle.SNAPSHOT_ATTR;
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RedshiftService redshift = mock(RedshiftService.class);
@@ -79,7 +81,8 @@ class RedshiftIntegrationCfnProvisionerTest {
         verify(redshift).createIntegration("orders", TABLE, NAMESPACE, "alias/zero-etl", null,
                 Map.of("team", "data"), Map.of("env", "dev"), REGION);
         assertEquals(NEW_ARN, resource.getPhysicalId());
-        assertEquals(Set.of("IntegrationArn", "CreateTime"), resource.getAttributes().keySet());
+        assertEquals(Set.of("IntegrationArn", "CreateTime"), resource.getAttributes().keySet().stream()
+                .filter(name -> !name.startsWith("__Floci")).collect(Collectors.toSet()));
         assertEquals(NEW_ARN, resource.getAttributes().get("IntegrationArn"));
         assertEquals("2026-12-28T22:07:37.000049Z", resource.getAttributes().get("CreateTime"));
     }
@@ -100,18 +103,14 @@ class RedshiftIntegrationCfnProvisionerTest {
         unnamed.remove("IntegrationName");
 
         provisioner.provision(resource(), unnamed, create("Data--Stack"));
-        provisioner.provision(resource(), props("", TABLE, NAMESPACE), create("Data--Stack"));
 
         ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
-        verify(redshift, times(2)).createIntegration(name.capture(), any(), any(), any(), any(),
-                any(), any(), any());
-        for (String generated : name.getAllValues()) {
-            assertTrue(generated.matches("data-stack-orders-[0-9a-f]{12}"), generated);
-        }
+        verify(redshift).createIntegration(name.capture(), any(), any(), any(), any(), any(), any(), any());
+        assertTrue(name.getValue().matches("data-stack-orders-[0-9a-f]{12}"), name.getValue());
     }
 
     @Test
-    void aTemplateTheServiceCannotTakeIsRefusedBeforeItIsCalled() {
+    void aTemplateTheSchemaDoesNotAllowIsRefusedBeforeTheServiceIsCalled() {
         ObjectNode noSource = props("orders", TABLE, NAMESPACE);
         noSource.remove("SourceArn");
         ObjectNode noTarget = props("orders", TABLE, NAMESPACE);
@@ -119,10 +118,10 @@ class RedshiftIntegrationCfnProvisionerTest {
         ObjectNode listContext = props("orders", TABLE, NAMESPACE);
         listContext.putArray("AdditionalEncryptionContext").add("team");
 
-        assertEquals("AWS::Redshift::Integration requires SourceArn", refusal(noSource));
-        assertEquals("AWS::Redshift::Integration requires TargetArn", refusal(noTarget));
-        assertEquals("AWS::Redshift::Integration AdditionalEncryptionContext must be a map of strings",
-                refusal(listContext));
+        assertRefused("InvalidRequest", "required key [SourceArn] not found", noSource);
+        assertRefused("InvalidRequest", "required key [TargetArn] not found", noTarget);
+        assertRefused("InvalidRequest", "IntegrationName", props("", TABLE, NAMESPACE));
+        assertRefused("ValidationError", "Property [AdditionalEncryptionContext] expected type", listContext);
         verify(redshift, never()).createIntegration(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -143,18 +142,15 @@ class RedshiftIntegrationCfnProvisionerTest {
     @Test
     void aPollThatCannotStartDeletesTheIntegrationJustCreated() throws Exception {
         doThrow(new IllegalStateException("no timer")).when(consumer).startPolling(any());
-        StackResource created = resource();
 
-        assertThrows(IllegalStateException.class,
-                () -> provisioner.provision(created, props("orders", TABLE, NAMESPACE), create("my-stack")));
+        StackResource created = ProvisionContexts.provisionUpdate(provisioner, resource(),
+                props("orders", TABLE, NAMESPACE), create("my-stack"));
         StackResource replaced = ProvisionContexts.provisionUpdate(provisioner, provisioned(ARN),
                 props("orders-v2", TABLE, OTHER_NAMESPACE), update(ARN, props("orders", TABLE, NAMESPACE)));
 
-        assertNull(created.getPhysicalId());
-        assertTrue(created.getAttributes().isEmpty());
+        assertEquals("CREATE_FAILED", created.getStatus());
         assertEquals("CREATE_FAILED", replaced.getStatus());
-        assertEquals(ARN, replaced.getPhysicalId());
-        assertEquals(ARN, replaced.getAttributes().get("IntegrationArn"));
+        assertEquals(Set.of(), ReplacementCleanup.owedPhysicalIds(replaced));
         verify(redshift, times(2)).deleteIntegration(NEW_ARN);
         verify(consumer, times(2)).stopPolling(NEW_ARN);
         verify(redshift, never()).deleteIntegration(ARN);
@@ -170,7 +166,7 @@ class RedshiftIntegrationCfnProvisionerTest {
 
         verify(redshift).modifyIntegration(ARN, "orders-v2", null);
         verify(redshift).deleteTags(ARN, List.of("team"));
-        verify(redshift).createTags(ARN, Map.of("env", "prod"));
+        assertEquals(Map.of("env", "prod", "manual", "kept"), redshift.storedTags(ARN));
         verify(redshift, never()).createIntegration(any(), any(), any(), any(), any(), any(), any(), any());
         verify(consumer, never()).startPolling(any());
         assertEquals(ARN, resource.getPhysicalId());
@@ -199,14 +195,13 @@ class RedshiftIntegrationCfnProvisionerTest {
         provisioner.provision(resource, tagged(props("orders-v2", TABLE, NAMESPACE), tags("env", "prod", "new", "tag")),
                 update(ARN, tagged(props("orders", TABLE, NAMESPACE), tags("env", "dev", "team", "data"))));
         assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
-        when(redshift.modifyIntegration(ARN, "orders", null)).thenReturn(prior);
-        when(redshift.listTagsForResource(ARN)).thenReturn(tags("env", "prod", "new", "tag"));
+        assertEquals("orders-v2", prior.getIntegrationName());
+        assertEquals(Map.of("env", "prod", "new", "tag"), prior.getTags());
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        verify(redshift).modifyIntegration(ARN, "orders", null);
-        verify(redshift).deleteTags(ARN, List.of("new"));
-        verify(redshift).createTags(ARN, tags("env", "dev", "team", "data"));
+        assertEquals("orders", prior.getIntegrationName());
+        assertEquals(Map.of("env", "dev", "team", "data"), prior.getTags());
         assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
         assertEquals(ARN, resource.getPhysicalId());
     }
@@ -214,8 +209,8 @@ class RedshiftIntegrationCfnProvisionerTest {
     @Test
     void aRefusedRenameLeavesTheTagsAloneAndRecordsNoSnapshot() throws Exception {
         stored(integration(ARN, "orders", Map.of("env", "dev")));
-        when(redshift.modifyIntegration(ARN, "taken", null))
-                .thenThrow(new AwsException("IntegrationAlreadyExistsFault", "taken", 400));
+        doThrow(new AwsException("IntegrationAlreadyExistsFault", "taken", 400)).when(redshift)
+                .modifyIntegration(ARN, "taken", null);
         StackResource resource = provisioned(ARN);
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource,
@@ -315,8 +310,11 @@ class RedshiftIntegrationCfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAnUpdateThatRecordedNothingIsNotHandled() {
-        assertFalse(provisioner.rollbackUpdate(provisioned(ARN)));
+    void rollbackOfAnUpdateThatRecordedNothingChangesNothing() {
+        assertTrue(provisioner.rollbackUpdate(provisioned(ARN)));
+
+        verify(redshift, never()).modifyIntegration(any(), any(), any());
+        verify(redshift, never()).deleteIntegration(any());
     }
 
     @Test
@@ -336,24 +334,43 @@ class RedshiftIntegrationCfnProvisionerTest {
 
     @Test
     void createTimeCarriesMillisecondsAsASixDigitCountAsAwsHandlerDoes() {
-        assertEquals("2026-12-28T22:07:37.000000Z", RedshiftIntegrationCfnProvisioner.createTime("2026-12-28T22:07:37Z"));
+        assertEquals("2026-12-28T22:07:37.000000Z",
+                RedshiftIntegrationCfnProvisioner.createTime("2026-12-28T22:07:37Z"));
         assertEquals("2026-12-28T22:07:37.000123Z",
                 RedshiftIntegrationCfnProvisioner.createTime("2026-12-28T22:07:37.123456789Z"));
-        assertEquals("2026-01-02T03:04:05.000900Z", RedshiftIntegrationCfnProvisioner.createTime("2026-01-02T03:04:05.900Z"));
+        assertEquals("2026-01-02T03:04:05.000900Z",
+                RedshiftIntegrationCfnProvisioner.createTime("2026-01-02T03:04:05.900Z"));
     }
 
-    /** The message of the ValidationError {@code props} is refused with. */
-    private String refusal(ObjectNode props) {
+    private void assertRefused(String code, String message, ObjectNode props) {
         AwsException refused = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource(), props, create("my-stack")));
-        assertEquals("ValidationError", refused.getErrorCode());
-        return refused.getMessage();
+        assertEquals(code, refused.getErrorCode());
+        assertTrue(refused.getMessage().contains(message), refused.getMessage());
     }
 
-    /** The integration DescribeIntegrations answers with when the provisioner reads the one it updates. */
+    /** The integration the service has under its ARN, which its calls read and change. */
     private void stored(Integration integration) {
-        when(redshift.describeIntegrations(eq(integration.getIntegrationArn()), isNull(), isNull(), eq(List.of())))
+        String arn = integration.getIntegrationArn();
+        when(redshift.describeIntegrations(eq(arn), isNull(), isNull(), eq(List.of())))
                 .thenReturn(new RedshiftService.IntegrationPage(List.of(integration), null));
+        when(redshift.modifyIntegration(eq(arn), any(), isNull())).thenAnswer(call -> {
+            integration.setIntegrationName(call.getArgument(1));
+            return integration;
+        });
+        when(redshift.storedTags(arn)).thenAnswer(call -> Map.copyOf(integration.getTags()));
+        doAnswer(call -> {
+            Map<String, String> tags = new HashMap<>(integration.getTags());
+            tags.putAll(call.getArgument(1));
+            integration.setTags(tags);
+            return null;
+        }).when(redshift).createTags(eq(arn), any());
+        doAnswer(call -> {
+            Map<String, String> tags = new HashMap<>(integration.getTags());
+            tags.keySet().removeAll(call.<Collection<String>>getArgument(1));
+            integration.setTags(tags);
+            return null;
+        }).when(redshift).deleteTags(eq(arn), any());
     }
 
     private static Integration integration(String arn, String name, Map<String, String> tags) {

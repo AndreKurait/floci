@@ -26,7 +26,13 @@
     "DescribeLogGroups": "DescribeLogGroupsRequest",
     "DescribeLogStreams": "DescribeLogStreamsRequest",
     "DescribeDestinations": "DescribeDestinationsRequest",
-    "DescribeMetricFilters": "DescribeMetricFiltersRequest"
+    "DescribeMetricFilters": "DescribeMetricFiltersRequest",
+    "CreateLogAnomalyDetector": "CreateLogAnomalyDetectorRequest",
+    "GetLogAnomalyDetector": "GetLogAnomalyDetectorRequest",
+    "UpdateLogAnomalyDetector": "UpdateLogAnomalyDetectorRequest",
+    "DeleteLogAnomalyDetector": "DeleteLogAnomalyDetectorRequest",
+    "ListLogAnomalyDetectors": "ListLogAnomalyDetectorsRequest",
+    "ListAnomalies": "ListAnomaliesRequest"
   },
   "shapes": {
     "AccountId": {
@@ -40,6 +46,16 @@
       "min": 0,
       "max": 20,
       "member": "AccountId"
+    },
+    "AnomalyDetectorArn": {
+      "type": "string",
+      "min": 1,
+      "pattern": "[\\w#+=/:,.@-]*"
+    },
+    "AnomalyVisibilityTime": {
+      "type": "long",
+      "min": 7,
+      "max": 90
     },
     "Arn": {
       "type": "string"
@@ -68,6 +84,21 @@
         "tags": "Tags"
       }
     },
+    "CreateLogAnomalyDetectorRequest": {
+      "type": "structure",
+      "required": [
+        "logGroupArnList"
+      ],
+      "members": {
+        "logGroupArnList": "LogGroupArnList",
+        "detectorName": "DetectorName",
+        "evaluationFrequency": "EvaluationFrequency",
+        "filterPattern": "FilterPattern",
+        "kmsKeyId": "DetectorKmsKeyArn",
+        "anomalyVisibilityTime": "AnomalyVisibilityTime",
+        "tags": "Tags"
+      }
+    },
     "DeleteDeliveryDestinationRequest": {
       "type": "structure",
       "required": [
@@ -93,6 +124,15 @@
       ],
       "members": {
         "name": "DeliverySourceName"
+      }
+    },
+    "DeleteLogAnomalyDetectorRequest": {
+      "type": "structure",
+      "required": [
+        "anomalyDetectorArn"
+      ],
+      "members": {
+        "anomalyDetectorArn": "AnomalyDetectorArn"
       }
     },
     "DeleteQueryDefinitionRequest": {
@@ -269,6 +309,26 @@
       "max": 512,
       "pattern": "[^:*]*"
     },
+    "DetectorKmsKeyArn": {
+      "type": "string",
+      "max": 256,
+      "pattern": "^arn:aws[a-z\\-]*:kms:[-a-z0-9]*:[0-9]*:key/[-a-z0-9]*$"
+    },
+    "DetectorName": {
+      "type": "string",
+      "min": 1
+    },
+    "EvaluationFrequency": {
+      "type": "string",
+      "enum": [
+        "ONE_MIN",
+        "FIVE_MIN",
+        "TEN_MIN",
+        "FIFTEEN_MIN",
+        "THIRTY_MIN",
+        "ONE_HOUR"
+      ]
+    },
     "EventsLimit": {
       "type": "integer",
       "min": 1,
@@ -350,6 +410,15 @@
         "name": "DeliverySourceName"
       }
     },
+    "GetLogAnomalyDetectorRequest": {
+      "type": "structure",
+      "required": [
+        "anomalyDetectorArn"
+      ],
+      "members": {
+        "anomalyDetectorArn": "AnomalyDetectorArn"
+      }
+    },
     "GetLogEventsRequest": {
       "type": "structure",
       "required": [
@@ -378,6 +447,43 @@
     },
     "Interleaved": {
       "type": "boolean"
+    },
+    "ListAnomaliesLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 50
+    },
+    "ListAnomaliesRequest": {
+      "type": "structure",
+      "members": {
+        "anomalyDetectorArn": "AnomalyDetectorArn",
+        "suppressionState": "SuppressionState",
+        "limit": "ListAnomaliesLimit",
+        "nextToken": "NextToken"
+      }
+    },
+    "ListLogAnomalyDetectorsLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 50
+    },
+    "ListLogAnomalyDetectorsRequest": {
+      "type": "structure",
+      "members": {
+        "filterLogGroupArn": "LogGroupArn",
+        "limit": "ListLogAnomalyDetectorsLimit",
+        "nextToken": "NextToken"
+      }
+    },
+    "LogGroupArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "[\\w#+=/:,.@-]*"
+    },
+    "LogGroupArnList": {
+      "type": "list",
+      "member": "LogGroupArn"
     },
     "LogGroupClass": {
       "type": "string",
@@ -599,6 +705,13 @@
         "limit": "EventsLimitStartQuery"
       }
     },
+    "SuppressionState": {
+      "type": "string",
+      "enum": [
+        "SUPPRESSED",
+        "UNSUPPRESSED"
+      ]
+    },
     "TagKey": {
       "type": "string",
       "min": 1,
@@ -634,6 +747,20 @@
         "recordFields": "RecordFields",
         "fieldDelimiter": "FieldDelimiter",
         "s3DeliveryConfiguration": "S3DeliveryConfiguration"
+      }
+    },
+    "UpdateLogAnomalyDetectorRequest": {
+      "type": "structure",
+      "required": [
+        "anomalyDetectorArn",
+        "enabled"
+      ],
+      "members": {
+        "anomalyDetectorArn": "AnomalyDetectorArn",
+        "evaluationFrequency": "EvaluationFrequency",
+        "filterPattern": "FilterPattern",
+        "anomalyVisibilityTime": "AnomalyVisibilityTime",
+        "enabled": "Boolean"
       }
     }
   }

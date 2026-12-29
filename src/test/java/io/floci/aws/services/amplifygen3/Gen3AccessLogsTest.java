@@ -1,9 +1,12 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.amplifygen3.Gen3AccessLogs.Visited;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPInputStream;
 
@@ -47,7 +51,11 @@ class Gen3AccessLogsTest {
             new MutableClock());
     private final AtomicInteger drawn = new AtomicInteger();
     private final S3Service s3 = mock(S3Service.class);
-    private final Gen3AccessLogs accessLogs = new Gen3AccessLogs(gen3, logs, s3, drawn::get, new MutableClock(), false);
+    private final Gen3AccessLogs accessLogs = accessLogs(AllowingAuthorizers.allowServiceCalls());
+
+    private Gen3AccessLogs accessLogs(ServiceCallAuthorizer serviceCalls) {
+        return new Gen3AccessLogs(gen3, logs, s3, serviceCalls, drawn::get, new MutableClock(), false);
+    }
 
     @BeforeEach
     void createTheApp() {
@@ -105,8 +113,10 @@ class Gen3AccessLogsTest {
 
         ArgumentCaptor<String> keys = ArgumentCaptor.captor();
         ArgumentCaptor<byte[]> files = ArgumentCaptor.captor();
+        ArgumentCaptor<PutObjectOptions> options = ArgumentCaptor.captor();
         verify(s3, times(2)).putObject(eq("site-logs"), keys.capture(), files.capture(), eq("application/x-gzip"),
-                eq(Map.of()));
+                eq(Map.of()), options.capture());
+        assertEquals("bucket-owner-full-control", options.getValue().getAcl());
         int early = keys.getAllValues().getFirst().contains("/10/") ? 0 : 1;
         String key = keys.getAllValues().get(early);
         assertTrue(key.matches("AWSLogs/000000000000/amplifygen3/us-east-1/2026/12/28/10/shop_preview_20260101T000000Z_"
@@ -127,12 +137,12 @@ class Gen3AccessLogsTest {
         accessLogs.add("shop", "preview", REGION, VISIT);
         accessLogs.purgeAccount("111111111111");
         accessLogs.deliver();
-        verify(s3).putObject(any(), any(), any(), any(), any());
+        verify(s3).putObject(any(), any(), any(), any(), any(), any());
 
         accessLogs.add("shop", "preview", REGION, VISIT);
         accessLogs.purgeAccount("000000000000");
         accessLogs.deliver();
-        verify(s3).putObject(any(), any(), any(), any(), any());
+        verify(s3).putObject(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -147,13 +157,26 @@ class Gen3AccessLogsTest {
     @Test
     void whatABucketDoesNotTakeIsDropped() {
         deliverToBucket("gone", 100);
-        when(s3.putObject(any(), any(), any(), any(), any())).thenThrow(new AwsException("NoSuchBucket", "None.", 404));
+        when(s3.putObject(any(), any(), any(), any(), any(), any())).thenThrow(new AwsException("NoSuchBucket", "None.", 404));
         accessLogs.add("shop", "preview", REGION, VISIT);
 
         accessLogs.deliver();
         accessLogs.deliver();
 
-        verify(s3).putObject(any(), any(), any(), any(), any());
+        verify(s3).putObject(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aBucketThatDoesNotLetTheDeliveryInGetsNoFile() {
+        deliverToBucket("site-logs", 100);
+        when(s3.findBucketRegion("site-logs")).thenReturn(Optional.of(REGION));
+        // A plain mock decides nothing, which allows nothing.
+        Gen3AccessLogs refused = accessLogs(mock(ServiceCallAuthorizer.class));
+        refused.add("shop", "preview", REGION, VISIT);
+
+        refused.deliver();
+
+        verify(s3, never()).putObject(any(), any(), any(), any(), any(), any());
     }
 
     private void deliverToBucket(String bucket, int samplingRate) {
