@@ -276,9 +276,11 @@ class CloudFormationRollbackStackTest {
     }
 
     private String rollBack(Stack stack) {
-        assertEquals(stack.getStackId(),
-                service.rollbackStack(STACK, false, REGION, null, null, "boundary").stackId());
-        await().atMost(Duration.ofSeconds(10)).until(() -> !stack.getStatus().endsWith("_IN_PROGRESS"));
+        CloudFormationService.ClaimedRollback rollback =
+                service.rollbackStack(STACK, false, REGION, null, null, "boundary");
+        assertEquals(stack.getStackId(), rollback.stackId());
+        // Not for the status: a deleted stack is DELETE_COMPLETE a moment before its name is free.
+        await().atMost(Duration.ofSeconds(10)).until(() -> rollback.done().isDone());
         assertEquals("User Initiated", stack.eventsSnapshot().stream()
                 .filter(event -> stack.getStackId().equals(event.getPhysicalResourceId()) && Set.of(
                         "UPDATE_ROLLBACK_IN_PROGRESS", "DELETE_IN_PROGRESS").contains(event.getResourceStatus()))
