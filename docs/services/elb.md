@@ -202,7 +202,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 | ModifyListener | Updates a listener's configuration and default actions. |
 | ModifyListenerAttributes | Updates persisted listener attributes, those [its load balancer's type can have](#attributes-by-type). |
 | DescribeListenerAttributes | Returns attributes stored for a listener. |
-| DeleteListener | Deletes a listener and stops its socket. |
+| DeleteListener | Deletes a listener and stops its socket. A repeated deletion succeeds until Floci restarts. A listener that never was, or that was deleted with its load balancer, is refused with `ListenerNotFound`. |
 | AddListenerCertificates | Adds certificates to a listener. |
 | RemoveListenerCertificates | Removes certificates from a listener. |
 | DescribeListenerCertificates | Lists certificates associated with a listener. |
@@ -272,7 +272,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 
 | Action | Description |
 |--------|-------------|
-| AddTags | Adds tags to supported ELBv2 resources. |
+| AddTags | Adds tags to supported ELBv2 resources. Refused, like the other two, when one of the resources is not there. |
 | RemoveTags | Removes tags from supported ELBv2 resources. |
 | DescribeTags | Returns tags for supported ELBv2 resources. |
 

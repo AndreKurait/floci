@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.RegionResolver;
@@ -115,6 +116,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * {@code DescribeAccountLimits} reports.
      */
     public static final int CERTIFICATES_PER_LOAD_BALANCER = 25;
+    private static final int REMEMBERED_DELETED_LISTENERS = 10_000;
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
     private static final List<String> TARGET_TYPES = List.of("lambda", "ip", "instance", "alb");
@@ -233,6 +235,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private final Map<String, List<String>> lbToListeners   = new ConcurrentHashMap<>(); // LB-ARN → listener ARNs
     private final Map<String, List<String>> listenerToRules  = new ConcurrentHashMap<>(); // Listener-ARN → rule ARNs
     private final Map<String, Set<String>>  tgToLbs          = new ConcurrentHashMap<>(); // TG-ARN → LB-ARNs
+    private final Map<String, Boolean> deletedListeners = BoundedMaps.firstInFirstOut(REMEMBERED_DELETED_LISTENERS);
     /** Held while a target group's name is checked and taken, so that two creates at once make one group. */
     private final Object targetGroupNames = new Object();
 
@@ -1086,17 +1089,17 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             Set<String> arnSet = new HashSet<>(arns);
             result = result.stream().filter(lb -> arnSet.contains(lb.getLoadBalancerArn())).collect(Collectors.toList());
             if (result.size() != arnSet.size()) {
-                throw new AwsException("LoadBalancerNotFound",
-                        "One or more load balancers not found.", 400);
+                throw ElbV2NotFound.loadBalancers();
             }
         }
         if (names != null && !names.isEmpty()) {
-            Set<String> nameSet = new HashSet<>(names);
-            result = result.stream().filter(lb -> nameSet.contains(lb.getLoadBalancerName())).collect(Collectors.toList());
+            Set<String> missing = new LinkedHashSet<>(names);
+            result = result.stream().filter(lb -> names.contains(lb.getLoadBalancerName()))
+                    .collect(Collectors.toList());
             // Load balancers of two types can have one name.
-            if (result.stream().map(LoadBalancer::getLoadBalancerName).distinct().count() != nameSet.size()) {
-                throw new AwsException("LoadBalancerNotFound",
-                        "One or more load balancers not found.", 400);
+            result.forEach(lb -> missing.remove(lb.getLoadBalancerName()));
+            if (!missing.isEmpty()) {
+                throw ElbV2NotFound.loadBalancersNamed(List.copyOf(missing));
             }
         }
         return result;
@@ -1199,6 +1202,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         for (String listenerArn : listenerArns) {
             deleteListener(region, listenerArn);
+            deletedListeners.remove(listenerArn);
         }
         serveNodes(region, arn, lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId)
                 .filter(Objects::nonNull).toList());
@@ -1534,7 +1538,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     "LoadBalancerArn must identify an application load balancer in the request region.", 400);
         }
         if (!regionResolver.getAccountId().equals(parsed.accountId())) {
-            throw new AwsException("LoadBalancerNotFound", "One or more load balancers not found.", 400);
+            throw ElbV2NotFound.loadBalancer(arn);
         }
         LoadBalancer lb = requireLoadBalancer(region, arn);
         if (!"application".equals(lb.getType())) {
@@ -2174,14 +2178,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             Set<String> arnSet = new HashSet<>(tgArns);
             result = result.stream().filter(tg -> arnSet.contains(tg.getTargetGroupArn())).collect(Collectors.toList());
             if (result.size() != arnSet.size()) {
-                throw new AwsException("TargetGroupNotFound", "One or more target groups not found.", 400);
+                throw ElbV2NotFound.targetGroups();
             }
         }
         if (names != null && !names.isEmpty()) {
             Set<String> nameSet = new HashSet<>(names);
             result = result.stream().filter(tg -> nameSet.contains(tg.getTargetGroupName())).collect(Collectors.toList());
             if (result.size() != nameSet.size()) {
-                throw new AwsException("TargetGroupNotFound", "One or more target groups not found.", 400);
+                throw ElbV2NotFound.targetGroups();
             }
         }
         return result;
@@ -2554,8 +2558,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         if (listenerArns != null && !listenerArns.isEmpty()) {
             Set<String> arnSet = new HashSet<>(listenerArns);
-            for (String arn : arnSet) {
-                requireListener(region, arn);
+            if (!regionListeners.keySet().containsAll(arnSet)) {
+                throw ElbV2NotFound.listeners();
             }
             result = result.stream().filter(l -> arnSet.contains(l.getListenerArn())).collect(Collectors.toList());
         }
@@ -2610,12 +2614,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
-    public void deleteListener(String region, String listenerArn) {
+    /**
+     * Deletes the listener with its rules. A repeated deletion gives true as well, and false is for a listener that
+     * never was or that was deleted with its load balancer, which AWS refuses.
+     */
+    public boolean deleteListener(String region, String listenerArn) {
         while (true) {
             Map<String, Listener> regionListeners = listeners.get(region);
             Listener listener = regionListeners == null ? null : regionListeners.get(listenerArn);
             if (listener == null) {
-                return;
+                return deletedListeners.containsKey(listenerArn);
             }
             ListenerState expected = listenerState(listener);
             LoadBalancer lb = loadBalancerOf(region, listener);
@@ -2623,6 +2631,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 if (!isCurrentListener(region, expected)) {
                     return false;
                 }
+                deletedListeners.put(listenerArn, true);
                 regionListeners.remove(listenerArn, listener);
                 removeFromIndex(lbToListeners, listener.getLoadBalancerArn(), listenerArn);
                 Map<String, Rule> regionRules = rules.computeIfAbsent(region, ignored -> new ConcurrentHashMap<>());
@@ -2643,7 +2652,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     () -> underLoadBalancerLock(lb, removal::getAsBoolean));
             if (removed) {
                 serveNodes(region, listener.getLoadBalancerArn(), Set.of());
-                return;
+                return true;
             }
         }
     }
@@ -2888,11 +2897,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         Map<String, Rule> regionRules = rules.getOrDefault(region, Map.of());
 
         if (ruleArns != null && !ruleArns.isEmpty()) {
-            return ruleArns.stream()
-                    .map(arn -> requireRule(region, arn))
-                    .collect(Collectors.toList());
+            List<Rule> named = ruleArns.stream().map(regionRules::get).toList();
+            if (named.contains(null)) {
+                throw ElbV2NotFound.rules();
+            }
+            return new ArrayList<>(named);
         }
         if (listenerArn != null && !listenerArn.isEmpty()) {
+            requireListed(region, listenerArn);
             return listenerToRules.getOrDefault(listenerArn, List.of()).stream()
                     .map(regionRules::get)
                     .filter(Objects::nonNull)
@@ -3149,7 +3161,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         for (Map.Entry<String, Integer> e : arnToPriority.entrySet()) {
             Rule rule = regionRules.get(e.getKey());
             if (rule == null) {
-                throw new AwsException("RuleNotFound", "One or more rules not found", 400);
+                throw ElbV2NotFound.rules();
             }
             if (rule.isDefault()) {
                 throw new AwsException("OperationNotPermitted", "The priority of a default rule cannot be changed",
@@ -3340,14 +3352,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     /** Refuses the ARN of a load balancer, target group, listener, rule or trust store that is not there. */
     public void requireTaggable(String arn) {
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parseOrThrow(arn, () -> new AwsException("ValidationError",
+                "'" + arn + "' must be in ARN format", 400));
         String region = parsed.region();
         switch (parsed.resource().split("/", 2)[0]) {
             case "targetgroup" -> requireTargetGroup(region, arn);
             case "listener" -> requireListener(region, arn);
             case "listener-rule" -> requireRule(region, arn);
             case "truststore" -> requireTrustStores().require(region, arn);
-            default -> requireLoadBalancer(region, arn);
+            default -> {
+                if (!loadBalancers.getOrDefault(region, Map.of()).containsKey(arn)) {
+                    throw ElbV2NotFound.loadBalancers();
+                }
+            }
         }
     }
 
@@ -3645,7 +3662,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * named twice, "once with IsDefault set to true and once with IsDefault set to false".
      */
     public List<ListenerCertificate> describeListenerCertificates(String region, String listenerArn) {
-        Listener listener = requireListener(region, listenerArn);
+        Listener listener = requireListed(region, listenerArn);
         List<ListenerCertificate> certificates = new ArrayList<>();
         if (listener.getDefaultCertificate() != null) {
             certificates.add(new ListenerCertificate(listener.getDefaultCertificate(), true));
@@ -3745,7 +3762,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private void requireCanonicalLoadBalancer(String region, LoadBalancer lb) {
         if (loadBalancers.getOrDefault(region, Map.of()).get(lb.getLoadBalancerArn()) != lb) {
-            throw new AwsException("LoadBalancerNotFound", "One or more load balancers not found.", 400);
+            throw ElbV2NotFound.loadBalancer(lb.getLoadBalancerArn());
         }
     }
 
@@ -3965,8 +3982,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private LoadBalancer requireLoadBalancer(String region, String arn) {
         LoadBalancer lb = loadBalancers.getOrDefault(region, Map.of()).get(arn);
         if (lb == null) {
-            throw new AwsException("LoadBalancerNotFound",
-                    "One or more load balancers not found.", 400);
+            throw ElbV2NotFound.loadBalancer(arn);
         }
         return lb;
     }
@@ -4113,25 +4129,32 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private TargetGroup requireTargetGroup(String region, String arn) {
         TargetGroup tg = targetGroups.getOrDefault(region, Map.of()).get(arn);
         if (tg == null) {
-            throw new AwsException("TargetGroupNotFound",
-                    "One or more target groups not found.", 400);
+            throw ElbV2NotFound.targetGroup(arn);
         }
         return tg;
     }
 
-    private Listener requireListener(String region, String arn) {
+    Listener requireListener(String region, String arn) {
         Listener l = listeners.getOrDefault(region, Map.of()).get(arn);
         if (l == null) {
-            throw new AwsException("ListenerNotFound",
-                    "One or more listeners not found.", 400);
+            throw ElbV2NotFound.listener(arn);
         }
         return l;
     }
 
-    private Rule requireRule(String region, String arn) {
+    /** As {@link #requireListener}, for a describe of what the listener has, whose refusal does not name the ARN. */
+    private Listener requireListed(String region, String arn) {
+        Listener listener = listeners.getOrDefault(region, Map.of()).get(arn);
+        if (listener == null) {
+            throw ElbV2NotFound.listeners();
+        }
+        return listener;
+    }
+
+    Rule requireRule(String region, String arn) {
         Rule r = rules.getOrDefault(region, Map.of()).get(arn);
         if (r == null) {
-            throw new AwsException("RuleNotFound", "One or more rules not found.", 400);
+            throw ElbV2NotFound.rule(arn);
         }
         return r;
     }

@@ -610,7 +610,9 @@ public class ElbV2QueryHandler {
 
     private Response handleDeleteListener(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("ListenerArn");
-        service.deleteListener(region, arn);
+        if (!service.deleteListener(region, arn)) {
+            throw ElbV2NotFound.listener(arn);
+        }
         return voidResponse("DeleteListenerResponse");
     }
 
@@ -623,8 +625,7 @@ public class ElbV2QueryHandler {
         List<String> certs = parseCertificateList(p, "Certificates");
         List<Action> defaultActions = parseActions(p, "DefaultActions", false);
         ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions,
-                service.describeListeners(region, null, List.of(listenerArn)).stream()
-                        .findFirst().map(Listener::getDefaultActions).orElse(null));
+                service.requireListener(region, listenerArn).getDefaultActions());
         List<String> alpnPolicy = memberList(p, "AlpnPolicy");
 
         Listener listener = service.modifyListener(region, listenerArn, protocol, port, sslPolicy,
@@ -749,8 +750,7 @@ public class ElbV2QueryHandler {
                     "You cannot specify both 'ResetTransforms' and 'Transforms'", 400);
         }
         ElbV2AuthenticateActions.keepExistingClientSecrets(actions,
-                service.describeRules(region, null, List.of(ruleArn)).stream()
-                        .findFirst().map(Rule::getActions).orElse(null));
+                service.requireRule(region, ruleArn).getActions());
 
         Rule rule = service.modifyRule(region, ruleArn,
                 conditions.isEmpty() ? null : conditions,
@@ -855,6 +855,7 @@ public class ElbV2QueryHandler {
     private Response handleAddTags(MultivaluedMap<String, String> p) {
         List<String> arns = memberList(p, "ResourceArns");
         Map<String, String> tags = parseTags(p);
+        arns.forEach(service::requireTaggable);
         service.addTags(arns, tags);
         return voidResponse("AddTagsResponse");
     }
@@ -862,12 +863,14 @@ public class ElbV2QueryHandler {
     private Response handleRemoveTags(MultivaluedMap<String, String> p) {
         List<String> arns = memberList(p, "ResourceArns");
         List<String> keys = memberList(p, "TagKeys");
+        arns.forEach(service::requireTaggable);
         service.removeTags(arns, keys);
         return voidResponse("RemoveTagsResponse");
     }
 
     private Response handleDescribeTags(MultivaluedMap<String, String> p) {
         List<String> arns = memberList(p, "ResourceArns");
+        arns.forEach(service::requireTaggable);
         Map<String, Map<String, String>> result = service.describeTags(arns);
 
         XmlBuilder xml = new XmlBuilder()

@@ -476,12 +476,11 @@ class ElbV2HttpsDataPlaneIntegrationTest {
             assertAll("A stale successful preflight must not publish the losing request",
                     () -> assertEquals(400, rejected.statusCode()),
                     () -> assertEquals(List.of(String.valueOf(HTTP_PORT)), actualPorts),
-                    () -> assertTrue(given().header("Authorization", AUTH).formParam("Action", "DescribeRules")
-                            .formParam("ListenerArn", attemptedArn.get()).when().post("/").then().statusCode(200)
-                            .extract().xmlPath().getList("DescribeRulesResponse.DescribeRulesResult.Rules.member").isEmpty()),
-                    () -> assertTrue(given().header("Authorization", AUTH).formParam("Action", "DescribeTags")
-                            .formParam("ResourceArns.member.1", attemptedArn.get()).when().post("/").then().statusCode(200)
-                            .extract().xmlPath().getList("DescribeTagsResponse.DescribeTagsResult.TagDescriptions.member.Tags.member").isEmpty()),
+                    () -> assertListenerNotFound(given().header("Authorization", AUTH)
+                            .formParam("Action", "DescribeRules").formParam("ListenerArn", attemptedArn.get())),
+                    () -> assertListenerNotFound(given().header("Authorization", AUTH)
+                            .formParam("Action", "DescribeTags")
+                            .formParam("ResourceArns.member.1", attemptedArn.get())),
                     () -> assertEquals("winner", awaitHttps(winner.dnsName(), certificate).body()),
                     () -> assertPlainResponse(first.dnsName(), HTTP_PORT, "unrelated"));
             deleteListener(winnerArn);
@@ -1814,6 +1813,10 @@ class ElbV2HttpsDataPlaneIntegrationTest {
                 .statusCode(200)
                 .extract()
                 .path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
+    }
+
+    private static void assertListenerNotFound(RequestSpecification request) {
+        request.when().post("/").then().statusCode(400).body("ErrorResponse.Error.Code", equalTo("ListenerNotFound"));
     }
 
     private static void awaitTargetHealthy(String targetGroupArn) {
