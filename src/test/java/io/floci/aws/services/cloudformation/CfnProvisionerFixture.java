@@ -29,6 +29,7 @@ import io.floci.aws.services.aps.ApsWorkspaceKeys;
 import io.floci.aws.services.athena.AthenaJsonHandler;
 import io.floci.aws.services.athena.AthenaPreparedStatementService;
 import io.floci.aws.services.athena.AthenaService;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.backup.BackupAuditService;
 import io.floci.aws.services.backup.BackupRestoreTestingService;
@@ -1132,7 +1133,8 @@ final class CfnProvisionerFixture {
                         CfnResourceAccesses.uncheckedDocuments(s3Service), objectMapper));
             }
             if (autoScalingService != null) {
-                discovered.add(new AutoScalingGroupCfnProvisioner(autoScalingService));
+                discovered.add(new AutoScalingGroupCfnProvisioner(autoScalingService,
+                        mock(AutoScalingNotifications.class)));
                 discovered.add(new AutoScalingLifecycleHookCfnProvisioner(autoScalingService));
                 discovered.add(new AutoScalingScalingPolicyCfnProvisioner(autoScalingService));
                 discovered.add(new AutoScalingScheduledActionCfnProvisioner(autoScalingService));

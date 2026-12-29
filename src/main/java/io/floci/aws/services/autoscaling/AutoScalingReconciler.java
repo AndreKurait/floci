@@ -7,6 +7,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications.Type;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
@@ -99,6 +100,7 @@ public class AutoScalingReconciler {
     private final ElbV2Service elbV2Service;
     private final ElbClassicService elbClassicService;
     private final SsmCommandService ssmCommandService;
+    private final AutoScalingNotifications notifications;
     private final ScheduledExecutorService scheduler;
     private final Clock clock;
     private final KeyedWorkQueue<AutoScalingGroupChanged> changes;
@@ -111,37 +113,27 @@ public class AutoScalingReconciler {
     @Inject
     AutoScalingReconciler(AutoScalingService asgService, Ec2Service ec2Service,
                           ElbV2Service elbV2Service, ElbClassicService elbClassicService,
-                          SsmCommandService ssmCommandService) {
-        this(asgService, ec2Service, elbV2Service, elbClassicService, ssmCommandService,
-                Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "asg-reconciler")));
-    }
-
-    AutoScalingReconciler(AutoScalingService asgService, Ec2Service ec2Service,
-                          ElbV2Service elbV2Service, ElbClassicService elbClassicService,
-                          SsmCommandService ssmCommandService, ScheduledExecutorService scheduler) {
-        this(asgService, ec2Service, elbV2Service, elbClassicService, ssmCommandService, scheduler,
-                Clock.systemUTC());
+                          SsmCommandService ssmCommandService, AutoScalingNotifications notifications) {
+        this(asgService, ec2Service, elbV2Service, elbClassicService, ssmCommandService, notifications,
+                Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "asg-reconciler")), Clock.systemUTC());
     }
 
     /** With the clock launch lifecycle actions start and time out on, the one the service was given. */
     AutoScalingReconciler(AutoScalingService asgService, Ec2Service ec2Service,
                           ElbV2Service elbV2Service, ElbClassicService elbClassicService,
-                          SsmCommandService ssmCommandService, ScheduledExecutorService scheduler, Clock clock) {
+                          SsmCommandService ssmCommandService, AutoScalingNotifications notifications,
+                          ScheduledExecutorService scheduler, Clock clock) {
         this.clock = clock;
         this.asgService = asgService;
         this.ec2Service = ec2Service;
         this.elbV2Service = elbV2Service;
         this.elbClassicService = elbClassicService;
         this.ssmCommandService = ssmCommandService;
+        this.notifications = notifications;
         this.scheduler = scheduler;
         this.changes = new KeyedWorkQueue<>("asg-work", 4, MAX_PENDING_CHANGES,
                 change -> RequestScopes.runAs(change.accountId(), change.region(),
                         () -> reconcileChangedGroup(change)));
-    }
-
-    AutoScalingReconciler(AutoScalingService asgService, Ec2Service ec2Service,
-                          ElbV2Service elbV2Service) {
-        this(asgService, ec2Service, elbV2Service, null, null);
     }
 
     @PostConstruct
@@ -382,7 +374,7 @@ public class AutoScalingReconciler {
                 .count();
     }
 
-    private record CompletedLaunch(Instance instance, ScalingActivity activity) {}
+    private record CompletedLaunch(AsgInstance member, Instance instance, ScalingActivity activity) {}
 
     private void promoteReadyInstances(AutoScalingGroup asg) {
         boolean changed = false;
@@ -437,7 +429,7 @@ public class AutoScalingReconciler {
                                 asg.getRegion(), asg.getAutoScalingGroupName(),
                                 "Launching a new EC2 instance: " + asgInst.getInstanceId(),
                                 SCALE_OUT_CAUSE, "Successful");
-                        completed.add(new CompletedLaunch(ec2Instances.getFirst(), activity));
+                        completed.add(new CompletedLaunch(asgInst, ec2Instances.getFirst(), activity));
                     }
                     changed = true;
                     LOG.infov("ASG {0}: instance {1} is now InService",
@@ -449,7 +441,10 @@ public class AutoScalingReconciler {
             }
         }
         if (changed && asgService.saveAutoScalingGroupIfPresent(asg)) {
-            completed.forEach(launch -> asgService.instanceLaunched(asg, launch.instance(), launch.activity()));
+            completed.forEach(launch -> {
+                asgService.instanceLaunched(asg, launch.instance(), launch.activity());
+                tell(asg, Type.LAUNCH, launch.activity(), List.of(launch.member()));
+            });
         }
     }
 
@@ -532,18 +527,15 @@ public class AutoScalingReconciler {
         asgService.saveAutoScalingGroupIfPresent(asg);
         for (AsgInstance instance : abandoned) {
             String description = "Launching a new EC2 instance: " + instance.getInstanceId();
-            recordFailedActivity(asg, description + "  Status Reason: " + LAUNCH_ABANDONED, SCALE_OUT_CAUSE,
-                    LAUNCH_ABANDONED, description, AutoScalingLifecycleNotifier.LAUNCH_ERROR,
-                    List.of(instance.getInstanceId()));
+            recordFailedActivity(asg, Type.LAUNCH_ERROR, description + "  Status Reason: " + LAUNCH_ABANDONED,
+                    SCALE_OUT_CAUSE, LAUNCH_ABANDONED, description, List.of(instance));
         }
         if (!untracked.isEmpty()) {
             ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
                     "Removing stale EC2 instance reference(s): " + untracked,
                     "Persisted Auto Scaling state referenced instance containers that are no longer running.",
                     "Successful");
-            if (activity != null) {
-                asgService.endedOutside(asg, activity.getActivityId(), untracked);
-            }
+            tell(asg, Type.TERMINATE, activity, withIds(staleInstances, untracked));
         }
         LOG.infov("ASG {0}: removed stale instance reference(s) {1}",
                 asg.getAutoScalingGroupName(), instanceIds);
@@ -780,12 +772,11 @@ public class AutoScalingReconciler {
                     .forEach(instance -> {
                         String activityId = instance.getTerminationActivityId();
                         asgService.completeTerminationActivity(instance, "Failed", statusMessage(e, ""));
-                        asgService.scalingFailed(asg, AutoScalingLifecycleNotifier.TERMINATE_ERROR, activityId,
-                                List.of(instance.getInstanceId()));
+                        tell(asg, Type.TERMINATE_ERROR, asgService.activityForEvent(activityId), List.of(instance));
                     });
             if (!untracked.isEmpty()) {
-                recordFailedActivity(asg, description + untracked, cause, e,
-                        AutoScalingLifecycleNotifier.TERMINATE_ERROR, untracked);
+                recordFailedActivity(asg, Type.TERMINATE_ERROR, description + untracked, cause, e,
+                        withIds(selected, untracked));
             }
             return;
         }
@@ -868,8 +859,8 @@ public class AutoScalingReconciler {
         if (launchFailure instanceof AwsException) {
             String description = "Launching a new EC2 instance.";
             String message = statusMessage(launchFailure, " Launching EC2 instance failed.");
-            recordFailedActivity(asg, description + "  Status Reason: " + message,
-                    SCALE_OUT_CAUSE, message, description, AutoScalingLifecycleNotifier.LAUNCH_ERROR, List.of());
+            recordFailedActivity(asg, Type.LAUNCH_ERROR, description + "  Status Reason: " + message,
+                    SCALE_OUT_CAUSE, message, description, List.of());
             return false;
         }
         if (launchFailure != null) {
@@ -1072,9 +1063,8 @@ public class AutoScalingReconciler {
                 if (!refreshLaunch) {
                     throw launchFailure;
                 }
-                recordFailedActivity(asg, "Launching a replacement EC2 instance.",
-                        "An instance refresh requested replacement of active instances.", launchFailure,
-                        AutoScalingLifecycleNotifier.LAUNCH_ERROR, List.of());
+                recordFailedActivity(asg, Type.LAUNCH_ERROR, "Launching a replacement EC2 instance.",
+                        "An instance refresh requested replacement of active instances.", launchFailure, List.of());
                 return List.of();
             }
             instances = reservation.getInstances();
@@ -1231,15 +1221,14 @@ public class AutoScalingReconciler {
      * description already records it, whatever other activities were recorded after it. A
      * different error is recorded and sent to the group's topics, so the history carries the current reason.
      */
-    private void recordFailedActivity(AutoScalingGroup asg, String description, String cause, Exception failure,
-                                      String event, List<String> instanceIds) {
-        recordFailedActivity(asg, description, cause, statusMessage(failure, ""), description, event, instanceIds);
+    private void recordFailedActivity(AutoScalingGroup asg, Type type, String description, String cause,
+                                      Exception failure, List<AsgInstance> instances) {
+        recordFailedActivity(asg, type, description, cause, statusMessage(failure, ""), description, instances);
     }
 
-    /** {@code event} is the notification type told, once per instance in {@code instanceIds}, of a failure recorded. */
-    private void recordFailedActivity(AutoScalingGroup asg, String description, String cause,
-                                      String statusMessage, String descriptionPrefix, String event,
-                                      List<String> instanceIds) {
+    private void recordFailedActivity(AutoScalingGroup asg, Type type, String description, String cause,
+                                      String statusMessage, String descriptionPrefix,
+                                      List<AsgInstance> instances) {
         ScalingActivity previous = asgService.describeScalingActivities(asg.getRegion(), asg.getAutoScalingGroupName())
                 .stream()
                 .filter(activity -> activity.getDescription() != null
@@ -1253,7 +1242,24 @@ public class AutoScalingReconciler {
         ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
                 description, cause, "Failed");
         asgService.completeActivity(activity.getActivityId(), "Failed", statusMessage);
-        asgService.scalingFailed(asg, event, activity.getActivityId(), instanceIds);
+        tell(asg, type, activity, instances);
+    }
+
+    /** Tells the group's topics of {@code activity}, which stands as it is recorded whatever comes of that. */
+    private void tell(AutoScalingGroup asg, Type type, ScalingActivity activity, List<AsgInstance> instances) {
+        if (activity == null) {
+            return;
+        }
+        try {
+            notifications.send(asg, type, activity, instances);
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not send the {0} notifications of {1}", type.event(),
+                    asg.getAutoScalingGroupName());
+        }
+    }
+
+    private static List<AsgInstance> withIds(List<AsgInstance> instances, List<String> instanceIds) {
+        return instances.stream().filter(instance -> instanceIds.contains(instance.getInstanceId())).toList();
     }
 
     private static String statusMessage(Exception failure, String suffix) {

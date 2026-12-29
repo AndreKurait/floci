@@ -27,6 +27,7 @@ import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -48,17 +49,15 @@ public class AutoScalingEventPublisher {
     /** {@code instanceArn} is null for an event whose only resource is the group. */
     private record Event(Group group, String instanceArn, String type, String detail, Instant time) {}
 
-    private record Activity(String id, String cause, Instant started) {}
-
     final class Termination implements Consumer<Instance> {
         private final Group group;
-        private final Consumer<AutoScalingLifecycleNotifier.Scaling> listener;
-        private final Map<String, CompletableFuture<Activity>> activities = new LinkedHashMap<>();
+        private final BiConsumer<Instance, ScalingActivity> onceEnded;
+        private final Map<String, CompletableFuture<ScalingActivity>> activities = new LinkedHashMap<>();
 
         private Termination(Group group, List<String> instanceIds,
-                            Consumer<AutoScalingLifecycleNotifier.Scaling> listener) {
+                            BiConsumer<Instance, ScalingActivity> onceEnded) {
             this.group = group;
-            this.listener = listener;
+            this.onceEnded = onceEnded;
             instanceIds.forEach(id -> activities.put(id, new CompletableFuture<>()));
         }
 
@@ -66,25 +65,25 @@ public class AutoScalingEventPublisher {
             if (activity == null) {
                 return;
             }
-            Activity captured = new Activity(activity.getActivityId(), activity.getCause(), activity.getStartTime());
             instanceIds.forEach(id -> {
-                CompletableFuture<Activity> pendingActivity = activities.get(id);
+                CompletableFuture<ScalingActivity> pendingActivity = activities.get(id);
                 if (pendingActivity != null) {
-                    pendingActivity.complete(captured);
+                    pendingActivity.complete(activity);
                 }
             });
         }
 
         @Override
         public void accept(Instance instance) {
-            CompletableFuture<Activity> activity = activities.get(instance.getInstanceId());
+            CompletableFuture<ScalingActivity> activity = activities.get(instance.getInstanceId());
             if (activity == null) {
                 return;
             }
             activity.thenAccept(captured -> {
                 try {
-                    enqueue(group, instance, false, captured.id(), captured.cause(),
-                            captured.started(), clock.instant(), listener);
+                    if (enqueue(group, instance, false, captured) && onceEnded != null) {
+                        onceEnded.accept(instance, captured);
+                    }
                 } catch (RuntimeException failure) {
                     LOG.warnv(failure, "Could not queue Auto Scaling termination event for {0}",
                             instance.getInstanceId());
@@ -127,15 +126,9 @@ public class AutoScalingEventPublisher {
         }
     }
 
-    /**
-     * {@code listener} is told, once the event is queued, of an instance that has really started, which is what the
-     * group's notification topics are sent; it is null when nobody is told.
-     */
-    void launched(AutoScalingGroup group, Instance instance, ScalingActivity activity,
-                  Consumer<AutoScalingLifecycleNotifier.Scaling> listener) {
+    void launched(AutoScalingGroup group, Instance instance, ScalingActivity activity) {
         try {
-            enqueue(snapshot(group), instance, true, activity.getActivityId(), activity.getCause(),
-                    activity.getStartTime(), clock.instant(), listener);
+            enqueue(snapshot(group), instance, true, activity);
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not queue Auto Scaling launch event for {0}", instance.getInstanceId());
         }
@@ -170,12 +163,13 @@ public class AutoScalingEventPublisher {
 
     /**
      * Captures ownership before membership or the group is deleted. EC2 invokes this callback
-     * only after the request succeeded and native teardown established that the container is gone.
+     * only after the request succeeded and native teardown established that the container is gone;
+     * {@code onceEnded}, unless it is null, is told of each such instance once its event is queued.
      */
     Termination termination(AutoScalingGroup group, List<String> instanceIds,
-                            Consumer<AutoScalingLifecycleNotifier.Scaling> listener) {
+                            BiConsumer<Instance, ScalingActivity> onceEnded) {
         try {
-            return new Termination(snapshot(group), instanceIds, listener);
+            return new Termination(snapshot(group), instanceIds, onceEnded);
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not capture Auto Scaling event ownership for {0}",
                     group.getAutoScalingGroupName());
@@ -193,27 +187,27 @@ public class AutoScalingEventPublisher {
                 arn.region(), arn.accountId());
     }
 
-    private void enqueue(Group group, Instance instance, boolean launch, String activityId,
-                         String cause, Instant started, Instant ended,
-                         Consumer<AutoScalingLifecycleNotifier.Scaling> listener) {
+    /** Whether the instance is in the state the event tells of, which is queued only then. */
+    private boolean enqueue(Group group, Instance instance, boolean launch, ScalingActivity activity) {
         if (!group.account().equals(instance.getOwnerId()) || !group.region().equals(instance.getRegion())) {
             throw new IllegalArgumentException("EC2 instance does not belong to the event's account and Region");
         }
         String expectedState = launch ? "running" : "terminated";
         if (instance.getState() == null || !expectedState.equals(instance.getState().getName())) {
-            return;
+            return false;
         }
         String instanceId = instance.getInstanceId();
         // A backward wall-clock adjustment cannot put completion before its recorded activity start.
-        Instant settled = ended.isBefore(started) ? started : ended;
-        Instant completed = settled.truncatedTo(ChronoUnit.SECONDS);
+        Instant started = activity.getStartTime();
+        Instant ended = clock.instant();
+        Instant completed = (ended.isBefore(started) ? started : ended).truncatedTo(ChronoUnit.SECONDS);
         ObjectNode detail = mapper.createObjectNode();
         // AWS's successful scaling event examples retain InProgress in this member.
         detail.put("StatusCode", "InProgress");
         detail.put("Description", (launch ? "Launching a new EC2 instance: " : "Terminating EC2 instance: ")
                 + instanceId);
         detail.put("AutoScalingGroupName", group.name());
-        detail.put("ActivityId", activityId);
+        detail.put("ActivityId", activity.getActivityId());
         ObjectNode placement = detail.putObject("Details");
         if (instance.getPlacement() != null && instance.getPlacement().getAvailabilityZone() != null) {
             placement.put("Availability Zone", instance.getPlacement().getAvailabilityZone());
@@ -226,30 +220,13 @@ public class AutoScalingEventPublisher {
         detail.put("EndTime", completed.toString());
         detail.put("EC2InstanceId", instanceId);
         detail.put("StartTime", started.truncatedTo(ChronoUnit.SECONDS).toString());
-        detail.put("Cause", cause == null ? "" : cause);
+        detail.put("Cause", activity.getCause() == null ? "" : activity.getCause());
         detail.put("Origin", launch ? "EC2" : "AutoScalingGroup");
         detail.put("Destination", launch ? "AutoScalingGroup" : "EC2");
         String instanceArn = AwsArnUtils.Arn.of("ec2", group.region(), group.account(),
                 Ec2ResourceType.INSTANCE.prefix() + instanceId).toString();
         offer(new Event(group, instanceArn, launch ? LAUNCH : TERMINATE, detail.toString(), completed), instanceId);
-        if (listener != null) {
-            tell(listener, new AutoScalingLifecycleNotifier.Scaling(
-                    launch ? AutoScalingLifecycleNotifier.LAUNCH : AutoScalingLifecycleNotifier.TERMINATE,
-                    activityId, (launch ? "Launching a new EC2 instance: " : "Terminating EC2 instance: ") + instanceId,
-                    cause, started, settled, "InProgress", "", 50, instanceId, instance.getSubnetId(),
-                    instance.getPlacement() == null ? null : instance.getPlacement().getAvailabilityZone()));
-        }
-    }
-
-    /** The event is queued already, so whoever listens cannot take it back: a failure there is only logged. */
-    private static void tell(Consumer<AutoScalingLifecycleNotifier.Scaling> listener,
-                             AutoScalingLifecycleNotifier.Scaling scaling) {
-        try {
-            listener.accept(scaling);
-        } catch (RuntimeException failure) {
-            LOG.warnv(failure, "Could not queue the notifications of Auto Scaling event for {0}",
-                    scaling.instanceId());
-        }
+        return true;
     }
 
     private void offer(Event event, String instanceId) {

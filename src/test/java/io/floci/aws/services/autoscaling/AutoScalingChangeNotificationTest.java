@@ -38,7 +38,7 @@ class AutoScalingChangeNotificationTest {
     @ValueSource(booleans = {false, true})
     void completedLaunchSignalsOwningGroupWithoutPeriodicReconciliation(boolean compareAndSet) {
         AutoScalingService service = mock(AutoScalingService.class);
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(
                 service, mock(Ec2Service.class), mock(ElbV2Service.class));
         AutoScalingGroup group = new AutoScalingGroup();
         group.setRegion(CHANGE.region());
@@ -67,7 +67,7 @@ class AutoScalingChangeNotificationTest {
     @Test
     void aFailedLaunchLeavesItsGroupToTheNextSweep() {
         AutoScalingService service = mock(AutoScalingService.class);
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(
                 service, mock(Ec2Service.class), mock(ElbV2Service.class));
         AutoScalingGroup group = new AutoScalingGroup();
         group.setRegion(CHANGE.region());
@@ -100,7 +100,7 @@ class AutoScalingChangeNotificationTest {
             }
             return List.of();
         });
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(
                 service, mock(Ec2Service.class), mock(ElbV2Service.class));
         try {
             reconciler.onGroupChanged(CHANGE);
@@ -129,7 +129,7 @@ class AutoScalingChangeNotificationTest {
         AutoScalingService service = mock(AutoScalingService.class);
         when(service.describeAutoScalingGroups(CHANGE.region(), List.of(CHANGE.name())))
                 .thenThrow(new IllegalStateException("storage temporarily unavailable"));
-        AutoScalingReconciler reconciler = spy(new AutoScalingReconciler(
+        AutoScalingReconciler reconciler = spy(AutoScalingReconcilers.create(
                 service, mock(Ec2Service.class), mock(ElbV2Service.class)));
         try {
             reconciler.onGroupChanged(CHANGE);
