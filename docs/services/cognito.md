@@ -265,7 +265,7 @@ AWS.
 | DescribeIdentityProvider | Returns a registered identity provider. |
 | ListIdentityProviders | Lists a user pool's providers as name/type/date summaries, ordered by provider name. Returns up to `MaxResults` providers (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
 | UpdateIdentityProvider | Updates a provider's details, attribute mapping or identifiers. |
-| DeleteIdentityProvider | Deletes an identity provider from a user pool. |
+| DeleteIdentityProvider | Deletes an identity provider from a user pool and, as on AWS, takes it out of the `SupportedIdentityProviders` of the app clients that name it. |
 
 Providers can be used for generic OIDC and Google authorization-code sign-in. Floci routes the
 AWS-shaped `/oauth2/authorize` and `/oauth2/idpresponse` endpoints to the configured local
