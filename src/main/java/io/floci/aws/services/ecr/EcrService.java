@@ -798,9 +798,8 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             }
             return new PaginatedResult<>(describeRepositories(repositoryNames, registryId, region), null);
         }
-        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000.", 400);
-        }
+        Pagination.validatePageSize(maxResults, 100, 1000, "InvalidParameterException",
+                "maxResults must be between 1 and 1000.");
         if (nextToken != null && nextToken.isEmpty()) {
             throw invalidNextToken();
         }
