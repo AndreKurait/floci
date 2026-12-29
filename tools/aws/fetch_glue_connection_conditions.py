@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Vendor what the AWS Glue guide says glue:VpcIds, glue:SubnetIds and glue:SecurityGroupIds are read from into
+"""Vendor what the AWS Glue guide says the condition keys on a connection are read from into
 tools/aws/sources/glue-connection-condition-keys.json, a source of the request condition key table.
 
-The Service Authorization Reference gives each of the three keys a row, "Filters access by the ID of the VPC configured
-for the Glue job" one of them, and AWS's Service Reference lists them for CreateJob, UpdateJob and CreateSession:
+`glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds` are the network of the connections a job names. The Service
+Authorization Reference gives each of the three keys a row, "Filters access by the ID of the VPC configured for the
+Glue job" one of them, and AWS's Service Reference lists them for CreateJob, UpdateJob and CreateSession:
 
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsglue.html
 
@@ -17,6 +18,15 @@ So a key's value is what the connections the request names are configured with. 
 names its connections in the `Connections` of a `ConnectionsList`, and a connection has the subnet and the security
 groups of its `PhysicalConnectionRequirements`, "The subnet ID used by the connection." and "The security group ID list
 used by the connection.". The VPC is the one its subnet is in.
+
+`glue:InstanceUrl` and `glue:CredentialVendingMode` are what a CreateConnection or UpdateConnection request gives the
+connection: "Filters access by the URL and INSTANCE_URL connection property specified in the request". Those are names
+in the request's `ConnectionProperties`, a map; the guide shows them there, and says "Set the credential vending mode
+with the CREDENTIAL_VENDING_MODE connection property.":
+
+    https://docs.aws.amazon.com/glue/latest/dg/catalog-external-catalogs-databricks.html
+
+A key "specified in the request" has no value where the request leaves the property out, whatever Glue then takes.
 
 A page saying any of it in other words, the reference listing other actions, or botocore without one of the members or
 its words, fails the run. Nothing in the output is written by hand; regen_request_condition_keys.py reads it.
@@ -46,7 +56,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 KEYS_PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsglue.html"
 GUIDE = "https://docs.aws.amazon.com/glue/latest/dg/security_iam_id-based-policy-examples.html"
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/glue/glue.json"
-PAGES = (KEYS_PAGE, GUIDE, REFERENCE)
+PROPERTIES_GUIDE = "https://docs.aws.amazon.com/glue/latest/dg/catalog-external-catalogs-databricks.html"
+PAGES = (KEYS_PAGE, GUIDE, PROPERTIES_GUIDE, REFERENCE)
 OUTPUT = REPO_ROOT / "tools/aws/sources/glue-connection-condition-keys.json"
 # What --verify compares, the file's date aside.
 FIELDS = ("keys",)
@@ -69,6 +80,20 @@ KEYS: dict[str, tuple[str, tuple[str, str]]] = {
     "glue:VpcIds": ("Filters access by the ID of the VPC configured for the Glue job", SUBNET),
 }
 VPC_KEY = "glue:VpcIds"
+# The requests that give a connection its properties, and the map of names and values they give them in.
+GIVEN = ("CreateConnection", "UpdateConnection")
+PROPERTIES = "ConnectionInput.ConnectionProperties"
+# Each key of a connection's property: its row, the names of the properties, and what the guide says of one.
+PROPERTY_KEYS: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "glue:CredentialVendingMode": (
+        "Filters access by the credential vending mode connection property specified in the request",
+        ("CREDENTIAL_VENDING_MODE",),
+        "Set the credential vending mode with the CREDENTIAL_VENDING_MODE connection property."),
+    "glue:InstanceUrl": (
+        "Filters access by the URL and INSTANCE_URL connection property specified in the request",
+        ("INSTANCE_URL", "URL"),
+        "The INSTANCE_URL is your Databricks workspace URL"),
+}
 
 
 def fetch_url(url: str) -> str:
@@ -87,6 +112,10 @@ def _require_members(model: Mapping) -> None:
             raise ValueError(f"botocore's {operation} gives a connection no {member}")
         if words not in documented(model, operation, f"{holder}.{member}"):
             raise ValueError(f"botocore's {operation} no longer says \"{words}\" of a connection's {member}")
+    for operation in GIVEN:
+        given = member_shape(model, operation, PROPERTIES)
+        if given is None or given["type"] != "map" or model["shapes"][given["value"]["shape"]]["type"] != "string":
+            raise ValueError(f"botocore's {operation} has no map of texts in {PROPERTIES}")
 
 
 def build(fetch: Callable[[str], str], model: Mapping | None = None) -> dict:
@@ -96,11 +125,23 @@ def build(fetch: Callable[[str], str], model: Mapping | None = None) -> dict:
     reference = json.loads(fetch(REFERENCE))
     _require_members(model or load_model(latest_model_dir(resolve_botocore_data(None)[0], "glue")))
     keys = []
-    for key, (row, (member, words)) in KEYS.items():
+
+    def require(key: str, row: str, operations: list[str]) -> None:
         if described.get(key) != row:
             raise ValueError(f"{KEYS_PAGE} says {key} \"{described.get(key)}\", not \"{row}\"")
-        if listed(key, reference) != sorted(NAMES):
-            raise ValueError(f"the Service Reference lists {key} on {listed(key, reference)}, not on {sorted(NAMES)}")
+        if listed(key, reference) != operations:
+            raise ValueError(f"the Service Reference lists {key} on {listed(key, reference)}, not on {operations}")
+
+    said = text(fetch(PROPERTIES_GUIDE))
+    for key, (row, names, words) in PROPERTY_KEYS.items():
+        require(key, row, sorted(GIVEN))
+        if words not in said:
+            raise ValueError(f"{PROPERTIES_GUIDE} no longer says \"{words}\"")
+        keys.append({"key": key, "row": row, "words": words,
+                     "request": {operation: {"paths": [f"{PROPERTIES}.{name}" for name in names]}
+                                 for operation in GIVEN}})
+    for key, (row, (member, words)) in KEYS.items():
+        require(key, row, sorted(NAMES))
         keys.append({"key": key, "row": row,
                      "namedRecord": {"names": NAMES, "type": "connection", "member": member, "vpc": key == VPC_KEY},
                      "words": words})
@@ -109,7 +150,9 @@ def build(fetch: Callable[[str], str], model: Mapping | None = None) -> dict:
             "pages": list(PAGES),
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "Each key with its row and what holds its value (`namedRecord`): the member of the request of each "
+            "note": "Each key with its row and what holds its value: the properties of a connection's request "
+                    "(`request`), with the guide's words on one (`words`), or the connections a request names "
+                    "(`namedRecord`), which gives the member of the request of each "
                     "operation that names the connections (`names`), the member of a connection that is read "
                     "(`member`), with what botocore says of it (`words`), and whether the key is the VPC of the subnet "
                     f"there (`vpc`). The guide: {INFERRED}",

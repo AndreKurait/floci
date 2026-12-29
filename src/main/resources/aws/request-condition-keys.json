@@ -2045,7 +2045,9 @@
       "geo:DeviceIds"
     ],
     "glue:CreateConnection": [
-      "glue:ConnectionType"
+      "glue:ConnectionType",
+      "glue:CredentialVendingMode",
+      "glue:InstanceUrl"
     ],
     "glue:CreateJob": [
       "glue:SecurityGroupIds",
@@ -2058,7 +2060,9 @@
       "glue:VpcIds"
     ],
     "glue:UpdateConnection": [
-      "glue:ConnectionType"
+      "glue:ConnectionType",
+      "glue:CredentialVendingMode",
+      "glue:InstanceUrl"
     ],
     "glue:UpdateJob": [
       "glue:SecurityGroupIds",
@@ -6961,6 +6965,12 @@
       "ArrayOfString"
     ],
     "glue:ConnectionType": [
+      "String"
+    ],
+    "glue:CredentialVendingMode": [
+      "String"
+    ],
+    "glue:InstanceUrl": [
       "String"
     ],
     "glue:SecurityGroupIds": [
@@ -13541,11 +13551,25 @@
     "glue:CreateConnection": {
       "glue:ConnectionType": [
         "ConnectionInput.ConnectionType"
+      ],
+      "glue:CredentialVendingMode": [
+        "ConnectionInput.ConnectionProperties.CREDENTIAL_VENDING_MODE"
+      ],
+      "glue:InstanceUrl": [
+        "ConnectionInput.ConnectionProperties.INSTANCE_URL",
+        "ConnectionInput.ConnectionProperties.URL"
       ]
     },
     "glue:UpdateConnection": {
       "glue:ConnectionType": [
         "ConnectionInput.ConnectionType"
+      ],
+      "glue:CredentialVendingMode": [
+        "ConnectionInput.ConnectionProperties.CREDENTIAL_VENDING_MODE"
+      ],
+      "glue:InstanceUrl": [
+        "ConnectionInput.ConnectionProperties.INSTANCE_URL",
+        "ConnectionInput.ConnectionProperties.URL"
       ]
     },
     "identitystore:UpdateIdentityStore": {
@@ -20760,9 +20784,15 @@
       "DeviceIds.*": "Id"
     },
     "glue:CreateConnection": {
+      "ConnectionInput.ConnectionProperties.CREDENTIAL_VENDING_MODE": "ValueString",
+      "ConnectionInput.ConnectionProperties.INSTANCE_URL": "ValueString",
+      "ConnectionInput.ConnectionProperties.URL": "ValueString",
       "ConnectionInput.ConnectionType": "ConnectionType"
     },
     "glue:UpdateConnection": {
+      "ConnectionInput.ConnectionProperties.CREDENTIAL_VENDING_MODE": "ValueString",
+      "ConnectionInput.ConnectionProperties.INSTANCE_URL": "ValueString",
+      "ConnectionInput.ConnectionProperties.URL": "ValueString",
       "ConnectionInput.ConnectionType": "ConnectionType"
     },
     "identitystore:UpdateIdentityStore": {
@@ -25291,9 +25321,15 @@
       "DeviceIds.*": "string"
     },
     "glue:CreateConnection": {
+      "ConnectionInput.ConnectionProperties.CREDENTIAL_VENDING_MODE": "string",
+      "ConnectionInput.ConnectionProperties.INSTANCE_URL": "string",
+      "ConnectionInput.ConnectionProperties.URL": "string",
       "ConnectionInput.ConnectionType": "string"
     },
     "glue:UpdateConnection": {
+      "ConnectionInput.ConnectionProperties.CREDENTIAL_VENDING_MODE": "string",
+      "ConnectionInput.ConnectionProperties.INSTANCE_URL": "string",
+      "ConnectionInput.ConnectionProperties.URL": "string",
       "ConnectionInput.ConnectionType": "string"
     },
     "identitystore:UpdateIdentityStore": {

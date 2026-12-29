@@ -121,7 +121,8 @@ it. Two readings say which, and where:
   - `glue`: a request that defines a job or a session is checked with the VPC, the subnets and the security groups of
     the connections it names as `glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds`: the guide says a job's VPC
     setting is "inferred from the job "connections" field", so they are read from the stored connections
-    (`namedRecordKeys`).
+    (`namedRecordKeys`). One that defines a connection is checked with its `INSTANCE_URL` and `URL` property as
+    `glue:InstanceUrl` and with its `CREDENTIAL_VENDING_MODE` one as `glue:CredentialVendingMode`.
   - `batch`: a RegisterJobDefinition request is checked with the image, the user and the privileges of each container it
     defines, in `containerProperties`, a node range or a task, as `batch:Image`, `batch:User` and `batch:Privileged`,
     with its log driver and awslogs options as `batch:LogDriver` and `batch:AWSLogsGroup` and the like, and with those

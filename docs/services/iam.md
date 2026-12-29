@@ -6906,6 +6906,12 @@ floci populates:
   They count as unknown there, so an `Allow` with one does not apply and a `Deny` does.
   `tools/aws/fetch_glue_connection_conditions.py` vendors the rows into
   `tools/aws/sources/glue-connection-condition-keys.json`.
+- The AWS Glue keys on the properties of a connection, from the same reference and by the same script:
+  `glue:InstanceUrl`, "the URL and INSTANCE_URL connection property specified in the request", and
+  `glue:CredentialVendingMode`, the `CREDENTIAL_VENDING_MODE` one, of a `CreateConnection` or `UpdateConnection`, made
+  directly or by a stack. A request that gives both `URL` and `INSTANCE_URL` is checked with each of the two values, so
+  an `Allow` has to match both and a `Deny` either one. A request without the property gives its key no value, although
+  AWS Glue then takes `AWS_VENDED` as the mode.
 - The Auto Scaling keys on what a group is made with, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html)
   and the
