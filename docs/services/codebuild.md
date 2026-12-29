@@ -232,7 +232,21 @@ instead of the project's. `RetryBuild` starts the new build with the role and ke
 
 ## IAM Condition Keys
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the CodeBuild condition keys that name a path of request members are read from the member at that path, as the [user guide](https://docs.aws.amazon.com/codebuild/latest/userguide/action-context-keys.html) describes them: `codebuild:vpcConfig.vpcId` holds a `CreateProject` or `UpdateProject` request's `vpcConfig.vpcId`, and `codebuild:environment.environmentVariables.name` each of its environment variables' names. A key holding a variable is read under each identifier the request gives: `codebuild:secondarySources/mySecondSource.location` holds the location of the secondary source whose `sourceIdentifier` is `mySecondSource`, and the same goes for `secondaryArtifacts/${artifactIdentifier}`, `fileSystemLocations/${identifier}` and `environment.environmentVariables/${name}.value`. The buildspec keys, which the guide says check only that the field exists, and the keys of `StartBuild` and `StartBuildBatch`, which send `...Override` members, are not read yet.
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the CodeBuild condition keys that name a path of request members are read from the member at that path, as the [user guide](https://docs.aws.amazon.com/codebuild/latest/userguide/action-context-keys.html) describes them: `codebuild:vpcConfig.vpcId` holds a `CreateProject` or `UpdateProject` request's `vpcConfig.vpcId`, and `codebuild:environment.environmentVariables.name` each of its environment variables' names. A key holding a variable is read under each identifier the request gives: `codebuild:secondarySources/mySecondSource.location` holds the location of the secondary source whose `sourceIdentifier` is `mySecondSource`, and the same goes for `secondaryArtifacts/${artifactIdentifier}`, `fileSystemLocations/${identifier}` and `environment.environmentVariables/${name}.value`. A key that the Service Authorization Reference types as a boolean while its field is none, such as `codebuild:source.buildspec`, `codebuild:vpcConfig` or `codebuild:cache`, is `true` where the request has the field and absent where it has not, for a policy with the `Null` operator. A field given blank counts as not given, and an empty structure as given.
+
+A `StartBuild` or `StartBuildBatch` request is checked with the settings of its project that it overrides, and with nothing for those it leaves as they are:
+
+| Condition key | Read from |
+|---|---|
+| `codebuild:source.buildspec` | whether there is a `buildspecOverride` |
+| `codebuild:source.location`, `codebuild:source.insecureSsl` | `sourceLocationOverride`, `insecureSslOverride` |
+| `codebuild:source`, `codebuild:environment` | whether any setting of the source or the environment is overridden |
+| `codebuild:environment.image`, `computeType`, `type`, `privilegedMode`, `certificate` | `imageOverride`, `computeTypeOverride`, `environmentTypeOverride`, `privilegedModeOverride`, `certificateOverride` |
+| `codebuild:environment.environmentVariables/${name}.value` | the value `environmentVariablesOverride` gives that variable |
+| `codebuild:serviceRole`, `codebuild:encryptionKey` | `serviceRoleOverride`, `encryptionKeyOverride`, as the request gives them |
+| `codebuild:artifacts`, `codebuild:cache`, `codebuild:logsConfig` and the keys below them | `artifactsOverride`, `cacheOverride`, `logsConfigOverride` |
+
+A stack's `AWS::CodeBuild::Project` is checked with what its template gives, and has none of the keys of what the template leaves out, on an update too: "The policy enforces the VPC requirement when creating or updating projects." A switch the template leaves out, such as `PrivilegedMode`, is off, so a policy that wants it off allows the project.
 
 ## Configuration
 

@@ -1930,6 +1930,7 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ram-request-condition-keys.json tools/aws/fetch_ram_request_conditions.py tools/aws/test_fetch_ram_request_conditions.py \
+	tools/aws/sources/codebuild-request-condition-keys.json tools/aws/fetch_codebuild_conditions.py tools/aws/test_fetch_codebuild_conditions.py \
 	tools/aws/sources/swf-request-condition-keys.json tools/aws/fetch_swf_conditions.py tools/aws/test_fetch_swf_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/memorydb-condition-keys.json tools/aws/fetch_memorydb_conditions.py \
