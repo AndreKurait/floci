@@ -439,7 +439,7 @@ public class AwsJson11Controller {
                         ? marketplaceMeteringController.handle(action, request, region) : null;
             }
             case "sagemaker" -> sageMakerJsonHandler.handle(action, request, region, Caller.signer(authorization));
-            case "dms" -> dmsJsonHandler.handle(action, request, region);
+            case "dms" -> dmsJsonHandler.handle(action, request, region, Caller.signer(authorization));
             default -> null;
         };
     }

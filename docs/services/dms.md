@@ -211,6 +211,30 @@ uses for one naming none, and DMS has none; a replication instance whose create 
 group is checked on the account's `default` subnet group, which DMS puts it in. A condition on
 `aws:ResourceTag` reads the tags of an endpoint, an instance, a task, a certificate or a subnet group.
 
+### KMS keys {#kms-keys}
+
+`CreateEndpoint`, `CreateReplicationInstance` and `ImportCertificate` take the key that encrypts what they make as
+`KmsKeyId`, by its ID, its ARN or an alias. `CreateReplicationConfig` and `ModifyReplicationConfig` take it in
+`ComputeConfig`, and `CreateEndpoint` and `ModifyEndpoint` one more in `MongoDbSettings` and in `DocDbSettings`. Floci
+stores the key and encrypts nothing with it.
+
+- **The caller's permissions.** With IAM enforcement on, a caller who names a customer managed key also needs
+  `kms:DescribeKey`, `kms:CreateGrant`, `kms:Encrypt`, `kms:ReEncryptFrom` and `kms:ReEncryptTo` on it, which
+  [Setting an encryption key and specifying AWS KMS permissions](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Security.html#CHAP_Security.EncryptionKey)
+  allows the user of a custom KMS key. The guide doesn't say which request makes which use of the key, so Floci asks
+  for all of them each time. `kms:ListAliases`, which the guide allows too, lists the account's aliases and is not
+  asked for. What a stack makes needs them of whoever the stack acts as, and so does an update that gives it another
+  key. A request that names no key, or DMS's own AWS managed key, `alias/aws/dms`, asks for nothing.
+- **The key itself.** An asymmetric key is refused, as DMS "does not support the use of asymmetric encryption keys".
+  With IAM enforcement on so is a key that is disabled, pending deletion or not in the Region. With enforcement off such
+  a key is taken: AWS documents no answer for one.
+- **Conditions.** The requests carry `kms:ViaService` as `dms.<region>.amazonaws.com`, and the grant carries
+  `kms:GrantIsForAWSResource` as `true`. The guide says nothing else of them, so a policy that limits them by anything
+  else, such as `kms:GrantOperations` or an encryption context, refuses the request.
+
+Every refusal is `KMSKeyNotAccessibleFault` (400), "DMS cannot access the KMS key" in the API Reference, with the
+message of AWS KMS, which is Floci's choice. Floci creates no grant.
+
 ### Running replication tasks
 
 Floci moves data for a task through a migration worker for its pair of source and target
@@ -546,6 +570,8 @@ Stacks create `AWS::DMS::ReplicationSubnetGroup`, `AWS::DMS::ReplicationInstance
   instance where it is.
 - The roles in an endpoint's settings need `iam:PassRole` of whoever runs the stack operation, as they do for
   `CreateEndpoint`.
+- The KMS key of an endpoint, an instance or a replication config needs permissions of whoever the stack acts as, see
+  [KMS keys](#kms-keys).
 - `CdcStartTime` and `AllowMajorVersionUpgrade` are accepted and ignored, and an endpoint has no `ExternalId`.
 
 ## Configuration

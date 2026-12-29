@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.dms.model.DmsResource;
 import io.floci.aws.services.dms.model.ReplicationSubnetGroup;
 import io.floci.aws.services.dms.model.ResourceTag;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -20,14 +21,18 @@ public class DmsJsonHandler {
 
     private final DmsService service;
     private final ObjectMapper objectMapper;
+    private final DmsKeyAccess keyAccess;
 
     @Inject
-    public DmsJsonHandler(DmsService service, ObjectMapper objectMapper) {
+    public DmsJsonHandler(DmsService service, ObjectMapper objectMapper, DmsKeyAccess keyAccess) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.keyAccess = keyAccess;
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    /** @param caller who sent the request, asked for the permissions on an AWS KMS key it names */
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
+        keyAccess.require(action, caller, request, region);
         return switch (action) {
             case "CreateReplicationSubnetGroup" -> {
                 ObjectNode response = objectMapper.createObjectNode();

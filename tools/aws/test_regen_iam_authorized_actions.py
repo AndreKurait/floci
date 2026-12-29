@@ -10653,6 +10653,92 @@ def test_an_operation_two_pages_give_requests_for_fails():
         r._of_one_namespace({"lambda": {"Invoke": []}}, {"lambda": {"Invoke": []}})
 
 
+def key_action(name, *conditions, resources=("key",)):
+    return {"Name": name, "Resources": [{"Name": each} for each in resources],
+            "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *conditions]}
+
+
+DMS_REFERENCE = [
+    {"Name": "dms", "Operations": [{"Name": name} for name in ("CreateEndpoint", "ImportCertificate",
+                                                               "DeleteEndpoint")]},
+    {"Name": "kms", "Actions": [
+        key_action("CreateGrant", "kms:GrantIsForAWSResource", "kms:GrantOperations"),
+        key_action("DescribeKey", "kms:RequestAlias"), key_action("Encrypt", "kms:EncryptionContextKeys"),
+        key_action("ReEncryptFrom", "kms:ReEncryptOnSameKey"), key_action("ReEncryptTo", "kms:ReEncryptOnSameKey"),
+        key_action("ListAliases", resources=()), key_action("Decrypt")]}]
+DMS_SOURCE = {"required": {"actions": ["kms:ListAliases", "kms:DescribeKey", "kms:CreateGrant", "kms:Encrypt",
+                                       "kms:ReEncrypt*"]}}
+DMS_VIA = {"AWS Database Migration Service (AWS DMS)": "dms.AWS_region.amazonaws.com"}
+DMS_NEEDS = ("kms:DescribeKey", "kms:CreateGrant", "kms:Encrypt", "kms:ReEncryptFrom", "kms:ReEncryptTo")
+
+
+def dms_model(endpoint="dms", key="KmsKeyId", error="KMSKeyNotAccessibleFault"):
+    """botocore's model of DMS, whose endpoint holds a key in its settings alone."""
+    errors = [{"shape": error}]
+    return {"metadata": {"endpointPrefix": endpoint},
+            "operations": {"CreateEndpoint": {"input": {"shape": "Endpoint"}, "errors": errors},
+                           "ImportCertificate": {"input": {"shape": "Keyed"}, "errors": errors}, "DeleteEndpoint": {}},
+            "shapes": {"Endpoint": {"type": "structure", "members": {"DocDbSettings": {"shape": "Keyed"}}},
+                       "Keyed": {"type": "structure", "members": {key: {"shape": "Text"}}},
+                       "Text": {"type": "string"}}}
+
+
+def dms_handlers(create=DMS_NEEDS, update=DMS_NEEDS):
+    return {"AWS::DMS::Endpoint": {"handlers": {"create": list(create), "update": ["kms:Decrypt", *update]}}}
+
+
+def dms_forwarded(documents=DMS_REFERENCE, source=DMS_SOURCE, via=None, model=None, handlers=None):
+    return r.dms_forwarded(documents, source, DMS_VIA if via is None else via, model or dms_model(),
+                           handlers or dms_handlers())
+
+
+def test_a_request_giving_dms_a_key_needs_what_the_guide_grants_its_user():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "dms"}
+    uses = [{"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]},
+            {"action": "kms:CreateGrant", **use, "request": dict.fromkeys((*r.UNDOCUMENTED_GRANT, "Operations"))},
+            {"action": "kms:Encrypt", **use, "undocumented": ["kms:EncryptionContextKeys"]},
+            {"action": "kms:ReEncryptFrom", **use, "undocumented": ["kms:ReEncryptOnSameKey"]},
+            {"action": "kms:ReEncryptTo", **use, "undocumented": ["kms:ReEncryptOnSameKey"]}]
+    found = dms_forwarded()
+    # Not the listing of the account's aliases, and not an operation that names no key.
+    assert found == {"dms": {"CreateEndpoint": uses, "ImportCertificate": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert dms_forwarded(DMS_REFERENCE[1:]) == dms_forwarded(DMS_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_dms_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["dms"]
+    assert sorted(vendored) == ["CreateEndpoint", "CreateReplicationConfig", "CreateReplicationInstance",
+                                "ImportCertificate", "ModifyEndpoint", "ModifyReplicationConfig"]
+    assert {tuple(use["action"] for use in uses) for uses in vendored.values()} == {DMS_NEEDS}
+
+
+def test_the_vendored_dms_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_dms_kms_permissions(tmp_path / "dms-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"model": dms_model(endpoint="dms-data")}, "not the endpoint of its operations"),
+    ({"source": {"required": {"actions": ["kms:Wrap"]}}}, "does not list"),
+    ({"source": {"required": {"actions": ["kms:Wrap*"]}}}, "does not list"),
+    ({"source": {"required": {"actions": ["kms:ListAliases"]}}}, "don't both need"),
+    ({"handlers": dms_handlers(create=DMS_NEEDS[1:])}, "don't both need"),
+    ({"handlers": dms_handlers(update=())}, "don't both need"),
+    ({"documents": [DMS_REFERENCE[0], {"Name": "kms", "Actions": [
+        *DMS_REFERENCE[1]["Actions"][1:], key_action("CreateGrant", resources=("alias", "key"))]}]},
+     "does not give a key alone"),
+    ({"model": dms_model(key="KeyArn")}, "are \\[\\]"),
+    ({"model": dms_model(error="AccessDeniedFault")}, "of which \\[\\] answer"),
+])
+def test_a_dms_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        dms_forwarded(**changed)
+
+
 MSK_REFERENCE = [
     {"Name": "kafka", "Operations": [{"Name": name} for name in ("CreateCluster", "CreateClusterV2",
                                                                  "DescribeCluster")]},
