@@ -811,7 +811,7 @@ final class CfnProvisionerFixture {
                         mock(S3VectorsLogging.class), mock(CfnOperationCaller.class)));
             }
             if (s3TablesService != null) {
-                discovered.add(new S3TablesCfnProvisioner(s3TablesService));
+                discovered.add(new S3TablesCfnProvisioner(s3TablesService, mock(CfnOperationCaller.class)));
             }
             if (s3Service != null) {
                 discovered.add(new S3CfnProvisioner(s3Service));

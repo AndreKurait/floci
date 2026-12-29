@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.TableBucket;
@@ -58,10 +59,12 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     };
 
     private final S3TablesService service;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public S3TablesCfnProvisioner(S3TablesService service) {
+    public S3TablesCfnProvisioner(S3TablesService service, CfnOperationCaller operationCaller) {
         this.service = service;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -113,7 +116,8 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireUpdateCall(r, "s3tables:PutTableBucketMetricsConfiguration",
                     MAPPER.createObjectNode().put("tableBucketARN", arn));
         }
-        TableBucket created = service.createTableBucket(name, encryption, storageClass, tags, ctx.region());
+        TableBucket created = service.createTableBucket(name, encryption, storageClass, tags, ctx.region(),
+                operationCaller.caller(ctx.region()));
         recordBucket(r, created);
         CfnRollback.guarded(r, ctx, true, () -> delete(BUCKET_TYPE, created.getArn(), ctx.region()), () -> { },
                 () -> {
@@ -414,7 +418,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         if (desired == null) {
             service.deleteTableBucketEncryption(arn, region);
         } else {
-            service.putTableBucketEncryption(arn, desired, region);
+            service.putTableBucketEncryption(arn, desired, region, operationCaller.caller(region));
         }
     }
 
@@ -452,7 +456,10 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         }
         String arn = JsonNodes.asText(snapshot.path("arn"));
         String region = JsonNodes.asText(snapshot.path("region"));
-        reconcileEncryption(arn, stringMap(snapshot.path("encryption")), region);
+        Map<String, String> encryption = stringMap(snapshot.path("encryption"));
+        if (!Objects.equals(service.getTableBucket(arn, region).getEncryptionConfiguration(), encryption)) {
+            service.restoreTableBucketEncryption(arn, encryption, region);
+        }
         reconcileStorageClass(arn, stringMap(snapshot.path("storageClass")), region);
         if (snapshot.has("metrics")) {
             reconcileMetrics(arn, snapshot.path("metrics").asBoolean(false), region);

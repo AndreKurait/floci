@@ -133,6 +133,9 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
             if ("ConflictException".equals(e.getErrorCode())) {
                 throw IcebergRestException.alreadyExists("Table already exists: " + namespace + "." + name);
             }
+            if ("ForbiddenException".equals(e.getErrorCode())) {
+                throw IcebergRestException.refused(e);
+            }
             throw IcebergRestException.badRequest(e.getMessage());
         }
     }
