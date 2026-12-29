@@ -768,7 +768,7 @@ class IamIntegrationTest {
 
     @Test
     @Order(51)
-    void getAccessKeyLastUsedReturnsNeverUsedShape() {
+    void getAccessKeyLastUsedRefusesAKeyNeverIssued() {
         given()
             .formParam("Action", "GetAccessKeyLastUsed")
             .formParam("AccessKeyId", "AKIAIOSFODNN7EXAMPLE")
@@ -777,11 +777,11 @@ class IamIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
+            .statusCode(403)
             .contentType("application/xml")
-            .body("GetAccessKeyLastUsedResponse.GetAccessKeyLastUsedResult"
-                    + ".AccessKeyLastUsed.ServiceName", equalTo("N/A"))
-            .body(not(containsString("<UserName>")));
+            .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
+            .body("ErrorResponse.Error.Message", equalTo("User: arn:aws:iam::000000000000:root is not authorized to"
+                    + " perform iam:GetAccessKeyLastUsed on resource: access key AKIAIOSFODNN7EXAMPLE"));
     }
 
     @Test
@@ -801,6 +801,8 @@ class IamIntegrationTest {
             .statusCode(200)
             .body("GetAccessKeyLastUsedResponse.GetAccessKeyLastUsedResult.UserName",
                     equalTo("last-used-owner"))
+            .body("GetAccessKeyLastUsedResponse.GetAccessKeyLastUsedResult"
+                    + ".AccessKeyLastUsed.ServiceName", equalTo("N/A"))
             .body("GetAccessKeyLastUsedResponse.GetAccessKeyLastUsedResult"
                     + ".AccessKeyLastUsed.Region", equalTo("N/A"));
     }

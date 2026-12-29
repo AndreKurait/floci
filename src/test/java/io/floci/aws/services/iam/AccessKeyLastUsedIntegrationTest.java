@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.testing.AccessKeyUploads;
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -72,6 +73,30 @@ class AccessKeyLastUsedIntegrationTest {
             assertEquals("N/A", row.get("access_key_1_last_used_date"));
             assertEquals("N/A", row.get("access_key_1_last_used_region"));
             assertEquals("N/A", row.get("access_key_1_last_used_service"));
+        }
+    }
+
+    /** The caller's policies allow the operation on every user, and the refusal names the caller all the same. */
+    @Test
+    void aKeyTheAccountDoesNotHoldIsRefused() {
+        String account = account();
+        try (IamClient admin = admin(account); IamClient neighbour = admin(account())) {
+            Key caller = userWithKeys(admin, """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"iam:GetAccessKeyLastUsed",
+                     "Resource":"*"}]}""", 1).getFirst();
+            Key deleted = userWithKeys(admin, null, 1).getFirst();
+            Key foreign = userWithKeys(neighbour, null, 1).getFirst();
+            try (IamClient user = AwsTestClients.create(IamClient.builder(), caller.id(), caller.secret(),
+                    Region.US_EAST_1)) {
+                assertEquals(deleted.user(), user.getAccessKeyLastUsed(r -> r.accessKeyId(deleted.id())).userName());
+                admin.deleteAccessKey(r -> r.userName(deleted.user()).accessKeyId(deleted.id()));
+
+                for (String key : List.of(deleted.id(), foreign.id(), "AKIAIOSFODNN7EXAMPLE")) {
+                    AwsSdkErrors.assertAwsError("AccessDenied", 403, "User: arn:aws:iam::" + account + ":user/"
+                            + caller.user() + " is not authorized to perform iam:GetAccessKeyLastUsed on resource:"
+                            + " access key " + key, () -> user.getAccessKeyLastUsed(r -> r.accessKeyId(key)));
+                }
+            }
         }
     }
 
