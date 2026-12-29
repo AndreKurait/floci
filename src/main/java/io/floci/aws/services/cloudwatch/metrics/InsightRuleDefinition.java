@@ -112,7 +112,7 @@ public final class InsightRuleDefinition {
     }
 
     /** A field to look at and the one operator to look at it with. */
-    private static boolean isFilter(JsonNode node) {
+    public static boolean isFilter(JsonNode node) {
         return node.isObject() && node.size() == 2 && node.path("Match").isString()
                 && OPERATORS.entrySet().stream()
                 .anyMatch(operator -> node.has(operator.getKey())

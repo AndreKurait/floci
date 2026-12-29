@@ -859,14 +859,17 @@ aws logs put-retention-policy \
 ## Contributor Insights
 
 Floci evaluates JSON `CloudWatchLogRule` version 1 rules with `AggregateOn: Count`, one to four
-contribution keys, and up to four `StartsWith` filters. Filters use AND between fields and OR
-between prefixes. Field names and values are case sensitive. JSON dot paths and array indices
-are supported. Local log groups can be selected by exact name or a trailing wildcard.
+contribution keys, and up to four filters with the operators `In`, `NotIn`, `StartsWith`,
+`GreaterThan`, `LessThan`, `EqualTo`, `NotEqualTo` and `IsPresent`. All filters have to select an event.
+A field that an event does not have fits `IsPresent: false` only, and one that holds an object or an array
+fits no filter. Field names and values are case sensitive. JSON dot paths and array indices are supported.
+Local log groups can be selected by exact name or a trailing wildcard.
 Referenced numbers outside -1e9 to 1e9 do not contribute; contributor keys are limited to 1 KB.
 
 `PutInsightRule`, `DescribeInsightRules`, `EnableInsightRules`, `DisableInsightRules`,
 `DeleteInsightRules`, and `GetInsightRuleReport` use the same account- and Region-scoped records
-through both CloudWatch Query and JSON. A Region has up to 100 rules, and a definition is checked
+through both CloudWatch Query and JSON. A Region has up to 100 rules, or as many as
+`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_INSIGHT_RULES` says, and a definition is checked
 against the [rule syntax](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-RuleSyntax.html),
 which needs `Filters` even when the list is empty. An omitted state enables a new rule and preserves an
 existing rule's state. Only new ingestion contributes: enabling a rule does not scan old Logs,
@@ -889,7 +892,7 @@ is logged; Logs ingestion remains committed and those contributions are not retr
 Tags on `PutInsightRule` apply only on creation; use `TagResource` and `UntagResource` to change
 existing tags. `ListTagsForResource` returns the current tags.
 
-Rules with `Sum`, CLF, other filter operators, `LogGroupARNs`, other JSON paths or
+Rules with `Sum`, CLF, `LogGroupARNs`, other JSON paths or
 `ApplyOnTransformedLogs: true` are stored and not evaluated: `GetInsightRuleReport` answers
 `UnsupportedOperation` for them. Managed rules are unsupported. Changing contributor key paths after
 counts have accumulated is also unsupported, so existing history cannot be relabeled.

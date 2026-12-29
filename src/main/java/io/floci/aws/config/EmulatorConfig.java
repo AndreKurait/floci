@@ -3758,6 +3758,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<List<String>> storedInsightRuleSchemas();
 
         /**
+         * How many Contributor Insights rules an account can have in a Region. AWS raises its quota of 100 on request.
+         *
+         * Env var: FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_INSIGHT_RULES
+         */
+        @WithDefault("100")
+        int maxInsightRules();
+
+        /**
          * The prefix of condition keys that say which metric a request is about, for policies that hold a workload to
          * metrics of its own. With {@code example}, each metric of a PutMetricData, and a GetMetricStatistics, gives
          * {@code example:namespace}, {@code example:metricname}, {@code example:dimensions} (the names of its
