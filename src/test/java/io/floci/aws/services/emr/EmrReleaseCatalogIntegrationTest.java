@@ -120,15 +120,15 @@ class EmrReleaseCatalogIntegrationTest {
     void anUnknownReleaseLabelIsRefusedInEachOperationsOwnWording() {
         emr("DescribeReleaseLabel", "{\"ReleaseLabel\":\"emr-99.99.0\"}").then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("The release label isn't valid."))
+                .body("Message", equalTo("The release label isn't valid."))
                 .body("ErrorCode", equalTo("InvalidInputParameter"));
         emr("ListSupportedInstanceTypes", "{\"ReleaseLabel\":\"emr-99.99.0\"}").then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("The supplied release label is invalid: emr-99.99.0."))
+                .body("Message", equalTo("The supplied release label is invalid: emr-99.99.0."))
                 .body("ErrorCode", equalTo("INVALID_RELEASE_LABEL"));
         emr("ListSupportedInstanceTypes", "{}").then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("The supplied release label is invalid: null."))
+                .body("Message", equalTo("The supplied release label is invalid: null."))
                 .body("ErrorCode", equalTo("INVALID_RELEASE_LABEL"));
     }
 

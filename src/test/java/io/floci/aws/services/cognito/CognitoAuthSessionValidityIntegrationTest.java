@@ -119,10 +119,15 @@ class CognitoAuthSessionValidityIntegrationTest {
         assertRejectedBeforeResourceLookup(value, "SerializationException", "Expected integer or null");
     }
 
+    /** The member of an error's message: {@code Message} for a SerializationException, else {@code message}. */
+    private static String messageMember(String error) {
+        return "SerializationException".equals(error) ? "Message" : "message";
+    }
+
     private void assertRejectedWithoutMutatingClients(String value, String error, String message) throws Exception {
         cognitoAction("CreateUserPoolClient", createRequest(value))
                 .then().statusCode(400).body("__type", containsString(error))
-                .body("message", equalTo(message));
+                .body(messageMember(error), equalTo(message));
         assertEquals(0, cognitoJson("ListUserPoolClients", """
                 {"UserPoolId":"%s"}
                 """.formatted(poolId)).path("UserPoolClients").size());
@@ -132,7 +137,7 @@ class CognitoAuthSessionValidityIntegrationTest {
                 {"UserPoolId":"%s","ClientId":"%s","ClientName":"changed","AuthSessionValidity":%s}
                 """.formatted(poolId, clientId, value))
                 .then().statusCode(400).body("__type", containsString(error))
-                .body("message", equalTo(message));
+                .body(messageMember(error), equalTo(message));
         JsonNode stored = describeClient(clientId);
         assertEquals(10, stored.path("AuthSessionValidity").asInt());
         assertEquals("session-client", stored.path("ClientName").asString());
@@ -143,12 +148,12 @@ class CognitoAuthSessionValidityIntegrationTest {
         cognitoAction("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"missing-pool-client","AuthSessionValidity":%s}
                 """.formatted(missingPool, value)).then().statusCode(400)
-                .body("__type", containsString(error)).body("message", equalTo(message));
+                .body("__type", containsString(error)).body(messageMember(error), equalTo(message));
         for (String requestedPool : new String[]{missingPool, poolId}) {
             cognitoAction("UpdateUserPoolClient", """
                     {"UserPoolId":"%s","ClientId":"missing-client","AuthSessionValidity":%s}
                     """.formatted(requestedPool, value)).then().statusCode(400)
-                    .body("__type", containsString(error)).body("message", equalTo(message));
+                    .body("__type", containsString(error)).body(messageMember(error), equalTo(message));
         }
     }
 

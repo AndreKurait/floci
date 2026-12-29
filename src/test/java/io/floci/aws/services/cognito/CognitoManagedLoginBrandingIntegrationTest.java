@@ -270,7 +270,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("Unexpected value type in payload"));
+                .body("Message", equalTo("Unexpected value type in payload"));
 
         cognitoAction("CreateManagedLoginBranding", """
                 {

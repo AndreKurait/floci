@@ -137,7 +137,7 @@ class EmrPoliciesIntegrationTest {
                 .body("message", equalTo(IDLE_TIMEOUT_OUT_OF_RANGE));
         emr("PutAutoTerminationPolicy", cluster() + ",\"AutoTerminationPolicy\":{\"IdleTimeout\":60.5}}")
                 .then().statusCode(400).body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("IdleTimeout must be an integer"));
+                .body("Message", equalTo("IdleTimeout must be an integer"));
         emr("RunJobFlow", "{\"Name\":\"too-short\",\"AutoTerminationPolicy\":{\"IdleTimeout\":59},"
                 + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true}}")
                 .then().statusCode(400).body("__type", equalTo("ValidationException"))

@@ -380,7 +380,7 @@ class EmrResizeIntegrationTest {
                 .then().statusCode(200).body("Instances", hasSize(500));
         emr("ListInstances", "{\"ClusterId\":\"" + id + "\",\"Marker\":\"next\"}").then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("Invalid pagination token: next"));
+                .body("Message", equalTo("Invalid pagination token: next"));
 
         // A fleet's two capacities add up past an int, and its last page is as cheap as its first.
         String widest = emr("RunJobFlow", "{\"Name\":\"widest\",\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,"
@@ -426,7 +426,7 @@ class EmrResizeIntegrationTest {
                 + "\"TargetSpotCapacity\":1,\"InstanceTypeConfigs\":[{\"InstanceType\":\"m5.xlarge\"}]}}")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("Cluster " + groupsId + " uses instance groups, and instance fleets and"
+                .body("Message", equalTo("Cluster " + groupsId + " uses instance groups, and instance fleets and"
                         + " instance groups cannot coexist in a cluster."));
         emr("ListInstanceFleets", "{\"ClusterId\":\"" + groupsId + "\"}").then().statusCode(200)
                 .body("InstanceFleets", hasSize(0));

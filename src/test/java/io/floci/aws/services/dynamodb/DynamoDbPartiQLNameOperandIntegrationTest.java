@@ -369,7 +369,8 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
     private static String error(JsonNode body) {
         String type = body.path("__type").asString();
         String name = type.substring(type.indexOf('#') + 1).replace("Exception", "");
-        return ("Validation".equals(name) ? "" : name + ": ") + body.path("message").asString();
+        String message = body.path("TransactionCanceled".equals(name) ? "Message" : "message").asString();
+        return ("Validation".equals(name) ? "" : name + ": ") + message;
     }
 
     private static String label(JsonNode item) {

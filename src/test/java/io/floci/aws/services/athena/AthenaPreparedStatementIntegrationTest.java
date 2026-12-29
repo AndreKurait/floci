@@ -100,36 +100,36 @@ class AthenaPreparedStatementIntegrationTest {
                 .statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
                 .body("AthenaErrorCode", equalTo("INVALID_INPUT"))
-                .body("message", equalTo("Prepared Statement by_year already exists in WorkGroup team "));
+                .body("Message", equalTo("Prepared Statement by_year already exists in WorkGroup team "));
         assertEquals("SELECT 1", read("by_year").queryStatement());
         json("UpdatePreparedStatement", """
                 {"WorkGroup":"team","StatementName":"absent","QueryStatement":"SELECT 2"}""")
                 .statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"))
-                .body("message", equalTo("Prepared Statement absent does not exist in WorkGroup team "));
+                .body("Message", equalTo("Prepared Statement absent does not exist in WorkGroup team "));
         json("DeletePreparedStatement", """
                 {"WorkGroup":"team","StatementName":"absent"}""")
                 .statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"))
-                .body("message", equalTo("PreparedStatement absent was not found in WorkGroup team"));
+                .body("Message", equalTo("PreparedStatement absent was not found in WorkGroup team"));
         for (String action : List.of("CreatePreparedStatement", "UpdatePreparedStatement", "GetPreparedStatement",
                 "DeletePreparedStatement", "ListPreparedStatements")) {
             json(action, """
                     {"WorkGroup":"gone","StatementName":"by_year","QueryStatement":"SELECT 2"}""")
                     .statusCode(400)
                     .body("__type", equalTo("InvalidRequestException"))
-                    .body("message", equalTo("WorkGroup is not found."));
+                    .body("Message", equalTo("WorkGroup is not found."));
         }
         json("CreatePreparedStatement", """
                 {"WorkGroup":"team","StatementName":"by_month","QueryStatement":""}""")
                 .statusCode(400)
                 .body("AthenaErrorCode", equalTo("INVALID_INPUT"))
-                .body("message", equalTo("1 validation error detected: Value at 'queryStatement' failed to satisfy "
+                .body("Message", equalTo("1 validation error detected: Value at 'queryStatement' failed to satisfy "
                         + "constraint: Member must have length greater than or equal to 1"));
         json("ListPreparedStatements", """
                 {"WorkGroup":"team","NextToken":"nonsense"}""")
                 .statusCode(400)
-                .body("message", equalTo("The nextPageToken is malformed: nonsense"));
+                .body("Message", equalTo("The nextPageToken is malformed: nonsense"));
     }
 
     @Test

@@ -36,7 +36,7 @@ class GlueErrorMessagesIntegrationTest {
         GlueRequests.call(target, ACCOUNT, REGION, body)
                 .statusCode(400)
                 .body("__type", equalTo(code))
-                .body("message", equalTo(message));
+                .body("Message", equalTo(message));
     }
 
     private static String createDatabase() {

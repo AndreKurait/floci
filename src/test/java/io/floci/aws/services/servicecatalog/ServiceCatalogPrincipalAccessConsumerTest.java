@@ -152,7 +152,7 @@ class ServiceCatalogPrincipalAccessConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", Matchers.startsWith("OrganizationNodeType must be one of"));
+            .body("Message", Matchers.startsWith("OrganizationNodeType must be one of"));
     }
 
     @Test
