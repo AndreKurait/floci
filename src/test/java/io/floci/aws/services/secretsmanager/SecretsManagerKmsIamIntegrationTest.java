@@ -322,9 +322,10 @@ class SecretsManagerKmsIamIntegrationTest {
                 .getFirst().statusAsString()));
 
         asAdmin(admin -> {
-            assertEquals("InSync", admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+            assertEquals("InProgress", admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
                     to -> to.region(REPLICA.id()).kmsKeyId(replicaKey))).replicationStatus().getFirst()
                     .statusAsString());
+            assertInSync(replicaKey, admin, secret);
             return null;
         });
         String replica = secret.replace("us-east-1", REPLICA.id());
@@ -347,11 +348,15 @@ class SecretsManagerKmsIamIntegrationTest {
             asAdmin(admin -> admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
                     to -> to.region(REPLICA.id()).kmsKeyId(replicaKey))));
 
-            asUser(denied("kms:Decrypt", key), user -> assertInSync(replicaKey, user.replicateSecretToRegions(
-                    r -> r.secretId(secret).addReplicaRegions(to -> to.region(REPLICA.id()))).replicationStatus()));
+            asUser(denied("kms:Decrypt", key), user -> {
+                user.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                        to -> to.region(REPLICA.id())));
+                assertInSync(replicaKey, user, secret);
+            });
             asAdmin(admin -> {
-                assertInSync(replicaKey, admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
-                        to -> to.region(REPLICA.id()).kmsKeyId(disabled))).replicationStatus());
+                admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                        to -> to.region(REPLICA.id()).kmsKeyId(disabled)));
+                assertInSync(replicaKey, admin, secret);
                 return admin.putSecretValue(r -> r.secretId(secret).secretString("next"));
             });
 
@@ -362,7 +367,8 @@ class SecretsManagerKmsIamIntegrationTest {
         }
     }
 
-    private static void assertInSync(String key, List<ReplicationStatusType> statuses) {
+    private static void assertInSync(String key, SecretsManagerClient client, String secret) {
+        List<ReplicationStatusType> statuses = client.describeSecret(r -> r.secretId(secret)).replicationStatus();
         assertEquals(1, statuses.size());
         assertEquals("InSync", statuses.getFirst().statusAsString());
         assertEquals(key, statuses.getFirst().kmsKeyId());
