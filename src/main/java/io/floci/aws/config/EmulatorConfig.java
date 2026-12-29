@@ -1154,6 +1154,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** The PostgreSQL image of the databases of an app's backend. AWS has version 17. */
         @WithDefault("postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325")
         String databaseImage();
+
+        /** The PostgREST image that answers the Data API of an app's backend. */
+        @WithDefault("postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf")
+        String dataApiImage();
     }
 
     interface AmplifyUiBuilderServiceConfig {
