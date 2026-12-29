@@ -1777,14 +1777,17 @@ class AutoScalingServiceTest {
         AutoScalingGroupFixture.addInstance(service, REGION, "other-asg", "i-other", "InService",
                 "lt-original", "1");
         InstanceRefresh other = service.startInstanceRefresh(REGION, "other-asg", new InstanceRefresh());
-        if (terminate) {
-            removeReplacement(true);
-            assertEquals("Successful", refresh.getStatus());
-        } else {
-            assertThrows(AwsException.class, () -> removeReplacement(false));
-            assertEquals("InProgress", refresh.getStatus());
-        }
+
+        assertThrows(AwsException.class, () -> removeReplacement(terminate));
+
+        assertEquals("InProgress", refresh.getStatus());
         assertEquals(1, group.getDesiredCapacity());
+
+        group.setMinSize(0);
+        removeReplacement(terminate);
+
+        assertEquals("Successful", refresh.getStatus());
+        assertEquals(0, group.getDesiredCapacity());
         assertEquals("InProgress", other.getStatus());
         assertNull(other.getEndTime());
     }

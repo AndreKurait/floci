@@ -888,8 +888,8 @@ public class AutoScalingService implements PassedRoleLookup {
                 if (maxSize != null) { asg.setMaxSize(maxSize); }
                 if (desiredCapacity != null) {
                     asg.setDesiredCapacity(desiredCapacity);
-                } else {
-                    moveToNewLimits(asg, minSize, maxSize);
+                } else if (minSize != null || maxSize != null) {
+                    moveToLimits(asg);
                 }
                 if (defaultCooldown != null) { asg.setDefaultCooldown(defaultCooldown); }
                 if (updatedZones != null) { asg.setAvailabilityZones(new ArrayList<>(updatedZones)); }
@@ -949,13 +949,8 @@ public class AutoScalingService implements PassedRoleLookup {
      * A new minimum or maximum size that comes without a desired capacity becomes the desired capacity of a group that
      * does not keep it: https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_UpdateAutoScalingGroup.html
      */
-    private static void moveToNewLimits(AutoScalingGroup asg, Integer minSize, Integer maxSize) {
-        if (minSize != null && asg.getDesiredCapacity() < minSize) {
-            asg.setDesiredCapacity(minSize);
-        }
-        if (maxSize != null && asg.getDesiredCapacity() > maxSize) {
-            asg.setDesiredCapacity(maxSize);
-        }
+    private static void moveToLimits(AutoScalingGroup asg) {
+        asg.setDesiredCapacity(Math.clamp(asg.getDesiredCapacity(), asg.getMinSize(), asg.getMaxSize()));
     }
 
     private List<String> resolveAvailabilityZones(String region, List<String> availabilityZones, List<String> subnetIds) {
