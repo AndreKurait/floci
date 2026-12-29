@@ -101,10 +101,6 @@ abstract class CloudFormationHalfMadeUpdateFixture {
     private static final int PARTS = 7;
     private static final String HALF_MADE = "half-made-updates.tsv";
     private static final String OPEN = "open-half-made-updates.tsv";
-    /** Files that the audit leaves out, as other resources change them, too, by the types that keep their own there. */
-    private static final Map<String, String> OWN_FILES = Map.of("AWS::Config::", "|(?<![a-z-])config-",
-            "AWS::CloudWatch::", "|cwalarms", "AWS::ResourceExplorer2::", "|resourceexplorer2",
-            "AWS::Scheduler::", "|scheduler-groups");
     private static final ServiceCalls CALLS = new ServiceCalls();
     /** The call that makes the log group which {@link #withLater} adds. */
     private static final String LATER = "CloudWatchLogsService.createLogGroup#1";
@@ -579,13 +575,7 @@ abstract class CloudFormationHalfMadeUpdateFixture {
 
     /** The files that say nothing about a resource of {@code type}. */
     private static Pattern others(String type) {
-        String others = CloudFormationUpdateAuditTest.OTHER_FILES.pattern();
-        for (Map.Entry<String, String> own : OWN_FILES.entrySet()) {
-            if (type.startsWith(own.getKey())) {
-                others = others.replace(own.getValue(), "");
-            }
-        }
-        return Pattern.compile(others);
+        return Pattern.compile(CloudFormationUpdateAuditTest.otherFiles(type));
     }
 
     private static String create(CloudFormationClient client, String stack, String template) {

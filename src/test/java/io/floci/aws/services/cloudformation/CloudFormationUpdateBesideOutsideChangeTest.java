@@ -337,18 +337,11 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     }
 
     /**
-     * The files that say nothing about a resource of {@code type}. An alarm has a state besides, that changes. Some
-     * services keep their tags in the file of the tagging API.
+     * The files that say nothing about a resource of {@code type}. Some services keep their tags in the file of the
+     * tagging API.
      */
     private static Pattern otherFiles(String type) {
-        String others = CloudFormationUpdateAuditTest.OTHER_FILES.pattern().replace("tagging|", "");
-        for (Map.Entry<String, String> own : Map.of("AWS::CloudWatch::", "cwalarms|", "AWS::Config::",
-                "(?<![a-z-])config-|", "AWS::ResourceExplorer2::", "resourceexplorer2|").entrySet()) {
-            if (type.startsWith(own.getKey())) {
-                others = others.replace(own.getValue(), "");
-            }
-        }
-        return Pattern.compile(others);
+        return Pattern.compile(CloudFormationUpdateAuditTest.otherFiles(type).replace("tagging|", ""));
     }
 
     /**

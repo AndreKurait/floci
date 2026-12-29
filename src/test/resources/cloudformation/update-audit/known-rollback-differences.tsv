@@ -22,7 +22,7 @@ DatabaseStorage	ab	rds-instances.engineVersion	stays, as on AWS: its handler sen
 ECSCapacityProvider	both	ecs-capacity-providers.updateStatus	the status names the last change
 EMRServerlessApplication	ab	emr-serverless-applications.autoStopConfiguration	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-emrserverless/blob/2daba8e3f8d003bfcaf6f3f3f7b4ef36fd906184/aws-emrserverless-application/src/main/java/software/amazon/emrserverless/application/Translator.java#L603-L623
 EMRServerlessApplication	ab	emr-serverless-applications.maximumCapacity	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-emrserverless/blob/2daba8e3f8d003bfcaf6f3f3f7b4ef36fd906184/aws-emrserverless-application/src/main/java/software/amazon/emrserverless/application/Translator.java#L603-L623
-EMRStudio	ab	emr-studios.subnetIds[] = <id>	UpdateStudio takes no subnet away
+EMRStudio	ab	emr-studios.subnetIds[] = <SubnetB>	UpdateStudio takes no subnet away, https://docs.aws.amazon.com/emr/latest/APIReference/API_UpdateStudio.html
 EksClusterOneWay	ab	eks-clusters.version	the version of a cluster is not lowered
 EndpointServicePayer	ab	ec2-vpc-endpoint-services.payerResponsibility	written out as the default a resource has that never named it
 Fleet	both	ec2-fleets	a fleet keeps an entry for each of its changes

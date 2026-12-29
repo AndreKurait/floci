@@ -110,10 +110,11 @@ class CloudFormationUpdateAuditTest {
     /** How many tests the cases are shared among. */
     private static final int PARTS = 6;
 
+    private static final String CONFIG_FILES = "(?<![a-z-])config-(evaluations|recorder|tags)|";
+    private static final String EXPLORER_FILES = "resourceexplorer2-(?!views)|";
     /** Files that describe a stack, a point in time or a whole account, not the resource. */
     static final Pattern OTHER_FILES = Pattern.compile("cloudformation(?!-stackset(s|-instances)$)|"
-            + "cloudtrail-event|resourceexplorer2-(?!views)|cloudwatch-metric|"
-            + "(?<![a-z-])config-(evaluations|recorder|tags)|tagging|billing|"
+            + "cloudtrail-event|" + EXPLORER_FILES + "cloudwatch-metric|" + CONFIG_FILES + "tagging|billing|"
             + "(?<!route53-)health|route53-changes|cwlogs-streams|sqs-messages|cloudmap-operations|"
             + "eks-updates|codedeploy-deployment-configs|scheduler-schedule-runs|iam-sessions|"
             + "lightsail-operations");
@@ -132,7 +133,7 @@ class CloudFormationUpdateAuditTest {
             + "organizations-policies\\.attachmentorders|"
             + "availableipaddresscount|"
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
-            + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
+            + "cwalarms\\.state|loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
             + "proxyport|(rds|memorydb|elasticache)-[\\w-]+\\.\\w*endpoint\\.port|secretstring\\.port|"
             + "(memorydb|elasticache)-[\\w-]+\\.containerport|"
             + "neptune-(clusters|instances)\\.port|"
@@ -317,6 +318,7 @@ class CloudFormationUpdateAuditTest {
         // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
         // Its permission set stores the account's Identity Center instance, which Floci makes when it is first used.
         // Its rule groups start Cortex where Docker is there, whose image takes longer to pull than a case waits.
+        // Its schedule has the scheduler make the default group.
         String template = Files.readString(RESOURCES.resolve("common-stack.json"));
         client.createStack(request -> request.stackName("update-audit-common").templateBody(template));
         CfnStackWaits.awaitStatusWithin("update-audit-common", "CREATE_COMPLETE", Duration.ofMinutes(1));
@@ -532,6 +534,13 @@ class CloudFormationUpdateAuditTest {
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1)) {
             return kms.createKey(request -> request.multiRegion(true)).keyMetadata().arn();
         }
+    }
+
+    /** {@link #OTHER_FILES} but the ones where a resource of {@code type} is: one of a whole account, or its tags. */
+    static String otherFiles(String type) {
+        String own = type.startsWith("AWS::Config::") ? CONFIG_FILES
+                : type.startsWith("AWS::ResourceExplorer2::") ? EXPLORER_FILES : "";
+        return OTHER_FILES.pattern().replace(own, "");
     }
 
     /** Everything the services hold: "file key" to the record's JSON. */

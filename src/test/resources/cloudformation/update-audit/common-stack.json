@@ -37,6 +37,7 @@
     "KeyA": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}}},
     "KeyB": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}}},
     "QueueA": {"Type": "AWS::SQS::Queue"},
+    "Schedule": {"Type": "AWS::Scheduler::Schedule", "Properties": {"ScheduleExpression": "rate(1 hour)", "State": "DISABLED", "FlexibleTimeWindow": {"Mode": "OFF"}, "Target": {"Arn": {"Fn::GetAtt": ["QueueA", "Arn"]}, "RoleArn": {"Fn::GetAtt": ["RoleA", "Arn"]}}}},
     "QueueB": {"Type": "AWS::SQS::Queue"},
     "TopicA": {"Type": "AWS::SNS::Topic"},
     "TopicB": {"Type": "AWS::SNS::Topic"},
