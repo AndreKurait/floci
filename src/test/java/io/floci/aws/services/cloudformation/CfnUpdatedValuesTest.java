@@ -522,6 +522,64 @@ class CfnUpdatedValuesTest {
         return name -> CfnPropertyValues.part(name, triggers).get("");
     }
 
+    /**
+     * A request that changes another property has what the SDK's model requires of it all the same, and so has the one
+     * that undoes the change. Without its value, as in a record that an earlier version kept, nothing is decided by it.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            ApiGateway::Method | ApiKeyRequired | AuthorizationType | apigateway:Request/RouteAuthorizationType | "NONE"
+            ApiGateway::Method | ApiKeyRequired | AuthorizationType | apigateway:Request/RouteAuthorizationType \
+              | "AWS_IAM"
+            CodeBuild::SourceCredential | Username | ServerType | codebuild:serverType | "GITHUB"
+            CodeBuild::SourceCredential | Username | AuthType | codebuild:authType | "BASIC_AUTH"
+            ECS::Cluster | CapacityProviders | DefaultCapacityProviderStrategy | ecs:capacity-provider \
+              | [{"CapacityProvider": "arn:aws:ecs:us-east-1:000000000000:capacity-provider/a"}]
+            ECS::ClusterCapacityProviderAssociations | CapacityProviders | DefaultCapacityProviderStrategy \
+              | ecs:capacity-provider | [{"CapacityProvider": "arn:aws:ecs:us-east-1:000000000000:capacity-provider/a"}]
+            ElasticLoadBalancingV2::LoadBalancer | EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic \
+              | SecurityGroups | elasticloadbalancing:SecurityGroup | ["sg-1"]
+            Oam::Link | LinkConfiguration | ResourceTypes | oam:ResourceTypes | ["AWS::Logs::LogGroup"]
+            S3Tables::TableBucket | EncryptionConfiguration | EncryptionConfiguration/SSEAlgorithm \
+              | s3tables:SSEAlgorithm | "aws:kms"
+            SSM::ResourceDataSync | SyncSource | SyncType | ssm:SyncType | "SyncFromSource"
+            WAFv2::LoggingConfiguration | RedactedFields | LogDestinationConfigs | wafv2:LogDestinationResource \
+              | ["arn:aws:s3:::aws-waf-logs-a"]
+            """)
+    void aRequestHasWhatItRequiresThoughTheUpdateLeavesIt(String name, String changed, String left, String key,
+                                                          String value) {
+        String type = "AWS::" + name;
+        JsonNode held = tree(value);
+        JsonNode one = held.isArray() ? held.path(0) : held;
+        String has = one.path("CapacityProvider").asString(one.asString(""));
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "*", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"%s": "%s"}}}""";
+        Function<String, JsonNode> none = property -> null;
+        CfnUpdatedValues updated = new CfnUpdatedValues(none, none, only(left, held), false);
+
+        assertFalse(updated.gives(type, left));
+        for (CfnUpdatedValues each : List.of(updated, CfnUpdatedValues.undoing(updated.undo(type)))) {
+            assertThrows(AwsException.class,
+                    () -> update(deny.formatted(key, has), type, changed, Grant.GIVE, each));
+            assertDoesNotThrow(() -> update(deny.formatted(key, "other"), type, changed, Grant.GIVE, each));
+        }
+        assertDoesNotThrow(() -> update(deny.formatted(key, has), type, changed, Grant.GIVE,
+                new CfnUpdatedValues(none, none, false)));
+    }
+
+    /** What the model doesn't require of the request may be missing in one that changes another property. */
+    @Test
+    void aMemberThatTheRequestMayLeaveOutIsNotKnownOfWhatTheUpdateLeaves() {
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "*", "Resource": "*",
+                  "Condition": {"StringEquals": {"codebuild:username": "a"}}}""";
+        Function<String, JsonNode> none = property -> null;
+        CfnUpdatedValues updated = new CfnUpdatedValues(none, none, only("Username", text("a")), false);
+
+        assertDoesNotThrow(() -> update(deny, "AWS::CodeBuild::SourceCredential", "Token", Grant.GIVE, updated));
+    }
+
     @ParameterizedTest
     @CsvSource({"AWS::CodeBuild::SourceCredential, Token", "AWS::ElastiCache::ReplicationGroup, AuthToken"})
     void aSecretIsCheckedAndNotKept(String type, String property) {

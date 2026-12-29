@@ -224,8 +224,10 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
         allow(allowed);
         CfnStackWaits.updateStack(caller, name, blank, "UPDATE_COMPLETE");
         allow(denied);
+        // PutMethod requires the type, so a method that stays open is asked for as NONE again; UpdateRoute does not.
+        String stillOpen = route.contains("AWS::ApiGateway::Method") ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE";
         CfnStackWaits.updateStack(caller, name, openOrSigned(api, route,
-                ", \"AuthorizationType\": \"\", \"OperationName\": \"get\""), "UPDATE_COMPLETE");
+                ", \"AuthorizationType\": \"\", \"OperationName\": \"get\""), stillOpen);
         CfnStackWaits.updateStack(caller, name, signed, "UPDATE_COMPLETE");
     }
 

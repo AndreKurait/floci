@@ -109,6 +109,7 @@ public final class CfnHandlerRequests {
      *                     call reads
      * @param changed      as {@code conditions}, those of an update whose request is known to have the member only where
      *                     it changes the property
+     * @param kept         those of {@code changed} that the request also has where the update leaves the property
      * @param oneOf        what the names of the condition keys of {@code changed} start with where a request changes one
      *                     attribute, so that it has one of them, or null
      * @param added        the property, the part of one or the part of each entry of one that is a list, giving each
@@ -128,7 +129,7 @@ public final class CfnHandlerRequests {
      *                     gives
      */
     public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
-                       Map<String, String> changed, String oneOf, Map<String, String> added,
+                       Map<String, String> changed, List<String> kept, String oneOf, Map<String, String> added,
                        Map<String, String> taken, boolean requestTags, boolean tagsIncluded, String on, String unless,
                        boolean apart, List<String> with, List<String> without, Map<String, String> fixed) {
 
@@ -141,8 +142,8 @@ public final class CfnHandlerRequests {
         Need naming(Collection<String> named, String property) {
             Map<String, String> naming = new LinkedHashMap<>(members);
             named.forEach(member -> naming.put(member, property));
-            return new Need(action, call, naming, conditions, changed, oneOf, added, taken, requestTags, tagsIncluded,
-                    on, unless, apart, with, without, fixed);
+            return new Need(action, call, naming, conditions, changed, kept, oneOf, added, taken, requestTags,
+                    tagsIncluded, on, unless, apart, with, without, fixed);
         }
     }
 
@@ -778,7 +779,7 @@ public final class CfnHandlerRequests {
                     need.has("call") ? action(resourceType, need.path("call")) : null,
                     properties(resourceType, need.path("members")),
                     properties(resourceType, need.path("conditions")),
-                    properties(resourceType, need.path("changed")),
+                    properties(resourceType, need.path("changed")), texts(resourceType, need.path("kept")),
                     need.has("oneOf") ? text(resourceType, need.path("oneOf")) : null,
                     properties(resourceType, need.path("added")), properties(resourceType, need.path("taken")),
                     flag(resourceType, need, "requestTags"), flag(resourceType, need, "tagsIncluded"),

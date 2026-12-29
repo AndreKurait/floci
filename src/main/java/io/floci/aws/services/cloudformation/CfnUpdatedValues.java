@@ -24,13 +24,16 @@ import java.util.stream.Stream;
  */
 public final class CfnUpdatedValues {
 
-    static final CfnUpdatedValues NONE = new CfnUpdatedValues(property -> null, property -> null, false);
+    static final CfnUpdatedValues NONE = new CfnUpdatedValues(property -> null, property -> null,
+            property -> null, false);
 
     private static final String BEFORE = "before";
     private static final String AFTER = "after";
 
     private final Function<String, JsonNode> before;
     private final Function<String, JsonNode> after;
+    /** The value of a property, or of the part of one, that the update leaves as it is. */
+    private final Function<String, JsonNode> held;
     private final boolean again;
     /** The property whose change is asked for, or null where that is not told. */
     private final String asked;
@@ -39,16 +42,25 @@ public final class CfnUpdatedValues {
     /**
      * @param before the value the resource has of a property, or of the part of one, that the update writes
      * @param after  the one the update gives it
+     * @param held   the one the resource has of a property that the update does not write
      * @param again  whether those are written again that did not change
      */
-    public CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after, boolean again) {
-        this(before, after, again, null, need -> CfnRequestTags.Keys.UNKNOWN);
+    public CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after,
+                            Function<String, JsonNode> held, boolean again) {
+        this(before, after, held, again, null, need -> CfnRequestTags.Keys.UNKNOWN);
     }
 
-    private CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after, boolean again,
-                             String asked, Function<Need, CfnRequestTags.Keys> tags) {
+    /** The same where nothing is known of what the update does not write. */
+    public CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after, boolean again) {
+        this(before, after, property -> null, again);
+    }
+
+    private CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after,
+                             Function<String, JsonNode> held, boolean again, String asked,
+                             Function<Need, CfnRequestTags.Keys> tags) {
         this.before = before;
         this.after = after;
+        this.held = held;
         this.again = again;
         this.asked = asked;
         this.tags = tags;
@@ -56,7 +68,7 @@ public final class CfnUpdatedValues {
 
     /** What an update gives the requests that do {@code work}, giving tags or taking some, which are {@code tags}. */
     static CfnUpdatedValues of(CfnRequestTags tags, Work work) {
-        return new CfnUpdatedValues(NONE.before, NONE.after, false, null, need -> tags.of(need, work));
+        return new CfnUpdatedValues(NONE.before, NONE.after, NONE.held, false, null, need -> tags.of(need, work));
     }
 
     /** The condition keys of the tags in the request of {@code need}. */
@@ -66,12 +78,12 @@ public final class CfnUpdatedValues {
 
     /** The same for the requests that change {@code property}: one that takes one attribute has no other's. */
     CfnUpdatedValues of(String property) {
-        return new CfnUpdatedValues(before, after, again, property, tags);
+        return new CfnUpdatedValues(before, after, held, again, property, tags);
     }
 
     /** The same for a request that makes what the resource did not have, which is given all its values. */
     CfnUpdatedValues ofFirst() {
-        return new CfnUpdatedValues(name -> null, after, again, asked, tags);
+        return new CfnUpdatedValues(name -> null, after, held, again, asked, tags);
     }
 
     /** What the rollback of an update gives, of which {@link #undo} kept {@code kept}, or null for nothing. */
@@ -81,14 +93,15 @@ public final class CfnUpdatedValues {
         }
         JsonNode values = JacksonConfig.jsonMapper().readTree(kept);
         return new CfnUpdatedValues(property -> values.path(property).get(BEFORE),
-                property -> values.path(property).get(AFTER), false);
+                property -> values.path(property).get(AFTER), property -> values.path(property).get(AFTER), false);
     }
 
     /**
      * What {@link #undoing} needs of a resource of {@code resourceType} to put its values back, or null for nothing. A
      * secret is not kept, so putting one back is asked for without its value. A property that had none is kept where
      * the request that takes it away again gives a condition key the value it has without one. What the update takes
-     * away whole is made again, with all the values it had.
+     * away whole is made again, with all the values it had. What it leaves as it is is kept where the request has it
+     * all the same.
      */
     public String undo(String resourceType) {
         ObjectNode kept = JacksonConfig.jsonMapper().createObjectNode();
@@ -113,6 +126,12 @@ public final class CfnUpdatedValues {
                         }
                     }
                 });
+        CfnHandlerRequests.changing(resourceType).stream()
+                .flatMap(need -> need.kept().stream().map(need.changed()::get)).map(CfnHandlerRequests::whole)
+                .filter(property -> !kept.has(property) && !CfnHandlerRequests.secret(resourceType, property))
+                .filter(property -> isValue(held.apply(property))).distinct()
+                .forEach(property -> kept.putObject(property).set(BEFORE, held.apply(property))
+                        .set(AFTER, held.apply(property)));
         return kept.isEmpty() ? null : kept.toString();
     }
 
@@ -129,6 +148,8 @@ public final class CfnUpdatedValues {
      */
     List<String> unchangedDefaults(Need need) {
         return IamConditionContextResolver.defaultedKeys(need.call(), need.changed().entrySet().stream()
+                .filter(read -> !need.kept().contains(read.getKey())
+                        || !isValue(held.apply(CfnHandlerRequests.whole(read.getValue()))))
                 .filter(read -> same(read(before, read.getKey(), CfnHandlerRequests.whole(read.getValue())),
                         read(after, read.getKey(), CfnHandlerRequests.whole(read.getValue()))))
                 .map(Map.Entry::getKey).toList());
@@ -205,8 +226,10 @@ public final class CfnUpdatedValues {
     }
 
     private Stream<ObjectNode> entries(ObjectNode body, String resourceType, Need need) {
-        need.changed().forEach((member, property) -> CfnHandlerRequests.add(body, member, property,
-                whole -> given(resourceType, need, member, whole)));
+        need.changed().forEach((member, property) -> CfnHandlerRequests.add(body, member, property, whole -> {
+            JsonNode value = given(resourceType, need, member, whole);
+            return value == null && need.kept().contains(member) ? read(held, member, whole) : value;
+        }));
         String list = CfnHandlerRequests.listOfRequests(need.changed());
         JsonNode entries = list == null ? null : beside(CfnPropertyValues.entries(after.apply(list)),
                 again ? null : CfnPropertyValues.entries(before.apply(list)));
