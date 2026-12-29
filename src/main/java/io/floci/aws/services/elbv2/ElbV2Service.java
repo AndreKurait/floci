@@ -52,6 +52,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -117,6 +118,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      */
     public static final int CERTIFICATES_PER_LOAD_BALANCER = 25;
     private static final int REMEMBERED_DELETED_LISTENERS = 10_000;
+    static final int LISTENERS_PER_LOAD_BALANCER = 50;
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
     private static final List<String> TARGET_TYPES = List.of("lambda", "ip", "instance", "alb");
@@ -2468,29 +2470,32 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                     String sslPolicy, List<String> certificates,
                                     List<Action> defaultActions, List<String> alpnPolicy,
                                     MutualAuthentication mutualAuthentication, Map<String, String> initialTags) {
+        return createListener(false, region, lbArn, protocol, port, sslPolicy, certificates, defaultActions,
+                alpnPolicy, mutualAuthentication, initialTags);
+    }
+
+    /** {@link #createListener} for the API: with the settings of the listener that has the port, it gives that one. */
+    Listener createListenerRequest(String region, String lbArn, String protocol, Integer port, String sslPolicy,
+                                   List<String> certificates, List<Action> defaultActions, List<String> alpnPolicy,
+                                   MutualAuthentication mutualAuthentication, Map<String, String> initialTags) {
+        return createListener(true, region, lbArn, protocol, port, sslPolicy, certificates, defaultActions,
+                alpnPolicy, mutualAuthentication, initialTags);
+    }
+
+    private Listener createListener(boolean returnMatching, String region, String lbArn, String protocol, Integer port,
+                                    String sslPolicy, List<String> certificates, List<Action> defaultActions,
+                                    List<String> alpnPolicy, MutualAuthentication mutualAuthentication,
+                                    Map<String, String> initialTags) {
         validatePort(port, "port");
         ElbV2ActionRules.requireModel(defaultActions, "defaultActions");
         requireOneDefaultCertificate(certificates);
         requireGatewayListenerSettings(requireLoadBalancer(region, lbArn), protocol, port);
+        requireSecureForAlpn(protocol, alpnPolicy);
         ElbV2ActionRules.require(defaultActions, protocol);
         requireForwardTargetGroups(region, defaultActions);
         MutualAuthentication clients = mutualAuthenticationOf(region, protocol, mutualAuthentication);
 
         Map<String, Listener> regionListeners = listeners.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
-
-        // check duplicate port on same LB
-        boolean portExists = regionListeners.values().stream()
-                .filter(l -> l.getLoadBalancerArn().equals(lbArn))
-                .anyMatch(l -> Objects.equals(l.getPort(), port));
-        if (portExists) {
-            throw new AwsException("DuplicateListener",
-                    "A listener already exists on port " + port + " for this load balancer.", 400);
-        }
-
-        // Fail fast, then again under the guard the listener is published inside: this one keeps
-        // the error precedence, and only the one holding the lock is atomic with the write.
-        requireListenerCertificates(region, protocol, certificates);
-
         LoadBalancer lb = requireLoadBalancer(region, lbArn);
         String lbType = lb.getType() != null ? lb.getType() : "application";
         String typePrefix = lbTypePrefix(lbType);
@@ -2511,6 +2516,22 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         listener.setAlpnPolicy(alpnPolicy != null ? new ArrayList<>(alpnPolicy) : new ArrayList<>());
         listener.setMutualAuthentication(clients);
 
+        List<Listener> present = regionListeners.values().stream()
+                .filter(l -> l.getLoadBalancerArn().equals(lbArn)).toList();
+        Listener onPort = present.stream().filter(l -> Objects.equals(l.getPort(), port)).findFirst().orElse(null);
+        if (onPort != null) {
+            if (returnMatching && createSettings(onPort).equals(createSettings(listener))
+                    && tags.getOrDefault(onPort.getListenerArn(), Map.of()).equals(initialTags)) {
+                return onPort;
+            }
+            throw duplicateListener(lbArn);
+        }
+        requireRoomForListener(lbArn, present.size());
+
+        // Fail fast, then again under the guard the listener is published inside: this one keeps
+        // the error precedence, and only the one holding the lock is atomic with the write.
+        requireListenerCertificates(region, protocol, certificates);
+
         Rule defaultRule = buildDefaultRule(region, listenerArn, lb, lbId, listenerId, defaultActions);
         while (true) {
             requireListenerCertificates(region, protocol, certificates);
@@ -2519,6 +2540,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 synchronized (lb) {
                     requireCanonicalLoadBalancer(region, lb);
                     requireAvailableListenerPort(regionListeners, lbArn, listenerArn, port);
+                    requireRoomForListener(lbArn, lbToListeners.getOrDefault(lbArn, List.of()).size());
                     linkForwardTargetGroups(region, defaultActions, lbArn);
                     regionListeners.put(listenerArn, listener);
                     listeners.put(region, regionListeners);
@@ -2607,8 +2629,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 }
                 if (seconds < ElbV2DataPlane.MIN_TCP_IDLE_TIMEOUT_SECONDS
                         || seconds > ElbV2DataPlane.MAX_TCP_IDLE_TIMEOUT_SECONDS) {
-                    throw new AwsException("InvalidConfigurationRequest",
-                            "The attribute 'tcp.idle_timeout.seconds' must be between 60 and 6000", 400);
+                    throw new AwsException("ValidationError", "'" + ElbV2DataPlane.TCP_IDLE_TIMEOUT_ATTRIBUTE
+                            + "' value '" + value + "' must be between '60-6000' inclusive", 400);
                 }
             }
         }
@@ -2708,6 +2730,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             Listener initial = requireListener(region, listenerArn);
             LoadBalancer initialLb = requireLoadBalancer(region, initial.getLoadBalancerArn());
             requireGatewayListenerSettings(initialLb, protocol, port);
+            if (prior == null) {
+                requireSecureForAlpn(protocol != null ? protocol : initial.getProtocol(), alpnPolicy);
+            }
             ListenerState initialState = listenerState(initial, initialLb);
             requireAvailableListenerPort(listeners.getOrDefault(region, Map.of()), initial.getLoadBalancerArn(),
                     listenerArn, port != null ? port : initialState.port());
@@ -3570,7 +3595,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             if (remove) {
                 if (servesCertificates(expected.protocol()) && namesTheDefault) {
                     throw new AwsException("OperationNotPermitted",
-                            "The default listener certificate cannot be removed.", 400);
+                            "Default certificate cannot be removed", 400);
                 }
                 certificates.removeAll(requested);
             } else {
@@ -3649,7 +3674,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         if (held > CERTIFICATES_PER_LOAD_BALANCER) {
             throw new AwsException("TooManyCertificates",
-                    "You've reached the limit on the number of certificates per load balancer.", 400);
+                    "The maximum number of certificates has been reached", 400);
         }
     }
 
@@ -3676,16 +3701,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** A certificate {@code DescribeListenerCertificates} names, and the part it plays. */
     public record ListenerCertificate(String certificateArn, boolean isDefault) {}
 
-    /**
-     * The member both create and modify read as the listener's default certificate, where the
-     * reference says "You must provide exactly one certificate." No source gives the code a longer
-     * list is answered with, so it is the {@code ValidationError} this service answers a request
-     * shape with, which is Floci's reading.
-     */
+    /** For a list that takes one certificate, whose operations answer it with codes of their own. */
+    static String tooManyCertificates(List<String> certificates) {
+        return "Up to '1' certificate ARNs can be specified, but '" + certificates.size() + "' were specified";
+    }
+
     private static void requireOneDefaultCertificate(List<String> certificates) {
         if (certificates != null && certificates.size() > 1) {
-            throw new AwsException("ValidationError",
-                    ONE_CERTIFICATE_REQUIRED, 400);
+            throw new AwsException("TooManyCertificates", tooManyCertificates(certificates), 400);
         }
     }
 
@@ -3770,19 +3793,42 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                                      String listenerArn, Integer port) {
         if (regionListeners.values().stream().anyMatch(listener -> lbArn.equals(listener.getLoadBalancerArn())
                 && !listenerArn.equals(listener.getListenerArn()) && Objects.equals(listener.getPort(), port))) {
-            throw new AwsException("DuplicateListener",
-                    "A listener already exists on port " + port + " for this load balancer.", 400);
+            throw duplicateListener(lbArn);
         }
+    }
+
+    private static AwsException duplicateListener(String lbArn) {
+        return new AwsException("DuplicateListener",
+                "A listener already exists on this port for this load balancer '" + lbArn + "'", 400);
+    }
+
+    /** @param present how many listeners the load balancer has */
+    private static void requireRoomForListener(String lbArn, int present) {
+        if (present >= LISTENERS_PER_LOAD_BALANCER) {
+            throw new AwsException("TooManyListeners",
+                    "The maximum number of listeners on load balancer '" + lbArn + "' has been reached", 400);
+        }
+    }
+
+    /** What a repeated CreateListener must ask for again to be answered with the listener there is. */
+    private static List<Object> createSettings(Listener listener) {
+        return Arrays.asList(listener.getProtocol(), listener.getPort(), listener.getSslPolicy(),
+                listener.getDefaultCertificate(), JsonMapper.shared().valueToTree(listener.getDefaultActions()),
+                listener.getAlpnPolicy(), listener.getMutualAuthentication());
     }
 
     private static void requireGatewayListenerSettings(LoadBalancer loadBalancer, String protocol, Integer port) {
         if (port != null && "gateway".equals(loadBalancer.getType())) {
-            throw new AwsException("InvalidConfigurationRequest",
-                    "You can't specify a port for a Gateway Load Balancer.", 400);
+            throw new AwsException("ValidationError", "A port cannot be specified for gateway listeners", 400);
         }
         if (protocol != null && "gateway".equals(loadBalancer.getType())) {
-            throw new AwsException("InvalidConfigurationRequest",
-                    "You can't specify a protocol for a Gateway Load Balancer.", 400);
+            throw new AwsException("ValidationError", "A protocol cannot be specified for gateway listeners", 400);
+        }
+    }
+
+    private static void requireSecureForAlpn(String protocol, List<String> alpnPolicy) {
+        if (alpnPolicy != null && !alpnPolicy.isEmpty() && !servesCertificates(protocol)) {
+            throw new AwsException("ValidationError", "ALPN policy cannot be set for non secure listeners", 400);
         }
     }
 

@@ -68,7 +68,8 @@ public class ElbV2QueryHandler {
         ACCOUNT_LIMITS.put("network-load-balancers", "50");
         ACCOUNT_LIMITS.put("gateway-load-balancers", "100");
         ACCOUNT_LIMITS.put("target-groups", "3000");
-        ACCOUNT_LIMITS.put("listeners-per-application-load-balancer", "50");
+        ACCOUNT_LIMITS.put("listeners-per-application-load-balancer",
+                String.valueOf(ElbV2Service.LISTENERS_PER_LOAD_BALANCER));
         ACCOUNT_LIMITS.put("rules-per-application-load-balancer", "100");
         ACCOUNT_LIMITS.put("target-groups-per-application-load-balancer", "100");
         ACCOUNT_LIMITS.put("targets-per-application-load-balancer", "1000");
@@ -571,7 +572,7 @@ public class ElbV2QueryHandler {
         List<String> alpnPolicy = memberList(p, "AlpnPolicy");
         Map<String, String> tags = parseTags(p);
 
-        Listener listener = service.createListener(region, lbArn, protocol, port, sslPolicy,
+        Listener listener = service.createListenerRequest(region, lbArn, protocol, port, sslPolicy,
                 certs, defaultActions, alpnPolicy, parseMutualAuthentication(p), tags);
 
         String xml = new XmlBuilder()
@@ -942,7 +943,7 @@ public class ElbV2QueryHandler {
 
     private Response handleAddListenerCertificates(MultivaluedMap<String, String> p, String region) {
         String listenerArn = p.getFirst("ListenerArn");
-        List<String> certs = parseCertificateList(p, "Certificates");
+        List<String> certs = oneCertificate(p);
         List<String> certificateList = service.addListenerCertificates(region, listenerArn, certs);
 
         XmlBuilder xml = new XmlBuilder()
@@ -959,9 +960,18 @@ public class ElbV2QueryHandler {
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
     }
 
+    /** The certificate to add or to remove, one in each call. */
+    private static List<String> oneCertificate(MultivaluedMap<String, String> p) {
+        List<String> certificates = parseCertificateList(p, "Certificates");
+        if (certificates.size() > 1) {
+            throw new AwsException("ValidationError", ElbV2Service.tooManyCertificates(certificates), 400);
+        }
+        return certificates;
+    }
+
     private Response handleRemoveListenerCertificates(MultivaluedMap<String, String> p, String region) {
         String listenerArn = p.getFirst("ListenerArn");
-        List<String> certs = parseCertificateList(p, "Certificates");
+        List<String> certs = oneCertificate(p);
         service.removeListenerCertificates(region, listenerArn, certs);
         return voidResponse("RemoveListenerCertificatesResponse");
     }

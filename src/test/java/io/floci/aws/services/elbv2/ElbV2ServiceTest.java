@@ -1479,7 +1479,7 @@ class ElbV2ServiceTest {
 
         AwsException createError = assertThrows(AwsException.class, () -> service.createListener(
                 REGION, lbArn, "GENEVE", port, null, List.of(), List.of(), List.of(), Map.of()));
-        assertEquals("InvalidConfigurationRequest", createError.getErrorCode());
+        assertEquals("ValidationError", createError.getErrorCode());
         assertTrue(service.describeListeners(REGION, lbArn, null).isEmpty());
         verifyNoInteractions(dataPlane);
 
@@ -1489,7 +1489,7 @@ class ElbV2ServiceTest {
         clearInvocations(dataPlane);
         AwsException modifyError = assertThrows(AwsException.class, () -> service.modifyListener(
                 REGION, listener.getListenerArn(), "TCP", port, null, null, null, null));
-        assertEquals("InvalidConfigurationRequest", modifyError.getErrorCode());
+        assertEquals("ValidationError", modifyError.getErrorCode());
         assertNull(listener.getPort());
         assertEquals(originalProtocol, listener.getProtocol());
         verifyNoInteractions(dataPlane);
@@ -1505,7 +1505,7 @@ class ElbV2ServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> service.createListener(
                 REGION, lbArn, protocol, null, null, List.of(), List.of(), List.of(), Map.of()));
 
-        assertEquals("InvalidConfigurationRequest", error.getErrorCode());
+        assertEquals("ValidationError", error.getErrorCode());
         assertTrue(service.describeListeners(REGION, lbArn, null).isEmpty());
         verifyNoInteractions(dataPlane);
     }
@@ -1523,7 +1523,7 @@ class ElbV2ServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> service.modifyListener(
                 REGION, listener.getListenerArn(), protocol, null, null, null, null, null));
 
-        assertEquals("InvalidConfigurationRequest", error.getErrorCode());
+        assertEquals("ValidationError", error.getErrorCode());
         assertEquals(originalProtocol, listener.getProtocol());
         assertNull(listener.getPort());
         verifyNoInteractions(dataPlane);
@@ -1575,7 +1575,7 @@ class ElbV2ServiceTest {
         String listenerArn = service.createListener(REGION, lbArn, "HTTP", 80, null, List.of(),
                 List.of(), List.of(), Map.of()).getListenerArn();
         Listener prior = copy(listenerArn);
-        service.modifyListener(REGION, listenerArn, "HTTP", 8080, "ELBSecurityPolicy-2016-08",
+        service.modifyListener(REGION, listenerArn, "HTTPS", 8080, "ELBSecurityPolicy-2016-08",
                 List.of(HELD_CERTIFICATE), List.of(), List.of("HTTP1Only"));
 
         service.restoreListenerSettings(REGION, listenerArn, prior);
@@ -1905,15 +1905,15 @@ class ElbV2ServiceTest {
 
         AwsException tooLow = assertThrows(AwsException.class, () ->
                 service.modifyListenerAttributes(REGION, listenerArn, Map.of("tcp.idle_timeout.seconds", "1")));
-        assertEquals("InvalidConfigurationRequest", tooLow.getErrorCode());
+        assertEquals("ValidationError", tooLow.getErrorCode());
 
         AwsException tooHigh = assertThrows(AwsException.class, () ->
                 service.modifyListenerAttributes(REGION, listenerArn, Map.of("tcp.idle_timeout.seconds", "6001")));
-        assertEquals("InvalidConfigurationRequest", tooHigh.getErrorCode());
+        assertEquals("ValidationError", tooHigh.getErrorCode());
 
         AwsException nonNumeric = assertThrows(AwsException.class, () ->
                 service.modifyListenerAttributes(REGION, listenerArn, Map.of("tcp.idle_timeout.seconds", "abc")));
-        assertEquals("InvalidConfigurationRequest", nonNumeric.getErrorCode());
+        assertEquals("ValidationError", nonNumeric.getErrorCode());
 
         service.modifyListenerAttributes(REGION, listenerArn, Map.of("tcp.idle_timeout.seconds", "120"));
         assertEquals("120", service.describeListenerAttributes(REGION, listenerArn).get("tcp.idle_timeout.seconds"));

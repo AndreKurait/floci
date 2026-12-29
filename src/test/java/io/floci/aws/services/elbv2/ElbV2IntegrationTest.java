@@ -11,6 +11,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.Locale;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -78,6 +79,7 @@ class ElbV2IntegrationTest {
     @ParameterizedTest
     @CsvSource({"Port,6081", "Protocol,GENEVE", "Protocol,TCP"})
     void gatewayListenerRejectionsPreservePortlessListener(String field, String value) {
+        String refusal = "A " + field.toLowerCase(Locale.ROOT) + " cannot be specified for gateway listeners";
         String gatewayArn = given().header("Authorization", AUTH)
                 .formParam("Action", "CreateLoadBalancer")
                 .formParam("Name", "gateway-listener-port")
@@ -100,7 +102,8 @@ class ElbV2IntegrationTest {
                     .formParam("Action", "CreateListener").formParam("LoadBalancerArn", gatewayArn)
                     .formParams(forward).formParam(field, value)
                     .when().post("/").then().statusCode(400)
-                    .body("ErrorResponse.Error.Code", equalTo("InvalidConfigurationRequest"));
+                    .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                    .body("ErrorResponse.Error.Message", equalTo(refusal));
             given().header("Authorization", AUTH)
                     .formParam("Action", "DescribeListeners").formParam("LoadBalancerArn", gatewayArn)
                     .when().post("/").then().statusCode(200)
@@ -114,7 +117,8 @@ class ElbV2IntegrationTest {
                     .formParam("Action", "ModifyListener").formParam("ListenerArn", gatewayListener)
                     .formParam(field, value)
                     .when().post("/").then().statusCode(400)
-                    .body("ErrorResponse.Error.Code", equalTo("InvalidConfigurationRequest"));
+                    .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                    .body("ErrorResponse.Error.Message", equalTo(refusal));
             given().header("Authorization", AUTH)
                     .formParam("Action", "DescribeListeners").formParam("ListenerArns.member.1", gatewayListener)
                     .when().post("/").then().statusCode(200)
@@ -1111,14 +1115,16 @@ class ElbV2IntegrationTest {
                 .formParam("LoadBalancerArn", lbArn)
                 .formParam("Protocol", "HTTP")
                 .formParam("Port", "80")
-                .formParam("DefaultActions.member.1.Type", "forward")
-                .formParam("DefaultActions.member.1.TargetGroupArn", tgArn)
+                .formParam("DefaultActions.member.1.Type", "fixed-response")
+                .formParam("DefaultActions.member.1.FixedResponseConfig.StatusCode", "200")
                 .header("Authorization", AUTH)
             .when()
                 .post("/")
             .then()
                 .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("DuplicateListener"));
+                .body("ErrorResponse.Error.Code", equalTo("DuplicateListener"))
+                .body("ErrorResponse.Error.Message", equalTo(
+                        "A listener already exists on this port for this load balancer '" + lbArn + "'"));
     }
 
     @Test
