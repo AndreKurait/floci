@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -86,13 +87,36 @@ public class CallerKeyRequests {
      * @throws AwsException what AWS KMS answers the service with
      */
     public String requireDataKey(List<Forwarded> uses, Caller caller, String key, String holderArn) {
+        return requireDataKey(uses, caller, key, holderArn, refusal -> true);
+    }
+
+    /**
+     * As {@link #requireDataKey(List, Caller, String, String)}, for a service whose answer to a key that is not
+     * enabled no AWS source gives. With IAM enforcement on AWS KMS refuses the requests for such a key, whoever may
+     * make them. With it off no request is made, and the key is taken.
+     */
+    public String requireKey(List<Forwarded> uses, Caller caller, String key, String holderArn) {
+        return requireDataKey(uses, caller, key, holderArn, refusal -> forwarded.enforces() || !isOfItsState(refusal));
+    }
+
+    /**
+     * As {@link #requireKey(List, Caller, String, String)}, with the requests the table gives {@code operation}.
+     *
+     * @param operation the service's operation, {@code dsql:CreateCluster}
+     */
+    public String requireKey(String operation, Caller caller, String key, String holderArn) {
+        return requireKey(uses(operation), caller, key, holderArn);
+    }
+
+    private String requireDataKey(List<Forwarded> uses, Caller caller, String key, String holderArn,
+                                  Predicate<KeyRefusal> counts) {
         AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
         String keyRegion = AwsArnUtils.isArnFor(key, "kms") ? AwsArnUtils.parse(key).region() : holder.region();
         if (!holder.region().equals(keyRegion)) {
             throw new AwsException("NotFoundException", "Invalid arn " + keyRegion, 400);
         }
         Optional<AwsException> refused = kms.dataKeyRefusal(key, holder.accountId(), holder.region())
-                .map(KeyRefusal::error);
+                .filter(counts).map(KeyRefusal::error);
         authorize(uses, caller, key, holderArn, Map.of(), refused::orElse);
         if (refused.isPresent()) {
             throw refused.get();
@@ -124,6 +148,14 @@ public class CallerKeyRequests {
                 .filter(arn -> kms.isAwsManagedKeyOf(arn, service, holder.accountId()));
         List<Forwarded> uses = uses(operation);
         return requireDataKey(managed.isPresent() ? List.of() : uses, caller, managed.orElse(key), holderArn);
+    }
+
+    /** Whether AWS KMS refuses the key for not being enabled, and not for its kind or for not being there. */
+    private static boolean isOfItsState(KeyRefusal refusal) {
+        return switch (refusal.error().getErrorCode()) {
+            case "DisabledException", "KMSInvalidStateException" -> true;
+            default -> false;
+        };
     }
 
     /**

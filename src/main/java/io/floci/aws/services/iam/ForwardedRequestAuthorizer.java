@@ -140,6 +140,11 @@ public class ForwardedRequestAuthorizer {
         this.resourceArns = resourceArns;
     }
 
+    /** Whether requests are decided: with IAM enforcement off each one is allowed. */
+    public boolean enforces() {
+        return iamEnforcementFilter.enforces();
+    }
+
     /** As {@link #decide(Caller, List, String, String, Map)}, for requests the table gives every value of. */
     public Decision decide(Caller caller, List<Forwarded> uses, String name, String holderArn) {
         return decide(caller, uses, name, holderArn, Map.of());
