@@ -10480,6 +10480,82 @@ def test_an_agentcore_guide_the_generator_cannot_read_fails_rather_than_dropping
         agentcore_forwarded(**changed)
 
 
+# The AgentCore developer guide on the key of a gateway, as tools/aws/fetch_agentcore_kms_permissions.py copies it.
+GATEWAY_VIA = {"viaService": "bedrock-agentcore.us-east-1.amazonaws.com"}
+GATEWAY_CONTEXT = {"context": {"key": "aws:bedrock-agentcore-gateway:arn", "service": "bedrock-agentcore",
+                               "resource": "gateway"}}
+GATEWAY_GRANT = {"grant": {"constraint": "EncryptionContextSubset", "operations": ["Decrypt"]}}
+GATEWAY_STATEMENTS = [{"actions": ["kms:DescribeKey"], **GATEWAY_VIA},
+                      {"actions": ["kms:CreateGrant"], **GATEWAY_VIA, **GATEWAY_CONTEXT, **GATEWAY_GRANT},
+                      {"actions": ["kms:GenerateDataKey"], **GATEWAY_VIA, **GATEWAY_CONTEXT}]
+GATEWAY_REFERENCE = [
+    {"Name": "bedrock-agentcore", "Resources": [{"Name": "gateway"}, {"Name": "memory"}]},
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *keys]}
+        for name, keys in {
+            "DescribeKey": ["kms:RequestAlias"],
+            "GenerateDataKey": ["kms:EncryptionAlgorithm", "kms:EncryptionContext:${EncryptionContextKey}",
+                                "kms:EncryptionContextKeys"],
+            "CreateGrant": ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys",
+                            "kms:GrantConstraintSourceArn", "kms:GrantConstraintType", "kms:GrantIsForAWSResource",
+                            "kms:GrantOperations", "kms:GranteePrincipal", "kms:GranteeServicePrincipal",
+                            "kms:RetiringPrincipal", "kms:RetiringServicePrincipal"]}.items()]}]
+
+
+def gateway_keys(documents=GATEWAY_REFERENCE, statements=GATEWAY_STATEMENTS, actions=None, handled=None):
+    needed = ["kms:CreateGrant", "kms:DescribeKey", "kms:GenerateDataKey"]
+    return r.agentcore_role_keys(
+        documents, {"gateway": {"actions": actions or needed, "statements": statements}}, AGENTCORE_MODEL,
+        {"AWS::BedrockAgentCore::Gateway": {"handlers": {"create": [
+            "bedrock-agentcore:CreateGateway", *(handled or needed)]}}})
+
+
+def test_the_role_of_a_gateway_needs_what_the_guide_has_its_key_allow():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "bedrock-agentcore"}
+    pairs = {"aws:bedrock-agentcore-gateway:arn": "arn"}
+    found = gateway_keys()
+    assert found == {"bedrock-agentcore": {"gateway": [
+        {"action": "kms:GenerateDataKey", **use, "context": {"member": "EncryptionContext", "pairs": pairs},
+         "undocumented": ["kms:EncryptionAlgorithm"]},
+        {"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]},
+        {"action": "kms:CreateGrant", **use,
+         "context": {"member": "Constraints.EncryptionContextSubset", "pairs": pairs},
+         "undocumented": ["kms:GrantConstraintSourceArn"],
+         "request": {"GranteePrincipal": None, "GranteeServicePrincipal": None, "RetiringPrincipal": None,
+                     "RetiringServicePrincipal": None, "Operations": ["Decrypt"]}}]}}
+    document = anchored()
+    document["roleKeys"] = found
+    assert r.validate(document, []) == []
+    assert gateway_keys(GATEWAY_REFERENCE[1:]) == gateway_keys(GATEWAY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_agentcore_gives_the_vendored_requests_of_a_gateway():
+    vendored = json.loads(r.OUTPUT.read_text())["roleKeys"]["bedrock-agentcore"]["gateway"]
+    assert [use["action"] for use in vendored] == ["kms:GenerateDataKey", "kms:DescribeKey", "kms:Decrypt",
+                                                   "kms:CreateGrant"]
+    assert {use["action"] for use in vendored if "context" not in use} == {"kms:DescribeKey"}
+    assert vendored[-1]["request"]["Operations"] == ["Decrypt", "GenerateDataKey"]
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"handled": ["kms:DescribeKey", "kms:GenerateDataKey"]}, "and the create handler"),
+    ({"actions": ["kms:DescribeKey"], "handled": ["kms:DescribeKey"]}, "and the create handler"),
+    ({"documents": [{"Name": "bedrock-agentcore", "Resources": [{"Name": "memory"}]}, GATEWAY_REFERENCE[1]]},
+     "no resource type gateway"),
+    ({"statements": [{"actions": ["kms:DescribeKey"], "viaService": "bedrock.us-east-1.amazonaws.com"}]},
+     "not through bedrock-agentcore"),
+    ({"statements": [{"actions": ["kms:GenerateDataKey"], **GATEWAY_VIA, "context": {
+        **GATEWAY_CONTEXT["context"], "resource": "memory"}}]}, "with a gateway's ARN"),
+    ({"statements": [{"actions": ["kms:DescribeKey"], **GATEWAY_VIA, **GATEWAY_CONTEXT}]}, "the condition keys"),
+    ({"statements": [{"actions": ["kms:CreateGrant"], **GATEWAY_VIA, **GATEWAY_CONTEXT}]}, "a gateway requires"),
+    ({"statements": [{"actions": ["kms:Unlisted"], **GATEWAY_VIA}]}, "does not give a key alone"),
+])
+def test_a_gateways_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        gateway_keys(**changed)
+
+
 # The Lambda developer guide on the key of a web function revision, as tools/aws/fetch_lambda_web_kms_permissions.py
 # copies it.
 WEB_REVISIONS = "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"
@@ -10594,7 +10670,7 @@ def test_the_role_of_a_pipe_needs_what_the_guide_requires_on_its_key():
 
 
 def test_the_vendored_source_of_pipes_gives_the_vendored_requests():
-    vendored = json.loads(r.OUTPUT.read_text())["roleKeys"]
+    vendored = {"pipes": json.loads(r.OUTPUT.read_text())["roleKeys"]["pipes"]}
     context = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"]
     kms = {"Name": "kms", "Actions": [
         {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],

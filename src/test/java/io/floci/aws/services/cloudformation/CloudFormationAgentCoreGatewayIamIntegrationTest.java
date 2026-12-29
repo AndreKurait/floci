@@ -1,16 +1,23 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnStackWaits.failingResourceAfter;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.serviceTrust;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -108,6 +115,52 @@ class CloudFormationAgentCoreGatewayIamIntegrationTest extends CloudFormationEnf
         deploy("CreateStack", root, template(OLD, ""), "ROLLBACK_COMPLETE");
         assertThat(stackEvents(), containsString("already exists"));
         get("gateways/").body("items", hasSize(1)).body("items[0].authorizerType", equalTo("NONE"));
+    }
+
+    // Catches: a stack that gives a gateway a key its role may not use, or whose rollback asks for the key the gateway
+    // had, which may be disabled by then.
+    @Test
+    void aGatewaysKeyIsUsedAsItsRoleAndComesBackUnasked() {
+        String key;
+        String next;
+        try (KmsClient kms = kms()) {
+            key = kms.createKey().keyMetadata().arn();
+            next = kms.createKey().keyMetadata().arn();
+        }
+        String using = gatewayRole(statement("Allow",
+                List.of("kms:GenerateDataKey", "kms:DescribeKey", "kms:Decrypt", "kms:CreateGrant"), "*"));
+        deploy("CreateStack", root, keyed(gatewayRole(), key, ""), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("Failed to encrypt data with the Gateway encryption key, "));
+        get("gateways/").body("items", hasSize(0));
+        deleteStack(root);
+
+        deploy("CreateStack", root, keyed(using, key, ""), "CREATE_COMPLETE");
+        String gateway = get("gateways/").extract().path("items[0].gatewayId");
+        try (KmsClient kms = kms()) {
+            kms.disableKey(disable -> disable.keyId(key));
+        }
+        deploy("UpdateStack", root, keyed(using, next, failingResourceAfter("Gateway")), "UPDATE_ROLLBACK_COMPLETE");
+        get("gateways/" + gateway + "/").body("kmsKeyArn", equalTo(key));
+        deploy("UpdateStack", root, keyed(using, next, ""), "UPDATE_COMPLETE");
+        get("gateways/" + gateway + "/").body("kmsKeyArn", equalTo(next));
+        deleteStack(root);
+    }
+
+    private String gatewayRole(String... statements) {
+        return EnforcementFixtures.createRole(cleanup, port(), account, "/",
+                EnforcementFixtures.uniqueName("gateway-key-"), serviceTrust("bedrock-agentcore.amazonaws.com"),
+                policyOf(String.join(",", statements)));
+    }
+
+    private static String keyed(String role, String key, String more) {
+        return """
+                {"Resources": {"Gateway": {"Type": "AWS::BedrockAgentCore::Gateway", "Properties": {"Name": "keyed",
+                  "AuthorizerType": "NONE", "RoleArn": "%s", "KmsKeyArn": "%s"}}%s}}""".formatted(role, key, more);
+    }
+
+    private KmsClient kms() {
+        return AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1);
     }
 
     private void assertOld(String gateway, String target, String rule) {

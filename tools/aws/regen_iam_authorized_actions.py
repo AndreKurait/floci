@@ -565,7 +565,7 @@ LAMBDA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-kms-permissions.j
 # context of the requests: the Lambda developer guide's page, as tools/aws/fetch_lambda_web_kms_permissions.py copies it.
 LAMBDA_WEB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-web-kms-permissions.json"
 # The AWS KMS permissions whoever makes a resource of Amazon Bedrock AgentCore with a customer managed key needs: the
-# developer guide's page on a memory, as tools/aws/fetch_agentcore_kms_permissions.py copies it.
+# developer guide's pages on a memory and a gateway, as tools/aws/fetch_agentcore_kms_permissions.py copies them.
 AGENTCORE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/agentcore-kms-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
@@ -2452,8 +2452,9 @@ def load_lambda_web_kms_permissions(source: Path = LAMBDA_WEB_KMS_PERMISSIONS) -
 
 def load_agentcore_kms_permissions(source: Path = AGENTCORE_KMS_PERMISSIONS) -> dict:
     """The vendored Bedrock AgentCore developer guide's sentence on the policy whoever sets up a memory with a customer
-    managed key needs, and that policy. The file is required: without it a caller could have a memory encrypted with a
-    key that caller may not use, with nothing beside the operation's own action."""
+    managed key needs, and that policy, and what it has such a key allow the service role of a gateway. The file is
+    required: without it a caller could have a memory or a gateway encrypted with a key that the caller, or the
+    gateway's role, may not use, with nothing beside the operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -7129,6 +7130,13 @@ def role_keys(documents: list[dict], source: dict, model: dict | None = None) ->
     return {PIPES_NAMESPACE: {context["resource"]: uses}}
 
 
+def resource_role_keys(documents: list[dict]) -> dict[str, dict[str, list[dict]]]:
+    """The requests of every resource whose own role uses its key: a pipe's (`role_keys`) and a gateway's
+    (`agentcore_role_keys`)."""
+    return {**agentcore_role_keys(documents, load_agentcore_kms_permissions()),
+            **role_keys(documents, load_pipes_kms_permissions())}
+
+
 def _structures_taken(model: dict, operation: str) -> dict[str, set[str]]:
     """The members of each structure the input of `operation` holds, at any depth, by the member that holds it."""
     found: dict[str, set[str]] = {}
@@ -9326,6 +9334,73 @@ def agentcore_forwarded(documents: list[dict], source: dict, model: dict | None 
                          f"{AGENTCORE_MEMORY_KEY_MEMBER}, or the guide names no AWS KMS action any more")
     return {AGENTCORE: {name: _undocumented_uses(by_name, needed, via.group("endpoint"), name)
                         for name in sorted(names)}}
+
+
+AGENTCORE_GATEWAY = "AWS::BedrockAgentCore::Gateway"
+# The request AWS names in its refusal of a gateway whose service role may make none of them, so the first it makes.
+AGENTCORE_GATEWAY_FIRST = "kms:GenerateDataKey"
+# What a grant's request gives the condition keys of beside its encryption context.
+AGENTCORE_GRANT_KEYS = ("kms:GrantConstraintType", "kms:GrantOperations")
+
+
+def agentcore_role_keys(documents: list[dict], source: dict, model: dict | None = None,
+                        handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Bedrock AgentCore makes as a gateway's service role on the customer managed key the gateway
+    is encrypted with, as `role_keys` gives a pipe's: the actions the developer guide has the key's policy allow that
+    role (`source`, `load_agentcore_kms_permissions`), which AWS's create handler of AWS::BedrockAgentCore::Gateway
+    (`handlers`, the vendored CloudFormation handler permissions) needs too.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the guide's endpoint, which botocore signs the control plane's requests for (`model`). Those the example key
+    policy holds to an encryption context send its pair, the gateway's ARN, a grant in the constraint the policy names,
+    with the operations it allows. The guide says nothing of the grant's principals, so a condition on one is undecided,
+    as is one on the keys `undocumented` names.
+
+    Another endpoint, other permissions of the handler than the guide's, a context of another resource's ARN than a
+    gateway's, or an action the reference doesn't give a key alone or with the condition keys the policy holds it to,
+    fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if AGENTCORE not in by_name or "kms" not in by_name:
+        return {}
+    endpoint = (model or _botocore_model("bedrock-agentcore-control"))["metadata"]["signingName"]
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    gateway = source["gateway"]
+    handled = [action for action in handlers[AGENTCORE_GATEWAY]["handlers"]["create"] if action.startswith("kms:")]
+    if AGENTCORE_GATEWAY_FIRST not in handled or sorted(gateway["actions"]) != sorted(handled):
+        raise ValueError(f"the AgentCore guide has the service role of a gateway need {gateway['actions']}, and the "
+                         f"create handler of {AGENTCORE_GATEWAY} needs {handled}")
+    of = AGENTCORE_GATEWAY.rsplit("::", 1)[1].lower()
+    if of not in {resource.get("Name") for resource in by_name[AGENTCORE].get("Resources") or []}:
+        raise ValueError(f"the Service Reference gives AgentCore no resource type {of}")
+    uses = []
+    for statement in gateway["statements"]:
+        via = REGION_VIA_RE.fullmatch(statement["viaService"])
+        context, grant = statement.get("context"), statement.get("grant")
+        if via is None or via.group("endpoint") != endpoint \
+                or context is not None and (context["service"], context["resource"]) != (AGENTCORE, of):
+            raise ValueError(f"the AgentCore guide allows a gateway's key through {statement['viaService']} with "
+                             f"{context}, not through {endpoint} with a gateway's ARN")
+        for action in statement["actions"]:
+            listed, kinds = _action_and_types(by_name, action)
+            keys = {key.replace("${EncryptionContextKey}", "*") for key in
+                    (listed or {}).get("ActionConditionKeys") or []}
+            sent = (*(KMS_CONTEXT_KEYS if context else ()), *(AGENTCORE_GRANT_KEYS if grant else ()))
+            if listed is None or kinds != ["key"] or not {"kms:ViaService", *sent} <= keys \
+                    or (action == CREATE_GRANT) != (grant is not None):
+                raise ValueError(f"a gateway requires {action}, an action the Service Reference does not give a key "
+                                 f"alone or with the condition keys the guide holds it to")
+            member, request = "EncryptionContext", {}
+            if grant:
+                member = f"Constraints.{grant['constraint']}"
+                request = dict.fromkeys(each for each in UNDOCUMENTED_GRANT if each != "Constraints")
+                sent = (*sent, *(f"kms:{each}" for each in request), "kms:GrantIsForAWSResource")
+                request["Operations"] = list(grant["operations"])
+            use = _forwarded_use(action, listed, kinds[0], endpoint)
+            uses.append({**use, **({"context": {"member": member, "pairs": {context["key"]: "arn"}}}
+                                   if context else {}),
+                         **_undocumented(use, listed, sent), **({"request": request} if request else {})})
+    return {AGENTCORE: {of: sorted(uses, key=lambda use: use["action"] != AGENTCORE_GATEWAY_FIRST)}}
 
 
 # The CloudFormation type whose handlers make and change a cluster, botocore's name of the key a request names, and the
@@ -12229,7 +12304,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
-        "roleKeys": role_keys(documents, load_pipes_kms_permissions()),
+        "roleKeys": resource_role_keys(documents),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -14487,7 +14562,7 @@ def main(argv: list[str] | None = None) -> int:
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
-                    "roleKeys": role_keys(documents, load_pipes_kms_permissions()),
+                    "roleKeys": resource_role_keys(documents),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),

@@ -29,7 +29,8 @@ class BedrockAgentCoreTagLockTest {
     @ValueSource(strings = {"untag", "update"})
     void aGatewayWriteWaitsForATagWriteInFlight(String other) throws Exception {
         ParkingStore<Gateway> store = new ParkingStore<>();
-        BedrockAgentCoreGatewayService service = new BedrockAgentCoreGatewayService(store, regions);
+        BedrockAgentCoreGatewayService service = new BedrockAgentCoreGatewayService(store, regions,
+                mock(BedrockAgentCoreGatewayKeys.class));
         Gateway gateway = service.create("tagged", "AWS_IAM", ROLE, null, tags(), REGION);
         String arn = service.gatewayArn(gateway, REGION);
         store.parkNextWrite();

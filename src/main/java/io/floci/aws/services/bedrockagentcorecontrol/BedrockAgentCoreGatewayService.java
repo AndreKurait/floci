@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -22,6 +23,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** CRUD for AgentCore gateways and their targets. Metadata registry only. */
 @ApplicationScoped
@@ -41,24 +43,29 @@ public class BedrockAgentCoreGatewayService {
     private static final String CUSTOM_JWT = "CUSTOM_JWT";
     private static final List<String> AUTHORIZER_TYPES =
             List.of(CUSTOM_JWT, "AWS_IAM", "NONE", "AUTHENTICATE_ONLY");
+    private static final String KMS_KEY = "kmsKeyArn";
     private static final List<String> GATEWAY_SETTINGS = List.of("protocolConfiguration", "authorizerConfiguration",
-            "kmsKeyArn", "customTransformConfiguration", "interceptorConfigurations", "policyEngineConfiguration",
+            KMS_KEY, "customTransformConfiguration", "interceptorConfigurations", "policyEngineConfiguration",
             "exceptionLevel", "wafConfiguration", "domainOverride", "workloadIdentityTemplateArn");
     private static final List<String> TARGET_SETTINGS = List.of("credentialProviderConfigurations",
             "metadataConfiguration", "privateEndpoint", "certificateConfigurations");
 
     private final StorageBackend<String, Gateway> storage;
     private final RegionResolver regionResolver;
+    private final BedrockAgentCoreGatewayKeys keys;
 
     @Inject
-    public BedrockAgentCoreGatewayService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public BedrockAgentCoreGatewayService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                          BedrockAgentCoreGatewayKeys keys) {
         this(storageFactory.create("bedrockagentcore", "bedrock-agentcore-gateways.json",
-                new TypeReference<Map<String, Gateway>>() {}), regionResolver);
+                new TypeReference<Map<String, Gateway>>() {}), regionResolver, keys);
     }
 
-    BedrockAgentCoreGatewayService(StorageBackend<String, Gateway> storage, RegionResolver regionResolver) {
+    BedrockAgentCoreGatewayService(StorageBackend<String, Gateway> storage, RegionResolver regionResolver,
+                                   BedrockAgentCoreGatewayKeys keys) {
         this.storage = storage;
         this.regionResolver = regionResolver;
+        this.keys = keys;
     }
 
     public Gateway create(String name, String authorizerType, String roleArn, String description,
@@ -67,21 +74,13 @@ public class BedrockAgentCoreGatewayService {
     }
 
     /** Creates a gateway with the settings {@code request} has ({@link Gateway#getSettings}). */
-    public synchronized Gateway create(String name, String authorizerType, String roleArn, String description,
-                                       JsonNode request, Map<String, String> tags, String clientToken,
-                                       String region) {
+    public Gateway create(String name, String authorizerType, String roleArn, String description,
+                          JsonNode request, Map<String, String> tags, String clientToken, String region) {
         ObjectNode settings = settings(request, GATEWAY_SETTINGS);
         validate(name, authorizerType, roleArn, settings);
-        List<Gateway> held = storage.scan(k -> k.startsWith(keyPrefix(region)));
-        if (clientToken != null) {
-            for (Gateway gateway : held) {
-                if (clientToken.equals(gateway.getClientToken())) {
-                    return gateway;
-                }
-            }
-        }
-        if (held.stream().anyMatch(gateway -> name.equals(gateway.getName()))) {
-            throw new AwsException("ConflictException", "A gateway with name '" + name + "' already exists.", 409);
+        Optional<Gateway> made = madeBefore(name, clientToken, region);
+        if (made.isPresent()) {
+            return made.get();
         }
         Instant now = Instant.now();
         String id = sanitize(name) + "-" + BedrockAgentCoreControllerSupport.random(LOWER, 10);
@@ -104,8 +103,34 @@ public class BedrockAgentCoreGatewayService {
         if (tags != null) {
             gateway.getTags().putAll(tags);
         }
-        storage.put(key(region, id), gateway);
-        return gateway;
+        // Before the monitor is held: AWS KMS and IAM decide on the key.
+        if (settings.has(KMS_KEY)) {
+            keys.use(roleArn, kmsKey(settings), gatewayArn(gateway, region));
+        }
+        synchronized (this) {
+            made = madeBefore(name, clientToken, region);
+            if (made.isPresent()) {
+                return made.get();
+            }
+            storage.put(key(region, id), gateway);
+            return gateway;
+        }
+    }
+
+    /** The gateway a request with {@code clientToken} made before. Where none did, {@code name} has to be free. */
+    private Optional<Gateway> madeBefore(String name, String clientToken, String region) {
+        List<Gateway> held = storage.scan(k -> k.startsWith(keyPrefix(region)));
+        Optional<Gateway> made = held.stream()
+                .filter(gateway -> clientToken != null && clientToken.equals(gateway.getClientToken())).findFirst();
+        if (made.isEmpty() && held.stream().anyMatch(gateway -> name.equals(gateway.getName()))) {
+            throw new AwsException("ConflictException", "A gateway with name '" + name + "' already exists.", 409);
+        }
+        return made;
+    }
+
+    /** The key {@code settings} name, {@code ""} where they name none. */
+    private static String kmsKey(JsonNode settings) {
+        return settings == null ? "" : JsonNodes.asText(settings.path(KMS_KEY));
     }
 
     private static void validate(String name, String authorizerType, String roleArn, ObjectNode settings) {
@@ -176,18 +201,32 @@ public class BedrockAgentCoreGatewayService {
     }
 
     /** Gives the gateway what the request has in place of all it had: a member left out is reset. */
-    public synchronized Gateway update(String id, String name, String authorizerType, String roleArn,
-                                       String description, JsonNode request, String region) {
+    public Gateway update(String id, String name, String authorizerType, String roleArn,
+                          String description, JsonNode request, String region) {
         Gateway gateway = get(id, region);
         ObjectNode settings = settings(request, GATEWAY_SETTINGS);
         validate(name, authorizerType, roleArn, settings);
         if (!name.equals(gateway.getName())) {
             throw new AwsException("ValidationException", "The name of a gateway cannot be changed.", 400);
         }
+        if (settings.has(KMS_KEY) && !(kmsKey(settings).equals(kmsKey(gateway.getSettings()))
+                && roleArn.equals(gateway.getRoleArn()))) {
+            keys.use(roleArn, kmsKey(settings), gatewayArn(gateway, region));
+        }
+        return replace(id, authorizerType, roleArn, description, request, region);
+    }
+
+    /**
+     * Gives the gateway these values in place of all it had. Its key is not asked for: {@link #update} did, and a stack
+     * puts back the one the gateway had.
+     */
+    public synchronized Gateway replace(String id, String authorizerType, String roleArn, String description,
+                                        JsonNode request, String region) {
+        Gateway gateway = get(id, region);
         gateway.setAuthorizerType(authorizerType);
         gateway.setRoleArn(roleArn);
         gateway.setDescription(description);
-        gateway.setSettings(settings);
+        gateway.setSettings(settings(request, GATEWAY_SETTINGS));
         gateway.setUpdatedAt(Instant.now());
         storage.put(key(region, id), gateway);
         return gateway;

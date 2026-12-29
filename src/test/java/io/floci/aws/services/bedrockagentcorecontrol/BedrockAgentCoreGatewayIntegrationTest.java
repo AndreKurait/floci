@@ -1,11 +1,17 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -14,6 +20,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -311,6 +318,57 @@ class BedrockAgentCoreGatewayIntegrationTest {
                 .body("protocolType", equalTo("MCP"))
                 .body("metadataConfiguration.allowedRequestHeaders[0]", equalTo("x-trace"));
         given().delete("/gateways/" + id + "/").then().statusCode(202);
+    }
+
+    // Catches: a gateway made or changed with a key AWS KMS can't encrypt with. AWS answers a create so for the
+    // disabled key, the one waiting for its deletion and the asymmetric one.
+    @Test
+    void aGatewayIsEncryptedOnlyWithAnEnabledSymmetricKeyThatExists() {
+        String id = post("/gateways/", keyed(null)).statusCode(202).extract().path("gatewayId");
+        String disabled;
+        Map<String, String> refusals = new LinkedHashMap<>();
+        try (KmsClient kms = kms()) {
+            disabled = kms.createKey().keyMetadata().arn();
+            String pending = kms.createKey().keyMetadata().arn();
+            String asymmetric = kms.createKey(create -> create.keySpec("ECC_NIST_P256").keyUsage("SIGN_VERIFY"))
+                    .keyMetadata().arn();
+            String missing = disabled.substring(0, disabled.lastIndexOf('/') + 1)
+                    + "00000000-0000-0000-0000-000000000000";
+            kms.disableKey(disable -> disable.keyId(disabled));
+            kms.scheduleKeyDeletion(schedule -> schedule.keyId(pending).pendingWindowInDays(7));
+            refusals.put(disabled, disabled + " is disabled.");
+            refusals.put(pending, pending + " is pending deletion.");
+            refusals.put(asymmetric,
+                    asymmetric + " key usage is SIGN_VERIFY which is not valid for GenerateDataKey.");
+            refusals.put(missing, "Key '" + missing + "' does not exist");
+        }
+        refusals.forEach((key, reason) -> {
+            post("/gateways/", keyed(key).replace("keyed", "refused")).statusCode(403)
+                    .header("X-Amzn-Errortype", "AccessDeniedException").body("message", equalTo(reason));
+            put("/gateways/" + id + "/", keyed(key)).statusCode(403)
+                    .header("X-Amzn-Errortype", "AccessDeniedException").body("message", equalTo(reason));
+        });
+        given().get("/gateways/").then().statusCode(200).body("items.name", not(hasItem("refused")));
+        gateway(id).body("kmsKeyArn", nullValue());
+
+        try (KmsClient kms = kms()) {
+            kms.enableKey(enable -> enable.keyId(disabled));
+            put("/gateways/" + id + "/", keyed(disabled)).statusCode(202);
+            kms.disableKey(disable -> disable.keyId(disabled));
+        }
+        put("/gateways/" + id + "/", keyed(disabled).replace("{", "{\"description\": \"kept\", ")).statusCode(202);
+        gateway(id).body("kmsKeyArn", equalTo(disabled)).body("description", equalTo("kept"));
+        given().delete("/gateways/" + id + "/").then().statusCode(202);
+    }
+
+    private static String keyed(String kmsKeyArn) {
+        return "{\"name\": \"keyed\", \"authorizerType\": \"NONE\", \"roleArn\": "
+                + "\"arn:aws:iam::000000000000:role/gw\"" + (kmsKeyArn == null ? "}"
+                : ", \"kmsKeyArn\": \"" + kmsKeyArn + "\"}");
+    }
+
+    private static KmsClient kms() {
+        return AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1);
     }
 
     private static ValidatableResponse post(String path, String body) {

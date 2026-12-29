@@ -319,6 +319,14 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleKey("pipes:other"));
     }
 
+    /** The AgentCore guide's key policy allows these to "the gateway service role". AWS names the first in a refusal. */
+    @Test
+    void theRoleOfAGatewayNeedsTheKeyActionsOfTheAgentCoreGuide() {
+        assertEquals(List.of("kms:GenerateDataKey", "kms:DescribeKey", "kms:Decrypt", "kms:CreateGrant"),
+                IamAuthorizedActions.roleKey("bedrock-agentcore:gateway").stream()
+                        .map(IamAuthorizedActions.Forwarded::action).toList());
+    }
+
     private static List<String> keyActions(String operation) {
         return IamAuthorizedActions.forwarded(operation).stream()
                 .map(IamAuthorizedActions.Forwarded::action).toList();
