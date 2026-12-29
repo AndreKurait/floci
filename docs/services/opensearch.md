@@ -287,7 +287,7 @@ services:
     - A deleted connection stays listed as `DELETED` for 15 days. A domain with a pending or active connection cannot be deleted, upgraded to a version that does not fit the connection, or have its node-to-node encryption or fine-grained access control turned off, and has at most 20 connections in each direction.
     - No connection is opened between the domains' containers, so a search of `<alias>:<index>` finds no such cluster.
 - **Packages:**
-    - The file is read from a bucket of the calling account in the same Region, and Floci keeps its own copy. The caller's S3 permissions and the bucket's policy are not checked.
+    - The file is read from a bucket of the calling account in the same Region, and Floci keeps its own copy. With IAM enforcement the caller also needs `s3:GetObject` on the file, by a policy of its own or the bucket's, and is refused as for a file that is not there.
     - An associated dictionary is in the domain's container at `analyzers/<package-id>`, so an analyzer can name it, for example as `synonyms_path`. It is placed again when the container is replaced.
     - A domain keeps the version it was associated with until the package is associated with it again. Floci then refreshes the domain's updateable search analyzers, except on a domain that runs the Security plugin and on Elasticsearch, where `_plugins/_refresh_search_analyzers`, or closing and opening the index, does it.
     - Dissociating a package also dissociates the packages that name it as a prerequisite.
