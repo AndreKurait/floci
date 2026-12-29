@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -431,6 +432,50 @@ class Ec2HotAttachInterfaceTest {
 
         verify(firewall).detachDevice("eni-0primary", "eni-0customer");
         verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(REGION, "vpc-customer", "helper-1", "172.31.5.9", MAC, "222222222222");
+    }
+
+    /** Docker takes seconds to add a device: what the interface holds once it is there decides, not what it held. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theDevicesPolicyIsOfTheGroupsHeldOnceItIsThere(boolean restored) {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        Instance instance = protectedInstance(attached);
+        SecurityGroup now = new SecurityGroup();
+        now.setGroupId("sg-0now");
+        Map<String, List<String>> prefixLists = Map.of("pl-0now", List.of("192.0.2.0/24"));
+        List<String> events = new ArrayList<>();
+        when(vpcNetworks.attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> {
+                    events.add("device");
+                    return Optional.of("eth2");
+                });
+        when(vpcNetworks.restoreInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> {
+                    events.add("device");
+                    return Optional.of("eth2");
+                });
+        manager.setHeldGroups((held, eni, enforce) -> {
+            events.add("held");
+            attached.setIpv6Addresses(List.of("2001:db8::9"));
+            enforce.accept(List.of(now), prefixLists);
+            events.add("released");
+        });
+        ArgumentCaptor<SecurityGroupNftCompiler.Endpoint> identity =
+                ArgumentCaptor.forClass(SecurityGroupNftCompiler.Endpoint.class);
+        doAnswer(call -> events.add("open")).when(firewall).attachDevice(eq("eni-0primary"), identity.capture(),
+                eq("eth2"), eq(prefixLists));
+
+        if (restored) {
+            manager.restoreAttachedInterface(instance, attached, List.of(customerGroup()), Map.of());
+        } else {
+            manager.plugNetworkInterface(instance, attached, List.of(customerGroup()), Map.of());
+        }
+
+        assertEquals(List.of("device", "held", "open", "released"), events);
+        assertEquals(Set.of("sg-0now"), identity.getValue().groupIds());
+        assertEquals(List.of(now), identity.getValue().groups());
+        assertEquals(List.of("2001:db8::9"), identity.getValue().logicalIpv6Addresses());
     }
 
     @Test

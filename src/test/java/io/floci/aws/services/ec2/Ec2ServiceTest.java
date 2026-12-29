@@ -114,6 +114,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
+import org.mockito.stubbing.Answer;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -5866,6 +5867,119 @@ class Ec2ServiceTest {
         }
     }
 
+    /**
+     * Docker takes seconds to add a device, which has no policy until then. The one it gets is built from what the
+     * interface holds at that time, and a change that has not ended is waited for: a change of groups tells the
+     * firewall first and then stores them, one of IPv6 addresses the other way round.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDevicesPolicyWaitsForAChangeOfItsInterface(boolean ipv6) throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager, new InMemoryStorageFactory(), enforcingConfig());
+        Ec2ContainerManager.HeldGroups heldGroups = heldGroups(service, manager);
+        String region = "us-east-1";
+        Vpc vpc = service.createVpc(region, "10.247.0.0/24", false);
+        service.associateAmazonProvidedIpv6CidrBlock(region, vpc.getVpcId());
+        String block = vpc.getIpv6CidrBlockAssociationSet().getFirst().getIpv6CidrBlock().replace("/56", "/64");
+        String subnetId = service.createSubnet(region, vpc.getVpcId(), "10.247.0.0/24", region + "a", null, block)
+                .getSubnetId();
+        Instance instance = runningContainerInstance(service, region,
+                publicSubnet(service, region, "10.246.0.0/24"), null);
+        String interfaceId = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(),
+                List.of()).getNetworkInterfaceId();
+        SecurityGroup web = service.createSecurityGroup(region, "web", "web", vpc.getVpcId());
+        service.attachNetworkInterface(region, interfaceId, instance.getInstanceId(), 1);
+        InstanceNetworkInterface attached = instance.getNetworkInterfaces().getLast();
+        CountDownLatch changing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Answer<Void> untilReleased = call -> {
+            changing.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            return null;
+        };
+        doAnswer(untilReleased).when(manager).updateSecurityGroups(eq(interfaceId), any(), any(), any());
+        doAnswer(untilReleased).when(manager).updateIpv6Addresses(eq(interfaceId), any());
+        AtomicReference<Thread> opening = new AtomicReference<>();
+        AtomicReference<List<SecurityGroup>> groups = new AtomicReference<>();
+        AtomicReference<List<String>> addresses = new AtomicReference<>();
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> change = workers.submit(() -> {
+                if (ipv6) {
+                    service.assignIpv6Addresses(region, interfaceId, List.of(), 1);
+                } else {
+                    service.modifyNetworkInterfaceAttribute(region, interfaceId,
+                            new Ec2Service.NetworkInterfaceAttributeChange(List.of(web.getGroupId()), null, null, null,
+                                    null), false);
+                }
+            });
+            assertTrue(changing.await(5, TimeUnit.SECONDS));
+            Future<?> opened = workers.submit(() -> {
+                opening.set(Thread.currentThread());
+                heldGroups.whileHeld(instance, attached, (held, prefixLists) -> {
+                    groups.set(held);
+                    addresses.set(List.copyOf(attached.getIpv6Addresses()));
+                });
+            });
+            awaitBlockedOrDone(opening, opened);
+            assertFalse(opened.isDone(), "The change has not ended");
+            release.countDown();
+            change.get(5, TimeUnit.SECONDS);
+            opened.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+
+        if (ipv6) {
+            assertEquals(1, addresses.get().size());
+        } else {
+            assertEquals(List.of(web), groups.get());
+        }
+    }
+
+    /** An image pull can take minutes: an instance starts with the groups it is given while it is pending. */
+    @Test
+    void aPendingOrStoppingInstancesGroupsReachItsFirewall() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager, new InMemoryStorageFactory(), enforcingConfig());
+        Ec2ContainerManager.HeldGroups heldGroups = heldGroups(service, manager);
+        String region = "us-east-1";
+        Instance instance = service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(),
+                publicSubnet(service, region, "10.246.0.0/24"), null, List.of(), null, null)
+                .getInstances().getFirst();
+        InstanceNetworkInterface primary = instance.getNetworkInterfaces().getFirst();
+        SecurityGroup web = service.createSecurityGroup(region, "web", "web", instance.getVpcId());
+        assertEquals("pending", instance.getState().getName());
+
+        service.modifyInstanceGroups(region, instance.getInstanceId(), List.of(web.getGroupId()));
+
+        // The firewall it may have already, and the one it gets later.
+        verify(manager).updateSecurityGroups(eq(primary.getNetworkInterfaceId()), eq(Set.of(web.getGroupId())), any(),
+                any());
+        AtomicReference<List<SecurityGroup>> groups = new AtomicReference<>();
+        heldGroups.whileHeld(instance, primary, (held, prefixLists) -> groups.set(held));
+        assertEquals(List.of(web), groups.get());
+
+        // Its workload may run for a while yet.
+        instance.setState(InstanceState.stopping());
+        SecurityGroup last = service.createSecurityGroup(region, "last", "last", instance.getVpcId());
+        service.modifyInstanceGroups(region, instance.getInstanceId(), List.of(last.getGroupId()));
+        verify(manager).updateSecurityGroups(eq(primary.getNetworkInterfaceId()), eq(Set.of(last.getGroupId())), any(),
+                any());
+    }
+
+    /** What the container manager reads an interface's groups with, once the service has given it that. */
+    private static Ec2ContainerManager.HeldGroups heldGroups(Ec2Service service, Ec2ContainerManager manager) {
+        service.restoreMetadataRegistrations();
+        ArgumentCaptor<Ec2ContainerManager.HeldGroups> heldGroups =
+                ArgumentCaptor.forClass(Ec2ContainerManager.HeldGroups.class);
+        verify(manager).setHeldGroups(heldGroups.capture());
+        return heldGroups.getValue();
+    }
+
     private static Ec2Service containerModeService() {
         return containerModeService(mock(Ec2ContainerManager.class));
     }
@@ -5875,13 +5989,18 @@ class Ec2ServiceTest {
     }
 
     private static Ec2Service containerModeService(Ec2ContainerManager containerManager, StorageFactory storageFactory) {
+        return containerModeService(containerManager, storageFactory, mockConfig(false));
+    }
+
+    private static Ec2Service containerModeService(Ec2ContainerManager containerManager, StorageFactory storageFactory,
+                                                    EmulatorConfig config) {
         when(containerManager.reachablePublicAddress(any())).thenAnswer(invocation -> {
             Instance instance = invocation.getArgument(0);
             return instance.getDockerContainerId() == null ? null : "127.0.0.1";
         });
         AmiImageResolver images = mock(AmiImageResolver.class);
         when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
-        return new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class), images,
+        return new Ec2Service(config, containerManager, mock(Ec2PortForwardManager.class), images,
                 mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storageFactory);
     }
 
@@ -12329,6 +12448,7 @@ class Ec2ServiceTest {
         verify(containers).setVpcDomainName(any());
         verify(containers).setGuestRebootHandler(any());
         verify(containers).setGuestGivenUpHandler(any());
+        verify(containers).setHeldGroups(any());
         verify(containers).setNamespaceListener(any());
         if (enabled) {
             verify(containers).restoreMetadataRegistration(instance);
@@ -17090,14 +17210,19 @@ class Ec2ServiceTest {
     }
 
     private static Ec2Service enforcingIpv6Service(Ec2ContainerManager manager) {
+        return new Ec2Service(enforcingConfig(), manager, mock(Ec2PortForwardManager.class),
+                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory());
+    }
+
+    private static EmulatorConfig enforcingConfig() {
         EmulatorConfig config = mockConfig(false);
         EmulatorConfig.NetworkConfig network = mock(EmulatorConfig.NetworkConfig.class);
         EmulatorConfig.SecurityGroupEnforcementConfig enforcement = mock(EmulatorConfig.SecurityGroupEnforcementConfig.class);
         when(config.network()).thenReturn(network);
         when(network.securityGroupEnforcement()).thenReturn(enforcement);
         when(enforcement.enabled()).thenReturn(true);
-        return new Ec2Service(config, manager, mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class),
-                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        return config;
     }
 
     private static List<String> ipv6Egress(SecurityGroup group) {

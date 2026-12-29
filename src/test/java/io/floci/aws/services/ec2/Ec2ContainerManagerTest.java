@@ -68,6 +68,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -3451,6 +3452,35 @@ class Ec2ContainerManagerTest {
                             .thenReturn(new SecurityGroupFirewallManager.Namespace("firewall-helper", "172.18.0.12",
                                     null, namespaceResolver));
                 }, instance -> { }, (docker, instance) -> { });
+    }
+
+    /** The groups can have changed since the launch was asked for: the ones held once the namespace is there count. */
+    @Test
+    void anInstancesPolicyIsOfTheGroupsItHoldsOnceItsNamespaceIsThere() throws Exception {
+        SecurityGroup web = new SecurityGroup();
+        web.setGroupId("sg-web");
+        Map<String, List<String>> prefixLists = Map.of("pl-web", List.of("192.0.2.0/24"));
+        List<String> events = new CopyOnWriteArrayList<>();
+        AtomicReference<SecurityGroupNftCompiler.Endpoint> endpoint = new AtomicReference<>();
+        launchConfiguredGuest(ResolvedAmiImage.minimal("ubuntu:24.04"), Map.of(), true, false, false, "127.0.0.1",
+                mocks -> {
+                    mocks.manager().setHeldGroups((instance, eni, enforce) -> {
+                        events.add("held " + eni.getNetworkInterfaceId());
+                        enforce.accept(List.of(web), prefixLists);
+                        events.add("released");
+                    });
+                    doAnswer(call -> {
+                        endpoint.set(call.getArgument(0));
+                        return events.add("enforced");
+                    }).when(mocks.firewall()).register(any(), eq("firewall-helper"), eq(prefixLists), eq(false));
+                    when(mocks.lifecycleManager().startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(call -> {
+                        events.add("started");
+                        return new ContainerLifecycleManager.ContainerInfo(TEST_CONTAINER_ID, Map.of());
+                    });
+                }, instance -> { }, (docker, instance) -> { });
+
+        assertEquals(List.of("held eni-options", "enforced", "released", "started"), events);
+        assertEquals(List.of(web), endpoint.get().groups());
     }
 
     @ParameterizedTest
