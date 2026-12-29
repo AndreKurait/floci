@@ -117,6 +117,8 @@ public class Instance {
     private String dockerContainerId;
     // Whether the container boots a full guest VM: its emulator's container, never the guest itself.
     private boolean guestVm;
+    // The size of the local disk that Floci made for the instance; 0 without one.
+    private int localDiskGib;
     private String containerBridgeIp;
     // Separate from IMDS source registration: set only after public routing is prepared.
     private String containerPublicIp;
@@ -393,6 +395,9 @@ public class Instance {
     public void setPublishedPortFamilies(Map<Integer, PublishedPortFamily> publishedPortFamilies) {
         this.publishedPortFamilies = publishedPortFamilies;
     }
+
+    public int getLocalDiskGib() { return localDiskGib; }
+    public void setLocalDiskGib(int localDiskGib) { this.localDiskGib = localDiskGib; }
 
     public String getRootVolumeId() { return rootVolumeId; }
     public void setRootVolumeId(String rootVolumeId) { this.rootVolumeId = rootVolumeId; }

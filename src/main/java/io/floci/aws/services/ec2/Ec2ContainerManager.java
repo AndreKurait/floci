@@ -1780,11 +1780,15 @@ public class Ec2ContainerManager {
         options.mounts().forEach(specBuilder::withMount);
         if (!mounts.isEmpty()) {
             specBuilder.withCapAdd("SYS_RESOURCE");
+            Set<String> devices = new HashSet<>();
             for (PreparedMount mount : mounts) {
-                specBuilder.withNamedVolume(mount.dockerVolume(), mount.target())
-                        .withDevice(mount.loopDevice(), mount.device(), "rw");
-                if (!mount.device().equals(mount.loopDevice())) {
-                    specBuilder.withDevice(mount.loopDevice(), mount.loopDevice(), "rw");
+                specBuilder.withNamedVolume(mount.dockerVolume(), mount.target());
+                // Several mounts can be of one local disk.
+                if (devices.add(mount.device())) {
+                    specBuilder.withDevice(mount.loopDevice(), mount.device(), "rw");
+                    if (!mount.device().equals(mount.loopDevice())) {
+                        specBuilder.withDevice(mount.loopDevice(), mount.loopDevice(), "rw");
+                    }
                 }
             }
         }
@@ -1821,7 +1825,7 @@ public class Ec2ContainerManager {
         if (ownUsage != null && guestVmType == null) {
             Set<String> mounted = options.mounts().stream().map(Mount::getTarget).collect(Collectors.toSet());
             ownUsage.files(instanceId, limits, image.swapDevice(), image.swapGib(),
-                    mounts.stream().map(PreparedMount::volumeId).toList()).forEach((file, hidden) -> {
+                    mounts.stream().map(PreparedMount::volumeId).distinct().toList()).forEach((file, hidden) -> {
                 if (!mounted.contains(hidden)) {
                     specBuilder.withReadOnlyBind(file, hidden);
                 }

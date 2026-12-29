@@ -3,6 +3,8 @@ package io.floci.aws.services.ec2;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -22,6 +24,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class Ec2InstanceTypeCatalogTest {
+
+    /** AWS gives the sizes in GB: 475 for an i3.large, two of 300 for an m5d.4xlarge. */
+    @ParameterizedTest
+    @CsvSource({"i3.large,442", "m5d.4xlarge,558", "i8ge.48xlarge,111758", "m5.large,0", "m3.medium,0"})
+    void theLocalDisksOfATypeInWholeGib(String type, int gib) {
+        assertEquals(gib, new Ec2InstanceTypeCatalog().find(type).orElseThrow().nvmeInstanceStorageGib());
+    }
 
     @Inject
     Ec2InstanceTypeCatalog instanceTypeCatalog;
