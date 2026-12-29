@@ -4451,8 +4451,20 @@ public class CloudFormationService implements ResourceProvider {
     // ── Private ───────────────────────────────────────────────────────────────
 
     private void removeStackExports(Stack stack, String region) {
+        removeExports(stack, region, stack.exportsSnapshot().keySet(), Set.of());
+    }
+
+    /**
+     * Removes the {@code former} exports of the stack that are not among {@code kept}. An update registers its exports
+     * first and calls this afterwards, so another stack's {@code Fn::ImportValue} finds each export that stays at every
+     * moment of the update, as on AWS.
+     */
+    private void removeExports(Stack stack, String region, Set<String> former, Set<String> kept) {
         String accountId = ownerAccount(stack);
-        for (String exportName : stack.exportsSnapshot().keySet()) {
+        for (String exportName : former) {
+            if (kept.contains(exportName)) {
+                continue;
+            }
             String logicalKey = exportKey(region, exportName);
             exports.remove(accountExportKey(accountId, logicalKey));
             exportBackend.deleteForAccount(accountId, logicalKey);
@@ -4906,7 +4918,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             refreshTemplateUses(stack, prepared.template().path("Resources"),
                     prepared.conditions(), prepared.physicalIds());
-            removeStackExports(stack, region);
+            Set<String> formerExports = stack.exportsSnapshot().keySet();
             stack.replaceOutputs(prepared.outputs());
             stack.replaceExports(prepared.exports());
             stack.replaceOutputExportNames(prepared.outputExportNames());
@@ -4919,6 +4931,7 @@ public class CloudFormationService implements ResourceProvider {
                 exports.put(accountExportKey(accountId, key), value);
                 exportBackend.putForAccount(accountId, key, value);
             });
+            removeExports(stack, region, formerExports, prepared.exports().keySet());
             recordDynamicReferenceDigests(stack, prepared.template(), region);
             for (ResourceToImport request : changeSet.getResourcesToImport()) {
                 String physicalId = prepared.physicalIds().get(request.logicalResourceId());
@@ -5582,7 +5595,6 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
 
-            removeStackExports(stack, region);
             stack.replaceOutputs(newOutputs);
             stack.replaceExports(newExports);
             stack.replaceOutputExportNames(newOutputExportNames);
@@ -5596,6 +5608,7 @@ public class CloudFormationService implements ResourceProvider {
                 LOG.infov("Registered export {0} = {1} from stack {2}",
                         exportName, value, stack.getStackName());
             });
+            removeExports(stack, region, oldExports.keySet(), newExports.keySet());
 
             if (isCreate) {
                 stack.replaceTags(operationTags);
@@ -7583,17 +7596,7 @@ public class CloudFormationService implements ResourceProvider {
     private void restoreOutputAndExportState(
             Stack stack, String region, StackUpdateSnapshot previousState) {
         RuntimeException storageFailure = null;
-        for (String exportName : stack.exportsSnapshot().keySet()) {
-            String logicalKey = exportKey(region, exportName);
-            String key = accountExportKey(ownerAccount(stack), logicalKey);
-            exports.remove(key);
-            try {
-                exportBackend.deleteForAccount(ownerAccount(stack), logicalKey);
-            } catch (RuntimeException e) {
-                storageFailure = appendFailure(storageFailure, e);
-            }
-        }
-
+        Set<String> failedExports = stack.exportsSnapshot().keySet();
         stack.replaceOutputs(previousState.outputs());
         stack.replaceExports(previousState.exports());
         stack.replaceOutputExportNames(previousState.outputExportNames());
@@ -7607,6 +7610,19 @@ public class CloudFormationService implements ResourceProvider {
             exports.put(key, entry.getValue());
             try {
                 exportBackend.putForAccount(ownerAccount(stack), logicalKey, entry.getValue());
+            } catch (RuntimeException e) {
+                storageFailure = appendFailure(storageFailure, e);
+            }
+        }
+        // Last, so that the exports of before are never missing for a stack that imports them.
+        for (String exportName : failedExports) {
+            if (previousState.exports().containsKey(exportName)) {
+                continue;
+            }
+            String logicalKey = exportKey(region, exportName);
+            exports.remove(accountExportKey(ownerAccount(stack), logicalKey));
+            try {
+                exportBackend.deleteForAccount(ownerAccount(stack), logicalKey);
             } catch (RuntimeException e) {
                 storageFailure = appendFailure(storageFailure, e);
             }
