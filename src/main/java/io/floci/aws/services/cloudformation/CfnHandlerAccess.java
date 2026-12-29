@@ -159,12 +159,12 @@ public final class CfnHandlerAccess {
         Optional<Map<String, String>> tags = CfnHandlerRequests.tags(resourceType, given);
         Map<String, List<String>> known = IamConditionContextResolver.requestTagKeys(tags.orElse(Map.of()));
         List<String> open = tags.isEmpty() ? ANY_TAGS : openTags(stackTagKeys);
-        refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(),
+        refuse(resourceType, null, anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(),
                 tagged(known, need.requestTags()), mayHave(need, open, given)), bodiesOfNew(need, given, region),
                 region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
-        refuse(besideRefusal(call, bodies(create, given), region));
+        refuse(resourceType, call, besideRefusal(call, bodies(create, given), region));
         for (String property : CfnHandlerRequests.granting(resourceType)) {
             JsonNode value = given.apply(CfnPropertyValues.property(property));
             JsonNode whole = value == null ? CfnHandlerRequests.missing(resourceType, property) : value;
@@ -173,20 +173,20 @@ public final class CfnHandlerAccess {
             List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
             if (values.stream().anyMatch(each -> gives(each)
                     && granting.stream().noneMatch(need -> isDefault(each, need.unless())))) {
-                refuse(anyRefusal(granting, need -> refusal(create, need, call, given, region)));
+                refuse(resourceType, null, anyRefusal(granting, need -> refusal(create, need, call, given, region)));
             }
         }
         CfnHandlerRequests.creating(resourceType).forEach((property, own) -> {
             JsonNode value = given.apply(property);
             if (value != null && CfnPropertyValues.sets(value)) {
-                refuse(anyRefusal(own, need -> refusal(create, need, call, given, region)));
+                refuse(resourceType, null, anyRefusal(own, need -> refusal(create, need, call, given, region)));
             }
         });
         // Tags that cannot be read, as two of one key, are tags too.
         if (tags.isPresent() && known.isEmpty() || needs.stream().anyMatch(Need::tagsIncluded)) {
             return;
         }
-        refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
+        refuse(resourceType, create.action(), anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
                 new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(),
                         tagged(known, TaggingApiActions.requestKeys(tagging.action()).filter(RequestKeys::tagKeys)
                                 .isPresent()), open), bodies(create, given), region)));
@@ -298,7 +298,7 @@ public final class CfnHandlerAccess {
             }
             refused = refused.or(() -> reason);
         }
-        refuse(refused);
+        refuse(null, null, refused);
     }
 
     /** The keys the request of {@code need} may have beside those it is known to, {@code tags} among them. */
@@ -403,7 +403,7 @@ public final class CfnHandlerAccess {
             // One action that does both takes tags away by a request of which no table says what it has.
             boolean tagging = (work == Work.TAG || work == Work.UNTAG)
                     && !CfnHandlerRequests.needs(resourceType, work).isEmpty();
-            refuse(refusal(resourceType, needs(resourceType, work), physicalId, attributes,
+            refuse(resourceType, null, refusal(resourceType, needs(resourceType, work), physicalId, attributes,
                     template(properties, resolve),
                     tagging ? CfnUpdatedValues.of(tags, work) : CfnUpdatedValues.NONE, region));
         }
@@ -422,7 +422,7 @@ public final class CfnHandlerAccess {
         written.entrySet().stream().flatMap(property -> property.getValue().stream()
                         .map(grant -> Written.of(property.getKey(),
                                 CfnHandlerRequests.writing(resourceType, property.getKey(), grant)))).distinct()
-                .forEach(each -> refuse(refusal(resourceType, new ArrayList<>(each.needs()), physicalId, attributes,
+                .forEach(each -> refuse(resourceType, null, refusal(resourceType, new ArrayList<>(each.needs()), physicalId, attributes,
                         template(properties, resolve), updated.of(each.property()), region)));
     }
 
@@ -458,7 +458,7 @@ public final class CfnHandlerAccess {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             CfnUpdatedValues changed = updated.of(property);
-            refuse(refusal(resourceType, needs, physicalId, attributes, template(properties, resolve),
+            refuse(resourceType, null, refusal(resourceType, needs, physicalId, attributes, template(properties, resolve),
                     needs.removeIf(changed::givesFirst) ? changed.ofFirst() : changed, region));
         }));
     }
@@ -792,9 +792,10 @@ public final class CfnHandlerAccess {
                 + String.join(", ", actions) + ".");
     }
 
-    private static void refuse(Optional<String> refusal) {
+    /** @param operation the call that is refused, or null for the one the refusal names the action of */
+    private static void refuse(String resourceType, String operation, Optional<String> refusal) {
         refusal.ifPresent(reason -> {
-            throw CfnResourceAccess.denied(reason);
+            throw new CfnRequestRefusedException(resourceType, operation, reason);
         });
     }
 }

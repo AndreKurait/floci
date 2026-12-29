@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,7 +62,7 @@ class StackSetServiceDeleteFailureTest {
         created.setStatus("CREATE_COMPLETE");
         when(cfnService.describeStacks(anyString(), anyString())).thenReturn(List.of(created));
 
-        service = new StackSetService(cfnService, new InMemoryStorageFactory());
+        service = new StackSetService(cfnService, new InMemoryStorageFactory(), AllowingAuthorizers.allowStackRoles());
         service.createStackSet(SET, "{\"Resources\":{}}", null, null, null, null);
         service.createStackInstances(SET, List.of(ACCOUNT), List.of(REGION));
     }
@@ -118,7 +119,7 @@ class StackSetServiceDeleteFailureTest {
                     && stackSetDeleted.compareAndSet(false, true)) {
                 hooked.get().deleteStackSet(SET);
             }
-        }));
+        }), AllowingAuthorizers.allowStackRoles());
         hooked.set(racing);
         racing.createStackSet(SET, "{\"Resources\":{}}", null, null, null, null);
         racing.createStackInstances(SET, List.of(ACCOUNT), List.of(REGION));

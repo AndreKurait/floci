@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.testing.CfnStackWaits;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -973,7 +974,8 @@ class SnsCfnProvisionerTest {
 
         assertEquals("CREATE_FAILED", refused.getStatus());
         assertEquals("AccessDenied", refused.getErrorCode());
-        assertTrue(refused.getStatusReason().contains(SET_TOPIC_ATTRIBUTES), refused.getStatusReason());
+        assertTrue(refused.getStatusReason().contains(CfnStackWaits.refusalOf(SET_TOPIC_ATTRIBUTES)),
+                refused.getStatusReason());
         verify(sns, never()).setTopicAttributes(anyString(), anyString(), anyString(), anyString());
         verify(sns, never()).removeTopicAttribute(anyString(), anyString(), anyString());
 

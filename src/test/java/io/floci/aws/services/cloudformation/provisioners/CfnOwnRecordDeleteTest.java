@@ -38,6 +38,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -156,7 +157,7 @@ class CfnOwnRecordDeleteTest {
         assertEquals(Set.of(kind.before(), kind.after()), live.keySet());
         List<String> reasons = reasons();
         assertEquals(1, reasons.size(), reasons.toString());
-        String expected = !refused ? "Not now" : "is not authorized to perform: " + kind.action()
+        String expected = !refused ? "Not now" : refusalOf(kind.action())
                 + ("*".equals(deniedOn) ? "" : " on resource: " + deniedOn);
         assertTrue(reasons.getFirst().contains(expected), reasons.getFirst());
 

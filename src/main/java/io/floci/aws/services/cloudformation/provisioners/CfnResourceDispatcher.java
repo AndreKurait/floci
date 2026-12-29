@@ -9,6 +9,7 @@ import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
+import io.floci.aws.services.cloudformation.CfnHandlerRefusals;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
@@ -990,7 +991,8 @@ public class CfnResourceDispatcher {
                         resource.getAttributes(), region)
                         .or(() -> registry.forType(resource.getResourceType())
                                 .flatMap(owner -> owner.deleteRefusal(resource, region)))
-                        .or(() -> deleteRequestRefusal(resource, region));
+                        .or(() -> deleteRequestRefusal(resource, region))
+                        .map(reason -> CfnHandlerRefusals.reported(resource.getResourceType(), null, reason));
     }
 
     /** @throws AwsException {@code AccessDenied} with the {@link #deleteRefusal} where there is one */

@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -254,7 +255,7 @@ class CfnEarlierUndoTest {
         if (refused) {
             assertThat(assertThrows(AwsException.class,
                     () -> mayNotUntag.rollbackUpdate(resource, REGION, event -> { })).getMessage(),
-                    containsString("not authorized to perform: sqs:UntagQueue"));
+                    containsString(refusalOf("sqs:UntagQueue")));
             assertEquals(records, Records.of(resource));
         }
         assertTrue((refused ? dispatcher(owner, "sns:Publish") : mayNotUntag)

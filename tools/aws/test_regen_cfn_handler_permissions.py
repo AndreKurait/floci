@@ -130,6 +130,17 @@ def test_tagging_permissions_without_a_tag_property_name_none():
     assert r.entry(schema)["tagging"] == {"permissions": ["test:TagResource"]}
 
 
+def test_tags_a_type_does_not_update_are_said_and_those_it_does_are_not():
+    thing = {**IDENTIFIER, "typeName": "AWS::Test::Thing"}
+    fixed = {**thing, "tagging": {"tagUpdatable": False, "permissions": ["test:TagResource"]}}
+    updated = {**thing, "tagging": {"tagUpdatable": True, "permissions": ["test:TagResource"]}}
+
+    assert r.entry(fixed)["tagging"] == {"permissions": ["test:TagResource"], "updatable": False}
+    assert r.entry(updated)["tagging"] == {"permissions": ["test:TagResource"]}
+    with pytest.raises(ValueError, match="tagUpdatable"):
+        r.entry({**thing, "tagging": {"tagUpdatable": "no", "permissions": []}})
+
+
 def test_an_empty_string_among_the_permissions_is_left_out():
     schema = {**IDENTIFIER, "typeName": "AWS::Test::Thing", "handlers": {"delete": {"permissions": [""]}}}
 
@@ -190,6 +201,7 @@ def test_check_names_what_is_wrong(run, capsys):
         "AWS::Test::Unknown": {"handlers": {"invoke": ["test:Invoke"]}},
         "AWS::Test::Action": {"handlers": {"create": ["test:CreateThing:extra"]}},
         "AWS::Test::Tagging": {"handlers": {}, "tagging": {"property": "Tags", "permissions": []}},
+        "AWS::Test::Updatable": {"handlers": {}, "tagging": {"permissions": ["test:TagResource"], "updatable": True}},
         "AWS::Test::Tags": {"handlers": {}, "tags": {"property": "/properties/Tags", "form": "set"}},
     }}), encoding="utf-8")
 
@@ -202,7 +214,8 @@ def test_check_names_what_is_wrong(run, capsys):
     assert "AWS::Test::NoIdentifier's identifier does not list properties" in problems
     assert "AWS::Test::Unknown has the unknown handler 'invoke'" in problems
     assert "AWS::Test::Action's create handler does not list actions" in problems
-    assert "AWS::Test::Tagging's tagging does not have a property and a list of actions" in problems
+    assert "AWS::Test::Tagging's tagging does not have a property, a list of actions" in problems
+    assert "AWS::Test::Updatable's tagging does not have a property, a list of actions" in problems
     assert "AWS::Test::Tags's tags do not have a property and a known form" in problems
 
 

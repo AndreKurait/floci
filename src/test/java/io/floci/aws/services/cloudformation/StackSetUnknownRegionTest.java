@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,7 +26,7 @@ class StackSetUnknownRegionTest {
     @BeforeEach
     void setUp() {
         service = new StackSetService(mock(CloudFormationService.class), new InMemoryStorageFactory(ACCOUNT), null,
-                new RegionResolver("us-east-1", ACCOUNT));
+                new RegionResolver("us-east-1", ACCOUNT), AllowingAuthorizers.allowStackRoles());
         service.createStackSet(SET, "{\"Resources\":{}}", null, null, null, null);
     }
 

@@ -100,7 +100,7 @@ public class CfnResourceAccess {
         }
         String partition = AwsRegions.partitionFor(region);
         RoleResourceAccessAuthorizer.CheckDecision decision = decision(partition, region, request);
-        refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
+        refuse(operation, roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
                 open.isEmpty() ? decision : (check, context) -> {
                     Map<String, List<String>> known = new LinkedHashMap<>(context);
                     if (open.contains(TAG_KEYS) && known.containsKey(TAG_KEYS)) {
@@ -125,7 +125,7 @@ public class CfnResourceAccess {
         String partition = AwsRegions.partitionFor(region);
         String madeIn = requestRegion(operation, region);
         SentRequest request = SentRequest.json(SystemTags.without(body));
-        refuse(roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
+        refuse(operation, roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
                 decision(partition, madeIn, request), heldDecision(partition)));
     }
 
@@ -149,7 +149,7 @@ public class CfnResourceAccess {
      */
     public void requireAction(String action, String operation, JsonNode body, String region) {
         if (enforces() && !SystemTags.only(operation, body)) {
-            refuse(actionRefusal(action, operation, body, region));
+            refuse(operation, actionRefusal(action, operation, body, region));
         }
     }
 
@@ -182,8 +182,8 @@ public class CfnResourceAccess {
                 partition, this::asCalled);
         if (enforces()) {
             // The resources the request names, and their condition keys, are the role's account's.
-            refuse(RequestScopes.callAsService(account, region, () -> roleAccess.requestRefusal(roleArn, operation,
-                    new SentRequest(null, form), partition, region, account)));
+            refuse(operation, RequestScopes.callAsService(account, region, () -> roleAccess.requestRefusal(roleArn,
+                    operation, new SentRequest(null, form), partition, region, account)));
         }
         return account;
     }
@@ -197,7 +197,7 @@ public class CfnResourceAccess {
     public Caller.Session requireAllowed(String action, String resource, Map<String, List<String>> keys,
                                          String region) {
         Caller.Session caller = caller(AwsRegions.partitionFor(region));
-        refuse(roleAccess.sessionRefusal(caller.policies(), caller.session(), action, resource, region,
+        refuse(action, roleAccess.sessionRefusal(caller.policies(), caller.session(), action, resource, region,
                 asCalled(keys), null));
         return caller;
     }
@@ -265,7 +265,7 @@ public class CfnResourceAccess {
             return;
         }
         SentRequest request = SentRequest.json(SystemTags.without(body));
-        refuse(roleAccess.passedRolesRefusalAs(operation, request, region, regionResolver.getAccountId(), roles,
+        refuse(operation, roleAccess.passedRolesRefusalAs(operation, request, region, regionResolver.getAccountId(), roles,
                 decision(AwsRegions.partitionFor(region), region, request)));
     }
 
@@ -334,19 +334,19 @@ public class CfnResourceAccess {
         try {
             known = operationCallers.reader(regionResolver.getAccountId(), partition);
         } catch (AwsException e) {
-            throw denied(e.getMessage());
+            throw refused(null, e.getMessage());
         }
         return known.filter(caller -> caller.policies() != null && caller.session() != null)
-                .orElseThrow(() -> denied("The request names no caller."));
+                .orElseThrow(() -> refused(null, "The request names no caller."));
     }
 
-    private static void refuse(Optional<String> refusal) {
+    private static void refuse(String operation, Optional<String> refusal) {
         refusal.ifPresent(reason -> {
-            throw denied(reason);
+            throw refused(operation, reason);
         });
     }
 
-    static AwsException denied(String reason) {
-        return new CfnRequestRefusedException(reason);
+    private static AwsException refused(String operation, String reason) {
+        return new CfnRequestRefusedException(null, operation, reason);
     }
 }

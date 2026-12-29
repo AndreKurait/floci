@@ -99,7 +99,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         deploy("CreateStack", ordered, first, "CREATE_COMPLETE");
         deploy("UpdateStack", ordered, unnamed, "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: " + action + " on resource: " + made));
+                containsString(CfnStackWaits.refusalOf(action) + " on resource: " + made));
         deploy("UpdateStack", caller(STACKS_ONLY, deletes, statement("Allow", action, made + "*")), unnamed,
                 "UPDATE_COMPLETE");
     }
@@ -207,7 +207,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         String other = statement("Allow", modify, cluster + "-other");
         deploy("UpdateStack", caller(STACKS_ONLY, other), instanceGroup(2, ""), "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: " + modify + " on resource: " + cluster));
+                containsString(CfnStackWaits.refusalOf(modify) + " on resource: " + cluster));
         String own = statement("Allow", modify, cluster);
         deploy("UpdateStack", caller(STACKS_ONLY, own), instanceGroup(2, ""), "UPDATE_COMPLETE");
         String terminate = statement("Allow", "elasticmapreduce:TerminateJobFlows", cluster);
@@ -229,7 +229,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", caller(STACKS_ONLY, roles, allow(action), statement("Deny", action, cluster)), template,
                 "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: " + action + " on resource: " + cluster));
+                containsString(CfnStackWaits.refusalOf(action) + " on resource: " + cluster));
         deploy("UpdateStack", caller(STACKS_ONLY, roles, statement("Allow", action, cluster)), template,
                 "UPDATE_COMPLETE");
     }
@@ -267,7 +267,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", caller(STACKS_ONLY, allow(action), statement("Deny", action, arn)),
                 template.formatted("two"), "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: " + action + " on resource: " + arn));
+                containsString(CfnStackWaits.refusalOf(action) + " on resource: " + arn));
         deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", action, arn)), template.formatted("two"),
                 "UPDATE_COMPLETE");
         deleteStack(root);
@@ -291,7 +291,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", caller(STACKS_ONLY, own, statement("Allow", update, node + first)), association(second),
                 "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: " + update + " on resource: " + node + second));
+                containsString(CfnStackWaits.refusalOf(update) + " on resource: " + node + second));
         deploy("UpdateStack", caller(STACKS_ONLY, own, statement("Allow", update, node + second)), association(second),
                 "UPDATE_COMPLETE");
         deleteStack(root);
@@ -362,7 +362,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         String alone = queuePolicy("{\"Ref\": \"First\"}");
         deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", set, first)), alone, "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: " + set + " on resource: " + second));
+                containsString(CfnStackWaits.refusalOf(set) + " on resource: " + second));
         deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", set, first), statement("Allow", set, second)),
                 alone, "UPDATE_COMPLETE");
 
@@ -407,7 +407,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
             deploy("UpdateStack", caller(STACKS_ONLY, allow(put) + "," + statement("Deny", put, arn)),
                     configRule("two"), "UPDATE_ROLLBACK_COMPLETE");
             assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                    containsString("is not authorized to perform: " + put + " on resource: " + arn));
+                    containsString(CfnStackWaits.refusalOf(put) + " on resource: " + arn));
             assertEquals("one", rule(config).description());
             deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", put, arn)), configRule("two"),
                     "UPDATE_COMPLETE");
@@ -441,7 +441,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
             deploy("UpdateStack", caller(STACKS_ONLY, allow(change), statement("Deny", change, cluster)),
                     template, "UPDATE_ROLLBACK_COMPLETE");
             assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                    containsString("is not authorized to perform: " + change + " on resource: " + cluster));
+                    containsString(CfnStackWaits.refusalOf(change) + " on resource: " + cluster));
             deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", change, cluster)), template,
                     "UPDATE_COMPLETE");
         }
@@ -477,7 +477,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
     private void assertDeleteRefused(String action, String arn, String statement) {
         cfn("DeleteStack", caller(STACKS_ONLY, statement)).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + action + " on resource: " + arn));
+        assertThat(stackEvents(), containsString(CfnStackWaits.refusalOf(action) + " on resource: " + arn));
     }
 
     private void assertMadeOnlyOn(String action, String arn, String template) {
@@ -497,7 +497,7 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
             deploy("UpdateStack", caller(STACKS_ONLY, rest, statement("Allow", refused.change(), arn + "-other")),
                     after, "UPDATE_ROLLBACK_COMPLETE");
             assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                    containsString("is not authorized to perform: " + refused.change() + " on resource: " + arn));
+                    containsString(CfnStackWaits.refusalOf(refused.change()) + " on resource: " + arn));
         }
         deploy("UpdateStack", caller(STACKS_ONLY, resources.stream()
                 .map(resource -> statement("Allow", resource.change(), arns.get(resource.output())))

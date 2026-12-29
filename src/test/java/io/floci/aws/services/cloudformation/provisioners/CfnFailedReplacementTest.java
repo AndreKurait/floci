@@ -29,6 +29,7 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.startsWith;
@@ -201,7 +202,7 @@ class CfnFailedReplacementTest {
         StackResource kept = stack("refused").getResources().get("One");
         assertEquals("one", kept.getPhysicalId());
         assertEquals("DELETE_FAILED", kept.getStatus());
-        assertThat(kept.getStatusReason(), containsString("is not authorized to perform: sns:DeleteTopic"));
+        assertThat(kept.getStatusReason(), containsString(refusalOf("sns:DeleteTopic")));
         assertEquals(List.of(), deleted);
 
         policy = ALL;
@@ -220,7 +221,7 @@ class CfnFailedReplacementTest {
         run("again", "UPDATE", TOPIC, "two", LATER);
         assertEquals("UPDATE_ROLLBACK_FAILED", stack("again").getStatus());
         assertThat(stack("again").getResources().get("One").getStatusReason(),
-                containsString("is not authorized to perform: sns:DeleteTopic"));
+                containsString(refusalOf("sns:DeleteTopic")));
         assertEquals(List.of(), deleted);
 
         policy = allow("sns:DeleteTopic", "*");

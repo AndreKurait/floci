@@ -45,7 +45,8 @@ import java.util.stream.Stream;
  */
 public final class CfnHandlerRequests {
 
-    static final String RESOURCE_NAME = "aws/cfn-handler-requests.json";
+    /** The table, which also holds how a refused call is worded for Cloud Control. */
+    public static final String RESOURCE_NAME = "aws/cfn-handler-requests.json";
     /** The calls whose requests have, of what their condition keys read, only what the template gives. */
     private static final Set<String> TOLD_CALLS = Set.of("cloudwatch:PutInsightRule", "codebuild:CreateProject",
             "codebuild:UpdateProject");
@@ -99,6 +100,13 @@ public final class CfnHandlerRequests {
     }
 
     /**
+     * The account a handler gives of a refusal by the service it called: that service's SDK client {@code client} and
+     * the status {@code status} it answered with.
+     */
+    public record Account(String client, int status) {
+    }
+
+    /**
      * An action a handler needs, with what is known of the request it is for.
      *
      * @param action       the action, as {@code <namespace>:<Action>}
@@ -147,7 +155,7 @@ public final class CfnHandlerRequests {
         }
     }
 
-    private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
+    private record ResourceType(List<String> identifier, Account account, Map<Handler, HandlerRequest> requests,
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
                                 Map<String, Map<Grant, List<Need>>> granting, Set<String> beside,
                                 Map<String, Set<String>> parts, JsonNode missing, Set<String> removed, String tags,
@@ -184,6 +192,11 @@ public final class CfnHandlerRequests {
     /** The request {@code handler} of {@code resourceType} makes, or empty when AWS does not say which it makes. */
     public static Optional<HandlerRequest> of(String resourceType, Handler handler) {
         return Optional.ofNullable(Holder.TYPES.get(resourceType)).map(type -> type.requests().get(handler));
+    }
+
+    /** The account the handlers of {@code resourceType} give of a refused call, or empty when they give none. */
+    public static Optional<Account> account(String resourceType) {
+        return Optional.ofNullable(Holder.TYPES.get(resourceType)).map(ResourceType::account);
     }
 
     /**
@@ -344,13 +357,7 @@ public final class CfnHandlerRequests {
      *              other properties where {@code identifier} is one of them alone.
      */
     public static Map<String, String> identified(List<String> properties, String identifier, JsonNode model) {
-        Map<String, String> values = new HashMap<>();
-        for (String property : properties) {
-            String value = model == null ? null : JsonNodes.asText(model.path(property), null);
-            if (value != null && !value.isBlank()) {
-                values.put(property, value);
-            }
-        }
+        Map<String, String> values = modelled(properties, model);
         // The model tells a composite identifier from a name that has the separator in it, as a log stream's may.
         String[] parts = identifier.split("\\|", -1);
         if (parts.length == properties.size() && agree(properties, parts, values)) {
@@ -363,6 +370,18 @@ public final class CfnHandlerRequests {
         // An identifier that is another property's value, as a child's own ID is, says nothing of the missing one.
         if (missing.size() == 1 && !values.containsValue(identifier)) {
             values.put(missing.getFirst(), identifier);
+        }
+        return values;
+    }
+
+    /** The value {@code model}, or null for none, gives each of {@code properties}, where it gives one. */
+    public static Map<String, String> modelled(List<String> properties, JsonNode model) {
+        Map<String, String> values = new HashMap<>();
+        for (String property : properties) {
+            String value = model == null ? null : JsonNodes.asText(model.path(property), null);
+            if (value != null && !value.isBlank()) {
+                values.put(property, value);
+            }
         }
         return values;
     }
@@ -681,6 +700,7 @@ public final class CfnHandlerRequests {
                 properties.add(text(type.getKey(), property));
             }
             String client = entry.has("client") ? text(type.getKey(), entry.path("client")) : null;
+            JsonNode account = entry.path("account");
             Map<Handler, HandlerRequest> handlers = new EnumMap<>(Handler.class);
             for (Map.Entry<String, JsonNode> operation : operations.properties()) {
                 handlers.put(named(Handler.values(), type.getKey(), operation.getKey()),
@@ -712,7 +732,9 @@ public final class CfnHandlerRequests {
                     throw malformed(type.getKey(), "no action that takes away " + property);
                 }
             }
-            found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
+            found.put(type.getKey(), new ResourceType(List.copyOf(properties), account.isMissingNode() ? null
+                    : new Account(text(type.getKey(), account.path("client")),
+                            VendoredResources.number(RESOURCE_NAME, account, "status")), handlers, byWork, writers, creating,
                     granting, beside(type.getKey(), entry, granting), parts, entry.path("missing"),
                     Set.copyOf(removed),
                     entry.has("tags") ? text(type.getKey(), entry.path("tags")) : null,

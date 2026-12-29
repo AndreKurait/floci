@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Account;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.HandlerRequest;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
@@ -54,6 +55,13 @@ class CfnHandlerRequestsTest {
     }
 
     @Test
+    void aTypeWhoseHandlerAccountsForAWithheldCallHasItsClientAndStatus() {
+        assertEquals(Optional.of(new Account("CloudWatchLogs", 400)),
+                CfnHandlerRequests.account("AWS::Logs::LogStream"));
+        assertEquals(Optional.empty(), CfnHandlerRequests.account("AWS::SQS::Queue"));
+    }
+
+    @Test
     void aHandlerThatMakesSeveralCallsOrIsNotPublishedHasNone() {
         assertEquals(Optional.empty(), CfnHandlerRequests.of("AWS::Kinesis::Stream", Handler.CREATE));
         assertEquals(Optional.empty(), CfnHandlerRequests.of("AWS::EC2::VPC", Handler.CREATE));
@@ -73,6 +81,8 @@ class CfnHandlerRequestsTest {
             "AWS::CloudWatch::Alarm, DELETE, arn:aws:cloudwatch:us-east-1:111111111111:alarm:v",
             "AWS::Logs::LogGroup, CREATE, arn:aws:logs:us-east-1:111111111111:log-group:v",
             "AWS::Logs::LogStream, CREATE, arn:aws:logs:us-east-1:111111111111:log-group:v:log-stream:v",
+            "AWS::Logs::LogGroup, LIST, arn:aws:logs:us-east-1:111111111111:log-group::log-stream:",
+            "AWS::Logs::LogStream, LIST, arn:aws:logs:us-east-1:111111111111:log-group:v",
             "AWS::Logs::Destination, CREATE, arn:aws:logs:us-east-1:111111111111:destination:v",
             "AWS::Scheduler::ScheduleGroup, CREATE, arn:aws:scheduler:us-east-1:111111111111:schedule-group/v",
             "AWS::StepFunctions::StateMachine, CREATE, arn:aws:states:us-east-1:111111111111:stateMachine:v",

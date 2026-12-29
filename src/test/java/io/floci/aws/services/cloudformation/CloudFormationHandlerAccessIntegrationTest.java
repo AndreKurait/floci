@@ -49,6 +49,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.AwsJson11Controller.CONTENT_TYPE_AWS_JSON_1_1;
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -279,7 +280,7 @@ class CloudFormationHandlerAccessIntegrationTest {
                   "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": "cost"}}}""");
 
         createWithStackTag(queue, "cost", "1", "ROLLBACK_COMPLETE");
-        assertReason("CREATE_FAILED", "sqs:CreateQueue");
+        assertReason("CREATE_FAILED", refusalOf("sqs:CreateQueue"));
         CfnStackWaits.deleteStack(root, stack);
         createWithStackTag(queue, "zone", "1", "CREATE_COMPLETE");
     }
@@ -316,9 +317,9 @@ class CloudFormationHandlerAccessIntegrationTest {
                  {"Effect": "Deny", "Action": "sqs:UntagQueue", "Resource": "*",
                   "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": "cost"}}}""");
         updateStackTag(queue, "cost", "2", "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("UPDATE_FAILED", "sqs:TagQueue");
+        assertReason("UPDATE_FAILED", refusalOf("sqs:TagQueue"));
         updateStackTag(queue, "zone", "1", "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("UPDATE_FAILED", "sqs:UntagQueue");
+        assertReason("UPDATE_FAILED", refusalOf("sqs:UntagQueue"));
         updateStackTag(queue, "cost", "3", "UPDATE_COMPLETE");
     }
 
@@ -1205,11 +1206,11 @@ class CloudFormationHandlerAccessIntegrationTest {
                   "Condition": {"StringEquals": {"sns:Protocol": "email-json"}}}""");
 
         CfnStackWaits.createStack(deployer, stack, topic("email", "email-json"), "ROLLBACK_COMPLETE");
-        assertReason("CREATE_FAILED", "sns:Subscribe");
+        assertReason("CREATE_FAILED", refusalOf("sns:Subscribe"));
         CfnStackWaits.deleteStack(root, stack);
         CfnStackWaits.createStack(deployer, stack, topic("email"), "CREATE_COMPLETE");
         CfnStackWaits.updateStack(deployer, stack, topic("email", "email-json"), "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("UPDATE_FAILED", "sns:Subscribe");
+        assertReason("UPDATE_FAILED", refusalOf("sns:Subscribe"));
         CfnStackWaits.updateStack(deployer, stack, topic("email", "email"), "UPDATE_COMPLETE");
     }
 

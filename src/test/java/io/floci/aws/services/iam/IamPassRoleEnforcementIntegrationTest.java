@@ -1518,7 +1518,8 @@ class IamPassRoleEnforcementIntegrationTest {
     @Test
     void aSelfManagedStackSetPassesTheAdministrationRoleItNamesOrTheDefaultOne() {
         String defaultRole = "arn:aws:iam::" + ACCOUNT + ":role/AWSCloudFormationStackSetAdministrationRole";
-        String custom = role("stackset-admin");
+        // An administration role has to trust CloudFormation, or the operation naming it is refused.
+        String custom = roleTrusting("cloudformation.amazonaws.com", "stackset-admin");
         User user = user("passrole-stackset");
         String name = "passrole-stackset-" + suffix();
         String stackSets = allow("cloudformation:CreateStackSet", "*") + ","

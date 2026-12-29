@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestContext;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
@@ -54,7 +53,6 @@ public class GetStackOutputRoleAuthorizer {
     private static final String DESCRIBE_STACKS = IamAuthorizedActions.actionFor("cloudformation", "DescribeStacks");
     private static final String ROLE_SESSION_NAME = "sts:RoleSessionName";
     private static final String SESSION_NAME = "GetStackOutput";
-    private static final String SERVICE_ROLE_SESSION = "AWSCloudFormation";
     private static final String SERVICE_CALL_SESSION = "ServiceCall";
     /** The role a self-managed StackSet's instance deploys as in its target account unless the StackSet names another. */
     static final String STACK_SET_EXECUTION_ROLE = "AWSCloudFormationStackSetExecutionRole";
@@ -115,7 +113,7 @@ public class GetStackOutputRoleAuthorizer {
     private final AssumeRolePolicyEvaluator trustEvaluator;
     private final IamPolicyEvaluator policyEvaluator;
     private final EmulatorConfig config;
-    private final ServiceRoleAuthorizer serviceRoles;
+    private final CloudFormationServiceRole serviceRoles;
     private final RequestContext requestContext;
     private final Instance<ScpProvider> scpProvider;
 
@@ -128,7 +126,7 @@ public class GetStackOutputRoleAuthorizer {
         this.trustEvaluator = trustEvaluator;
         this.policyEvaluator = policyEvaluator;
         this.config = config;
-        this.serviceRoles = serviceRoles;
+        this.serviceRoles = new CloudFormationServiceRole(serviceRoles);
         this.requestContext = requestContext;
         this.scpProvider = scpProvider;
     }
@@ -251,7 +249,7 @@ public class GetStackOutputRoleAuthorizer {
         String roleArn = AwsArnUtils.Arn.global(partition, "iam", accountId,
                 IamResourceType.ROLE.prefix() + SERVICE_MANAGED_EXECUTION_ROLE_PREFIX + id).toString();
         CallerContext policies = CallerContext.accountRoot().withScpLevels(iamService.effectiveScpLevels(accountId));
-        return new ExecutionIdentity(roleSession(roleArn, SERVICE_ROLE_SESSION, partition).caller(), policies,
+        return new ExecutionIdentity(roleSession(roleArn, CfnHandlerRefusals.sessionName(), partition).caller(), policies,
                 administrator.signatureVerified(), Basis.EXECUTION_ROLE);
     }
 
@@ -283,18 +281,14 @@ public class GetStackOutputRoleAuthorizer {
             return;
         }
         if (!AwsArnUtils.isArn(roleArn)) {
-            throw new AwsException("ValidationError", "Role " + roleArn + " is invalid or cannot be assumed.", 400);
+            throw CfnHandlerRefusals.unassumableRole(roleArn);
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(roleArn);
         if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())
                 || !accountId.equals(parsed.accountId()) || !partition.equals(parsed.partition())) {
-            throw new AwsException("ValidationError", "Role " + roleArn + " is invalid or cannot be assumed.", 400);
+            throw CfnHandlerRefusals.unassumableRole(roleArn);
         }
-        serviceRoles.refusal(roleArn, accountId, ServicePrincipals.of("cloudformation"), stackId, List.of())
-                .ifPresent(reason -> {
-                    throw new AwsException("ValidationError", "Role " + roleArn
-                            + " is invalid or cannot be assumed. " + reason, 400);
-                });
+        serviceRoles.requireAssumable(roleArn, accountId, stackId);
     }
 
     public ExecutionIdentity executionIdentity(String roleArn, String accountId, String stackId,
@@ -307,7 +301,7 @@ public class GetStackOutputRoleAuthorizer {
     }
 
     private ExecutionIdentity asRole(String roleArn, String accountId, String partition, ExecutionIdentity caller) {
-        ExecutionIdentity role = roleSession(roleArn, SERVICE_ROLE_SESSION, partition);
+        ExecutionIdentity role = roleSession(roleArn, CfnHandlerRefusals.sessionName(), partition);
         CallerContext policies = role.policies().withScpLevels(iamService.effectiveScpLevels(accountId));
         return new ExecutionIdentity(role.caller(), policies, caller != null && caller.signatureVerified(),
                 Basis.EXECUTION_ROLE);

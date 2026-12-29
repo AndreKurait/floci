@@ -171,7 +171,8 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
 
         deploy("UpdateStack", caller(STACKS_ONLY), template(kind, one, kind.second), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(kind.put));
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString(CfnStackWaits.spelled(kind.put)));
         assertHolds(kind, one, kind.first);
     }
 
@@ -209,7 +210,8 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
 
         deploy("UpdateStack", caller, template(kind, two, kind.second), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(kind.delete));
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString(CfnStackWaits.spelled(kind.delete)));
         assertHolds(kind, one, kind.first);
         assertNull(policy(kind, two));
     }

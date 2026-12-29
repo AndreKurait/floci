@@ -328,7 +328,7 @@ class CloudFormationManagedPasswordIamIntegrationTest {
         String notAssumable = EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/",
                 uniqueName("cfn-role-"), TRUST.replace("cloudformation", "lambda"), policyOf(STORE));
         JsonNode invalid = MAPPER.readTree(requestFromCloudControl(Database.RDS_CLUSTER, id, key, notAssumable).then()
-                .statusCode(400).extract().asString());
+                .statusCode(403).extract().asString());
         assertEquals("AccessDeniedException", invalid.path("__type").asString(), invalid::toString);
         assertTrue(storedSecrets(id).isEmpty());
 

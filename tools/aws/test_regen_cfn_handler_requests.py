@@ -27,6 +27,7 @@ def fill(variable, member, **more):
 
 PERMISSIONS = ["Test:CreateThing", "test:DeleteThing"]
 NO_METHODS = {"authorizedByMethod": {}}, {"models": {}}
+REFUSALS = {"deniedCall": "Access denied for operation '{call}'.", "deniedCallStatus": 403}
 
 
 def test_a_member_is_given_by_the_property_of_its_name():
@@ -487,12 +488,26 @@ def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
     made = {**entry(properties=("ParentId", "ThingName")), "required": ["ParentId"]}
     resources = table({"type": "thing", "fill": {"ParentId": "ParentId", "ThingName": "Name"}})
 
-    built = r.build({"types": {"AWS::Test::Thing": made}, "unread": []},
+    built = r.build({"types": {"AWS::Test::Thing": made}, "unread": [], "refusals": REFUSALS},
                     {"types": {"AWS::Test::Thing": {"handlers": {"create": PERMISSIONS}}}},
                     {"operations": resources}, {"members": {}},
                     {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, *NO_METHODS, {})
 
     assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
+    assert built["refusals"] == REFUSALS
+
+
+def test_every_handler_the_emulator_gives_calls_for_is_read_with_the_account_it_gives_of_a_withheld_call():
+    listing = {**entry("list", ["test:ListThings"]), "required": [], "account": {"client": "Test", "status": 400}}
+
+    built = r.build({"types": {"AWS::Test::Thing": listing}, "unread": [], "refusals": REFUSALS},
+                    {"types": {"AWS::Test::Thing": {"handlers": {"list": ["test:ListThings"]}}}},
+                    {"operations": {"test:ListThings": {"action": "test:ListThings", "types": [], "resources": []}}},
+                    {"members": {}}, {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}},
+                    {"operations": {}}, *NO_METHODS, {})
+
+    assert built["types"]["AWS::Test::Thing"]["operations"] == {"list": {"call": "test:ListThings", "members": {}}}
+    assert built["types"]["AWS::Test::Thing"]["account"] == {"client": "Test", "status": 400}
 
 
 THING = "AWS::Test::Thing"
@@ -512,7 +527,7 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
     given = {action: {"action": action, "types": [], "resources": []} for action in actions}
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
               for call, resources in (operations or {}).items()}
-    built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}},
+    built = r.build({"types": {}, "unread": [], "refusals": REFUSALS}, {"types": {resource_type: entry}},
                     {"operations": given, "unreadActions": unread or {}},
                     {"members": keys or {}, "associatedKeys": associated or {}, "keyValues": values or {}},
                     {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
@@ -855,9 +870,10 @@ def test_ids_listed_whatever_they_are_of_are_the_resources():
              "tagging": {"property": "/properties/Tags", "permissions": ["test:TagThings"]}}
     listing = {"action": "test:TagThings", "types": ["thing"], "resources": [], "targets": {"member": "Resources[]"}}
 
-    built = r.build({"types": {}, "unread": []}, {"types": {THING: entry}}, {"operations": {"test:TagThings": listing}},
-                    {"members": {}}, {"writes": {}, "tagging": {"test": ["TagThings"]}, "permissions": {},
-                                      "unknown": {}}, {"operations": {}}, *NO_METHODS, {THING: []})
+    built = r.build({"types": {}, "unread": [], "refusals": REFUSALS}, {"types": {THING: entry}},
+                    {"operations": {"test:TagThings": listing}}, {"members": {}},
+                    {"writes": {}, "tagging": {"test": ["TagThings"]}, "permissions": {}, "unknown": {}},
+                    {"operations": {}}, *NO_METHODS, {THING: []})
 
     assert built["types"][THING]["needs"]["tag"] == [
         {"action": "test:TagThings", "call": "test:TagThings", "members": {"Resources[]": "Id"}}]
