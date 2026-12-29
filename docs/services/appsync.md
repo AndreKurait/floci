@@ -104,6 +104,9 @@ As on AWS, `ApiKey.id` is the key value itself (`da2-` followed by 26 lowercase 
 | `UntagResource` | Remove tags from a resource |
 | `ListTagsForResource` | List tags on a resource |
 
+GraphQL APIs, channel namespaces and custom domain names take tags. An ARN of another resource returns
+`BadRequestException`.
+
 ### Environment Variables
 
 | Operation | Description |
@@ -131,7 +134,7 @@ left out.
 
 | Operation | Description |
 |---|---|
-| `CreateChannelNamespace` | Create a channel namespace |
+| `CreateChannelNamespace` | Create a channel namespace, with its `tags` |
 | `GetChannelNamespace` | Get a channel namespace by name |
 | `UpdateChannelNamespace` | Update a channel namespace description |
 | `ListChannelNamespaces` | List all channel namespaces for an API |
