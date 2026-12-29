@@ -4905,17 +4905,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             user.getAttributes().put("phone_number_verified", "true");
         }
 
-        DeliveryTarget deliveryTarget = null;
-        boolean requiresConfirmationCode =
-                !preSignUp.autoConfirmUser() && verificationCodeService != null
-                        && messageDispatcher != null && isSignUpConfirmationEnabled(pool);
-        if (requiresConfirmationCode) {
-            deliveryTarget = resolveSignUpDeliveryTarget(pool, user);
-            if (deliveryTarget == null) {
-                throw new AwsException("InvalidParameterException",
-                        "Cannot confirm user because email or phone_number is missing", 400);
-            }
-        }
+        // A user without an auto-verified attribute signs up too, and is sent no code.
+        DeliveryTarget deliveryTarget = !preSignUp.autoConfirmUser() && verificationCodeService != null
+                && messageDispatcher != null ? resolveSignUpDeliveryTarget(pool, user) : null;
 
         // Capture trigger data before publishing the live, mutable user to admin requests.
         CognitoUser triggerUser = MAPPER.convertValue(user, CognitoUser.class);
@@ -4934,7 +4926,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         LOG.infov("Signed up user {0} in pool {1} (status={2})",
                 username, userPoolId, user.getUserStatus());
 
-        if (requiresConfirmationCode) {
+        if (deliveryTarget != null) {
             try {
                 String code = issueSignUpCode(pool, triggerUser, deliveryTarget);
                 if (!sendThroughCustomEmailSender(pool, client.getClientId(), triggerUser,
@@ -5059,7 +5051,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         CognitoUser user = adminGetUser(client.getUserPoolId(), username);
         requireUnconfirmed(user);
         String attribute = null;
-        if (verificationCodeService != null && isSignUpConfirmationEnabled(pool)) {
+        if (verificationCodeService != null) {
             DeliveryTarget target = resolveSignUpDeliveryTarget(pool, user);
             String destination;
             try {
@@ -5073,7 +5065,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                             }
                         });
             } catch (VerificationCodeException e) {
-                throw mapVerificationCodeException(e);
+                // Who was sent no code is confirmed by an administrator or the pre sign-up function.
+                throw e.getKind() == VerificationCodeException.Kind.NOT_FOUND
+                        ? expiredCode() : mapVerificationCodeException(e);
             }
 
             if (target != null) {
@@ -5126,11 +5120,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         UserPoolClient client = describeUserPoolClient(clientId);
         UserPool pool = describeUserPool(client.getUserPoolId());
         CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
-        requireUnconfirmed(user);
         if (!isSignUpConfirmationEnabled(pool)) {
-            throw new AwsException("InvalidParameterException",
-                    "User pool does not have sign-up confirmation delivery configured", 400);
+            throw new AwsException("NotAuthorizedException",
+                    "Cannot resend codes. Auto verification not turned on.", 400);
         }
+        requireUnconfirmed(user);
 
         DeliveryTarget deliveryTarget = resolveSignUpDeliveryTarget(pool, user);
         if (deliveryTarget == null) {
@@ -8851,6 +8845,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 400);
     }
 
+    private static AwsException expiredCode() {
+        return new AwsException("ExpiredCodeException", "Invalid code provided, please request a code again.", 400);
+    }
+
     private boolean isSignUpConfirmationEnabled(UserPool pool) {
         return pool.getAutoVerifiedAttributes() != null
                 && !pool.getAutoVerifiedAttributes().isEmpty();
@@ -8905,8 +8903,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return switch (e.getKind()) {
             case MISMATCH, NOT_FOUND -> new AwsException("CodeMismatchException",
                     "Invalid verification code provided, please try again.", 400);
-            case EXPIRED -> new AwsException("ExpiredCodeException",
-                    "Invalid code provided, please request a code again.", 400);
+            case EXPIRED -> expiredCode();
             case RATE_LIMIT -> new AwsException("LimitExceededException",
                     "Attempt limit exceeded, please try again later", 400);
         };
