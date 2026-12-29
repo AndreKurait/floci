@@ -723,6 +723,10 @@ A trust policy has to name one: `Missing required field Principal`, which AWS wr
 stop, on `CreateRole` and `UpdateAssumeRolePolicy` alike. A trust policy naming no principal can be
 assumed by nobody, and leaving one stored makes a role unassumable with no signal to the caller.
 
+Each statement of a trust policy says what it does and which actions it is about. One without `Effect` is refused
+with `Missing required field Effect`, one with neither `Action` nor `NotAction` with `Missing required field Action`.
+A role that already has such a policy keeps it: a statement without `Effect` or without actions lets nobody assume it.
+
 And a trust policy may only grant STS's actions: `AssumeRole policy may only specify STS AssumeRole
 actions.`, on the same two operations.
 
