@@ -38,7 +38,7 @@ The same table gives a key a few values, in parentheses after what it holds, and
     ec2:VolumeSize                Filters access by the size of the volume, in GiB
 
 This script copies those too, as they stand, beside `ec2:Region`, whose "the name of the AWS Region" is the Region
-called and nothing a resource has (`regionCalled`):
+called and nothing a resource has (`regionCalled`), which fetch_ec2_equated_condition_keys.py reads of the user guide:
 
 - "<what> (<value>, <value>, or <value>)", with the values, other than an alias row's: the key holds one of them,
   which regen_iam_request_resources.py reads, where no member of a resource's botocore shape is named as the key,

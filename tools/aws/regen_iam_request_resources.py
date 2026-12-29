@@ -1305,13 +1305,6 @@ INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 # other namespace's keys are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
-# ---------------------------------------------------------------------------------------------------------------------
-# REGION_KEY_SOURCES: namespaces whose vendored source of condition key rows gives a key holding the Region called
-# (`regionCalled`), which each request of the namespace then has (`region_called_keys`). Granted for EC2, whose
-# Service Authorization Reference row says `ec2:Region` "Filters access by the name of the AWS Region"
-# (tools/aws/fetch_ec2_conditions.py). Every other namespace's requests are unchanged.
-# ---------------------------------------------------------------------------------------------------------------------
-REGION_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # NAMED_MEMBER_SOURCES: namespaces whose vendored source also gives keys read from a member none of their names gives,
@@ -8441,30 +8434,6 @@ def inherited_members(model: dict, kind: str, request: set[str]) -> list[str]:
     return shared if len(shared) > 1 else []
 
 
-def region_called_keys(documents: list[dict]) -> dict[str, list[str]]:
-    """The keys every request of a namespace holds the Region called in, by namespace, from its vendored source of
-    condition key rows (`REGION_KEY_SOURCES`, `regionCalled`): `ec2:Region`, "the name of the AWS Region", which "is
-    specific to Amazon EC2 and is supported by all Amazon EC2 API actions" (the EC2 user guide's example policy that
-    restricts access to a Region, beside the same one on `aws:RequestedRegion`). The Service Reference lists it on every
-    action of the namespace; one it lists on some alone would be given to the others too, so that fails the run."""
-    found = {}
-    for document in documents:
-        namespace = document["Name"]
-        if namespace not in REGION_KEY_SOURCES:
-            continue
-        rows = json.loads(REGION_KEY_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]
-        keys = sorted(row["key"] for row in rows if row.get("regionCalled"))
-        for key in keys:
-            without = [action["Name"] for action in document.get("Actions", [])
-                       if key not in (action.get("ActionConditionKeys") or [])]
-            if without:
-                raise ValueError(f"the Service Reference lists {key}, the Region called, on some of {namespace}'s "
-                                 f"actions alone, not on {', '.join(without[:5])}")
-        if keys:
-            found[namespace] = keys
-    return found
-
-
 def inherited_keys(documents: list[dict], operations: dict[str, dict]) -> dict[str, dict[str, dict]]:
     """The keys a request using a thing whose parameters it takes (an operation's `inherits`) gives the resources it is
     checked on, by namespace and the thing's type, from the namespace's vendored source
@@ -14524,7 +14493,6 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
         "unlistedResourceKeys": unlisted,
         "unlistedResourceKeysBasis": unlisted_keys_basis(keys, operations, unlisted),
-        "regionCalledKeys": region_called_keys(documents),
         "inheritedKeys": inherited_keys(documents, operations),
         "inheritedAs": inherited_as(documents, operations),
         "routes": inference_routes(formats, operations, data, namespaces),
@@ -15352,7 +15320,7 @@ def render(document: dict) -> str:
                 "policyActions", "policyConditionKeys", "actionConditionKeys",
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys", "containerKeys",
                 "resourceKeys", "madeResourceKeys", "unlistedResourceKeys", "unlistedResourceKeysBasis",
-                "regionCalledKeys", "inheritedKeys", "inheritedAs",
+                "inheritedKeys", "inheritedAs",
                 "routes", "accessPoints", "multiRegionAccessPoints", "recordForwarded", "unqualified", "mintedIds", "mintedSuffixes",
                 "integerVariables", "lowercaseVariables", "withoutLeadingSlash", "lowercasedVariables",
                 "versionedVariables", "headerArns", "keyResources",
@@ -15676,10 +15644,6 @@ def validate(document: dict) -> list[str]:
     if not _valid_unlisted_keys(document.get("unlistedResourceKeys", {}), document.get("operations", {}),
                                 resource_keys_document):
         problems.append("unlistedResourceKeys is not resource keys of types the operations act on")
-    if any(namespace not in document.get("namespaces", {}) or not keys
-           or any(not key.startswith(namespace + ":") for key in keys)
-           for namespace, keys in document.get("regionCalledKeys", {}).items()):
-        problems.append("regionCalledKeys is not the keys of namespaces the table reads")
     if not _valid_inherited_keys(document.get("inheritedKeys", {}), formats):
         problems.append("inheritedKeys is not the ARN and override keys of a type a request takes parameters from")
     if not _valid_inherited_as(document.get("inheritedAs", {}), document.get("operations", {})):
@@ -16599,8 +16563,6 @@ def main(argv: list[str] | None = None) -> int:
         if document.get("unlistedResourceKeys", {}) != unlisted_resource_keys(documents, upstream_keys,
                                                                               document["operations"]):
             untrue.append("unlistedResourceKeys differ from AWS Service Reference")
-        if document.get("regionCalledKeys", {}) != region_called_keys(documents):
-            untrue.append("regionCalledKeys differ from AWS Service Reference and the vendored key rows")
         if document.get("inheritedKeys", {}) != inherited_keys(documents, document["operations"]):
             untrue.append("inheritedKeys differ from AWS Service Reference and the vendored key rows")
         if document.get("inheritedAs", {}) != inherited_as(documents, document["operations"]):
