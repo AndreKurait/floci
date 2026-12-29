@@ -942,7 +942,7 @@ class EcsFargateEdgeCaseIntegrationTest {
     void anUpdateReplacesOnlyTheMembersItNames() {
         String family = seed("edge-update-members");
         call("CreateService", "{\"cluster\":\"" + CLUSTER + "\",\"serviceName\":\"edge-members-svc\","
-                + "\"taskDefinition\":\"" + family + "\",\"desiredCount\":0,\"launchType\":\"FARGATE\","
+                + "\"taskDefinition\":\"" + family + "\",\"desiredCount\":0,\"launchType\":\"EC2\","
                 + NETWORK + ",\"placementConstraints\":[{\"type\":\"distinctInstance\"}]}", 200)
                 .then().body("service.placementConstraints[0].type", equalTo("distinctInstance"));
 
@@ -1050,9 +1050,9 @@ class EcsFargateEdgeCaseIntegrationTest {
         assertTrue(defaultPage.jsonPath().getString("nextToken") != null,
                 "a truncated listing returns a token");
 
-        assertTrue(call("ListServices", "{\"cluster\":\"" + CLUSTER
-                + "\",\"launchType\":\"EC2\",\"maxResults\":100}", 200)
-                .jsonPath().getList("serviceArns").isEmpty(), "no service here runs on EC2");
+        List<String> onEc2 = call("ListServices", "{\"cluster\":\"" + CLUSTER
+                + "\",\"launchType\":\"EC2\",\"maxResults\":100}", 200).jsonPath().getList("serviceArns");
+        assertTrue(onEc2.stream().noneMatch(arn -> arn.contains("/edge-svc-")), "none of these runs on EC2: " + onEc2);
         assertFalse(call("ListServices", "{\"cluster\":\"" + CLUSTER
                 + "\",\"launchType\":\"FARGATE\",\"maxResults\":100}", 200)
                 .jsonPath().getList("serviceArns").isEmpty(), "the Fargate services are listed");
@@ -1204,7 +1204,7 @@ class EcsFargateEdgeCaseIntegrationTest {
         String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-region/";
 
         String members = ",\"taskDefinition\":\"" + family + "\",\"cluster\":\"" + otherClusterArn + "\"}";
-        call("CreateService", "{\"serviceName\":\"edge-taskset-other\"" + members, 400)
+        call("CreateService", "{\"serviceName\":\"edge-taskset-other\",\"desiredCount\":0" + members, 400)
                 .then().body("__type", equalTo("InvalidParameterException"))
                 .body("message", equalTo("Invalid Region in ARN"));
         call("CreateTaskSet", "{\"service\":\"edge-taskset-region\"" + members, 400)
@@ -1850,7 +1850,7 @@ class EcsFargateEdgeCaseIntegrationTest {
         // which is not what the caller asked for.
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"launchType\":\"EC22\"," + NETWORK + "}", 400)
-                .then().body("message", containsString("launchType"));
+                .then().body("message", equalTo("launch type should be one of [EC2,FARGATE,EXTERNAL]"));
 
         call("RegisterTaskDefinition", "{\"family\":\"edge-bad-network-mode\","
                 + "\"networkMode\":\"AWSVPC\","

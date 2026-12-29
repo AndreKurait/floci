@@ -3972,7 +3972,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         // AWS resolves family / family:revision at create time and stores the ARN; the
         // reconciler compares it with each task's taskDefinitionArn, so pin it here.
-        TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskDefinition taskDef = requireActive(resolveLaunchableTaskDefinition(request.getTaskDefinition(), region));
+        ServiceRules.checkCreate(request, taskDef);
         String taskDefinition = taskDef.getTaskDefinitionArn();
         String serviceName = request.getServiceName();
 
@@ -3986,14 +3987,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             "Creation of service was not idempotent.", 400);
                 }
             }
-            if (request.getLaunchType() != null && request.getCapacityProviderStrategy() != null
-                    && !request.getCapacityProviderStrategy().isEmpty()) {
-                throw new AwsException("InvalidParameterException",
-                        "You cannot specify both a launch type and a capacity provider strategy in the "
-                                + "same request. Specify only one.", 400);
-            }
-            validateLaunchNetworking(taskDef, request.getNetworkConfiguration());
-
             EcsServiceModel svc = new EcsServiceModel();
             svc.setServiceArn(regionResolver.buildArn("ecs", region,
                     EcsResourceType.SERVICE.prefix() + cluster.getClusterName() + "/" + serviceName));
@@ -4003,9 +3996,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             svc.setCapacityProviderStrategy(request.getCapacityProviderStrategy());
             svc.setLaunchType(serviceLaunchType(cluster, request));
             int desiredCount = request.getDesiredCount();
-            if (desiredCount < 0) {
-                throw new AwsException("InvalidParameterException", "desiredCount cannot be a negative number.", 400);
-            }
             // A daemon service runs one task on each ACTIVE container instance, whatever count the request gives.
             svc.setDesiredCount(SCHEDULING_DAEMON.equals(request.getSchedulingStrategy())
                     ? activeContainerInstances(cluster).size() : desiredCount);
@@ -4154,6 +4144,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public EcsServiceModel updateService(UpdateServiceRequest request, String region) {
+        return updateService(request, region, true);
+    }
+
+    /** Puts back what a service had: values Floci took once are not held to {@link ServiceRules}. */
+    public EcsServiceModel restoreService(UpdateServiceRequest request, String region) {
+        return updateService(request, region, false);
+    }
+
+    private EcsServiceModel updateService(UpdateServiceRequest request, String region, boolean checked) {
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
 
         String serviceName = resolveServiceOrThrow(cluster.getClusterName(), request.getService(), region)
@@ -4168,16 +4167,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
             synchronized (svc) {
                 if ("INACTIVE".equals(svc.getStatus())) {
-                    throw new AwsException("ServiceNotActiveException",
-                            "Service " + serviceName + " is not active.", 400);
+                    throw new AwsException("ServiceNotActiveException", "Service was not ACTIVE.", 400);
                 }
                 // Resolved before anything is applied: a request naming a task definition that cannot
                 // launch fails without changing the service.
                 TaskDefinition resolved = request.getTaskDefinition() == null ? null
                         : resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
-                if (request.getDesiredCount() != null && request.getDesiredCount() < 0) {
-                    throw new AwsException("InvalidParameterException",
-                            "desiredCount cannot be a negative number.", 400);
+                if (checked) {
+                    if (resolved != null && !resolved.getTaskDefinitionArn().equals(svc.getTaskDefinition())) {
+                        requireActive(resolved);
+                    }
+                    TaskDefinition held = findRequestedTaskDefinition(svc.getTaskDefinition(), region);
+                    ServiceRules.checkUpdate(request, svc, resolved != null ? resolved : held, held);
                 }
                 // A Service Connect configuration's endpoints are taken last of the checks and before
                 // anything is applied, as nothing after them can refuse the request: one whose discovery
@@ -4195,13 +4196,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     // changes its desired count or task definition: one whose tasks are up has finished,
                     // whether or not anything read it. recordServiceDeployment stops it if it has not.
                     currentServiceDeployment(svc);
-                    if (request.getDesiredCount() != null && request.getDesiredCount() < 0) {
-                        throw new AwsException("InvalidParameterException", "desiredCount cannot be a negative number.", 400);
-                    }
-                    // Resolved before the first change: svc is the stored service, so a request refused for
-                    // its task definition after that would have left its other members applied.
-                    TaskDefinition requestedTaskDefinition = request.getTaskDefinition() != null
-                            ? resolveLaunchableTaskDefinition(request.getTaskDefinition(), region) : null;
                     if (request.getDesiredCount() != null) {
                         svc.setDesiredCount(request.getDesiredCount());
                     }
@@ -4364,7 +4358,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /** Whether an update's awsvpc configuration differs from the one the service already had. */
-    private static boolean networkConfigurationChanged(NetworkConfiguration current,
+    static boolean networkConfigurationChanged(NetworkConfiguration current,
                                                        NetworkConfiguration updated) {
         AwsVpcConfiguration before = current == null ? null : current.getAwsvpcConfiguration();
         AwsVpcConfiguration after = updated == null ? null : updated.getAwsvpcConfiguration();
@@ -4382,14 +4376,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return !loadBalancerKeys(current).equals(loadBalancerKeys(updated));
     }
 
-    private static List<String> loadBalancerKeys(List<EcsLoadBalancer> loadBalancers) {
+    static List<String> loadBalancerKeys(List<EcsLoadBalancer> loadBalancers) {
         if (loadBalancers == null) {
             return List.of();
         }
         return loadBalancers.stream()
-                .map(lb -> lb.getTargetGroupArn() + "|" + lb.getLoadBalancerName() + "|"
-                        + lb.getContainerName() + "|" + lb.getContainerPort())
+                .map(EcsService::loadBalancerKey)
                 .toList();
+    }
+
+    static String loadBalancerKey(EcsLoadBalancer lb) {
+        return lb.getTargetGroupArn() + "|" + lb.getLoadBalancerName() + "|"
+                + lb.getContainerName() + "|" + lb.getContainerPort();
     }
 
     /**
@@ -4456,7 +4454,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code runtimePlatform.operatingSystemFamily}, because that is the value a Windows task has
      * to match against its container image.
      */
-    private static String platformFamilyOf(TaskDefinition taskDef) {
+    static String platformFamilyOf(TaskDefinition taskDef) {
         String operatingSystemFamily = taskDef != null && taskDef.getRuntimePlatform() != null
                 ? taskDef.getRuntimePlatform().operatingSystemFamily() : null;
         if (operatingSystemFamily == null || operatingSystemFamily.isBlank()
@@ -8715,6 +8713,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             + "cannot be used to start new tasks.", 400);
         }
         return td;
+    }
+
+    /** A service that has an inactive definition keeps it, but none is given one. */
+    private static TaskDefinition requireActive(TaskDefinition definition) {
+        if (STATUS_INACTIVE.equals(definition.getStatus())) {
+            throw new AwsException("ClientException", "TaskDefinition is inactive", 400);
+        }
+        return definition;
     }
 
     /**

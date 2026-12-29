@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
@@ -405,6 +406,7 @@ class EcsEssentialContainerExitServiceTest {
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");
         app.setImage("app:1");
+        app.setPortMappings(List.of(new PortMapping(8080)));
         if (explicitEssential) {
             app.setEssential(true);
         }

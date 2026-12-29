@@ -126,7 +126,8 @@ class CodeDeployEcsServiceDeploymentIntegrationTest {
 
     private static void registerTaskDefinition(String image) {
         ecs("RegisterTaskDefinition", """
-                {"family":"bg2-task","containerDefinitions":[{"name":"app","image":"%s","memory":128,
+                {"family":"bg2-task","networkMode":"awsvpc","requiresCompatibilities":["FARGATE"],"cpu":"256",
+                 "memory":"512","containerDefinitions":[{"name":"app","image":"%s","memory":128,
                  "portMappings":[{"containerPort":80}]}]}
                 """.formatted(image));
     }

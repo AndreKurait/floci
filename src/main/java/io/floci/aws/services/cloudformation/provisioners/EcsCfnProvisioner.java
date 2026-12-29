@@ -263,7 +263,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         // Before updateService, as in the update, so the tasks it starts get these when the service propagates them.
         restoreServiceTags(prior);
         UpdateServiceRequest update = prior.update();
-        EcsServiceModel restored = ecsService.updateService(update, prior.region());
+        EcsServiceModel restored = ecsService.restoreService(update, prior.region());
         // After updateService, so the exact prior value, none included, is what stays.
         if (prior.restoresDeploymentConfiguration()) {
             ecsService.replaceServiceDeploymentConfiguration(update.getCluster(), update.getService(),

@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskStatus;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
@@ -574,6 +575,7 @@ class EcsGracefulStopConcurrencyServiceTest {
         ContainerDefinition container = new ContainerDefinition();
         container.setName("app");
         container.setImage(name + ":1");
+        container.setPortMappings(List.of(new PortMapping(8080)));
         service.registerTaskDefinition(name, List.of(container), null, null, null,
                 null, null, List.of(), REGION);
         service.createService(CLUSTER, name, name, desiredCount, LaunchType.FARGATE, loadBalancers, null, REGION);

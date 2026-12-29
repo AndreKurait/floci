@@ -8,6 +8,7 @@ import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
+import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
@@ -40,7 +41,8 @@ class EcsServiceReplaceDeploymentConfigurationTest {
     private static final List<CapacityProviderStrategyItem> STRATEGY =
             List.of(new CapacityProviderStrategyItem("FARGATE", 2, 0));
     private static final List<Map<String, Object>> REGISTRIES = List.of(Map.of(
-            "registryArn", "arn:aws:servicediscovery:us-east-1:000000000000:service/srv-1"));
+            "registryArn", "arn:aws:servicediscovery:us-east-1:000000000000:service/srv-1",
+            "containerName", "app", "containerPort", 8080));
 
     private EcsService ecs;
 
@@ -56,6 +58,7 @@ class EcsServiceReplaceDeploymentConfigurationTest {
         ContainerDefinition container = new ContainerDefinition();
         container.setName("app");
         container.setImage("app:1");
+        container.setPortMappings(List.of(new PortMapping(8080)));
         ecs.registerTaskDefinition("replace-fam", List.of(container), null, null, null, null, null, List.of(), REGION);
         CreateServiceRequest create = new CreateServiceRequest();
         create.setCluster(CLUSTER);

@@ -463,7 +463,7 @@ public class EcsJsonHandler {
         request.setCluster(JsonNodes.asText(req.path("cluster"), null));
         request.setTaskDefinition(JsonNodes.asText(req.path("taskDefinition")));
         request.setCount(JsonNodes.asInt(req.path("count"), 1));
-        request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
+        request.setLaunchType(parseLaunchType(req));
         request.setCapacityProviderStrategy(parseCapacityProviderStrategy(req.path("capacityProviderStrategy")));
         request.setGroup(JsonNodes.asText(req.path("group"), null));
         request.setStartedBy(JsonNodes.asText(req.path("startedBy"), null));
@@ -514,7 +514,7 @@ public class EcsJsonHandler {
                 ? JsonNodes.asText(req.path("containerInstance")) : null);
         request.setDesiredStatus(parseChoice(req, "desiredStatus", DESIRED_STATUSES));
         request.setFamily(req.hasNonNull("family") ? JsonNodes.asText(req.path("family")) : null);
-        request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
+        request.setLaunchType(parseLaunchType(req));
         request.setServiceName(req.hasNonNull("serviceName") ? JsonNodes.asText(req.path("serviceName")) : null);
         request.setStartedBy(req.hasNonNull("startedBy") ? JsonNodes.asText(req.path("startedBy")) : null);
         request.setMaxResults(req.hasNonNull("maxResults") ? JsonNodes.asInt(req.path("maxResults"), 0) : null);
@@ -602,8 +602,12 @@ public class EcsJsonHandler {
         request.setCluster(JsonNodes.asText(req.path("cluster"), null));
         request.setServiceName(JsonNodes.asText(req.path("serviceName")));
         request.setTaskDefinition(JsonNodes.asText(req.path("taskDefinition")));
-        request.setDesiredCount(JsonNodes.asInt(req.path("desiredCount"), 1));
-        request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
+        if (!req.hasNonNull("desiredCount")
+                && !EcsService.SCHEDULING_DAEMON.equals(JsonNodes.asText(req.path("schedulingStrategy"), null))) {
+            throw new AwsException("InvalidParameterException", "DesiredCount is missing", 400);
+        }
+        request.setDesiredCount(JsonNodes.asInt(req.path("desiredCount"), 0));
+        request.setLaunchType(parseLaunchType(req));
         request.setCapacityProviderStrategy(parseCapacityProviderStrategy(req.path("capacityProviderStrategy")));
         request.setPlatformVersion(req.hasNonNull("platformVersion")
                 ? JsonNodes.asText(req.path("platformVersion")) : null);
@@ -688,11 +692,11 @@ public class EcsJsonHandler {
             // either a target group (ALB/NLB) or a classic load balancer by name.
             if (containerName == null || containerName.isBlank()) {
                 throw new AwsException("InvalidParameterException",
-                        "loadBalancers entry is missing the required containerName.", 400);
+                        "Container Name can not be blank.", 400);
             }
             if (containerPort == null) {
                 throw new AwsException("InvalidParameterException",
-                        "loadBalancers entry is missing the required containerPort.", 400);
+                        "Container Port is missing", 400);
             }
             boolean hasTargetGroup = targetGroupArn != null && !targetGroupArn.isBlank();
             boolean hasLoadBalancerName = loadBalancerName != null && !loadBalancerName.isBlank();
@@ -723,7 +727,12 @@ public class EcsJsonHandler {
         awsvpcConfig.setSubnets(networkIds(awsvpc.path("subnets")));
         awsvpcConfig.setSecurityGroups(networkIds(awsvpc.path("securityGroups")));
         if (awsvpc.hasNonNull("assignPublicIp")) {
-            awsvpcConfig.setAssignPublicIp(JsonNodes.asText(awsvpc.path("assignPublicIp")));
+            String assignPublicIp = JsonNodes.asText(awsvpc.path("assignPublicIp"));
+            if (!"ENABLED".equals(assignPublicIp) && !"DISABLED".equals(assignPublicIp)) {
+                throw new AwsException("InvalidParameterException",
+                        "assign public ip should be one of [DISABLED,ENABLED]", 400);
+            }
+            awsvpcConfig.setAssignPublicIp(assignPublicIp);
         }
         NetworkConfiguration networkConfiguration = new NetworkConfiguration();
         networkConfiguration.setAwsvpcConfiguration(awsvpcConfig);
@@ -769,7 +778,7 @@ public class EcsJsonHandler {
 
     private Response handleListServices(JsonNode req, String region) {
         String cluster = JsonNodes.asText(req.path("cluster"), null);
-        LaunchType launchType = parseEnum(req, "launchType", LaunchType.class);
+        LaunchType launchType = parseLaunchType(req);
         String schedulingStrategy = parseChoice(req, "schedulingStrategy", SCHEDULING_STRATEGIES);
         Integer maxResults = req.hasNonNull("maxResults") ? JsonNodes.asInt(req.path("maxResults"), 0) : null;
         String nextToken = req.hasNonNull("nextToken") ? JsonNodes.asText(req.path("nextToken")) : null;
@@ -1075,7 +1084,7 @@ public class EcsJsonHandler {
         request.setCluster(JsonNodes.asText(req.path("cluster"), null));
         request.setService(JsonNodes.asText(req.path("service")));
         request.setTaskDefinition(JsonNodes.asText(req.path("taskDefinition")));
-        request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
+        request.setLaunchType(parseLaunchType(req));
         request.setCapacityProviderStrategy(
                 parseCapacityProviderStrategy(req.path("capacityProviderStrategy")));
         request.setPlatformVersion(req.hasNonNull("platformVersion")
@@ -1867,6 +1876,18 @@ public class EcsJsonHandler {
             throw new AwsException("InvalidParameterException",
                     "Invalid " + field + ": " + val + ". Valid values: "
                             + String.join(", ", valid) + ".", 400);
+        }
+    }
+
+    private static LaunchType parseLaunchType(JsonNode req) {
+        if (!req.hasNonNull("launchType")) {
+            return null;
+        }
+        try {
+            return LaunchType.valueOf(JsonNodes.asText(req.path("launchType")));
+        } catch (IllegalArgumentException unknown) {
+            throw new AwsException("InvalidParameterException", "launch type should be one of [EC2,FARGATE,EXTERNAL]",
+                    400);
         }
     }
 

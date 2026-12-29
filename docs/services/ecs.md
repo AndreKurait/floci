@@ -417,6 +417,24 @@ hyphens and underscores, or is longer than 255 characters, with AWS's `InvalidPa
 `AWS::ECS::Service` without a `ServiceName` gets a generated one. A service that an earlier version of Floci
 stored under such a name can still be read, updated and deleted.
 
+`CreateService` and `UpdateService` refuse what Amazon ECS refuses, with its message and nothing of the request stored.
+What a service has stored already is not checked again, and an update may name it once more, as a stack's update does
+with every property. `CreateService` needs a `desiredCount` for a `REPLICA` service
+([AWS](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateService.html)) and an active task
+definition, and both hold a request to these:
+
+- One of `launchType` and `capacityProviderStrategy`. A definition whose `requiresCompatibilities` names other launch
+  types alone does not run on `FARGATE`. One that names none does, where AWS asks whether it could have named it.
+- On `FARGATE`, no `DAEMON` service, `placementStrategy`, `placementConstraints` or Classic Load Balancer. On `EC2`, no
+  `platformVersion` and no `assignPublicIp` of `ENABLED`. At most 5 strategies and 10 constraints.
+- An `awsvpcConfiguration` with 1 to 16 `subnets` for an `awsvpc` definition, and none for another.
+- A `maximumPercent` of at least 100 and a `minimumHealthyPercent` from 0 to 100, not both 100. A
+  `deploymentCircuitBreaker` and `alarms` are turned on with the `ECS` deployment controller alone.
+- A load balancer's `containerName` and `containerPort` are the definition's, and so are those of a `serviceRegistries`
+  entry, which `bridge` and `host` tasks need.
+- The task definition and the network configuration of a service with the `CODE_DEPLOY` controller change through
+  CodeDeploy.
+
 A created service reports the documented defaults: `propagateTags` is `NONE` and
 `healthCheckGracePeriodSeconds` is `0` when the request sets neither. A `role` is accepted only on
 a load-balanced service whose task definition does not use `awsvpc`, which is the only case AWS

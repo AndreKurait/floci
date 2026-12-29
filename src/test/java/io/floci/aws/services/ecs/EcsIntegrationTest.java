@@ -828,7 +828,7 @@ class EcsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("InvalidParameterException"))
-                .body("message", containsString("desiredCount cannot be a negative number."));
+                .body("message", equalTo("DesiredCount can not be lesser than 0"));
     }
 
 
@@ -849,7 +849,7 @@ class EcsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("InvalidParameterException"))
-                .body("message", containsString("desiredCount cannot be a negative number."));
+                .body("message", equalTo("Task count can not be lesser than 0"));
     }
 
     @Test
@@ -1206,7 +1206,7 @@ class EcsIntegrationTest {
                         {
                             "targetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/tg-DIFFERENT/9999",
                             "containerName": "app",
-                            "containerPort": 8080
+                            "containerPort": 80
                         }
                     ]
                 }
