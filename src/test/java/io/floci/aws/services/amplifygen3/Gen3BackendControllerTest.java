@@ -5,11 +5,13 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.amplify.SiteServerProxy.Call;
 import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
+import io.netty.handler.codec.http.QueryStringDecoder;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpMethod;
@@ -22,6 +24,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -31,16 +35,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
@@ -64,8 +71,9 @@ class Gen3BackendControllerTest {
     private final IamEnforcementFilter iamEnforcement = mock(IamEnforcementFilter.class);
     private final Gen3DataApi dataApi = mock(Gen3DataApi.class);
     private final Gen3Auth auth = mock(Gen3Auth.class);
+    private final Gen3BackendHost host = mock(Gen3BackendHost.class);
     private final Gen3BackendController backend = new Gen3BackendController(dataApi, auth,
-            mock(Gen3BackendHost.class), site, iamEnforcement, requestContext, current, new ObjectMapper());
+            host, site, iamEnforcement, requestContext, current, new ObjectMapper());
 
     @BeforeEach
     void routeToTheBranch() {
@@ -73,6 +81,105 @@ class Gen3BackendControllerTest {
         when(routing.get(Gen3BackendFilter.BRANCH_KEY)).thenReturn(branch);
         when(requestContext.getAccountId()).thenReturn(ACCOUNT);
         when(site.hosted(any())).thenReturn(Optional.empty());
+        when(host.url(any())).thenReturn("http://b1.test:4566");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"sign-in?redirect_uri=https://app.test/a, 401", "sign-in?key=old&redirect_uri=https://app.test/a, 401",
+        "sign-in?key=current&redirect_uri=https://app.test/a, 200",
+        "sign-up?key=current&lang=zh&redirect_uri=http://b1.test:4566/, 200",
+        "sign-in?key=current&redirect_uri=https://shop.amplify.app/, 200",
+        "sign-in?key=current&redirect_uri=shop://in/here, 200", "sign-in?key=current&redirect_uri=shop://out, 400",
+        "sign-in?key=current&redirect_uri=notes:///open/1, 200",
+        "sign-in?key=current&redirect_uri=notes:///opened, 400",
+        "sign-in?key=current&redirect_uri=notes:open, 400", "sign-in?key=current&redirect_uri=other:///open, 400",
+        "sign-in?key=current&redirect_uri=https://app.test.evil.test/, 400",
+        "sign-in?key=current&redirect_uri=/notes, 400", "sign-in?key=current&to=*, 400", "sign-in?key=current, 400",
+        "sign-in?key=current&lang=fr&redirect_uri=https://app.test/a, 400",
+        "return?key=current&redirect_uri=https://evil.test/, 400",
+        "other?key=current&redirect_uri=https://app.test/a, 404"})
+    void theManagedPageOpensForATrustedAddressOnly(String page, int status) {
+        hosts("shop.amplify.app", "preview");
+        settings("{\"trustedOrigins\":[\"https://app.test\",\"shop://in\",\"notes:///open\"],"
+                + "\"platform\":{\"hostedUi\":{\"enabled\":true}}}");
+
+        Response response = ask("GET", "/auth/ui/" + page, Map.of());
+
+        assertEquals(status, response.getStatus());
+        if (status == 200 || status == 400) {
+            assertEquals("DENY", response.getHeaderString("X-Frame-Options"));
+        }
+        verifyNoInteractions(auth);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"current, 200", "old, 401"})
+    void theManagedPageTakesItsKeyAndNoSignature(String key, int status) {
+        settings("{\"platform\":{\"hostedUi\":{\"enabled\":true}}}");
+
+        assertEquals(status, ask("GET", "/auth/ui/sign-in?key=" + key + "&redirect_uri=http://b1.test:4566/",
+                Map.of("Authorization", SIGNED)).getStatus());
+        verifyNoInteractions(iamEnforcement);
+    }
+
+    @Test
+    void theManagedPageOffersNoPasskeyWhereStoredSettingsNameNoSinglePlace() {
+        settings("""
+                {"trustedOrigins": ["https://one.test", "https://two.test"], "plugins": {"passkey": {"enabled": true}},
+                 "platform": {"hostedUi": {"enabled": true}}}""");
+
+        Response response = ask("GET", "/auth/ui/sign-in?key=current&redirect_uri=https://one.test/", Map.of());
+
+        assertEquals(200, response.getStatus());
+        assertTrue(response.getEntity().toString().contains("\"passkey\":false"));
+    }
+
+    @Test
+    void theManagedPageIsOffUnlessTheSettingsTurnItOn() {
+        assertEquals(404, ask("GET", "/auth/ui/sign-in?key=current&redirect_uri=http://b1.test:4566/", Map.of())
+                .getStatus());
+    }
+
+    @Test
+    void theNameOfTheAppCannotEndTheScriptOfTheManagedPage() {
+        settings("{\"appName\":\"</script><b>\",\"platform\":{\"hostedUi\":{\"enabled\":true}}}");
+
+        String page = ask("GET", "/auth/ui/sign-in?key=current&redirect_uri=http://b1.test:4566/",
+                Map.of("Accept-Language", "fr, es-MX;q=0.8")).getEntity().toString();
+
+        assertTrue(page.contains("\\u003c/script>\\u003cb>"));
+        assertTrue(page.contains("<html lang=\"es\">"));
+        assertFalse(page.contains("{nonce}"));
+    }
+
+    // Vert.x takes the first of a name in any case, and a semicolon parts names too. Node reads the exact name alone.
+    @ParameterizedTest
+    @ValueSource(strings = {"to=SITE", "To=SITE&to=OTHER", "to=SITE;to=OTHER", "to=SITE&to=OTHER", "To=SITE&redirect_uri=x",
+        "redirect_uri=https://shop.amplify.app/a"})
+    void theSignInServerIsToldTheCheckedAddressAlone(String query) {
+        settings("{\"platform\":{\"hostedUi\":{\"enabled\":true}}}");
+        hosts("shop.amplify.app", "preview");
+        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+        String site = inLink("https://shop.amplify.app/a");
+
+        ask("GET", "/auth/ui/return?key=current&error=a%26to%3Db&" + query.replace("SITE", site)
+                .replace("OTHER", inLink("https://other.test/")), Map.of());
+
+        ArgumentCaptor<Call> asked = ArgumentCaptor.captor();
+        verify(auth).answer(any(), asked.capture(), any(), eq(List.of("https://shop.amplify.app")));
+        assertTrue(asked.getValue().uri().startsWith("/auth/ui/return?key=current&"));
+        Map<String, List<String>> told = new QueryStringDecoder(asked.getValue().uri()).parameters();
+        assertEquals(List.of("to"), told.keySet().stream().filter("to"::equalsIgnoreCase).toList());
+        assertEquals(List.of(site), told.get("to"));
+        assertEquals(List.of("a&to=b"), told.get("error"));
+    }
+
+    private static String inLink(String address) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(address.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void settings(String document) {
+        when(routing.get(Gen3BackendFilter.BRANCH_KEY)).thenReturn(branch.withAuth(document, Map.of()));
     }
 
     @Test
@@ -151,8 +258,7 @@ class Gen3BackendControllerTest {
 
     @Test
     void aTrustedOriginMayAskFromABrowser() {
-        when(routing.get(Gen3BackendFilter.BRANCH_KEY))
-                .thenReturn(branch.withAuth("{\"trustedOrigins\":[\"http://dev.test\"]}", Map.of()));
+        settings("{\"trustedOrigins\":[\"http://dev.test\"]}");
 
         assertEquals("http://dev.test", ask("GET", "/health", Map.of("Origin", "http://dev.test"))
                 .getHeaderString("Access-Control-Allow-Origin"));
@@ -268,6 +374,10 @@ class Gen3BackendControllerTest {
         when(request.method()).thenReturn(HttpMethod.valueOf(method));
         when(request.uri()).thenReturn(uri);
         when(request.getHeader("User-Agent")).thenReturn("test");
+        MultiMap query = MultiMap.caseInsensitiveMultiMap();
+        new QueryStringDecoder(uri).parameters().forEach(query::add);
+        when(request.params()).thenReturn(query);
+        when(request.getParam(anyString())).thenAnswer(call -> query.get(call.<String>getArgument(0)));
         headers.forEach((name, value) -> when(request.getHeader(name)).thenReturn(value));
         when(request.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap().addAll(headers));
         when(request.scheme()).thenReturn("http");
