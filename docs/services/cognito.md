@@ -1406,6 +1406,17 @@ A pool with `email` or `phone_number` in its `AliasAttributes` takes no `Usernam
 an alias too, in the format of an email address or phone number: `SignUp`, `AdminCreateUser`, `UpdateUserAttributes` and
 `AdminUpdateUserAttributes` fail with `InvalidParameterException`, as on AWS. Users stored with such a name stay.
 
+In a pool with `email` or `phone_number` in `AliasAttributes`, a verified address or number signs in one
+user, the last who verified it. It moves to that user, and the user who had it keeps it unverified, with
+`AdminCreateUser` and `ForceAliasCreation=true`, with `AdminUpdateUserAttributes` that sets the `*_verified`
+attribute, with `VerifyUserAttribute`, with `ConfirmSignUp` and `ForceAliasCreation=true`, with a pre sign-up
+function that answers `autoVerifyEmail` or `autoVerifyPhone`, and with a user migration function that answers
+`forceAliasCreation`. Without `ForceAliasCreation`, `AdminCreateUser` answers `UsernameExistsException`
+("User account already exists") and `ConfirmSignUp` `AliasExistsException` ("User account already exists for the
+alias."), and the sign-up code stays usable. `UpdateUserAttributes` takes an address that is another user's
+alias, unverified; where `AttributesRequireVerificationBeforeUpdate` lists the attribute, `VerifyUserAttribute`
+then answers `AliasExistsException`.
+
 With `UsernameConfiguration.CaseSensitive=false`, username, email and `preferred_username`
 lookups and duplicate checks ignore case. An omitted setting or `CaseSensitive=true` keeps
 exact matching. Email sign-in still resolves to the same canonical UUID, and `SECRET_HASH`

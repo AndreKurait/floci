@@ -1228,6 +1228,7 @@ public class CognitoJsonHandler {
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
                 JsonNodes.asText(request.path("ConfirmationCode")),
+                JsonNodes.asBoolean(request.path("ForceAliasCreation"), false),
                 clientMetadata
         );
         ObjectNode response = objectMapper.createObjectNode();

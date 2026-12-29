@@ -932,7 +932,8 @@ class CognitoLambdaTriggersTest {
                     for (Callable<CognitoUser> creation : List.<Callable<CognitoUser>>of(
                             () -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"),
                             () -> {
-                                service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!", attributes, null);
+                                service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!", attributes, null,
+                                        false);
                                 return null;
                             })) {
                         refusals.add(assertThrows(ExecutionException.class, () -> callFromFunction(creation))
@@ -2085,6 +2086,36 @@ class CognitoLambdaTriggersTest {
         CognitoUser user = service.adminGetUser(pool.getId(), "newcomer@example.com");
         assertEquals("newcomer@example.com", user.getAttributes().get("email"));
         assertFalse(user.getAttributes().containsKey("username"));
+    }
+
+    /** "The previous user can no longer log in using that alias"; without the flag "the user isn't migrated". */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void userMigrationTakesAnAliasOnlyWithForceAliasCreation(boolean force) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "alias-migration-pool",
+                "AliasAttributes", List.of("email"),
+                "LambdaConfig", Map.of("UserMigration", "arn:aws:lambda:::migrate")), "us-east-1");
+        UserPoolClient client = createClient(pool);
+        service.adminCreateUser(pool.getId(), "holder",
+                Map.of("email", "shared@example.com", "email_verified", "true"), "TempPass1!");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("userAttributes", Map.of("email", "shared@example.com",
+                        "email_verified", "true"), "forceAliasCreation", force)));
+        Map<String, String> credentials = Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!");
+
+        if (force) {
+            assertNotNull(service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH", credentials)
+                    .get("AuthenticationResult"));
+        } else {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH", credentials));
+            assertEquals("UserNotFoundException", refused.getErrorCode());
+        }
+
+        assertEquals(force ? "newcomer" : "holder",
+                service.adminGetUser(pool.getId(), "shared@example.com").getUsername());
+        assertEquals(String.valueOf(!force),
+                service.adminGetUser(pool.getId(), "holder").getAttributes().get("email_verified"));
     }
 
     @ParameterizedTest

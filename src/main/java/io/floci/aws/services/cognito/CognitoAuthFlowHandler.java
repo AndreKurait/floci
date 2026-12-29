@@ -2754,7 +2754,8 @@ final class CognitoAuthFlowHandler {
         });
         String finalStatus = response.get("finalUserStatus") instanceof String s ? s : "CONFIRMED";
 
-        service.adminCreateMigratedUser(pool.getId(), username, password, typedAttrs, finalStatus);
+        service.adminCreateMigratedUser(pool.getId(), username, password, typedAttrs, finalStatus,
+                Boolean.TRUE.equals(response.get("forceAliasCreation")));
         return service.adminGetUser(pool.getId(), username);
     }
 
