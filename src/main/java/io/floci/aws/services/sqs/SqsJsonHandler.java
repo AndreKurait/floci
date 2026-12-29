@@ -247,7 +247,7 @@ public class SqsJsonHandler {
     }
 
     private static MessageAttributeValue messageAttribute(String name, JsonNode attribute) {
-        return SqsService.messageAttributeValue(name, JsonNodes.asText(attribute.path("DataType"), null),
+        return SqsService.requestedMessageAttribute(name, JsonNodes.asText(attribute.path("DataType"), null),
                 JsonNodes.asText(attribute.path("StringValue"), null), JsonNodes.asText(attribute.path("BinaryValue"), null));
     }
 
@@ -355,7 +355,8 @@ public class SqsJsonHandler {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         Integer requestedMax = getOptionalIntField(request, "MaxNumberOfMessages");
         int maxMessages = requestedMax == null ? 1 : requestedMax;
-        int visibilityTimeout = JsonNodes.asInt(request.path("VisibilityTimeout"), -1);
+        int visibilityTimeout = sqsService.receiveVisibilityTimeout(
+                getOptionalIntField(request, "VisibilityTimeout"), queueUrl, region);
         Integer waitTimeSeconds = getOptionalIntField(request, "WaitTimeSeconds");
 
         Set<String> requestedAttrs = new LinkedHashSet<>();
@@ -687,6 +688,8 @@ public class SqsJsonHandler {
     private Response handleTagQueue(JsonNode request, String region) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         Map<String, String> tags = jsonNodeToMap(request.path("Tags"));
+        sqsService.requireQueue(queueUrl, region);
+        SqsQueueTags.checkAny(tags);
         sqsService.tagQueue(queueUrl, tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }

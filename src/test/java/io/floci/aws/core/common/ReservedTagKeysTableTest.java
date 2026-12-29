@@ -5,6 +5,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,6 +60,10 @@ class ReservedTagKeysTableTest {
                     + "Member must not start with aws:";
     private static final String EVENTS_V2_MESSAGE =
             "Not authorized to set or remove tag keys with the reserved 'aws:' prefix";
+
+    /** The message of a namespace that answers a key whose prefix is not in lowercase in words of its own. */
+    private static final Map<String, String> OTHER_CASE_MESSAGES = Map.of("sqs",
+            "Invalid System Tag: {key} must be prefixed with \"aws:\" in lowercase.");
 
     /** The namespaces answered by the table, one row per kind. */
     private static final List<Row> ROWS = List.of(
@@ -295,7 +300,9 @@ class ReservedTagKeysTableTest {
         ReservedTagKeys.Refusal refusal = ReservedTagKeys.ofKey(row.operation(), key, null, false, null).orElseThrow();
         assertEquals(row.code(), refusal.code(), row.operation());
         assertEquals(row.status(), refusal.status(), row.operation());
-        assertEquals(expected(row.message(), key), refusal.message(), row.operation());
+        String message = key.startsWith("aws:") ? row.message()
+                : OTHER_CASE_MESSAGES.getOrDefault(row.namespace(), row.message());
+        assertEquals(expected(message, key), refusal.message(), row.operation());
     }
 
     @ParameterizedTest(name = "{0} {1}")

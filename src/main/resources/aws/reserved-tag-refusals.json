@@ -468,6 +468,7 @@
     "sqs": {
       "code": "InvalidParameterValue",
       "message": "Caller is an end user and not allowed to mutate system tags",
+      "otherCaseMessage": "Invalid System Tag: {key} must be prefixed with \"aws:\" in lowercase.",
       "checks": [
         "sqs/check_tag_queue_system_prefix_and_length_boundaries_rejected.py"
       ]

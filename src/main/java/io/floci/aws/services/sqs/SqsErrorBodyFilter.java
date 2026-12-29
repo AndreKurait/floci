@@ -71,7 +71,8 @@ public class SqsErrorBodyFilter implements ContainerResponseFilter {
             return;
         }
         String type = JsonNodes.asText(error.path("__type"));
-        FrameworkError framework = FRAMEWORK.get(type.substring(type.lastIndexOf('#') + 1));
+        String name = type.substring(type.lastIndexOf('#') + 1);
+        FrameworkError framework = FRAMEWORK.get(name);
         if (framework != null) {
             error.put("__type", FRAMEWORK_NAMESPACE + framework.name());
             if (framework.queryCode() != null) {
@@ -79,6 +80,9 @@ public class SqsErrorBodyFilter implements ContainerResponseFilter {
                 if (error.has("message")) {
                     error.set("Message", error.remove("message"));
                 }
+            } else if (!response.getHeaders().containsKey(QUERY_ERROR_HEADER)) {
+                // A filter that refuses for every service leaves it out. The SDKs read the error's code from it.
+                response.getHeaders().putSingle(QUERY_ERROR_HEADER, name + ";Sender");
             }
         } else if (MODELED.contains(type)) {
             error.put("__type", MODEL_NAMESPACE + type);

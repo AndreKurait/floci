@@ -473,7 +473,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     private MovedTags.Calls tagCalls(String queueUrl, String region) {
         return new MovedTags.Calls(() -> sqsService.listQueueTags(queueUrl, region),
                 keys -> sqsService.untagQueue(queueUrl, keys, region),
-                tags -> sqsService.tagQueue(queueUrl, tags, region));
+                tags -> sqsService.tagQueue(queueUrl, tags, region),
+                tags -> sqsService.restoreQueueTags(queueUrl, tags, region));
     }
 
     private void provisionQueuePolicy(StackResource r, JsonNode props, ProvisionContext ctx) {

@@ -20,6 +20,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static io.restassured.RestAssured.given;
@@ -51,6 +53,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String POLICY_REF_STACK = "cfn-sqs-queue-policy-unresolved-ref";
     private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
     private static final String INLINE_POLICY_ROLLBACK_STACK = "cfn-sqs-queue-inline-policy-rollback";
+    private static final String TAG_ROLLBACK_STACK = "cfn-sqs-queue-tag-rollback";
     private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
     private static final String REDRIVE_ROLLBACK_STACK = "cfn-sqs-queue-redrive-rollback";
 
@@ -501,6 +504,32 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertEquals(stored, queueAttributes(queueUrl).get("Policy"));
         cloudFormation(INLINE_POLICY_ROLLBACK_STACK, "DeleteStack", null);
+    }
+
+    /** A queue stored with 60 tags has all of them again when its stack could not exchange one. */
+    @Test
+    void aFailedUpdateGivesAQueueBackMoreTagsThanItMayGet() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"Tags": [{"Key": "%s", "Value": "v"}]}}
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        cloudFormation(TAG_ROLLBACK_STACK, "CreateStack", template.formatted("first"));
+        String queueUrl = XmlParser.extractPairs(describeStacks(TAG_ROLLBACK_STACK, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue").get("QueueUrl");
+        queues.restoreQueueTags(queueUrl, IntStream.range(0, 59).boxed()
+                .collect(Collectors.toMap(index -> "stored-" + index, index -> "v".repeat(300))), "us-east-1");
+        Map<String, String> stored = queues.listQueueTags(queueUrl, "us-east-1");
+
+        cloudFormation(TAG_ROLLBACK_STACK, "UpdateStack", template.formatted("second"));
+        describeStacks(TAG_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(stored, queues.listQueueTags(queueUrl, "us-east-1"));
+        assertEquals("v", stored.get("first"));
+        cloudFormation(TAG_ROLLBACK_STACK, "DeleteStack", null);
     }
 
     /** A dead-letter queue that takes no new source keeps the ones it has, one whose update was rolled back as well. */

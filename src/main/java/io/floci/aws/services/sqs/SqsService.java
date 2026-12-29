@@ -960,6 +960,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             validateFifoQueueAttribute(attributes, fifoRequested);
             SqsQueueAttributes.checkNames(attributes, fifoRequested);
             SqsQueueAttributes.checkValues(attributes, Map.of());
+            SqsQueueTags.checkAdded(queueName, Map.of(), tags);
 
             validateMaximumMessageSize(attributes);
             attributes = validateMessageRetentionPeriod(attributes);
@@ -2110,6 +2111,41 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         return new MessageAttributeValue(stringValue, dataType);
     }
 
+    /**
+     * {@link #messageAttributeValue} for one a request sends, which also refuses a name AWS keeps for itself, a number
+     * that is none and a string with a character a message can't have. A service of Floci that sends to a queue goes
+     * without these checks, as what AWS does with its message is not recorded.
+     */
+    static MessageAttributeValue requestedMessageAttribute(String name, String dataType, String stringValue,
+                                                           String binaryValueBase64) {
+        if (name.regionMatches(true, 0, "AWS.", 0, 4) || name.regionMatches(true, 0, "Amazon.", 0, 7)) {
+            throw new AwsException("InvalidParameterValue", "You can't use message attribute names beginning with "
+                    + "'AWS.' or 'Amazon'. These strings are reserved for internal use.", 400);
+        }
+        MessageAttributeValue value = messageAttributeValue(name, dataType, stringValue, binaryValueBase64);
+        if (binaryValueBase64 == null) {
+            int c = XmlCharacters.firstDisallowed(stringValue);
+            if (c >= 0) {
+                throw new AwsException("InvalidParameterValue", "Message (user) attribute '" + name
+                        + "' value contains invalid binary character '#x" + Integer.toHexString(c).toUpperCase(Locale.ROOT)
+                        + "'. You must use only the following supported characters: " + XmlCharacters.ALLOWED + ".", 400);
+            }
+            if ("Number".equals(baseDataType(dataType)) && !isNumber(stringValue)) {
+                throw new AwsException("InvalidParameterValue", "Can't cast the value of message (user) attribute '"
+                        + name + "' to a number.", 400);
+            }
+        }
+        return value;
+    }
+
+    // The form BigDecimal reads. BigDecimal itself takes seconds for the digits a message has room for.
+    private static final Pattern NUMBER = Pattern.compile(
+            "[+-]?(?:\\p{Nd}++(?:\\.\\p{Nd}*+)?+|\\.\\p{Nd}++)(?:[eE][+-]?\\p{Nd}++)?+");
+
+    static boolean isNumber(String value) {
+        return NUMBER.matcher(value).matches();
+    }
+
     private static AwsException emptyAttributeValue(String name, String baseDataType) {
         return new AwsException("InvalidParameterValue", "Message (user) attribute '" + name
                 + "' must contain a non-empty value of type '" + baseDataType + "'.", 400);
@@ -2214,6 +2250,20 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    /** The visibility timeout {@link #receiveMessage} takes for the one a request gives, -1 where it gives none. */
+    int receiveVisibilityTimeout(Integer requested, String queueUrl, String region) {
+        if (requested == null) {
+            return -1;
+        }
+        if (requested < 0 || requested > MAX_VISIBILITY_TIMEOUT_SECONDS) {
+            requireQueue(queueUrl, region);
+            throw new AwsException("InvalidParameterValue", "Value " + requested
+                    + " for parameter VisibilityTimeout is invalid. Reason: Must be between 0 and "
+                    + MAX_VISIBILITY_TIMEOUT_SECONDS + ", if provided.", 400);
+        }
+        return requested;
+    }
+
     public List<Message> receiveMessage(String queueUrl, int maxMessages, int visibilityTimeout,
                                         Integer waitTimeSeconds, String region) {
         try (Operation operation = resetAdmission.enter()) {
@@ -2239,7 +2289,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 if (waitTimeSeconds != null && (waitTimeSeconds < 0 || waitTimeSeconds > MAX_RECEIVE_WAIT_TIME_SECONDS)) {
                     throw new AwsException("InvalidParameterValue",
                             "Value " + waitTimeSeconds + " for parameter WaitTimeSeconds is invalid. "
-                                    + "Reason: Must be >= 0 and <= " + MAX_RECEIVE_WAIT_TIME_SECONDS + ".", 400);
+                                    + "Reason: Must be >= 0 and <= " + MAX_RECEIVE_WAIT_TIME_SECONDS
+                                    + ", if provided.", 400);
                 }
 
                 maxWait = TimeUnit.SECONDS.toNanos(resolveWaitTimeSeconds(queue, waitTimeSeconds));
@@ -2513,6 +2564,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             String storageKey = regionKey(region, queueUrl);
             Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
             ReceiptHandle handle = checkReceiptHandle(storageKey, receiptHandle, inBatch);
+            if (expectedVisibleAt == null
+                    && (visibilityTimeout < 0 || visibilityTimeout > MAX_VISIBILITY_TIMEOUT_SECONDS)) {
+                throw new AwsException("InvalidParameterValue", "Value " + visibilityTimeout
+                        + " for parameter VisibilityTimeout is invalid. Reason: VisibilityTimeout must be an integer"
+                        + " between 0 and " + MAX_VISIBILITY_TIMEOUT_SECONDS + ".", 400);
+            }
 
             GuardedMessageQueue messages = getOrCreateQueue(storageKey);
             messages.activity().accessed();
@@ -3052,6 +3109,15 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public synchronized void tagQueue(String queueUrl, Map<String, String> tags, String region) {
+        writeQueueTags(queueUrl, tags, region, false);
+    }
+
+    /** Gives a queue back the tags it had before a stack update that failed, more or longer ones than it may get. */
+    public synchronized void restoreQueueTags(String queueUrl, Map<String, String> tags, String region) {
+        writeQueueTags(queueUrl, tags, region, true);
+    }
+
+    private void writeQueueTags(String queueUrl, Map<String, String> tags, String region, boolean restoring) {
         try (Operation operation = resetAdmission.enter()) {
             String storageKey = regionKey(region, queueUrl);
             Queue queue = queueStore.get(storageKey)
@@ -3059,6 +3125,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                             "The specified queue does not exist.", 400));
             // A store that refuses the write leaves the queue the tags it had: IAM reads them for aws:ResourceTag.
             Map<String, String> previous = queue.getTags();
+            if (!restoring) {
+                SqsQueueTags.checkAdded(queue.getQueueName(), previous == null ? Map.of() : previous, tags);
+            }
             if (tags != null) {
                 queue.setTags(TagCommits.with(previous, tags));
             }
@@ -3074,6 +3143,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                             "The specified queue does not exist.", 400));
             Map<String, String> previous = queue.getTags();
+            SqsQueueTags.checkRemoved(previous == null ? Map.of() : previous, tagKeys);
             if (tagKeys != null) {
                 queue.setTags(TagCommits.without(previous, tagKeys));
             }

@@ -1,14 +1,20 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.AwsJsonController.CONTENT_TYPE_AWS_JSON_1_0;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_DEDUPLICATION_ID;
@@ -473,5 +479,98 @@ class SqsSendMessageChecksIntegrationTest {
                                 + "65536 bytes.");
             }
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedMessageAttributes")
+    void aMessageAttributeThatNoMessageCanHaveIsRefused(String name, String type, String value, String message) {
+        String url = jsonQueue("checks-attribute-values");
+
+        jsonError(json("SendMessage", JsonNodeFactory.instance.objectNode().put("QueueUrl", url)
+                        .put("MessageBody", "m").set("MessageAttributes", JsonNodeFactory.instance.objectNode()
+                                .set(name, JsonNodeFactory.instance.objectNode().put("DataType", type)
+                                        .put("StringValue", value))).toString()),
+                INVALID_PARAMETER_VALUE, "InvalidParameterValue", message);
+        queryError(query("SendMessage", url, params("MessageBody", "m", "MessageAttribute.1.Name", name,
+                        "MessageAttribute.1.Value.DataType", type, "MessageAttribute.1.Value.StringValue", value)),
+                "InvalidParameterValue", message);
+
+        json("ReceiveMessage", "{\"QueueUrl\":\"" + url + "\"}").statusCode(200).body("Messages", nullValue());
+    }
+
+    static Stream<Arguments> refusedMessageAttributes() {
+        String reserved = "You can't use message attribute names beginning with 'AWS.' or 'Amazon'. "
+                + "These strings are reserved for internal use.";
+        return Stream.of(Arguments.of("AWS.Reserved", "String", "v", reserved),
+                Arguments.of("aws.reserved", "String", "v", reserved),
+                Arguments.of("Amazon.Reserved", "String", "v", reserved),
+                Arguments.of("count", "Number", "many",
+                        "Can't cast the value of message (user) attribute 'count' to a number."),
+                Arguments.of("count", "Number.int", "1x",
+                        "Can't cast the value of message (user) attribute 'count' to a number."),
+                Arguments.of("text", "String", "a\u0001b",
+                        "Message (user) attribute 'text' value contains invalid binary character '#x1'. You must use "
+                                + "only the following supported characters: " + XmlCharacters.ALLOWED + "."));
+    }
+
+    @Test
+    void numbersAndNamesThatOnlyLookReservedAreSent() {
+        String url = jsonQueue("checks-attribute-sent");
+
+        json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"m\",\"MessageAttributes\":{"
+                + "\"AmazonOrderId\":{\"DataType\":\"String\",\"StringValue\":\"o-1\"},"
+                + "\"awsRegion\":{\"DataType\":\"String\",\"StringValue\":\"us-east-1\"},"
+                + "\"small\":{\"DataType\":\"Number\",\"StringValue\":\"-1.5e3\"}}}").statusCode(200);
+    }
+
+    @Test
+    void aVisibilityTimeoutIsTwelveHoursAtMost() {
+        String url = jsonQueue("checks-visibility");
+        json("SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"m\"}").statusCode(200);
+
+        for (String timeout : new String[] {"-1", "43201"}) {
+            String message = "Value " + timeout + " for parameter VisibilityTimeout is invalid. "
+                    + "Reason: Must be between 0 and 43200, if provided.";
+            jsonError(json("ReceiveMessage", "{\"QueueUrl\":\"" + url + "\",\"VisibilityTimeout\":" + timeout + "}"),
+                    INVALID_PARAMETER_VALUE, "InvalidParameterValue", message);
+            queryError(query("ReceiveMessage", url, params("VisibilityTimeout", timeout)), "InvalidParameterValue",
+                    message);
+        }
+        String handle = json("ReceiveMessage", "{\"QueueUrl\":\"" + url + "\",\"VisibilityTimeout\":43200}")
+                .statusCode(200).extract().jsonPath().getString("Messages[0].ReceiptHandle");
+        String message = "Value 43201 for parameter VisibilityTimeout is invalid. "
+                + "Reason: VisibilityTimeout must be an integer between 0 and 43200.";
+        jsonError(json("ChangeMessageVisibility", "{\"QueueUrl\":\"" + url + "\",\"ReceiptHandle\":\"" + handle
+                + "\",\"VisibilityTimeout\":43201}"), INVALID_PARAMETER_VALUE, "InvalidParameterValue", message);
+        json("ChangeMessageVisibilityBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":[{\"Id\":\"a\","
+                + "\"ReceiptHandle\":\"" + handle + "\",\"VisibilityTimeout\":43201}]}").statusCode(200)
+                .body("Failed[0].Code", equalTo("InvalidParameterValue"))
+                .body("Failed[0].Message", equalTo(message));
+        json("ChangeMessageVisibility", "{\"QueueUrl\":\"" + url + "\",\"ReceiptHandle\":\"" + handle
+                + "\",\"VisibilityTimeout\":0}").statusCode(200);
+    }
+
+    @Test
+    void aReceiveWaitsTwentySecondsAtMost() {
+        String url = jsonQueue("checks-wait");
+
+        jsonError(json("ReceiveMessage", "{\"QueueUrl\":\"" + url + "\",\"WaitTimeSeconds\":21}"),
+                INVALID_PARAMETER_VALUE, "InvalidParameterValue",
+                "Value 21 for parameter WaitTimeSeconds is invalid. Reason: Must be >= 0 and <= 20, if provided.");
+    }
+
+    @Test
+    void aTagRequestNamesATag() {
+        String url = jsonQueue("checks-tags");
+        String none = "The request must contain the parameter Tags.";
+
+        jsonError(json("TagQueue", "{\"QueueUrl\":\"" + url + "\",\"Tags\":{}}"), MISSING_PARAMETER, "MissingParameter",
+                none);
+        queryError(query("TagQueue", url, params()), "MissingParameter", none);
+        jsonError(json("UntagQueue", "{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"\"]}"), INVALID_PARAMETER_VALUE,
+                "InvalidParameterValue", "Tag keys must be between 1 and 128 characters in length.");
+        jsonError(json("TagQueue", "{\"QueueUrl\":\"" + url + "\",\"Tags\":{\"Aws:team\":\"x\"}}"),
+                INVALID_PARAMETER_VALUE, "InvalidParameterValue",
+                "Invalid System Tag: Aws:team must be prefixed with \"aws:\" in lowercase.");
     }
 }
