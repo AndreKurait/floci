@@ -13,9 +13,23 @@ import java.util.Objects;
 public final class Ec2BlockDevices {
     private Ec2BlockDevices() {}
 
-    public static List<LaunchTemplateData.BlockDeviceMapping> merge(
-            List<LaunchTemplateData.BlockDeviceMapping> inherited,
+    /** A launch's entries over an image's: one changing a device's type leaves the image's performance settings. */
+    static List<LaunchTemplateData.BlockDeviceMapping> merge(
+            List<LaunchTemplateData.BlockDeviceMapping> image,
             List<LaunchTemplateData.BlockDeviceMapping> overrides) {
+        return merge(image, overrides, false);
+    }
+
+    /** A launch's entries over a template's: one changing a device's type keeps the settings its type takes. */
+    static List<LaunchTemplateData.BlockDeviceMapping> mergeOverTemplate(
+            List<LaunchTemplateData.BlockDeviceMapping> template,
+            List<LaunchTemplateData.BlockDeviceMapping> overrides) {
+        return merge(template, overrides, true);
+    }
+
+    private static List<LaunchTemplateData.BlockDeviceMapping> merge(
+            List<LaunchTemplateData.BlockDeviceMapping> inherited,
+            List<LaunchTemplateData.BlockDeviceMapping> overrides, boolean keepsTaken) {
         Ec2Service.requireValidLaunchDevices(inherited);
         Ec2Service.requireValidLaunchDevices(overrides);
         Map<String, LaunchTemplateData.BlockDeviceMapping> result = new LinkedHashMap<>();
@@ -29,8 +43,13 @@ public final class Ec2BlockDevices {
                 if (old != null && old.getEbs() != null && mapping.getEbs() != null && merged.getEbs() != null
                         && mapping.getEbs().getVolumeType() != null
                         && !Objects.equals(mapping.getEbs().getVolumeType(), old.getEbs().getVolumeType())) {
-                    merged.getEbs().setIops(mapping.getEbs().getIops());
-                    merged.getEbs().setThroughput(mapping.getEbs().getThroughput());
+                    String type = mapping.getEbs().getVolumeType();
+                    if (!keepsTaken || !Ec2Service.takesIops(type)) {
+                        merged.getEbs().setIops(mapping.getEbs().getIops());
+                    }
+                    if (!keepsTaken || !Ec2Service.takesThroughput(type)) {
+                        merged.getEbs().setThroughput(mapping.getEbs().getThroughput());
+                    }
                 }
                 result.put(mapping.getDeviceName(), merged);
             }

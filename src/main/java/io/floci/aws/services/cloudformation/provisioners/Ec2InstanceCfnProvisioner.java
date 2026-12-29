@@ -605,7 +605,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 devices.add(MAPPER.treeToValue(device, LaunchTemplateData.BlockDeviceMapping.class));
             }
         }
-        return Ec2LaunchTemplateInputs.launchMappings(template, devices);
+        return Ec2LaunchTemplateInputs.uncheckedLaunchMappings(template, devices);
     }
 
     private Instance findInstance(String region, String instanceId) {

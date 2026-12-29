@@ -683,10 +683,15 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
 
     /**
      * The block device mappings a fleet's launch applies: its override's merged over its template's
-     * ({@link Ec2LaunchTemplateInputs#appliedMappings}); empty where the fleet refuses them, making no volume.
+     * ({@link Ec2LaunchTemplateInputs#uncheckedLaunchMappings}); empty where the fleet refuses them, making no volume.
      */
     private static Optional<List<LaunchTemplateData.BlockDeviceMapping>> fleetMappings(FleetLaunch launch) {
-        return Ec2LaunchTemplateInputs.appliedMappings(launch.template(), launch.override().blockDeviceMappings());
+        try {
+            return Optional.of(Ec2LaunchTemplateInputs.uncheckedLaunchMappings(launch.template(),
+                    launch.override().blockDeviceMappings()));
+        } catch (AwsException refused) {
+            return Optional.empty();
+        }
     }
 
     /**

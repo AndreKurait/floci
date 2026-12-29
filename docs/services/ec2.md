@@ -3000,25 +3000,28 @@ the protection is taken off, and an Auto Scaling group ends it all the same, as 
 Floci has no License Manager, so it does not check that a license configuration exists or count its licenses. A
 launch whose request or template gives a `HostResourceGroupArn` fails with `UnsupportedOperation`.
 
-At launch, `RunInstances` and `CreateFleet` apply the template's `BlockDeviceMappings` under the
-request's, a `CreateFleet` override's own, field by field: a request entry for a `DeviceName` the
-template maps, spelled `xvdf` or `/dev/xvdf`, changes only the members it sets, and the rest keep
-the template's values; devices only one side maps apply as given. A request entry that makes the device something else, an EBS
-volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
-template's choice for it, an `Ebs` block still merging member by member into the template's. An
-Auto Scaling group launching from a template or a launch configuration gets its mappings the same
-way, and so does an instance of a stack. A mapping naming a `VolumeType` AWS doesn't know, or one not in
-lower case (`GP3A`), fails with `UnknownVolumeType`, though `CreateVolume` takes a type in any case.
-`RunInstances` also refuses, with `InvalidParameterCombination`, an io1, io2 or io2a mapping without
-`Iops`, and a gp2, st1, sc1, standard or untyped mapping with it, as on AWS (measured with dry-run
-launches); gp3 and gp3a take `Iops` or not. IOPS outside a type's range are refused as `CreateVolume`
-refuses them, by a dry run too, though a dry run on AWS doesn't check the range (measured). The `Iops` check reads the
-request's entries and the template's each on their own: a request entry naming no type for a device the
-template maps takes the template's type unchecked, and one naming the template's type without `Iops` takes the
-template's `Iops`. The launches of `CreateFleet`, Auto Scaling and stacks
-don't get the `Iops` check yet. A mapping with `NoDevice` set creates no device, so it is not checked.
-Template versions are not checked when they are stored, so a template with such a mapping is accepted by
-`CreateLaunchTemplate` and fails at launch, as on AWS.
+At launch, `RunInstances` and `CreateFleet` apply the template's `BlockDeviceMappings` under the request's, a
+`CreateFleet` override's own, field by field: a request entry for a `DeviceName` the template maps, spelled
+`xvdf` or `/dev/xvdf`, changes only the members it sets, and the rest keep the template's values; devices only
+one side maps apply as given. A request entry that makes the device something else, an EBS volume (`Ebs`), an
+instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the template's choice for it, an `Ebs`
+block still merging member by member into the template's. An Auto Scaling group launching from a template or a
+launch configuration gets its mappings the same way, and so does an instance of a stack. A mapping naming a
+`VolumeType` AWS doesn't know, or one not in lower case (`GP3A`), fails with `UnknownVolumeType`, though
+`CreateVolume` takes a type in any case. `RunInstances` also refuses, with `InvalidParameterCombination`, an
+io1, io2 or io2a mapping without `Iops`, and a gp2, st1, sc1, standard or untyped mapping with it, as on AWS
+(measured with dry-run launches); gp3 and gp3a take `Iops` or not. After that, a mapping with `Throughput`
+whose type isn't gp3 or gp3a, or that names none, fails with `InvalidBlockDeviceMapping` ("throughput cannot
+be specified with the volumeType of device '/dev/sdf'", naming the device as the mapping writes it), as on AWS
+(measured). IOPS outside a type's range are refused as `CreateVolume` refuses them, by a dry run too, though a
+dry run on AWS doesn't check the range (measured). Both checks apply to each device as the launch makes it, a
+request entry merged member by member into the template's entry for the same device, as AWS checks it
+(measured): an entry changing a template's gp3 device with `Iops` to gp2 is refused, one changing it to io1
+launches with the template's `Iops`, and an entry adding `Throughput` to a template's gp2 device is refused.
+The launches of `CreateFleet`, Auto Scaling and stacks don't get these two checks yet. A mapping with
+`NoDevice` set creates no device, so it is not checked. Template versions are not checked when they are
+stored, so a template with such a mapping is accepted by `CreateLaunchTemplate` and fails at launch, as on
+AWS.
 
 The launch's mappings then apply over the AMI's own block device mapping the same way, and the
 launch creates one EBS volume for each device left, attached at that device:
@@ -3040,13 +3043,14 @@ launch creates one EBS volume for each device left, attached at that device:
   volume made from a snapshot that holds data ([Snapshot data](#snapshot-data)) gets that data before
   its first attach, while the instance starts; one made from a snapshot that holds none, and the
   root, start empty.
-- The root takes the AMI root's `VolumeType`, else `gp3`; other devices default to `gp2`, as
-  `CreateVolume` does. `Iops` applies only to `gp3`, `io1` and `io2` volumes and `Throughput` only
-  to `gp3`, so a request entry that changes a template device's type does not carry the old type's
-  settings over. A `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000
-  IOPS and 125 MiB/s, and a `gp2` volume its baseline IOPS for its size, as `CreateVolume` and
-  `ModifyVolume` give them. A volume is encrypted when
-  its entry or its snapshot says so, or when encryption by default is on.
+- The root takes the AMI root's `VolumeType`, else `gp3`; other devices default to `gp2`, as `CreateVolume`
+  does. `Iops` applies only to `gp3`, `io1` and `io2` volumes and `Throughput` only to `gp3`. A request entry
+  that changes a template device's type keeps the template's `Iops` and `Throughput`: a type that takes them
+  gets them (a gp3 device's `Iops` stay on it as io1), one that doesn't is refused by `RunInstances` (above),
+  and a launch that doesn't check them drops them. One that changes an AMI device's type leaves the AMI's. A
+  `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000 IOPS and 125 MiB/s, and a
+  `gp2` volume its baseline IOPS for its size, as `CreateVolume` and `ModifyVolume` give them. A volume is
+  encrypted when its entry or its snapshot says so, or when encryption by default is on.
 - `DeleteOnTermination` defaults to `true` for every device a launch creates. When the instance
   terminates, the volumes whose
   attachment says `true` are deleted, the root included, unless another instance still has them
