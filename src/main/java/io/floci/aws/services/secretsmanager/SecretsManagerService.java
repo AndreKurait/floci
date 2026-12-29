@@ -64,6 +64,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -1554,11 +1555,15 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * days only, where the scheduler also takes minutes and weeks.
      */
     private static final Pattern ROTATION_RATE_PATTERN =
-            Pattern.compile("^rate\\(\\s*\\d+\\s+(hours?|days?)\\s*\\)$",
-                    Pattern.CASE_INSENSITIVE);
+            Pattern.compile("rate\\(\\s*(\\d{1,9})\\s+(hour|day)s?\\s*\\)", Pattern.CASE_INSENSITIVE);
 
-    /** AWS: "You can rotate a secret as often as every four hours." */
-    private static final long MIN_ROTATION_INTERVAL_MILLIS = 4 * 3_600_000L;
+    /**
+     * A cron expression "must have 0 in the minutes field" and "* in the year field" (User Guide, "Cron expression
+     * requirements in Secrets Manager"), every hour of the day is more often than a secret is rotated, and of the two
+     * day fields one is "?".
+     */
+    private static final Pattern ROTATION_CRON_PATTERN =
+            Pattern.compile("cron\\((?=.*\\?)\\s*0\\s+(?!\\*\\s)\\S+\\s.*\\s\\*\\s*\\)", Pattern.CASE_INSENSITIVE);
 
     /** Enforces the documented bounds on a RotationRules structure. */
     public static void validateRotationRules(Secret.RotationRules rules) {
@@ -1581,34 +1586,47 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 throw new AwsException("InvalidParameterException",
                         "ScheduleExpression must be between 1 and 256 characters.", 400);
             }
-            validateScheduleExpression(expression);
+            validateScheduleExpression(expression, duration);
+        } else if (duration != null && days == null) {
+            throw new AwsException("InvalidParameterException", "You must provide a schedule expression or rotation "
+                    + "frequency when using the duration option.", 400);
         }
     }
 
-    private static void validateScheduleExpression(String expression) {
-        SchedulerExpressionParser.Kind kind;
-        try {
-            kind = SchedulerExpressionParser.classify(expression);
-        } catch (IllegalArgumentException e) {
-            throw new AwsException("InvalidParameterException",
-                    "Invalid ScheduleExpression: " + e.getMessage(), 400);
-        }
-        if (kind == SchedulerExpressionParser.Kind.AT) {
-            throw new AwsException("InvalidParameterException",
-                    "Secrets Manager rotation supports only rate() and cron() expressions.", 400);
-        }
-        if (kind != SchedulerExpressionParser.Kind.RATE) {
+    private static void validateScheduleExpression(String expression, String duration) {
+        Matcher rate = ROTATION_RATE_PATTERN.matcher(expression.trim());
+        if (rate.matches()) {
+            int value = Integer.parseInt(rate.group(1));
+            if ("hour".equalsIgnoreCase(rate.group(2))) {
+                validateHourlyRate(value, duration);
+            } else if (value < 1 || value > 1000) {
+                throw new AwsException("InvalidParameterException",
+                        "Rate in day should be greater than 0 and less than 1000.", 400);
+            }
             return;
         }
-        if (!ROTATION_RATE_PATTERN.matcher(expression.trim()).matches()) {
-            throw new AwsException("InvalidParameterException",
-                    "Secrets Manager rate() expressions must be in hours or days, "
-                            + "for example rate(12 hours) or rate(10 days).", 400);
+        if (!ROTATION_CRON_PATTERN.matcher(expression.trim()).matches()) {
+            throw invalidScheduleExpression();
         }
-        if (SchedulerExpressionParser.parseRateMillis(expression) < MIN_ROTATION_INTERVAL_MILLIS) {
-            throw new AwsException("InvalidParameterException",
-                    "You can rotate a secret as often as every four hours, but no more frequently.", 400);
+        try {
+            SchedulerExpressionParser.validate(expression, null);
+        } catch (IllegalArgumentException e) {
+            throw invalidScheduleExpression();
         }
+    }
+
+    private static void validateHourlyRate(int hours, String duration) {
+        if (hours < 4 || hours >= 24) {
+            throw new AwsException("InvalidParameterException",
+                    "Rate in hour should be least 4 and less than 24.", 400);
+        }
+        if (duration != null && Integer.parseInt(duration.substring(0, duration.length() - 1)) > hours) {
+            throw new AwsException("InvalidParameterException", "Duration cannot be greater than Rate in hour.", 400);
+        }
+    }
+
+    private static AwsException invalidScheduleExpression() {
+        return new AwsException("InvalidParameterException", "Invalid schedule expression.", 400);
     }
 
     public static Instant computeNextRotationDate(Secret.RotationRules rules, Instant from) {
@@ -2142,7 +2160,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         String finalLambdaArn = rotationLambdaArn != null ? rotationLambdaArn : secret.getRotationLambdaArn();
         if (!serviceManaged && finalLambdaArn == null) {
             throw new AwsException("InvalidRequestException",
-                    "You tried to enable rotation on a secret that doesn't already have a Lambda function ARN configured and you didn't include such an ARN as a parameter in this call.", 400);
+                    "No Lambda rotation function ARN is associated with this secret.", 400);
         }
 
         // One full ARN for the permission check, the lookup and the invoke, so all three reach the same

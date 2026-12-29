@@ -410,8 +410,9 @@ aws secretsmanager validate-resource-policy \
   AWS managed key, as AWS does, and the ARN of any other. How AWS names a customer managed key there was not measured.
 - **`RotationRules` holds `AutomaticallyAfterDays` beside a schedule expression**: the days from one rotation of the
   schedule to the next, at least one.
-- **Rotation schedule limits are enforced**: `AutomaticallyAfterDays` 1–1000, `Duration` as `Nh`,
-  and `rate()` in hours or days no faster than every four hours.
+- **Rotation schedule limits are enforced**: `AutomaticallyAfterDays` 1–1000, `rate()` of 4 to 23 hours or 1 to 1,000
+  days, and `cron()` with `0` in the minutes field, an hour other than `*`, `?` in one of the two day fields and `*` in
+  the year field. `Duration` is `Nh`, no longer than a rate in hours, and needs one of the two.
 - **Known deviation:** `RotateSecret` with `RotateImmediately: false` invokes the rotation
   function's `testSecret` step but does not first create the throwaway `AWSPENDING` version that
   AWS creates and removes, so a rotation function whose `testSecret` reads that version by id

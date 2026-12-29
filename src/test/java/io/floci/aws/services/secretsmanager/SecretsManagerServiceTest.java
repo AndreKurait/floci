@@ -782,7 +782,7 @@ class SecretsManagerServiceTest {
                         new Secret.RotationRules(7, null, null), true, REGION));
 
         assertEquals("InvalidRequestException", e.getErrorCode());
-        assertTrue(e.getMessage().contains("doesn't already have a Lambda function ARN configured"));
+        assertEquals("No Lambda rotation function ARN is associated with this secret.", e.getMessage());
     }
 
     @Test
