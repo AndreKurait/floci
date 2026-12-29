@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecr.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -13,6 +14,7 @@ import java.util.Map;
  * @see <a href="https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_Repository.html">AWS ECR Repository</a>
  */
 @RegisterForReflection
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class Repository {
     private String repositoryGeneration;
     private LifecyclePolicyPreview lifecyclePolicyPreview;
