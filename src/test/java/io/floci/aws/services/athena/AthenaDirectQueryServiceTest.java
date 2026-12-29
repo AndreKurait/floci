@@ -122,7 +122,7 @@ class AthenaDirectQueryServiceTest {
             service = new AthenaService(factory, mock(FlociDuckClient.class), mock(GlueService.class),
                     s3, config, mock(Vertx.class), mock(GlueViewDdlBuilder.class), region,
                     mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class),
-                    mock(IamConditionContextResolver.class));
+                    mock(AthenaPreparedStatements.class), mock(IamConditionContextResolver.class));
         }
 
         void csv() {

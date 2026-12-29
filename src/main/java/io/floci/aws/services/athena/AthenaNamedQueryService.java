@@ -104,26 +104,25 @@ public class AthenaNamedQueryService {
     }
 
     public synchronized void deleteWorkGroup(String region, String workGroup, boolean recursive) {
-        synchronized (athenaService.workGroupLock()) {
-            if ("primary".equals(workGroup)) {
-                throw invalid("The primary workgroup cannot be deleted.");
-            }
-            athenaService.validatePreparedStatementDeletion(workGroup, region, recursive);
-            List<NamedQuery> contents = queriesInWorkGroup(region, workGroup);
-            if (!recursive && !contents.isEmpty()) {
-                throw invalid("WorkGroup contains named queries. Set RecursiveDeleteOption to true to delete it.");
-            }
-            for (NamedQuery query : contents) {
-                queries.delete(key(region, query.namedQueryId()));
-            }
-            for (String requestKey : requests.keys()) {
-                if (requestKey.startsWith(region + ":") && requests.get(requestKey)
-                        .map(query -> workGroup.equals(query.workGroup())).orElse(false)) {
-                    requests.delete(requestKey);
-                }
-            }
-            athenaService.deleteWorkGroup(workGroup, region, recursive);
+        if ("primary".equals(workGroup)) {
+            throw invalid("The primary workgroup cannot be deleted.");
         }
+        List<NamedQuery> contents = queriesInWorkGroup(region, workGroup);
+        if (!recursive && !contents.isEmpty()) {
+            throw invalid("WorkGroup contains named queries. Set RecursiveDeleteOption to true to delete it.");
+        }
+        athenaService.requireRemovable(workGroup, region, recursive);
+        for (NamedQuery query : contents) {
+            queries.delete(key(region, query.namedQueryId()));
+        }
+        for (String requestKey : requests.keys()) {
+            if (requestKey.startsWith(region + ":") && requests.get(requestKey)
+                    .map(query -> workGroup.equals(query.workGroup())).orElse(false)) {
+                requests.delete(requestKey);
+            }
+        }
+        // Last, so that a deletion that breaks off can be repeated and leaves no query to a new workgroup.
+        athenaService.removeWorkGroup(workGroup, region, recursive);
     }
 
     private List<NamedQuery> queriesInWorkGroup(String region, String workGroup) {

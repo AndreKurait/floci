@@ -176,8 +176,7 @@ public class AthenaService {
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
     private final AthenaResultEncryption resultEncryption;
-    /** Stateless: what it reads and writes is this service's. */
-    private final AthenaPreparedStatementService preparedStatements = new AthenaPreparedStatementService(this);
+    private final AthenaPreparedStatements preparedStatements;
     /** Bounded by the length Athena's model allows a token, as a Glue database or table name may take more. */
     private final SignedMarkers metadataListingMarkers = new SignedMarkers(1024);
 
@@ -192,11 +191,14 @@ public class AthenaService {
                          RegionResolver regionResolver,
                          AthenaIcebergStatements icebergStatements,
                          IamEnforcementFilter iamEnforcementFilter,
+                         AthenaPreparedStatements preparedStatements,
                          IamConditionContextResolver conditions) {
         this.queryStore = storageFactory.create("athena", "queries.json",
                 new TypeReference<>() {});
-        this.workGroupStore = storageFactory.create("athena", "workgroups.json",
+        AccountAwareStorageBackend<WorkGroup> workGroups = storageFactory.create("athena", "workgroups.json",
                 new TypeReference<>() {});
+        preparedStatements.moveFrom(workGroups);
+        this.workGroupStore = workGroups;
         this.dataCatalogStore = storageFactory.create("athena", "data-catalogs.json",
                 new TypeReference<>() {});
         this.resultColumnTypeStore = storageFactory.create("athena", "query-result-column-types.json",
@@ -212,6 +214,7 @@ public class AthenaService {
         this.regionResolver = regionResolver;
         this.icebergStatements = icebergStatements;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.preparedStatements = preparedStatements;
         this.resultEncryption = new AthenaResultEncryption(conditions, s3Service, regionResolver);
         this.hiveDdlExecutor = new AthenaHiveDdlExecutor(glueService, s3Service, icebergStatements);
         this.createTableAsExecutor = new AthenaCreateTableAsExecutor(glueService, s3Service, duckClient,
@@ -851,6 +854,8 @@ public class AthenaService {
         workGroup.setCreationTime(Instant.now());
         workGroup.setTags(normalizeTags(request.getTags()));
         workGroup.setConfiguration(normalizeWorkGroupConfiguration(request.getConfiguration()));
+        // What a deletion that broke off behind the workgroup left is not the new one's.
+        preparedStatements.deleteAll(region, workGroup.getName());
         workGroupStore.put(key, workGroup);
         return workGroup;
     }
@@ -897,42 +902,28 @@ public class AthenaService {
         workGroupStore.put(workGroupKey(region, name), workGroup);
     }
 
-    public void deleteWorkGroup(String name, String region) {
-        deleteWorkGroup(name, region, false);
+    /** Deletes a workgroup and its prepared statements, which it is refused for unless {@code recursive}. */
+    synchronized void removeWorkGroup(String name, String region, boolean recursive) {
+        requireRemovable(name, region, recursive);
+        workGroupStore.delete(workGroupKey(region, name));
+        preparedStatements.deleteAll(region, name);
     }
 
-    public synchronized void deleteWorkGroup(String name, String region, boolean recursive) {
-        validatePreparedStatementDeletion(name, region, recursive);
-        workGroupStore.deleteAllAtomically(Set.of(workGroupKey(region, name)));
-    }
-
-    // Return the target monitor even when this service is accessed through a CDI client proxy.
-    Object workGroupLock() {
-        return this;
-    }
-
-    synchronized WorkGroup preparedStatementWorkGroup(String region, String name) {
-        return requireStoredWorkGroup(region, name);
-    }
-
-    String accountId() {
-        return regionResolver.getAccountId();
-    }
-
-    synchronized void savePreparedStatements(String region, WorkGroup current,
-                                              Map<String, PreparedStatement> statements) {
-        workGroupStore.putAllAtomically(Map.of(workGroupKey(region, current.getName()),
-                current.withPreparedStatements(statements)));
-    }
-
-    synchronized void validatePreparedStatementDeletion(String name, String region, boolean recursive) {
-        if (!recursive && workGroupStore.get(workGroupKey(region, name))
-                .map(group -> !group.getPreparedStatements().isEmpty()).orElse(false)) {
+    void requireRemovable(String name, String region, boolean recursive) {
+        if (!recursive && preparedStatements.anyIn(region, name)) {
             throw new AwsException("InvalidRequestException",
                     "WorkGroup contains prepared statements. Set RecursiveDeleteOption to true to delete it.", 400);
         }
     }
 
+    public PreparedStatement getPreparedStatement(String region, String workGroup, String name) {
+        return preparedStatements.get(region, requireStoredWorkGroup(region, workGroup).getName(), name);
+    }
+
+    /** Gives a prepared statement what it had before an update. */
+    public void restorePreparedStatement(String region, PreparedStatement held) {
+        changeInWorkGroup(region, held.workGroupName(), () -> preparedStatements.restore(region, held));
+    }
 
     /**
      * github.com/floci-io/floci/issues/2791: terraform-provider-aws calls this on every
