@@ -362,6 +362,22 @@ class S3BlockPublicAccessIntegrationTest {
         assertRefusedWithTheSettingsOn("", "MissingRequestBodyError", "Request Body is empty");
     }
 
+    /** The answer S3 was recorded with in the same case of the suite: each setting, also those left out. */
+    @Test
+    void aSettingOfTrueIsOnAndTheOthersAreAnsweredAsOff() {
+        String bucket = createBucket();
+        given().body("<PublicAccessBlockConfiguration><BlockPublicAcls>True</BlockPublicAcls>"
+                + "</PublicAccessBlockConfiguration>")
+                .when().put("/" + bucket + "?publicAccessBlock").then().statusCode(200);
+
+        given().when().get("/" + bucket + "?publicAccessBlock").then().statusCode(200)
+                .body("PublicAccessBlockConfiguration.BlockPublicAcls", equalTo("true"),
+                        "PublicAccessBlockConfiguration.IgnorePublicAcls", equalTo("false"),
+                        "PublicAccessBlockConfiguration.BlockPublicPolicy", equalTo("false"),
+                        "PublicAccessBlockConfiguration.RestrictPublicBuckets", equalTo("false"));
+        given().header("x-amz-acl", "public-read").when().put("/" + bucket + "?acl").then().statusCode(403);
+    }
+
     /** The declaration, namespace, prefix and white space of the documents SDKs and other clients write. */
     @ParameterizedTest
     @ValueSource(strings = {
@@ -375,8 +391,12 @@ class S3BlockPublicAccessIntegrationTest {
     void aWholeConfigurationIsTakenHoweverItIsWritten(String body) {
         String bucket = createBucket();
         given().body(body).when().put("/" + bucket + "?publicAccessBlock").then().statusCode(200);
-        String xml = given().when().get("/" + bucket + "?publicAccessBlock").then().statusCode(200).extract().asString();
-        assertEquals(new S3BlockPublicAccessSettings(false, true, false, false), S3BlockPublicAccessSettings.parse(xml));
+        assertEquals(new S3BlockPublicAccessSettings(false, true, false, false), settings(bucket));
+    }
+
+    private static S3BlockPublicAccessSettings settings(String bucket) {
+        return S3BlockPublicAccessSettings.parse(given().when().get("/" + bucket + "?publicAccessBlock")
+                .then().statusCode(200).extract().asString());
     }
 
     private static void assertRefusedWithTheSettingsOn(String body, String code, String message) {
@@ -387,9 +407,7 @@ class S3BlockPublicAccessIntegrationTest {
                 .then().statusCode(400)
                 .body("Error.Code", equalTo(code))
                 .body("Error.Message", equalTo(message));
-        given().when().get("/" + bucket + "?publicAccessBlock")
-                .then().statusCode(200)
-                .body(equalTo(configuration(true, true, true, true)));
+        assertEquals(new S3BlockPublicAccessSettings(true, true, true, true), settings(bucket));
     }
 
     /**
