@@ -704,6 +704,11 @@ The normal EC2 networking, resource limits, metadata, SSH and UserData behavior
 still applies. Omitted `guestRuntime` and unknown AMI IDs retain the `minimal`
 runtime; selecting `image` on one entry does not change other entries.
 
+Such an instance is `running`, and `InService` in its Auto Scaling group, before its
+startup command runs. If Docker cannot start it, the instance ends `terminated` with
+the reason `Server.InternalError`, and a CloudFormation stack that creates it fails.
+A legacy privileged instance runs its command first.
+
 ### Guest startup files
 
 Deployment configuration can supply read-only files or directories before the
