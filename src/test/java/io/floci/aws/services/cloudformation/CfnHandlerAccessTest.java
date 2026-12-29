@@ -1754,6 +1754,8 @@ class CfnHandlerAccessTest {
             ApiGateway::Stage | apigateway:PATCH \
                 | "MethodSettings": [{"HttpMethod": "*", "LoggingLevel": "INFO"}] | "MethodSettings": []
             ApiGateway::Stage | apigateway:PATCH | "ClientCertificateId": "c1" | "Description": "a"
+            ApiGateway::Deployment | apigateway:PATCH \
+                | "StageDescription": {"ClientCertificateId": "c1"} | "StageDescription": {"Description": "a"}
             EC2::Volume | ec2:ModifyVolumeAttribute | "AutoEnableIO": true | "AutoEnableIO": false
             EC2::NetworkInterfaceAttachment | ec2:ModifyNetworkInterfaceAttribute \
                 | "DeleteOnTermination": true | "DeleteOnTermination": false
@@ -1863,14 +1865,17 @@ class CfnHandlerAccessTest {
 
     /** What CreateStage has no member for is set by an UpdateStage, a request on the stage and not on the API's. */
     @ParameterizedTest
-    @ValueSource(strings = {"\"AccessLogSetting\": {\"Format\": \"$context.requestId\"}",
-            "\"ClientCertificateId\": \"c1\"",
-            "\"MethodSettings\": [{\"HttpMethod\": \"*\", \"LoggingLevel\": \"INFO\"}]"})
-    void theSettingsOfANewStageAreNeededOnTheStage(String setting) {
-        String type = "AWS::ApiGateway::Stage";
+    @CsvSource(delimiter = '|', textBlock = """
+            Stage | stages | "AccessLogSetting": {"Format": "$context.requestId"}
+            Stage | stages | "ClientCertificateId": "c1"
+            Stage | stages | "MethodSettings": [{"HttpMethod": "*", "LoggingLevel": "INFO"}]
+            Deployment | deployments | "StageDescription": {"ClientCertificateId": "c1"}
+            """)
+    void theSettingsOfANewStageAreNeededOnTheStage(String made, String collection, String setting) {
+        String type = "AWS::ApiGateway::" + made;
         String patch = "apigateway:PATCH";
         String apis = "arn:aws:apigateway:us-east-1::/restapis/";
-        String create = on("Allow", "apigateway:POST", apis + "a1/stages");
+        String create = on("Allow", "apigateway:POST", apis + "a1/" + collection);
         String unnamed = "{\"RestApiId\": \"a1\", " + setting + "}";
         String named = "{\"RestApiId\": \"a1\", \"StageName\": \"test\", " + setting + "}";
 
