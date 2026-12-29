@@ -119,11 +119,19 @@ final class EventBridgeErrors {
         return validation("Parameter Destination.Arn is not valid. Reason: " + reason);
     }
 
+    static AwsException replayFilterNotAllowed(String reason) {
+        return validation("Parameter Destination.FilterArns is not valid. Reason: " + reason);
+    }
+
+    static AwsException malformedArn(String arn) {
+        return validation("Parameter " + arn + " is not valid. Reason: Provided Arn is not in correct format.");
+    }
+
     private static AwsException managed(String message) {
         return new AwsException("ManagedRuleException", message, 400);
     }
 
-    private static AwsException validation(String message) {
+    static AwsException validation(String message) {
         return new AwsException("ValidationException", message, 400);
     }
 

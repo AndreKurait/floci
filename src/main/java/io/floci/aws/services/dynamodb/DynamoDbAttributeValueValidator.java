@@ -20,6 +20,8 @@ final class DynamoDbAttributeValueValidator {
 
     private static final List<String> TYPES = List.of("S", "N", "B", "BOOL", "NULL", "SS", "NS", "BS", "L", "M");
 
+    private static final List<String> SET_TYPES = List.of("NS", "SS", "BS");
+
     static final int MAX_NESTING_LEVELS = 32;
 
     private static final String INVALID = "One or more parameter values were invalid: ";
@@ -80,7 +82,7 @@ final class DynamoDbAttributeValueValidator {
                 return problem;
             }
         }
-        for (String setType : List.of("NS", "SS", "BS")) {
+        for (String setType : SET_TYPES) {
             if (value.has(setType)) {
                 String problem = setProblem(setType, value.get(setType));
                 if (problem != null) {
@@ -139,6 +141,10 @@ final class DynamoDbAttributeValueValidator {
         if (members.isEmpty()) {
             return emptySetProblem(setType);
         }
+        String nullProblem = nullMemberProblem(setType, members);
+        if (nullProblem != null) {
+            return nullProblem;
+        }
         if ("NS".equals(setType)) {
             for (JsonNode member : members) {
                 String problem = member.isString() ? DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(member)) : null;
@@ -165,6 +171,18 @@ final class DynamoDbAttributeValueValidator {
             case "NS" -> "An number set  may not be empty";
             case "BS" -> "Binary sets should not be empty";
             default -> "An string set  may not be empty";
+        };
+    }
+
+    /** What DynamoDB answers to a set with a null member, or null when it has none. */
+    static String nullMemberProblem(String setType, JsonNode members) {
+        if (members.valueStream().noneMatch(JsonNode::isNull)) {
+            return null;
+        }
+        return INVALID + switch (setType) {
+            case "NS" -> "Numeric sets may not contain null";
+            case "BS" -> "Binary sets may not contain null or empty values";
+            default -> "An string set may not have a null string as a member";
         };
     }
 
@@ -280,13 +298,18 @@ final class DynamoDbAttributeValueValidator {
                         emptySetProblem("BS")).contains(problem);
     }
 
-    // DynamoDB's newer validator gives up on a value that is anything but one type it knows.
+    // DynamoDB's newer validator gives up on a value that is anything but one type it knows, and on a null in a set.
     static boolean needsOlderValidator(JsonNode value) {
         if (!value.isObject()) {
             return false;
         }
         if (value.size() != 1 || isUnknown(value.properties().iterator().next())) {
             return true;
+        }
+        for (String setType : SET_TYPES) {
+            if (value.path(setType).valueStream().anyMatch(JsonNode::isNull)) {
+                return true;
+            }
         }
         for (JsonNode member : value.path("M")) {
             if (needsOlderValidator(member)) {
@@ -346,7 +369,9 @@ final class DynamoDbAttributeValueValidator {
             requireBase64Text(value.get("B"));
         }
         if (value.has("BS")) {
-            value.get("BS").forEach(DynamoDbAttributeValueValidator::requireBase64Text);
+            // A null member is refused once the value is read, in the words for a set.
+            value.get("BS").valueStream().filter(member -> !member.isNull())
+                    .forEach(DynamoDbAttributeValueValidator::requireBase64Text);
         }
         if (value.has("L")) {
             value.get("L").forEach(DynamoDbAttributeValueValidator::requireBase64);

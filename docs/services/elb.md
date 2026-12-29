@@ -75,6 +75,16 @@ internet-facing ALB uses the caller VPC's public API transport when native publi
 HTTPS routing is enabled on port 443. An unavailable address produces no data;
 the resolver does not synthesize an IPv6 address.
 
+With VPC networks, an internet-facing `dualstack` load balancer whose node has an
+IPv6 address on Floci's Docker network answers AAAA with it, to a client in a VPC
+as to one outside. [As on AWS](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html#ip-address-type),
+the client's own routes decide whether it can use that address. Floci routes no
+IPv6 from a VPC to that address, also for a client that has IPv6 in its VPC. So a
+client there can reach the load balancer over IPv4 only, and has to fall back to
+it if it tries IPv6 first. With security groups enforced, a TCP connection to that
+address is refused at once, also where the client's groups allow it, so the
+fallback takes no time.
+
 ## Supported Actions
 
 ### Load Balancers

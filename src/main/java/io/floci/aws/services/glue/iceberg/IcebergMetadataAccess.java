@@ -83,6 +83,11 @@ public class IcebergMetadataAccess {
         }
     }
 
+    /** As {@link S3TablesCatalogAccess#reader}. */
+    S3TablesCatalogAccess.Reader reader(GlueCatalogService.FederatedBucket bucket, String namespace, String name) {
+        return tableBuckets.reader(bucket, namespace, name);
+    }
+
     private void requireOf(Caller.Session session, String action, String bucket, String object,
                            Map<String, List<String>> keys) {
         if (session.policies() == null || session.session() == null) {

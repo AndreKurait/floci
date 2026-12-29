@@ -20,6 +20,7 @@ import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
 import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.StartGate;
@@ -30,6 +31,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -364,6 +367,23 @@ class EcrServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.createRepository("Invalid_Caps", null, null, null, null, null, null, REGION));
         assertEquals("InvalidParameterException", ex.getErrorCode());
+    }
+
+    // Catches: a name with two underscores or several hyphens in a row, which ECR takes, refused.
+    @ParameterizedTest
+    @ValueSource(strings = {"edge__scan", "edge--scan", "edge---scan", "team/edge__v1.0-rc", "team--a/scan_1"})
+    void aRepositoryNameMayHaveTwoUnderscoresOrSeveralHyphensInARow(String name) {
+        assertEquals(name, service.createRepository(name, null, null, null, null, null, null, REGION)
+                .getRepositoryName());
+        assertEquals(name, service.describeRepositories(List.of(name), null, REGION).getFirst().getRepositoryName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"edge___scan", "edge..scan", "edge._scan", "edge_", "-edge", "team//scan", "team/"})
+    void aRepositoryNameEcrDoesNotTakeIsRefused(String name) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createRepository(name, null, null, null, null, null, null, REGION));
+        assertEquals("InvalidParameterException", refused.getErrorCode());
     }
 
     @Test
@@ -1979,7 +1999,9 @@ class EcrServiceTest {
 
     @Test
     void repositoryPolicy_roundTrip() {
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
+                + "\"Action\":\"ecr:BatchGetImage\"}]}";
+        service.policies = new EcrPolicies(Mockito.mock(IamService.class));
         service.createRepository(REPO, null, null, null, null, null, null, REGION);
         service.setRepositoryPolicy(REPO, null, policy, REGION);
         Repository fetched = service.getRepositoryPolicy(REPO, null, REGION);
@@ -2621,7 +2643,8 @@ class EcrServiceTest {
     // Registry settings
     // ------------------------------------------------------------
 
-    private static final String REGISTRY_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String REGISTRY_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"AWS\":\"111111111111\"},\"Action\":\"ecr:ReplicateImage\",\"Resource\":\"*\"}]}";
 
     private static RegistrySettings.ReplicationRule replicateTo(String region, String registryId, String prefix) {
         return new RegistrySettings.ReplicationRule(

@@ -309,7 +309,7 @@ backend](#dynamodb-local-backend) only choosing a key is checked, as DynamoDB Lo
 | `TransactWriteItems` | ACID write transaction |
 | `TransactGetItems` | ACID read transaction |
 | `ExecuteStatement` | Run one PartiQL `SELECT`, `INSERT`, `UPDATE` or `DELETE` statement |
-| `BatchExecuteStatement` | Run several PartiQL statements, each answered or failed on its own |
+| `BatchExecuteStatement` | Run several PartiQL statements, all reads or all writes, each of another item and answered or failed on its own |
 | `ExecuteTransaction` | Run PartiQL statements as one transaction, all reads or all writes |
 | `DescribeTimeToLive` | Get TTL configuration |
 | `UpdateTimeToLive` | Enable/disable TTL on a table |

@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridge;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
@@ -9,6 +10,7 @@ import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -81,11 +83,11 @@ class EventBridgeBusPolicyCommitTest {
     void aRefusedWholePolicyWriteLeavesThePolicyIamReads() {
         EventBridgeService service = service(refusingStore());
         String arn = service.createEventBus("guarded", null, null, Map.of(), REGION).getArn();
-        service.putPermission("guarded", null, null, "ignored", null, "{\"Version\":\"2012-10-17\",\"Statement\":[]}",
+        service.putPermission("guarded", null, null, null, null, "{\"Version\":\"2012-10-17\",\"Statement\":[]}",
                 REGION);
         refuse.set(true);
 
-        assertThrows(IllegalStateException.class, () -> service.putPermission("guarded", null, null, "ignored", null,
+        assertThrows(IllegalStateException.class, () -> service.putPermission("guarded", null, null, null, null,
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"open\"}]}", REGION));
 
         assertEquals(Optional.of("{\"Version\":\"2012-10-17\",\"Statement\":[]}"), service.findBusPolicy(arn));
@@ -157,15 +159,58 @@ class EventBridgeBusPolicyCommitTest {
     }
 
     @Test
-    void aPutPermissionGivenAPolicyAndAStatementIdStoresExactlyThatPolicy() {
+    void aPutPermissionGivenAPolicyStoresExactlyThatPolicy() {
         EventBridgeService service = service(new InMemoryStorage<>());
         String arn = service.createEventBus("guarded", null, null, Map.of(), REGION).getArn();
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"given\",\"Effect\":\"Allow\","
                 + "\"Principal\":{\"AWS\":\"111122223333\"},\"Action\":\"events:PutEvents\",\"Resource\":\"" + arn
                 + "\"}]}";
 
-        service.putPermission("guarded", null, null, "given", null, policy, REGION);
+        service.putPermission("guarded", null, null, null, null, policy, REGION);
 
         assertEquals(Optional.of(policy), service.findBusPolicy(arn));
+    }
+
+    /** The refusals AWS's emulator evaluation suite records. The one for a missing Principal is worded after them. */
+    @Test
+    void permissionsThatMixTheirFormsOrNameNeitherChangeNothing() {
+        EventBridgeService service = service(new InMemoryStorage<>());
+        String arn = service.createEventBus("guarded", null, null, Map.of(), REGION).getArn();
+        service.putPermission("guarded", "events:PutEvents", "111122223333", "keep", null, null, REGION);
+        Optional<String> before = service.findBusPolicy(arn);
+
+        String mixed = "Action, Principal, StatementId and Condition could not be combined with Policy parameter.";
+        assertRefused(mixed, () -> service.putPermission("guarded", null, null, "x", null, "{}", REGION));
+        assertRefused(mixed, () -> service.putPermission("guarded", null, null, null, "{}", "{}", REGION));
+        assertRefused("Parameter(s) Action must be specified.",
+                () -> service.putPermission("guarded", null, null, null, null, null, REGION));
+        assertRefused("Parameter(s) Principal must be specified.",
+                () -> service.putPermission("guarded", "events:PutEvents", null, "x", null, null, REGION));
+        assertRefused("Parameter(s) StatementId must be specified.",
+                () -> service.putPermission("guarded", "events:PutEvents", "111122223333", null, null, null, REGION));
+        assertRefused("Provided value in parameter 'action' is not supported.",
+                () -> service.putPermission("guarded", "events:DeleteRule", "111122223333", "x", null, null, REGION));
+        assertRefused("StatementId could not be combined with All parameter.",
+                () -> service.removePermission("guarded", "keep", true, REGION));
+        assertRefused("Parameter(s) StatementId must be specified.",
+                () -> service.removePermission("guarded", null, false, REGION));
+
+        assertEquals(before, service.findBusPolicy(arn));
+    }
+
+    @Test
+    void aStatementTheBusHadBeforeIsRestoredWhateverItSays() {
+        EventBridgeService service = service(new InMemoryStorage<>());
+        String arn = service.createEventBus("guarded", null, null, Map.of(), REGION).getArn();
+
+        service.restorePermission("guarded", "events:DeleteRule", "111122223333", "before", null, REGION);
+
+        assertTrue(service.findBusPolicy(arn).orElseThrow().contains("events:DeleteRule"));
+    }
+
+    private static void assertRefused(String message, Executable request) {
+        AwsException refused = assertThrows(AwsException.class, request);
+        assertEquals(message, refused.getMessage());
+        assertEquals("ValidationException", refused.getErrorCode());
     }
 }

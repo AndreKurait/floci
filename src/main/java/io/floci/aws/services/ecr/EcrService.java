@@ -81,11 +81,11 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             "[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\." + AwsPartitions.dnsSuffixRegex());
 
     private static final Logger LOG = Logger.getLogger(EcrService.class);
-    private static final Pattern REPO_NAME = Pattern.compile(
-            "(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*");
-    private static final Pattern PULL_THROUGH_CACHE_PREFIX = Pattern.compile(
-            "(?:[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+"
-                    + "(?:(?:\\.|_|__|-+)[a-z0-9]+)*)*/?|ROOT)");
+    private static final String NAME_PART = "[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*";
+    /** The pattern of a repository's name in ECR's API model, but for its length. */
+    private static final String REPOSITORY_NAME = NAME_PART + "(?:/" + NAME_PART + ")*";
+    private static final Pattern REPO_NAME = Pattern.compile(REPOSITORY_NAME);
+    private static final Pattern PULL_THROUGH_CACHE_PREFIX = Pattern.compile("(?:" + REPOSITORY_NAME + "/?|ROOT)");
     private static final Pattern REGISTRY_ID = Pattern.compile("[0-9]{12}");
     private static final String REPOSITORY_RESOURCE = EcrResourceType.REPOSITORY.prefix();
     private static final Pattern LAYER_DIGEST = Pattern.compile("[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+");
@@ -117,6 +117,9 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
 
     @Inject
     EcrRepositoryKeys repositoryKeys;
+
+    @Inject
+    EcrPolicies policies;
 
     private final StorageBackend<String, Repository> repoStore;
     private final StorageBackend<String, ImageMetadata> imageMetaStore;
@@ -1905,15 +1908,14 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     // Registry settings (policy, replication, scanning)
     // ============================================================
 
-    /**
-     * Stores the registry policy. Its length is checked against the model before this is reached;
-     * text that is not a JSON object is refused here, as the model cannot say so.
-     */
+    /** Stores the registry policy. Its length is checked against the model before this is reached. */
     public String putRegistryPolicy(String policyText, String region) {
-        if (policyText == null || !isJsonObject(policyText)) {
-            throw new AwsException("InvalidParameterException", "Invalid parameter at 'PolicyText' failed to satisfy "
-                    + "constraint: 'Invalid registry policy provided'", 400);
-        }
+        EcrPolicies.requireOfRegistry(policyText);
+        return restoreRegistryPolicy(policyText, region);
+    }
+
+    /** Puts back a policy the registry had, which PutRegistryPolicy may no longer take. */
+    public String restoreRegistryPolicy(String policyText, String region) {
         updateRegistrySettings(region, settings -> {
             settings.setPolicyText(policyText);
             return null;
@@ -2780,6 +2782,13 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
 
     public Repository setRepositoryPolicy(String repoName, String registryId, String policyText, String region) {
         Repository repo = requireRepo(repoName, registryId, region);
+        policies.requireOfRepository(policyText);
+        return modifyRepository(repo, region, next -> next.setRepositoryPolicyText(policyText));
+    }
+
+    /** Puts back a policy the repository had, which SetRepositoryPolicy may no longer take. */
+    public Repository restoreRepositoryPolicy(String repoName, String policyText, String region) {
+        Repository repo = requireRepo(repoName, null, region);
         return modifyRepository(repo, region, next -> next.setRepositoryPolicyText(policyText));
     }
 
@@ -3736,10 +3745,15 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             throw new AwsException("InvalidParameterException",
                     "Repository name exceeds " + MAX_REPO_NAME_LENGTH + " characters", 400);
         }
-        if (!REPO_NAME.matcher(name).matches()) {
+        if (!isRepositoryName(name)) {
             throw new AwsException("InvalidParameterException",
                     "Repository name '" + name + "' does not match the required pattern", 400);
         }
+    }
+
+    /** Whether {@code name} is written as ECR writes a repository's name, whatever its length. */
+    public static boolean isRepositoryName(String name) {
+        return REPO_NAME.matcher(name).matches();
     }
 
     private static AwsException notFound(String name, String account) {

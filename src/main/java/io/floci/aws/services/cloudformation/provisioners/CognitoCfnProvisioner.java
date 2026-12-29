@@ -346,7 +346,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 "AdminCreateUserConfig", fresh.getAdminCreateUserConfig(),
                 "AutoVerifiedAttributes", fresh.getAutoVerifiedAttributes(),
                 "LambdaConfig", fresh.getLambdaConfig(),
-                "Policies", fresh.getPolicies());
+                "Policies", Map.of("PasswordPolicy", CognitoService.DEFAULT_PASSWORD_POLICY));
         defaults.forEach((name, value) -> {
             if (ctx.previouslyDeclared(name)) {
                 req.putIfAbsent(name, value);

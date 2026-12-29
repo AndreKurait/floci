@@ -483,6 +483,29 @@ class AutoScalingServiceTest {
         assertEquals(10, group.getMaxSize());
     }
 
+    /** Sizes stored before they were checked stay, and the group takes any update that leaves them alone. */
+    @Test
+    void aGroupWithStoredSizesNoRequestMaySetTakesOtherUpdates() {
+        service.restoreSizes(REGION, "test-asg", 3, 1, 2);
+
+        updateMaxSize(null, 60);
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
+        assertEquals(List.of(3, 1, 2), List.of(group.getMinSize(), group.getMaxSize(), group.getDesiredCapacity()));
+        assertEquals(60, group.getDefaultCooldown());
+
+        AwsException error = assertThrows(AwsException.class, () -> updateMaxSize(2, 90));
+        assertEquals("Max bound, 2, must be greater than or equal to min bound, 3", error.getMessage());
+        assertEquals(60, group.getDefaultCooldown());
+
+        updateMaxSize(4, null);
+        assertEquals(List.of(3, 4, 3), List.of(group.getMinSize(), group.getMaxSize(), group.getDesiredCapacity()));
+    }
+
+    private void updateMaxSize(Integer maxSize, Integer defaultCooldown) {
+        service.updateAutoScalingGroup(REGION, "test-asg", null, null, null, null, null,
+                null, maxSize, null, defaultCooldown, null, null, null, null, null, AsgOptionalFields.none());
+    }
+
     @Test
     void rejectedSubnetLookupLeavesTheWholeGroupUpdateUnchanged() {
         service.ec2Service = mock(Ec2Service.class);

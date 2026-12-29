@@ -22,6 +22,7 @@ import io.floci.aws.services.iam.model.LambdaExecutionBinding;
 import io.floci.aws.services.iam.model.LoginProfile;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.OrganizationRootFeatures;
+import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyVersion;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.VerifiedIdentityContext;
@@ -52,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -2247,13 +2249,14 @@ class IamServiceTest {
                 EMPTY_POLICY_DOCUMENT)).getMessage());
         assertEquals(recorded, assertThrows(AwsException.class,
                 () -> iamService.deleteRolePermissionsBoundary(roleName)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.detachRolePolicy(roleName,
+                "arn:aws:iam::aws:policy/ReadOnlyAccess")).getMessage());
 
-        // Nothing recorded DetachRolePolicy's refusal, so it keeps this emulator's own sentence.
-        AwsException detach = assertThrows(AwsException.class,
-                () -> iamService.detachRolePolicy(roleName, "arn:aws:iam::aws:policy/ReadOnlyAccess"));
-        assertEquals("UnmodifiableEntity", detach.getErrorCode());
+        // Nothing recorded DeleteRolePolicy's refusal, so it keeps this emulator's own sentence.
+        AwsException inline = assertThrows(AwsException.class, () -> iamService.deleteRolePolicy(roleName, "inline"));
+        assertEquals("UnmodifiableEntity", inline.getErrorCode());
         assertEquals("Role " + roleName + " is a service-linked role for es.amazonaws.com; "
-                + "request the change through that service.", detach.getMessage());
+                + "request the change through that service.", inline.getMessage());
     }
 
     @Test
@@ -2753,6 +2756,50 @@ class IamServiceTest {
                 () -> iamService.createPolicyVersion(policy.getArn(), noActions, false));
         PolicyVersion restored = iamService.restorePolicyVersion(policy.getArn(), noActions, false);
         assertEquals(noActions, restored.getDocument());
+    }
+
+    /** A document longer than the sizes the writes are held to is put back too, for the same reason. */
+    @Test
+    void aRestoreIsNotHeldToTheSizesAWriteIsHeldTo() {
+        String trust = sizedDocument("\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"",
+                IamQuotas.trustPolicySize(OptionalInt.empty()));
+        iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        AwsException longTrust = assertThrows(AwsException.class,
+                () -> iamService.updateAssumeRolePolicy("R", trust, null));
+        assertEquals("Cannot exceed quota for ACLSizePerRole: 2048", longTrust.getMessage());
+        iamService.restoreAssumeRolePolicy("R", trust, null);
+        assertEquals(trust, iamService.getRole("R").getAssumeRolePolicyDocument());
+
+        String managed = sizedDocument("\"Action\":\"s3:GetObject\",\"Resource\":\"*\"", IamQuotas.managedPolicySize());
+        String policyArn = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null).getArn();
+        AwsException longPolicy = assertThrows(AwsException.class,
+                () -> iamService.createPolicyVersion(policyArn, managed, true));
+        assertEquals("Cannot exceed quota for PolicySize: 6144", longPolicy.getMessage());
+        assertEquals(managed, iamService.restorePolicyVersion(policyArn, managed, true).getDocument());
+    }
+
+    /** A boundary AWS keeps for service-linked roles caps who had it before, so a rollback puts it back. */
+    @Test
+    void aRestoredBoundaryCanBeAPolicyAwsReserves() {
+        String reserved = "arn:aws:iam::aws:policy/aws-service-role/APIGatewayServiceRolePolicy";
+        iamService.createUser("U", "/");
+        iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        AwsException ofUser = assertThrows(AwsException.class,
+                () -> iamService.putUserPermissionsBoundary("U", reserved));
+        assertEquals("Cannot attach AWS reserved policy to an IAM user.", ofUser.getMessage());
+        AwsException ofRole = assertThrows(AwsException.class,
+                () -> iamService.putRolePermissionsBoundary("R", reserved));
+        assertEquals("Cannot attach AWS reserved policy to an IAM role.", ofRole.getMessage());
+
+        iamService.restoreUserPermissionsBoundary("U", reserved, null);
+        assertEquals(reserved, iamService.getUser("U").getPermissionsBoundaryArn());
+        iamService.restoreRolePermissionsBoundary("R", reserved, null);
+        assertEquals(reserved, iamService.getRole("R").getPermissionsBoundaryArn());
+    }
+
+    private static String sizedDocument(String members, int filling) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\"," + members
+                + ",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"" + "1".repeat(filling) + "\"}}}]}";
     }
 
     @Test
@@ -3996,6 +4043,38 @@ class IamServiceTest {
         }
         // The user the tail named exists, so the refusal is the parse rather than the lookup.
         assertNotNull(iamService.resolvePrincipalContext("arn:aws:iam::000000000000:user/bob"));
+    }
+
+    @Test
+    void aPolicySourceIsAUserAGroupOrARoleWithThePoliciesItHolds() {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
+                + "\"Resource\":\"*\"}]}";
+        iamService.createUser("bob", "/");
+        iamService.createGroup("admins", "/");
+        iamService.addUserToGroup("admins", "bob");
+        iamService.putGroupPolicy("admins", "reads", policy);
+
+        CallerContext group = iamService.resolvePolicySource("arn:aws:iam::000000000000:group/admins",
+                PolicyExclusions.NONE);
+        assertEquals(List.of(policy), group.identityPolicies());
+        assertEquals(new PolicySource("group_admins_reads", "IAM Policy"), group.identityPolicySource(0));
+        // Its member holds the same policy, named by the group that has it.
+        assertEquals(group.identityPolicySource(0),
+                iamService.resolvePolicySource("arn:aws:iam::000000000000:user/bob", PolicyExclusions.NONE)
+                        .identityPolicySource(0));
+        assertEquals(List.of(policy), iamService.resolveAttachedPrincipalContext(
+                "arn:aws:iam::000000000000:group/admins").identityPolicies());
+    }
+
+    @Test
+    void aPolicySourceThatIsNotThereIsNotRetrieved() {
+        for (String resource : List.of("user/absent", "group/absent", "role/absent")) {
+            AwsException refusal = assertThrows(AwsException.class, () -> iamService.resolvePolicySource(
+                    "arn:aws:iam::000000000000:" + resource, PolicyExclusions.NONE), resource);
+
+            assertEquals("NoSuchEntity", refusal.getErrorCode());
+            assertEquals("Unable to retrieve specified IAM entity.", refusal.getMessage());
+        }
     }
 
     @Test

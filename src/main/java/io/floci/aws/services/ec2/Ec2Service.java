@@ -319,6 +319,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // The ASN AWS assigns when CreateTransitGateway omits Options.AmazonSideAsn.
     private static final long DEFAULT_AMAZON_SIDE_ASN = 64512L;
     private static final Pattern DEVICE_NAME_PATTERN = Pattern.compile("^(/dev/)?[a-zA-Z0-9/_-]+$");
+    private static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("^i-[0-9a-f]{8}([0-9a-f]{9})?$");
+    private static final Pattern NETWORK_INTERFACE_ID_PATTERN = Pattern.compile("^eni-[0-9a-f]+$");
+    private static final Pattern VPC_ENDPOINT_ID_PATTERN = Pattern.compile("^vpce-[0-9a-z]+$");
+    private static final Pattern KEY_PAIR_ID_PATTERN = Pattern.compile("^key-[0-9a-f]{17}$");
     private static final Pattern TRANSIT_GATEWAY_ID_PATTERN = Pattern.compile("^tgw-[0-9a-f]{8}([0-9a-f]{9})?$");
     private static final Pattern TRANSIT_GATEWAY_ROUTE_TABLE_ID_PATTERN =
             Pattern.compile("^tgw-rtb-[0-9a-f]{8}([0-9a-f]{9})?$");
@@ -4455,9 +4459,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<ManagedPrefixList> describeManagedPrefixLists(String region, List<String> prefixListIds,
                                                        List<Map.Entry<String, List<String>>> filters) {
         requireSupportedFilters(filterNames(filters), DESCRIBE_MANAGED_PREFIX_LISTS_FILTER_NAMES);
-        List<ManagedPrefixList> all = ownManagedPrefixLists(region);
-        all.addAll(sharedManagedPrefixLists(callerAccountId(), region));
-
+        List<ManagedPrefixList> all = visibleManagedPrefixLists(region);
         if (!prefixListIds.isEmpty()) {
             for (String prefixListId : prefixListIds) {
                 if (all.stream().noneMatch(list -> list.getPrefixListId().equals(prefixListId))) {
@@ -4473,7 +4475,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public List<PrefixListEntry> getManagedPrefixListEntries(String region, String prefixListId, Long targetVersion) {
-        ManagedPrefixList list = getRequiredManagedPrefixList(region, prefixListId);
+        requirePrefixListId(prefixListId);
+        ManagedPrefixList list = visibleManagedPrefixLists(region).stream()
+                .filter(candidate -> prefixListId.equals(candidate.getPrefixListId())).findFirst()
+                .orElseThrow(() -> new AwsException("InvalidPrefixListID.NotFound",
+                        "The prefix list (" + prefixListId + ") does not exist.", 400));
         long version = targetVersion != null ? targetVersion : list.getVersion();
         List<PrefixListEntry> entries = list.getEntriesByVersion().get(String.valueOf(version));
         if (entries == null) {
@@ -4638,6 +4644,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 });
             }
         }
+    }
+
+    /** The prefix lists the caller sees in the Region: its own, AWS's, and those shared with it. */
+    private List<ManagedPrefixList> visibleManagedPrefixLists(String region) {
+        List<ManagedPrefixList> visible = ownManagedPrefixLists(region);
+        visible.addAll(sharedManagedPrefixLists(callerAccountId(), region));
+        return visible;
     }
 
     /** The AWS-managed prefix lists of the Region and the customer-managed ones the caller owns in it. */
@@ -7255,6 +7268,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private String routeKey(String region, String routeTableId, String destinationCidrBlock) {
         return key(region, routeTableId + "::" + destinationCidrBlock);
+    }
+
+    /** Refuses a transit gateway route table that is not there, for an action that lists what belongs to one. */
+    void requireTransitGatewayRouteTable(String region, String routeTableId) {
+        getRequiredTransitGatewayRouteTable(region, routeTableId);
     }
 
     private TransitGatewayRouteTable getRequiredTransitGatewayRouteTable(String region, String routeTableId) {
@@ -10145,8 +10163,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final int DESCRIBE_INSTANCES_MAX_MAX_RESULTS = 1000;
 
     /**
-     * The filter names the DescribeInstances API reference lists, plus {@code tag-value}, which it leaves out and AWS
-     * takes (the CLI reference's describe-instances examples filter on it); {@code tag:<key>} rides on tag-key.
+     * The filter names the DescribeInstances API reference lists, plus two it leaves out and AWS takes:
+     * {@code tag-value} (the CLI reference's describe-instances examples filter on it) and {@code group-id}, which
+     * matches no instance of a VPC. {@code tag:<key>} rides on tag-key.
      */
     static final Set<String> DESCRIBE_INSTANCES_FILTER_NAMES = Set.of(
             "affinity",
@@ -10169,6 +10188,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "ebs-optimized",
             "ena-support",
             "enclave-options.enabled",
+            "group-id",
             "hibernation-options.configured",
             "host-id",
             "hypervisor",
@@ -10300,6 +10320,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         // AWS refuses an unknown filter name before it looks at the page size.
         requireSupportedFilters(filterNames(filters), DESCRIBE_INSTANCES_FILTER_NAMES);
+        requireInstances(region, instanceIds);
         if (maxResults == null && nextToken == null) {
             return new PaginatedResult<>(describeInstances(region, instanceIds, filters, includeManaged), null);
         }
@@ -12016,7 +12037,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!instanceIds.isEmpty()) {
             List<InstanceCreditSpecification> named = new ArrayList<>();
             for (String instanceId : instanceIds) {
-                Instance inst = getRequiredInstance(region, instanceId);
+                Instance inst = findInstance(region, instanceId).orElseThrow(() -> new AwsException(
+                        "InvalidInstanceID.NotFound", "The instance ID " + instanceId + " does not exist or has been "
+                                + "terminated. Change the ID and try again.", 400));
                 if (!matchesInstanceFilters(inst, filters, lookups, region)) {
                     continue;
                 }
@@ -13395,16 +13418,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private Instance getRequiredInstance(String region, String instanceId) {
-        Instance inst = instances.get(key(region, instanceId))
-                .map(stored -> withCurrentClusterNode(callerAccountId(), region, stored)).orElse(null);
-        if (inst == null) {
-            inst = findExternalInstance(callerAccountId(), region, instanceId).orElse(null);
-        }
-        if (inst == null) {
-            throw new AwsException("InvalidInstanceID.NotFound", "The instance ID '" + instanceId + "' does not exist", 400);
-        }
+        return findInstance(region, instanceId).orElseThrow(() -> new AwsException("InvalidInstanceID.NotFound",
+                "The instance ID '" + instanceId + "' does not exist", 400));
+    }
 
-        return inst;
+    private Optional<Instance> findInstance(String region, String instanceId) {
+        return instances.get(key(region, instanceId))
+                .map(stored -> withCurrentClusterNode(callerAccountId(), region, stored))
+                .or(() -> findExternalInstance(callerAccountId(), region, instanceId));
+    }
+
+    /** Refuses a describe action that names instances which are not there, all of them in one text as AWS does. */
+    void requireInstances(String region, List<String> instanceIds) {
+        List<String> absent = instanceIds.stream().distinct().filter(id -> findInstance(region, id).isEmpty()).toList();
+        if (absent.isEmpty()) {
+            return;
+        }
+        absent.stream().filter(id -> !INSTANCE_ID_PATTERN.matcher(id).matches()).findFirst().ifPresent(id -> {
+            throw new AwsException("InvalidInstanceID.Malformed", "Invalid id: \"" + id + "\"", 400);
+        });
+        throw new AwsException("InvalidInstanceID.NotFound", (absent.size() == 1 ? "The instance ID '%s' does not exist"
+                : "The instance IDs '%s' do not exist").formatted(String.join(", ", absent)), 400);
     }
 
     // ─── VPCs ──────────────────────────────────────────────────────────────────
@@ -13506,11 +13540,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<DhcpOptions> all = new ArrayList<>(dhcpOptions.scan(k -> k.startsWith(region + "::")));
         all.addAll(shared);
         all.sort(Comparator.comparing(DhcpOptions::getDhcpOptionsId));
-        for (String id : ids) {
-            if (shared.stream().noneMatch(options -> id.equals(options.getDhcpOptionsId()))) {
-                getRequiredDhcpOptions(region, id);
-            }
-        }
+        // AWS spells the code of this action without the "s" that the other actions' code has.
+        Ec2DescribedIds.requireEach(ids, all.stream().map(DhcpOptions::getDhcpOptionsId).toList(),
+                Ec2DescribedIds.absent("InvalidDhcpOptionID.NotFound", "The dhcpOption ID '%s' does not exist"));
         List<DhcpOptions> matching = all.stream()
                 .filter(options -> ids.isEmpty() || ids.contains(options.getDhcpOptionsId()))
                 .filter(options -> filters.stream().allMatch(filter -> matchesDhcpOptionsFilter(region, options, filter)))
@@ -15445,11 +15477,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             });
         }
-        for (String endpointId : endpointIds) {
-            if (!endpoints.containsKey(endpointId)) {
-                throw vpcEndpointNotFound(endpointId);
-            }
-        }
+        Ec2DescribedIds.requireEach(endpointIds, endpoints.keySet(),
+                endpointId -> VPC_ENDPOINT_ID_PATTERN.matcher(endpointId).matches() ? vpcEndpointNotFound(endpointId)
+                        : new AwsException("InvalidVpcEndpointId.Malformed", "Invalid Id: '" + endpointId
+                                + "' (expecting 'vpce-...; the Id may only contain lowercase alphanumeric characters "
+                                + "and a single dash')", 400));
         return endpoints.values().stream()
                 .filter(endpoint -> endpointIds.isEmpty() || endpointIds.contains(endpoint.getVpcEndpointId()))
                 .filter(endpoint -> matchesFilters(endpoint, filters, region))
@@ -16097,7 +16129,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static AwsException vpcEndpointNotFound(String endpointId) {
         return new AwsException("InvalidVpcEndpointId.NotFound",
-                "The vpcEndpoint ID '" + endpointId + "' does not exist", 400);
+                "The Vpc Endpoint Id '" + endpointId + "' does not exist", 400);
     }
 
     private VpcEndpoint getRequiredVpcEndpoint(String region, String endpointId) {
@@ -16354,7 +16386,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The filter names DescribeSubnets documents, with the aliases it also takes for the zone, CIDR
-     * block and default-for-az names and "tag-value", which the matcher has always honoured. A name
+     * block, default-for-az, VPC and public address names, and "tag-value", which the matcher always honoured. A name
      * outside this set is refused, because the matcher would otherwise have answered it for every
      * subnet.
      */
@@ -16364,11 +16396,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "default-for-az", "defaultForAz", "enable-dns64", "enable-lni-at-device-index",
             "ipv6-cidr-block-association.association-id", "ipv6-cidr-block-association.ipv6-cidr-block",
             "ipv6-cidr-block-association.state", "ipv6-native", "map-customer-owned-ip-on-launch",
-            "map-public-ip-on-launch", "outpost-arn", "owner-id",
+            "map-public-ip-on-launch", "mapPublicIpOnLaunch", "outpost-arn", "owner-id",
             "private-dns-name-options-on-launch.enable-resource-name-dns-a-record",
             "private-dns-name-options-on-launch.enable-resource-name-dns-aaaa-record",
             "private-dns-name-options-on-launch.hostname-type",
-            "state", "subnet-arn", "subnet-id", "tag-key", "tag-value", "vpc-id");
+            "state", "subnet-arn", "subnet-id", "tag-key", "tag-value", "vpc-id", "vpcId");
     private static final String AVAILABLE_IP_ADDRESS_COUNT_FILTER = "available-ip-address-count";
 
     List<Subnet> describeSubnets(String region, List<String> subnetIds, List<Map.Entry<String, List<String>>> filters) {
@@ -18066,6 +18098,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The ids of the groups DescribeSecurityGroups names by {@code GroupName}, which AWS looks up in the default VPC as
+     * {@link #defaultVpcGroupIdByName} does, refusing the first name that VPC holds no group of.
+     */
+    Set<String> defaultVpcGroupIds(String region, List<String> groupNames) {
+        ensureDefaultResources(region);
+        return groupNames.stream().map(name -> defaultVpcGroupIdByName(region, name)
+                .orElseThrow(() -> groupNotFoundInDefaultVpc(region, name))).collect(Collectors.toSet());
+    }
+
+    /**
      * As {@link #defaultVpcGroupIdByName}, read as IAM's reads must, leaving the store as it is: the default VPC and
      * its groups are read in place, a pre-multi-account entry included and never moved, and nothing is created to
      * answer. A Region holding no VPC yet is given its default VPC and that VPC's {@code default} group by the call
@@ -18928,12 +18970,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "The key pair '" + keyName + "' does not exist", 400);
             }
         }
-        for (String keyPairId : keyPairIds) {
-            if (regionKeyPairs.stream().noneMatch(k -> keyPairId.equals(k.getKeyPairId()))) {
-                throw new AwsException("InvalidKeyPair.NotFound",
-                        "The key pair ID '" + keyPairId + "' does not exist", 400);
-            }
-        }
+        Ec2DescribedIds.requireEach(keyPairIds, regionKeyPairs.stream().map(KeyPair::getKeyPairId).toList(),
+                keyPairId -> KEY_PAIR_ID_PATTERN.matcher(keyPairId).matches()
+                        ? new AwsException("InvalidKeyPair.NotFound",
+                                "The keyPairId '" + keyPairId + "' does not exist", 400)
+                        : new AwsException("InvalidParameterValue",
+                                "Invalid value '" + keyPairId + "' for keyPairId.", 400));
 
         return regionKeyPairs.stream()
                 .filter(k -> keyNames.isEmpty() || keyNames.contains(k.getKeyName()))
@@ -21532,7 +21574,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (name == null || name.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter LaunchTemplateName", 400);
         }
+        LaunchTemplateRules.requireName(name);
+        LaunchTemplateRules.requireDescription(versionDescription);
         validateLaunchTemplateData(region, data);
+        LaunchTemplateRules.requireValues(data);
         boolean exists = launchTemplates.scan(k -> true).stream()
                 .anyMatch(lt -> lt.getRegion().equals(region) && name.equals(lt.getLaunchTemplateName()));
         if (exists) {
@@ -21693,7 +21738,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                       String sourceVersion, LaunchTemplateData data,
                                                       String versionDescription, boolean dryRun) {
         ensureDefaultResources(region);
+        LaunchTemplateRules.requireDescription(versionDescription);
         validateLaunchTemplateData(region, data);
+        LaunchTemplateRules.requireValues(data);
         LaunchTemplate launchTemplate = findLaunchTemplate(region, id, name);
         synchronized (launchTemplate) {
             ensureLaunchTemplatePresent(region, launchTemplate, id);
@@ -21703,8 +21750,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (sourceVersion == null || sourceVersion.isBlank()) {
                 source = new LaunchTemplateData();
             } else {
-                source = versionData(launchTemplate,
-                        resolveLaunchTemplateVersion(launchTemplate, sourceVersion, launchTemplate.getLatestVersionNumber()));
+                source = versionData(launchTemplate, requireVersion(launchTemplate,
+                        selectedVersion(launchTemplate, sourceVersion), "Launch template version does not exist."));
             }
             LaunchTemplateData merged = source.mergedWith(data != null ? data : new LaunchTemplateData());
             validateLaunchTemplateData(region, merged);
@@ -21854,14 +21901,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String nextDefault = launchTemplate.getDefaultVersionNumber();
             if (defaultVersion != null && !defaultVersion.isBlank()) {
                 String resolved = selectedVersion(launchTemplate, defaultVersion);
-                int requested = parseLaunchTemplateVersion(resolved);
-                int latest = parseLaunchTemplateVersion(launchTemplate.getLatestVersionNumber());
-                if (requested < 1 || requested > latest
-                        || !launchTemplate.getVersions().containsKey(String.valueOf(requested))) {
-                    throw new AwsException("InvalidLaunchTemplateVersion.NotFound",
-                            "The specified launch template version does not exist.", 400);
-                }
-                nextDefault = String.valueOf(requested);
+                nextDefault = requireVersion(launchTemplate, LaunchTemplateRules.versionNumber(resolved),
+                        "The launch template version " + resolved + " is not found for the specified launch template.");
             }
             if (dryRun) {
                 throw dryRunOperation();
@@ -21896,18 +21937,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!names.isEmpty() || !ids.isEmpty()) {
             List<LaunchTemplate> regionTemplates =
                     matchingLaunchTemplates(region, List.of(), List.of(), List.of());
-            for (String name : names) {
-                if (regionTemplates.stream().noneMatch(lt -> name.equals(lt.getLaunchTemplateName()))) {
-                    throw new AwsException("InvalidLaunchTemplateName.NotFoundException",
-                            "The launch template '" + name + "' does not exist.", 400);
-                }
+            Set<String> present = regionTemplates.stream().map(LaunchTemplate::getLaunchTemplateName)
+                    .collect(Collectors.toSet());
+            List<String> malformed = names.stream().filter(name -> !present.contains(name)
+                    && !LaunchTemplateRules.isName(name)).toList();
+            if (!malformed.isEmpty()) {
+                throw new AwsException("InvalidLaunchTemplateName.MalformedException",
+                        "The following launch template names are malformed: " + String.join(", ", malformed), 400);
             }
-            for (String id : ids) {
-                if (regionTemplates.stream().noneMatch(lt -> id.equals(lt.getLaunchTemplateId()))) {
-                    throw new AwsException("InvalidLaunchTemplateId.NotFound",
-                            "The launch template ID '" + id + "' does not exist.", 400);
-                }
-            }
+            String notThere = "At least one of the launch templates specified in the request does not exist.";
+            Ec2DescribedIds.requireEach(names, present,
+                    name -> new AwsException("InvalidLaunchTemplateName.NotFoundException", notThere, 400));
+            Ec2DescribedIds.requireEach(ids, regionTemplates.stream().map(LaunchTemplate::getLaunchTemplateId).toList(),
+                    id -> new AwsException("InvalidLaunchTemplateId.NotFound", notThere, 400));
         }
         return matchingLaunchTemplates(region, ids, names, filters);
     }
@@ -22296,9 +22338,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private void ensureLaunchTemplatePresent(String region, LaunchTemplate template, String requestedId) {
         if (launchTemplates.get(key(region, template.getLaunchTemplateId())).isEmpty()) {
-            String errorCode = isSet(requestedId)
-                    ? "InvalidLaunchTemplateId.NotFound" : "InvalidLaunchTemplateName.NotFoundException";
-            throw new AwsException(errorCode, "The specified launch template does not exist.", 400);
+            throw isSet(requestedId) ? LaunchTemplateRules.idNotFound(requestedId)
+                    : LaunchTemplateRules.nameNotFound(template.getLaunchTemplateName());
         }
     }
 
@@ -22314,15 +22355,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (launchTemplate != null) {
                 return launchTemplate;
             }
+            throw LaunchTemplateRules.idNotFound(id);
         } else if (name != null && !name.isBlank()) {
             Ec2LaunchTemplateSelections.Selection selected = selectedLaunchTemplate(region, name);
             String selectedId = selected == null ? launchTemplateIdByName(region, name) : selected.id();
             return (selectedId == null ? Optional.<LaunchTemplate>empty() : launchTemplates.get(key(region, selectedId)))
-                    .orElseThrow(() -> new AwsException("InvalidLaunchTemplateName.NotFoundException",
-                            "The specified launch template does not exist.", 400));
+                    .orElseThrow(() -> LaunchTemplateRules.nameNotFound(name));
         }
         throw new AwsException("InvalidLaunchTemplateId.NotFound",
                 "The specified launch template does not exist.", 400);
+    }
+
+    /** Refuses a DescribeLaunchTemplateVersions request whose template, given by ID or by name, is not there. */
+    void requireLaunchTemplate(String region, String id, String name) {
+        if (isSet(id) && launchTemplateById(region, id).isEmpty()) {
+            throw LaunchTemplateRules.idNotFound(id);
+        }
+        if (isSet(name) && matchingLaunchTemplates(region, List.of(), List.of(name), List.of()).isEmpty()) {
+            throw LaunchTemplateRules.nameNotFound(name);
+        }
     }
 
     private int parseLaunchTemplateVersion(String version) {
@@ -22350,13 +22401,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureLaunchTemplateVersions(launchTemplate);
         String candidate = requestedVersion == null || requestedVersion.isBlank() ? defaultWhenMissing : requestedVersion;
         String resolved = selectedVersion(launchTemplate, candidate);
-        int requested = parseLaunchTemplateVersion(resolved);
-        int latest = parseLaunchTemplateVersion(launchTemplate.getLatestVersionNumber());
-        if (requested < 1 || requested > latest || !launchTemplate.getVersions().containsKey(resolved)) {
-            throw new AwsException("InvalidLaunchTemplateVersion.NotFound",
-                    "The specified launch template version does not exist.", 400);
+        return requireVersion(launchTemplate, resolved, "Could not find the specified version " + resolved
+                + " for the launch template with ID " + launchTemplate.getLaunchTemplateId() + ".");
+    }
+
+    /** {@code version} if the template has it; else refused, with the text {@code notFound} when it is a number. */
+    private static String requireVersion(LaunchTemplate launchTemplate, String version, String notFound) {
+        if (!launchTemplate.getVersions().containsKey(version)) {
+            LaunchTemplateRules.versionNumber(version);
+            throw LaunchTemplateRules.versionNotFound(notFound);
         }
-        return resolved;
+        return version;
     }
 
     /** The version number {@code version} names: the template's latest or default for those names, else itself. */
@@ -22848,9 +22903,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "InvalidAMIID.NotFound", "The image id '[" + resourceId + "]' does not exist");
             case "snap" -> requireFound(!describeSnapshots(region, List.of(resourceId), List.of(), Map.of()).isEmpty(),
                     "InvalidSnapshot.NotFound", "The snapshot '" + resourceId + "' does not exist.");
-            case "key" -> requireFound(!describeKeyPairs(region, List.of(), List.of(resourceId)).isEmpty(),
-                    "InvalidKeyPair.NotFound", "The key pair '" + resourceId + "' does not exist");
-            case "lt" -> requireFound(!describeLaunchTemplates(region, List.of(resourceId), List.of(), Map.of()).isEmpty(),
+            case "key" -> requireFound(keyPairs.scan(k -> true).stream().anyMatch(pair ->
+                            region.equals(pair.getRegion()) && resourceId.equals(pair.getKeyPairId())),
+                    "InvalidKeyPair.NotFound", "The key-pair ID '" + resourceId + "' does not exist");
+            case "lt" -> requireFound(launchTemplateById(region, resourceId).isPresent(),
                     "InvalidLaunchTemplateId.NotFound", "The specified launch template, with template ID "
                             + resourceId + ", does not exist.");
             // An interface lent to the caller takes the caller's own tags: "When you tag public or shared resources,
@@ -25301,7 +25357,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         });
         String endpointId = otherTargets.get("VpcEndpointId");
         if (endpointId != null && vpcEndpoints.get(key(region, endpointId)).isEmpty()) {
-            throw vpcEndpointNotFound(XmlBuilder.cleaned(endpointId));
+            throw new AwsException("InvalidVpcEndpointId.NotFound",
+                    "The vpcEndpoint ID '" + XmlBuilder.cleaned(endpointId) + "' does not exist", 400);
         }
     }
 
@@ -27888,7 +27945,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private InstanceConnectEndpoint requireInstanceConnectEndpoint(String region, String id) {
         return instanceConnectEndpoints.get(key(region, id)).orElseThrow(() -> new AwsException(
                 "InvalidInstanceConnectEndpointId.NotFound",
-                "The instance connect endpoint ID '" + id + "' does not exist", 400));
+                "The Instance Connect Endpoint " + id + " does not exist. Add an existing Instance Connect Endpoint ID "
+                        + "and retry your request.", 400));
     }
 
     /** A copy of the stored endpoint carrying its current tags; the stored object is never changed. */
@@ -29560,7 +29618,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (resource instanceof Subnet subnet) {
             return switch (filterName) {
                 case "subnet-id" -> matchesValue(values, subnet.getSubnetId());
-                case "vpc-id" -> matchesValue(values, subnet.getVpcId());
+                case "vpc-id", "vpcId" -> matchesValue(values, subnet.getVpcId());
                 case "state" -> matchesValue(values, subnet.getState());
                 case "availabilityZone", "availability-zone" -> matchesValue(values, subnet.getAvailabilityZone());
                 case "default-for-az", "defaultForAz" -> matchesValue(values, String.valueOf(subnet.isDefaultForAz()));
@@ -29569,7 +29627,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         matchesValue(values, subnet.getAvailabilityZoneId());
                 case "available-ip-address-count" ->
                         matchesValue(values, String.valueOf(subnet.getAvailableIpAddressCount()));
-                case "map-public-ip-on-launch" -> matchesValue(values, String.valueOf(subnet.isMapPublicIpOnLaunch()));
+                case "map-public-ip-on-launch", "mapPublicIpOnLaunch" ->
+                        matchesValue(values, String.valueOf(subnet.isMapPublicIpOnLaunch()));
                 case "enable-dns64" -> matchesValue(values, String.valueOf(subnet.isEnableDns64()));
                 case "map-customer-owned-ip-on-launch" ->
                         matchesValue(values, String.valueOf(subnet.isMapCustomerOwnedIpOnLaunch()));
@@ -32468,14 +32527,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         int offset = decodeToken(nextToken);
 
-        // Phase 6: validate NetworkInterfaceId format
-        for (String id : networkInterfaceIds) {
-            if (!id.startsWith("eni-")) {
-                throw new AwsException("InvalidNetworkInterfaceID.Malformed",
-                        "Invalid id: \"" + id + "\" (expecting \"eni-...\")", 400);
-            }
-        }
-
         if (!readOnly) {
             ensureDefaultResources(region);
         }
@@ -32676,12 +32727,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
 
-        // Phase 6: validate requested IDs exist
-        for (String id : networkInterfaceIds) {
-            if (!foundIds.contains(id)) {
-                throw new AwsException("InvalidNetworkInterfaceID.NotFound",
-                        "The network interface ID '" + id + "' does not exist", 400);
-            }
+        // Phase 6: validate requested IDs, a malformed one before one that is not there
+        List<String> absent = networkInterfaceIds.stream().filter(id -> !foundIds.contains(id)).toList();
+        absent.stream().filter(id -> !NETWORK_INTERFACE_ID_PATTERN.matcher(id).matches()).findFirst().ifPresent(id -> {
+            throw new AwsException("InvalidNetworkInterfaceId.Malformed", "Invalid id: \"" + id + "\"", 400);
+        });
+        if (!absent.isEmpty()) {
+            throw new AwsException("InvalidNetworkInterfaceID.NotFound",
+                    "The networkInterface ID '" + absent.getFirst() + "' does not exist", 400);
         }
 
         // Phase 5: pagination
@@ -33504,7 +33557,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceNetworkInterface copy = host == null ? null : instanceCopy(host, networkInterfaceId);
         if (stored == null && copy == null) {
             throw new AwsException("InvalidNetworkInterfaceID.NotFound",
-                    "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
+                    "The networkInterface ID '" + networkInterfaceId + "' does not exist", 400);
         }
         return new Ipv6Holder(region, stored, host, copy);
     }
@@ -33667,7 +33720,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceNetworkInterface copy = host == null ? null : instanceCopy(host, networkInterfaceId);
         if (stored == null && copy == null) {
             throw new AwsException("InvalidNetworkInterfaceID.NotFound",
-                    "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
+                    "The networkInterface ID '" + networkInterfaceId + "' does not exist", 400);
         }
         if (!change.groupIds().isEmpty()) {
             requireAttachedFromOwnRecord(region, networkInterfaceId);
@@ -35548,7 +35601,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static AwsException networkInterfaceNotFound(String networkInterfaceId) {
         return new AwsException("InvalidNetworkInterfaceID.NotFound",
-                "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
+                "The networkInterface ID '" + networkInterfaceId + "' does not exist", 400);
     }
 
     private static boolean isMissingOrTerminated(Instance host) {

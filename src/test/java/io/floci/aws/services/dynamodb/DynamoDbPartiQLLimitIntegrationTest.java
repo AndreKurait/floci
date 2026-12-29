@@ -85,6 +85,7 @@ class DynamoDbPartiQLLimitIntegrationTest {
         read(PARTITION, limit)
             .statusCode(200)
             .body("Items.size()", equalTo(rows))
+            .body("LastEvaluatedKey.sk.S", equalTo("row-" + rows))
             .body("NextToken", notNullValue());
     }
 
@@ -122,7 +123,8 @@ class DynamoDbPartiQLLimitIntegrationTest {
         read(statement, limit)
             .statusCode(200)
             .body("Items.sk.S", contains("row-1", "row-2", "row-3", "row-4"))
-            .body("NextToken", nullValue());
+            .body("NextToken", nullValue())
+            .body("LastEvaluatedKey", nullValue());
     }
 
     private static ValidatableResponse read(String statement, String limit) {

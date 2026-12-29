@@ -97,7 +97,8 @@ class AthenaForwardAccessTest {
         enforcement = mock(IamEnforcementFilter.class);
         when(enforcement.enforces()).thenReturn(true);
         when(enforcement.forwardableCaller()).thenReturn(Optional.of(CALLER));
-        when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any()))
+        when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any(),
+                any()))
                 .thenReturn(SESSION);
         icebergStatements = mock(AthenaIcebergStatements.class);
         conditions = mock(IamConditionContextResolver.class);
@@ -124,7 +125,8 @@ class AthenaForwardAccessTest {
         verify(duck, never()).execute(anyString(), any(), any(), eq(ACCOUNT), any());
         verify(duck, never()).query(anyString(), any(), eq(ACCOUNT));
         verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
-                eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")), any());
+                eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")),
+                eq(Map.of()), any());
         verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
         // A bucket the caller names is not created for it as the account.
         verify(s3, never()).createBucket(anyString(), anyString());
@@ -148,7 +150,8 @@ class AthenaForwardAccessTest {
                 eq(SESSION.sessionToken()), eq(List.of()));
         verify(duck, never()).query(anyString(), any(), eq(ACCOUNT));
         verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
-                eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")), any());
+                eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")),
+                eq(Map.of()), any());
         verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
     }
 
@@ -169,7 +172,8 @@ class AthenaForwardAccessTest {
         verify(duck, never()).execute(anyString(), any(), any(), eq(ACCOUNT), any());
         verify(duck, never()).query(anyString(), any(), eq(ACCOUNT));
         verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
-                eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")), any());
+                eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")),
+                eq(Map.of()), any());
         verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
     }
 
@@ -200,7 +204,8 @@ class AthenaForwardAccessTest {
         verify(duck, never()).query(anyString(), any(), eq(ACCOUNT), any());
         assertEquals(List.of("s3:PutObject arn:aws:s3:::athena-results/tables/" + id + "/" + id + ".parquet"), checked);
         verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
-                eq(List.of("data/events/")), eq(List.of("athena-results/tables/" + id + "/")), any());
+                eq(List.of("data/events/")), eq(List.of("athena-results/tables/" + id + "/")),
+                eq(Map.of()), any());
         verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
     }
 
@@ -231,7 +236,8 @@ class AthenaForwardAccessTest {
 
     @Test
     void aCallerNoSessionCanBeMintedForFailsTheQueryWithTheReason() {
-        when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any()))
+        when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any(),
+                any()))
                 .thenThrow(new AwsException("ExpiredTokenException",
                         "The security token included in the request is expired", 403));
 
@@ -256,7 +262,8 @@ class AthenaForwardAccessTest {
 
         verify(duck).execute(eq("SELECT * FROM events\n"), anyString(), anyString(), eq(ACCOUNT), eq(List.of()));
         verify(duck).query(eq("DESCRIBE SELECT * FROM events"), anyString(), eq(ACCOUNT));
-        verify(enforcement, never()).forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(enforcement, never()).forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any(),
+                any());
         verify(s3).createBucket(eq("athena-results"), any());
     }
 
@@ -283,21 +290,26 @@ class AthenaForwardAccessTest {
     void aWriteToATableBucketAloneNamesNoKey() {
         when(icebergStatements.s3TablesAttachment(anyString(), any(), anyString(), any()))
                 .thenReturn(new AthenaIcebergStatements.S3TablesAttachment("ATTACH 'arn';\n", "", "token", List.of(),
-                        null));
+                        Map.of(), null));
 
         EncryptionConfiguration key = new EncryptionConfiguration("SSE_KMS", KEY);
         assertFalse(setupOf("INSERT INTO events VALUES (1)", key).contains("s3_kms_key_id"));
         assertTrue(setupOf("SELECT * FROM events", key).contains("s3_kms_key_id"));
     }
 
-    /** The session reaches the files of the S3 Tables a query names, and writes those of the one it changes alone. */
+    /**
+     * The session reaches the files of the S3 Tables a query names, reads those Lake Formation vends credentials for as
+     * the role registered with it, and writes those of the one it changes alone.
+     */
     @Test
     void theSessionReachesTheS3TablesAQueryNamesAndWritesTheOneItChanges() {
+        String role = "arn:aws:iam::000000000000:role/vends";
         when(icebergStatements.s3TablesAttachment(anyString(), any(), anyString(), any()))
                 .thenReturn(new AthenaIcebergStatements.S3TablesAttachment("ATTACH 'arn';\n", "", "token",
-                        List.of("s3://orders--table-s3", "s3://returns--table-s3"), "s3://orders--table-s3"),
+                        List.of("s3://orders--table-s3", "s3://returns--table-s3"),
+                        Map.of("s3://returns--table-s3", role), "s3://orders--table-s3"),
                         new AthenaIcebergStatements.S3TablesAttachment("ATTACH 'arn';\n", "", "token",
-                                List.of("s3://returns--table-s3"), null));
+                                List.of("s3://returns--table-s3"), Map.of(), null));
 
         String insert = service.startQueryExecution("INSERT INTO orders SELECT * FROM returns", "primary", null, null);
         awaitState(insert, QueryExecutionState.SUCCEEDED);
@@ -307,8 +319,10 @@ class AthenaForwardAccessTest {
 
         ArgumentCaptor<List<String>> read = ArgumentCaptor.captor();
         ArgumentCaptor<List<String>> written = ArgumentCaptor.captor();
+        ArgumentCaptor<Map<String, String>> asRole = ArgumentCaptor.captor();
         verify(enforcement, times(2)).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
-                read.capture(), written.capture(), any());
+                read.capture(), written.capture(), asRole.capture(), any());
+        assertEquals(List.of(Map.of("returns--table-s3/", role), Map.of()), asRole.getAllValues());
         assertTrue(read.getAllValues().getFirst().containsAll(List.of("orders--table-s3/", "returns--table-s3/")),
                 read.getAllValues().toString());
         assertTrue(read.getAllValues().getLast().contains("returns--table-s3/"), read.getAllValues().toString());
@@ -367,7 +381,8 @@ class AthenaForwardAccessTest {
             }
         }
 
-        verify(enforcement, never()).forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(enforcement, never()).forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any(),
+                any());
         verify(enforcement, never()).serviceRequestRefusal(anyString(), anyString(), anyString(), any());
         verify(duck, never()).execute(anyString(), any(), any(), any(), any());
         verify(duck, never()).execute(anyString(), any(), any(), any(), any(), any(), any());

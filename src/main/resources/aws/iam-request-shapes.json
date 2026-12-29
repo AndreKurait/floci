@@ -1155,11 +1155,13 @@
       "type": "structure",
       "required": [
         "UserName",
-        "SSHPublicKeyId"
+        "SSHPublicKeyId",
+        "Encoding"
       ],
       "members": {
         "UserName": "userNameType",
-        "SSHPublicKeyId": "publicKeyIdType"
+        "SSHPublicKeyId": "publicKeyIdType",
+        "Encoding": "encodingType"
       }
     },
     "GetServerCertificateRequest": {
@@ -2614,6 +2616,13 @@
       "min": 16,
       "max": 128,
       "pattern": "[\\w-]+"
+    },
+    "encodingType": {
+      "type": "string",
+      "enum": [
+        "SSH",
+        "PEM"
+      ]
     },
     "entityListType": {
       "type": "list",

@@ -69,7 +69,8 @@ public class SqsQueryHandler {
         // global JAX-RS mapper, which renders a JSON error body on this XML protocol.
         try {
             return dispatch(action, params, region, caller);
-        } catch (AwsException e) {
+        } catch (AwsException refused) {
+            AwsException e = SqsService.addressed(refused, getParam(params, "QueueUrl"));
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.SQS, e.getHttpStatus());
         } catch (Exception e) {
             LOG.errorv(e, "Unexpected error in SQS {0}", action);
@@ -316,6 +317,9 @@ public class SqsQueryHandler {
         if (msg.getMd5OfMessageAttributes() != null) {
             xml.elem("MD5OfMessageAttributes", msg.getMd5OfMessageAttributes());
         }
+        if (msg.getAwsTraceHeader() != null) {
+            xml.elem("MD5OfMessageSystemAttributes", SqsSystemAttributes.md5(msg.getAwsTraceHeader()));
+        }
         if (msg.getSequenceNumber() > 0) {
             xml.elem("SequenceNumber", msg.getSequenceNumber());
         }
@@ -490,6 +494,9 @@ public class SqsQueryHandler {
                    .elem("MD5OfMessageBody", msg.getMd5OfBody());
                 if (msg.getMd5OfMessageAttributes() != null) {
                     xml.elem("MD5OfMessageAttributes", msg.getMd5OfMessageAttributes());
+                }
+                if (msg.getAwsTraceHeader() != null) {
+                    xml.elem("MD5OfMessageSystemAttributes", SqsSystemAttributes.md5(msg.getAwsTraceHeader()));
                 }
                 if (msg.getSequenceNumber() > 0) {
                     xml.elem("SequenceNumber", msg.getSequenceNumber());

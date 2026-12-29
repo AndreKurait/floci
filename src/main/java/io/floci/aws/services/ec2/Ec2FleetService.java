@@ -139,6 +139,10 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
         List<FleetLaunch> launches = new ArrayList<>();
         List<String> templateIds = new ArrayList<>();
         for (FleetConfig config : request.configs()) {
+            // AWS needs a version, unlike RunInstances, but answers a dry run that has none.
+            if (!dryRun && (config.version() == null || config.version().isBlank())) {
+                throw new AwsException("MissingParameter", "Version in LaunchTemplateSpecification is missing.", 400);
+            }
             LaunchTemplateData template = ec2.resolveLaunchTemplateData(region, config.launchTemplateId(),
                     config.launchTemplateName(), config.version());
             for (FleetOverride override : config.launches()) {

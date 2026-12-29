@@ -95,7 +95,7 @@ class DynamoDbPartiQLAuthorizationIntegrationTest {
         String other = table();
         String key = user("dynamodb:PartiQLSelect", arn(table));
         String select = "SELECT * FROM \"" + table + "\" WHERE pk = 'a'";
-        batch(key, select, select).statusCode(200)
+        batch(key, select, select.replace("'a'", "'b'")).statusCode(200)
                 .body("Responses[0].Item.pk.S", equalTo("a"));
         batch(key, select, "SELECT * FROM \"" + other + "\" WHERE pk = 'a'").statusCode(400)
                 .body(containsString("AccessDeniedException"))

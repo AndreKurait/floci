@@ -103,6 +103,25 @@ final class DynamoDbUpdateExpressionSyntax {
         return known;
     }
 
+    /** The first attribute of each target of SET that goes on into a map or a list. */
+    static Set<String> attributesSetInside(String expression, JsonNode names, JsonNode values) {
+        Set<String> attributes = new HashSet<>();
+        try {
+            DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
+            syntax.readSections();
+            for (Action action : syntax.actions) {
+                if ("SET".equals(action.section()) && action.target().elements().size() > 1) {
+                    attributes.add(ExpressionEvaluator.resolveAttributeName(
+                            action.target().names().getFirst().value(), names));
+                }
+            }
+        } catch (AwsException ignored) {
+            // The update itself reports an invalid expression or value.
+            return new HashSet<>();
+        }
+        return attributes;
+    }
+
     private KnownAssignment knownAssignment(Action action) {
         if (action.value() == null || action.target().elements().size() != 1
                 || !"SET".equals(action.section()) && !"ADD".equals(action.section())) {

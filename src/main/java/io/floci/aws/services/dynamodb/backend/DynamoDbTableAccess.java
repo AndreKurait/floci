@@ -117,6 +117,9 @@ public interface DynamoDbTableAccess {
     /** Attaches {@code policy} to the table, replacing the one it has. */
     void putResourcePolicy(Scope scope, String tableName, String policy);
 
+    /** Attaches {@code policy}, which the table had before, again, without the checks of a new one. */
+    void restoreResourcePolicy(Scope scope, String tableName, String policy);
+
     /** Detaches the table's resource-based policy; a table with none is left as it is. */
     void deleteResourcePolicy(Scope scope, String tableName);
 
@@ -125,6 +128,9 @@ public interface DynamoDbTableAccess {
 
     /** Attaches {@code policy} to the stream {@code streamArn} names, replacing the one it has. */
     void putStreamResourcePolicy(Scope scope, String streamArn, String policy);
+
+    /** Attaches {@code policy}, which this table's stream had before, again, without the checks of a new one. */
+    void restoreStreamResourcePolicy(Scope scope, String streamArn, String policy);
 
     /** Detaches the stream's resource-based policy; a stream with none is left as it is. */
     void deleteStreamResourcePolicy(Scope scope, String streamArn);

@@ -369,9 +369,10 @@ aws secretsmanager validate-resource-policy \
   wrong kind is refused the same way. Secrets Manager's own wording for this error has not been
   measured; Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be
   converted to a Boolean` for a number.
-- **Replication is synchronous.** Real AWS reports `InProgress` first; floci copies the secret
-  immediately, so a replica is `InSync` by the time the call returns. Replicas are read-only and
-  track later writes to the primary.
+- **Replication is synchronous.** `CreateSecret` and `ReplicateSecretToRegions` answer `InProgress` for the Regions
+  they are asked to replicate to, as AWS does, but the secret is copied before they return: `DescribeSecret` then
+  reports `InSync`. A copy that fails is reported as `Failed` in the answer itself. Replicas are read-only and track
+  later writes to the primary.
 - **Cross-account replication** copies the value, its versions and staging labels and the description to a replica the
   other account created with `CrossAccountPrimaryARN`, in the same Region and under a customer managed key. Tags, the
   resource policy and the key stay each account's own. The copy is made before the call returns:
@@ -391,10 +392,27 @@ aws secretsmanager validate-resource-policy \
   the policy through Zelkova; a pass here is weaker than a pass on AWS. `PutResourcePolicy` with
   `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —
   leaves such a policy alone when the flag is absent.
+- **A request is held to the API model**, generated from botocore's: a value outside a member's length, range, pattern
+  or enum, and a required member left out, get one `ValidationException` that names every violation in AWS's words. As
+  on AWS, `SecretId`, a `KmsKeyId` of more than 2,048 characters and the `Filters` of `BatchGetSecretValue` have
+  refusals of their own. A secret that an earlier version stored under a name outside the rules is still found by it.
+- **A deletion can be asked for again.** `DeleteSecret` on a secret already scheduled starts a new recovery window,
+  `RestoreSecret` succeeds on a secret that is not scheduled, and `ForceDeleteWithoutRecovery` succeeds for a secret
+  that does not exist, answering its name and an ARN, all as on AWS. `DeleteSecret`'s `DeletionDate` is the end of the
+  window, the `DeletedDate` of `DescribeSecret` and `ListSecrets` the time of the request. Floci does not remove a
+  secret when its window ends.
 - **`PrimaryRegion` and `ReplicationStatus` appear only on multi-region secrets**, matching AWS's
-  "only returns fields that have a value" rule — a standalone secret carries neither.
-- **Rotation schedule limits are enforced**: `AutomaticallyAfterDays` 1–1000, `Duration` as `Nh`,
-  and `rate()` in hours or days no faster than every four hours.
+  "only returns fields that have a value" rule: a standalone secret carries neither, and the `primary-region` filter
+  does not match it. `ReplicationStatus` is `DescribeSecret`'s alone.
+- **The `description` filter matches from the start of any word**, not case-sensitive, as AWS does: `beta` finds
+  "alpha beta-gamma", `lph` does not. The words of a longer value have to follow one another.
+- **`ListSecretVersionIds` names the keys a version is encrypted with** in `KmsKeyIds`: `DefaultEncryptionKey` for the
+  AWS managed key, as AWS does, and the ARN of any other. How AWS names a customer managed key there was not measured.
+- **`RotationRules` holds `AutomaticallyAfterDays` beside a schedule expression**: the days from one rotation of the
+  schedule to the next, at least one.
+- **Rotation schedule limits are enforced**: `AutomaticallyAfterDays` 1–1000, `rate()` of 4 to 23 hours or 1 to 1,000
+  days, and `cron()` with `0` in the minutes field, an hour other than `*`, `?` in one of the two day fields and `*` in
+  the year field. `Duration` is `Nh`, no longer than a rate in hours, and needs one of the two.
 - **Known deviation:** `RotateSecret` with `RotateImmediately: false` invokes the rotation
   function's `testSecret` step but does not first create the throwaway `AWSPENDING` version that
   AWS creates and removes, so a rotation function whose `testSecret` reads that version by id

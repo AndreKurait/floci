@@ -67,6 +67,7 @@ final class Ec2InstanceFilters {
     static final Set<String> NAMES_WITHOUT_VALUES = Set.of(
             "boot-mode",
             "current-instance-boot-mode",
+            "group-id",
             "metadata-options.http-protocol-ipv4",
             "network-interface.addresses.association.carrier-ip",
             "network-interface.addresses.association.customer-owned-ip",

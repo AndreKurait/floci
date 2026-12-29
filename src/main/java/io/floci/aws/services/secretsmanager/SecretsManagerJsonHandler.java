@@ -32,8 +32,10 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
@@ -51,17 +53,12 @@ public class SecretsManagerJsonHandler {
             RequestShapeCheck.UNMEASURED_WORDING);
 
     private static final int MAX_FILTERS = 10;
-    private static final int MAX_BATCH_SECRET_IDS = 20;
     private static final String DEFAULT_POLICY = "default";
     /** What a request creating a cross-account replica can't include, its primary giving it. */
     private static final List<String> NOT_ON_REPLICA =
             List.of("SecretString", "SecretBinary", "Description", "AddReplicaRegions", "Type");
-    private static final List<String> REPLICA_RESTRICTIONS =
-            List.of("SameOrg", CrossAccountReplicator.NO_RESTRICTION);
+    private static final int MAX_FILTER_VALUE_LENGTH = 512;
     private static final String SORT_BY_CREATED_DATE = "created-date";
-    private static final List<String> SORT_BY_VALUES =
-            List.of(SORT_BY_CREATED_DATE, "last-accessed-date", "last-changed-date", "name");
-    private static final List<String> SORT_ORDER_VALUES = List.of("asc", "desc");
     /** The Valid Values of Filter.Key in the AWS Filter reference, which both filtered actions share. */
     private static final List<String> FILTER_KEYS =
             List.of("description", "name", "tag-key", "tag-value", "primary-region", "owning-service", "all");
@@ -138,6 +135,10 @@ public class SecretsManagerJsonHandler {
         }
         // A number for a boolean, which IAM gives no condition key, is refused before anything reads it.
         SHAPES.checkKnown(action, request);
+        SecretsManagerRequestShapes.check(action, request);
+        if (request.hasNonNull("SecretId")) {
+            service.checkSecretId(JsonNodes.asText(request.path("SecretId")), region);
+        }
         Response response = CrossAccountReplicator.servedFor(caller, served);
         if (response.getStatus() == 200 && ("PutSecretValue".equals(action) || "UpdateSecret".equals(action))) {
             eventPublisher.secretWritten(action, request, (JsonNode) response.getEntity(), region,
@@ -175,12 +176,6 @@ public class SecretsManagerJsonHandler {
         if (request.hasNonNull("SecretIdList")) {
             List<String> secretIdList = new ArrayList<>();
             request.path("SecretIdList").forEach(id -> secretIdList.add(JsonNodes.asText(id)));
-            if (secretIdList.size() > MAX_BATCH_SECRET_IDS) {
-                return Response.status(400)
-                        .entity(new AwsErrorResponse("InvalidParameterException",
-                                "SecretIdList can contain at most " + MAX_BATCH_SECRET_IDS + " items."))
-                        .build();
-            }
             SecretsManagerService.BatchGetSecretValueResult result = service.batchGetSecretValue(secretIdList,
                     region, secret -> authorizeEntry(caller, perEntry, secret.getArn(), region),
                     keys.access(caller, "BatchGetSecretValue"));
@@ -320,7 +315,7 @@ public class SecretsManagerJsonHandler {
             response.put("VersionId", secret.getCurrentVersionId());
         }
         if (!replicaRegions.isEmpty()) {
-            response.set("ReplicationStatus", replicationStatusNode(secret));
+            response.set("ReplicationStatus", replicationStatusNode(secret, regionsOf(replicaRegions)));
         }
         return Response.ok(response).build();
     }
@@ -414,55 +409,9 @@ public class SecretsManagerJsonHandler {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         Secret secret = service.describeSecret(secretId, region);
 
-        ObjectNode response = objectMapper.createObjectNode();
-        response.put("ARN", secret.getArn());
-        response.put("Name", secret.getName());
-        if (secret.getDescription() != null) {
-            response.put("Description", secret.getDescription());
-        }
-        if (secret.getKmsKeyId() != null) {
-            response.put("KmsKeyId", secret.getKmsKeyId());
-        }
-        if (secret.isRotationConfigured()) {
-            response.put("RotationEnabled", secret.isRotationEnabled());
-        }
-        if (secret.getRotationLambdaArn() != null) {
-            response.put("RotationLambdaARN", secret.getRotationLambdaArn());
-        }
-        if (secret.getRotationRules() != null) {
-            response.set("RotationRules", rotationRulesNode(secret.getRotationRules()));
-        }
-        if (secret.getLastRotatedDate() != null) {
-            response.put("LastRotatedDate", EpochSeconds.fromInstant(secret.getLastRotatedDate()));
-        }
-
-        Instant nextRotationDate = nextRotationDate(secret);
-        if (nextRotationDate != null) {
-            response.put("NextRotationDate", EpochSeconds.fromInstant(nextRotationDate));
-        }
-        if (secret.getCreatedDate() != null) {
-            response.put("CreatedDate", EpochSeconds.fromInstant(secret.getCreatedDate()));
-        }
-        if (secret.getLastChangedDate() != null) {
-            response.put("LastChangedDate", EpochSeconds.fromInstant(secret.getLastChangedDate()));
-        }
-        if (secret.getLastAccessedDate() != null) {
-            response.put("LastAccessedDate", EpochSeconds.fromInstant(secret.getLastAccessedDate()));
-        }
-        if (secret.getDeletedDate() != null) {
-            response.put("DeletedDate", EpochSeconds.fromInstant(secret.getDeletedDate()));
-        }
-        if (secret.getOwningService() != null) {
-            response.put("OwningService", secret.getOwningService());
-        }
-        if (secret.getType() != null) {
-            response.put("Type", secret.getType());
-        }
-
-        SecretsManagerService.primaryRegion(secret, region)
-                .ifPresent(primary -> response.put("PrimaryRegion", primary));
+        ObjectNode response = secretNode(secret, region, "VersionIdsToStages");
         if (!secret.isReplica() && SecretsManagerService.isReplicated(secret)) {
-            response.set("ReplicationStatus", replicationStatusNode(secret));
+            response.set("ReplicationStatus", replicationStatusNode(secret, Set.of()));
         }
         if (secret.getCrossAccountReplica() != null) {
             response.putArray("CrossAccountReplicas").add(withValues(secret.getCrossAccountReplica()));
@@ -470,9 +419,61 @@ public class SecretsManagerJsonHandler {
         if (secret.getCrossAccountPrimary() != null) {
             response.set("CrossAccountPrimary", withValues(secret.getCrossAccountPrimary()));
         }
-        response.set("Tags", tagsNode(secret));
-        putVersionStages(response, "VersionIdsToStages", secret);
         return Response.ok(response).build();
+    }
+
+    /**
+     * The members DescribeSecret and ListSecrets both answer for a secret, those without a value left out. The staging
+     * labels of its versions are in {@code stagesMember}, the one name in which the two differ.
+     */
+    private ObjectNode secretNode(Secret secret, String region, String stagesMember) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("ARN", secret.getArn());
+        node.put("Name", secret.getName());
+        putGiven(node, "Description", secret.getDescription());
+        putGiven(node, "KmsKeyId", secret.isReplica()
+                ? SecretsManagerService.replicaKeyId(secret.getKmsKeyId()) : secret.getKmsKeyId());
+        if (secret.isRotationConfigured()) {
+            node.put("RotationEnabled", secret.isRotationEnabled());
+        }
+        if (secret.getRotationLambdaArn() != null) {
+            node.put("RotationLambdaARN", secret.getRotationLambdaArn());
+        }
+        if (secret.getRotationRules() != null) {
+            node.set("RotationRules", rotationRulesNode(secret));
+        }
+        putDate(node, "LastRotatedDate", secret.getLastRotatedDate());
+        putDate(node, "NextRotationDate", nextRotationDate(secret));
+        putDate(node, "CreatedDate", secret.getCreatedDate());
+        putDate(node, "LastChangedDate", secret.getLastChangedDate());
+        putDate(node, "LastAccessedDate", secret.getLastAccessedDate());
+        // When the deletion was asked for; DeleteSecret's DeletionDate is the end of the recovery window.
+        putDate(node, "DeletedDate", secret.getDeletionRequestedDate() != null
+                ? secret.getDeletionRequestedDate() : secret.getDeletedDate());
+        putGiven(node, "OwningService", secret.getOwningService());
+        putGiven(node, "Type", secret.getType());
+        SecretsManagerService.primaryRegion(secret, region)
+                .ifPresent(primary -> node.put("PrimaryRegion", primary));
+        // A secret never tagged has no Tags; one whose last tag was removed has an empty list.
+        List<Secret.Tag> tags = secret.getTags();
+        if (tags != null) {
+            node.set("Tags", tagsNode(tags));
+        }
+        putVersionStages(node, stagesMember, secret);
+        return node;
+    }
+
+    /** Sets {@code member} unless its value is absent or empty. */
+    private static void putGiven(ObjectNode node, String member, String value) {
+        if (value != null && !value.isEmpty()) {
+            node.put(member, value);
+        }
+    }
+
+    private static void putDate(ObjectNode node, String member, Instant date) {
+        if (date != null) {
+            node.put(member, EpochSeconds.fromInstant(date));
+        }
     }
 
     /** A side of a cross-account link as DescribeSecret answers it, a member with no value left out. */
@@ -513,11 +514,10 @@ public class SecretsManagerJsonHandler {
                 : lastRotated.plusSeconds((long) secret.getRotationRules().automaticallyAfterDays() * 86400);
     }
 
-    private ObjectNode rotationRulesNode(Secret.RotationRules rules) {
+    private ObjectNode rotationRulesNode(Secret secret) {
+        Secret.RotationRules rules = secret.getRotationRules();
         ObjectNode node = objectMapper.createObjectNode();
-        if (rules.automaticallyAfterDays() != null) {
-            node.put("AutomaticallyAfterDays", rules.automaticallyAfterDays());
-        }
+        service.daysBetweenRotations(secret).ifPresent(days -> node.put("AutomaticallyAfterDays", days));
         if (rules.duration() != null) {
             node.put("Duration", rules.duration());
         }
@@ -527,15 +527,10 @@ public class SecretsManagerJsonHandler {
         return node;
     }
 
-    private ArrayNode tagsNode(Secret secret) {
+    private ArrayNode tagsNode(List<Secret.Tag> tags) {
         ArrayNode tagsArray = objectMapper.createArrayNode();
-        if (secret.getTags() != null) {
-            for (Secret.Tag tag : secret.getTags()) {
-                ObjectNode tagNode = objectMapper.createObjectNode();
-                tagNode.put("Key", tag.key());
-                tagNode.put("Value", tag.value());
-                tagsArray.add(tagNode);
-            }
+        for (Secret.Tag tag : tags) {
+            tagsArray.addObject().put("Key", tag.key()).put("Value", tag.value());
         }
         return tagsArray;
     }
@@ -571,28 +566,30 @@ public class SecretsManagerJsonHandler {
     }
 
     /**
-     * Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. A filter
-     * whose key is absent or {@code null} is an invalid parameter, whereas a key the request does carry, but
-     * which is outside the Filter reference, breaks the shape's own constraint, which is what AWS's
-     * validation layer reports.
+     * Parses the request's {@code Filters} array, shared by BatchGetSecretValue and ListSecrets. The API model has held
+     * ListSecrets' filters to its constraints before; BatchGetSecretValue answers for its own, in other words.
      */
     private List<SecretsManagerService.Filter> parseFilters(JsonNode request) {
         List<SecretsManagerService.Filter> filters = new ArrayList<>();
         JsonNode filtersNode = request.path("Filters");
         if (filtersNode.isArray()) {
-            int position = 0;
             for (JsonNode f : filtersNode) {
-                position++;
                 String key = JsonNodes.asText(f.path("Key"), null);
                 if (key == null) {
                     throw new AwsException("InvalidParameterException", "Invalid filter key.", 400);
                 }
                 if (!FILTER_KEYS.contains(key)) {
-                    throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(
-                            key, "filters." + position + ".member.key", FILTER_KEYS));
+                    throw new AwsException("InvalidParameterException", "Invalid filter Key: " + key, 400);
                 }
                 List<String> filterValues = new ArrayList<>();
                 f.path("Values").forEach(v -> filterValues.add(JsonNodes.asText(v)));
+                if (f.path("Values").isArray() && filterValues.isEmpty()) {
+                    throw new AwsException("InvalidParameterException", "Invalid filter values for key: " + key, 400);
+                }
+                if (filterValues.stream().anyMatch(value -> value.length() > MAX_FILTER_VALUE_LENGTH)) {
+                    throw new AwsException("InvalidParameterException",
+                            "Filter value length cannot exceed " + MAX_FILTER_VALUE_LENGTH + ".", 400);
+                }
                 filters.add(new SecretsManagerService.Filter(key, filterValues));
             }
         }
@@ -601,27 +598,11 @@ public class SecretsManagerJsonHandler {
 
     private Response handleListSecrets(JsonNode request, String region) {
         List<SecretsManagerService.Filter> filters = parseFilters(request);
-        if (filters.size() > MAX_FILTERS) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "Filters can contain at most " + MAX_FILTERS + " items."))
-                    .build();
-        }
 
-        // Neither member is required, so leaving one out is not a violation: SortBy falls back to the
-        // created-date listing the reference documents, and SortOrder to ascending, which is our own
-        // choice. Only a value the request actually sends can break the Valid Values constraint.
+        // Without them, SortBy falls back to the created-date listing the reference documents, and SortOrder to
+        // ascending, which is our own choice.
         String sortBy = request.hasNonNull("SortBy") ? JsonNodes.asText(request.path("SortBy")) : SORT_BY_CREATED_DATE;
-        if (!SORT_BY_VALUES.contains(sortBy)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(sortBy, "sortBy", SORT_BY_VALUES));
-        }
-
         String sortOrder = request.hasNonNull("SortOrder") ? JsonNodes.asText(request.path("SortOrder")) : "asc";
-        if (!SORT_ORDER_VALUES.contains(sortOrder)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(sortOrder, "sortOrder", SORT_ORDER_VALUES));
-        }
 
         boolean includePlannedDeletion = JsonBooleanCoercion.checked(request.path("IncludePlannedDeletion"));
         List<Secret> secrets = new ArrayList<>(service.listSecrets(region, filters, includePlannedDeletion));
@@ -655,57 +636,7 @@ public class SecretsManagerJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode secretList = objectMapper.createArrayNode();
         for (Secret secret : page) {
-            ObjectNode node = objectMapper.createObjectNode();
-            node.put("ARN", secret.getArn());
-            node.put("Name", secret.getName());
-            if (secret.getDescription() != null) {
-                node.put("Description", secret.getDescription());
-            }
-            if (secret.getKmsKeyId() != null) {
-                node.put("KmsKeyId", secret.getKmsKeyId());
-            }
-            if (secret.isRotationConfigured()) {
-                node.put("RotationEnabled", secret.isRotationEnabled());
-            }
-            if (secret.getRotationLambdaArn() != null) {
-                node.put("RotationLambdaARN", secret.getRotationLambdaArn());
-            }
-            if (secret.getRotationRules() != null) {
-                node.set("RotationRules", rotationRulesNode(secret.getRotationRules()));
-            }
-            if (secret.getLastRotatedDate() != null) {
-                node.put("LastRotatedDate", EpochSeconds.fromInstant(secret.getLastRotatedDate()));
-            }
-            Instant nextRotation = nextRotationDate(secret);
-            if (nextRotation != null) {
-                node.put("NextRotationDate", EpochSeconds.fromInstant(nextRotation));
-            }
-            if (secret.getCreatedDate() != null) {
-                node.put("CreatedDate", EpochSeconds.fromInstant(secret.getCreatedDate()));
-            }
-            if (secret.getLastChangedDate() != null) {
-                node.put("LastChangedDate", EpochSeconds.fromInstant(secret.getLastChangedDate()));
-            }
-            if (secret.getLastAccessedDate() != null) {
-                node.put("LastAccessedDate", EpochSeconds.fromInstant(secret.getLastAccessedDate()));
-            }
-            if (secret.getDeletedDate() != null) {
-                node.put("DeletedDate", EpochSeconds.fromInstant(secret.getDeletedDate()));
-            }
-            if (secret.getOwningService() != null) {
-                node.put("OwningService", secret.getOwningService());
-            }
-            if (secret.getType() != null) {
-                node.put("Type", secret.getType());
-            }
-            SecretsManagerService.primaryRegion(secret, region)
-                    .ifPresent(primary -> node.put("PrimaryRegion", primary));
-            if (!secret.isReplica() && SecretsManagerService.isReplicated(secret)) {
-                node.set("ReplicationStatus", replicationStatusNode(secret));
-            }
-            node.set("Tags", tagsNode(secret));
-            putVersionStages(node, "SecretVersionsToStages", secret);
-            secretList.add(node);
+            secretList.add(secretNode(secret, region, "SecretVersionsToStages"));
         }
         response.set("SecretList", secretList);
         if (end < secrets.size()) {
@@ -720,7 +651,15 @@ public class SecretsManagerJsonHandler {
         Integer recoveryWindowInDays = request.hasNonNull("RecoveryWindowInDays")
                 ? JsonNodes.asInt(request.path("RecoveryWindowInDays"), 0) : null;
 
-        Secret secret = service.deleteSecret(secretId, recoveryWindowInDays, forceDelete, region);
+        Secret secret;
+        try {
+            secret = service.deleteSecret(secretId, recoveryWindowInDays, forceDelete, region);
+        } catch (AwsException missing) {
+            if (!forceDelete || !"ResourceNotFoundException".equals(missing.getErrorCode())) {
+                throw missing;
+            }
+            secret = service.deletedWithoutTrace(secretId, region).orElseThrow(() -> missing);
+        }
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -881,8 +820,7 @@ public class SecretsManagerJsonHandler {
 
     private Response handleTagResource(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        // Tags is a required parameter; an absent list used to parse to empty and no-op.
-        if (!request.path("Tags").isArray() || request.path("Tags").isEmpty()) {
+        if (request.path("Tags").isEmpty()) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException",
                             "Tags must contain at least one tag."))
@@ -895,13 +833,6 @@ public class SecretsManagerJsonHandler {
 
     private Response handleUntagResource(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        // TagKeys is a required parameter; an absent list used to parse to empty and no-op.
-        if (!request.path("TagKeys").isArray() || request.path("TagKeys").isEmpty()) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "TagKeys must contain at least one key."))
-                    .build();
-        }
         List<String> tagKeys = new ArrayList<>();
         request.path("TagKeys").forEach(k -> tagKeys.add(JsonNodes.asText(k)));
         service.untagResource(secretId, tagKeys, region);
@@ -963,6 +894,11 @@ public class SecretsManagerJsonHandler {
             }
             if (sv != null && sv.getLastAccessedDate() != null) {
                 versionNode.put("LastAccessedDate", EpochSeconds.fromInstant(sv.getLastAccessedDate()));
+            }
+            List<String> keyIds = sv == null ? List.of() : service.versionKeyIds(secret, sv);
+            if (!keyIds.isEmpty()) {
+                ArrayNode keyIdsNode = versionNode.putArray("KmsKeyIds");
+                keyIds.forEach(keyIdsNode::add);
             }
             versions.add(versionNode);
         }
@@ -1087,6 +1023,10 @@ public class SecretsManagerJsonHandler {
         return targets;
     }
 
+    private static Set<String> regionsOf(List<SecretsManagerService.ReplicaRegion> replicaRegions) {
+        return replicaRegions.stream().map(SecretsManagerService.ReplicaRegion::region).collect(Collectors.toSet());
+    }
+
     /**
      * Attaches {@code VersionStages} only when the version actually carries labels. AWS models
      * the array with a one-item minimum, so a deprecated version omits the field rather than
@@ -1101,19 +1041,23 @@ public class SecretsManagerJsonHandler {
         node.set("VersionStages", array);
     }
 
-    private ArrayNode replicationStatusNode(Secret secret) {
+    /**
+     * A secret's replicas. One in {@code asked}, the Regions the request asks to replicate to, is reported as under way,
+     * as AWS answers before it copies, unless the copy already failed.
+     */
+    private ArrayNode replicationStatusNode(Secret secret, Set<String> asked) {
         ArrayNode statuses = objectMapper.createArrayNode();
         if (secret.getReplicationStatus() == null) {
             return statuses;
         }
         for (Secret.ReplicaStatus status : secret.getReplicationStatus()) {
             ObjectNode node = objectMapper.createObjectNode();
+            boolean started = asked.contains(status.region())
+                    && SecretsManagerService.STATUS_IN_SYNC.equals(status.status());
             node.put("Region", status.region());
-            if (status.kmsKeyId() != null) {
-                node.put("KmsKeyId", status.kmsKeyId());
-            }
-            node.put("Status", status.status());
-            if (status.statusMessage() != null) {
+            node.put("KmsKeyId", SecretsManagerService.replicaKeyId(status.kmsKeyId()));
+            node.put("Status", started ? CrossAccountReplicator.IN_PROGRESS : status.status());
+            if (status.statusMessage() != null && !started) {
                 node.put("StatusMessage", status.statusMessage());
             }
             if (status.lastAccessedDate() != null) {
@@ -1127,13 +1071,13 @@ public class SecretsManagerJsonHandler {
     private Response handleReplicateSecretToRegions(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         boolean force = JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret"));
-        Secret primary = service.replicateSecretToRegions(
-                secretId, parseReplicaRegions(request), force, region,
+        List<SecretsManagerService.ReplicaRegion> replicaRegions = parseReplicaRegions(request);
+        Secret primary = service.replicateSecretToRegions(secretId, replicaRegions, force, region,
                 keys.access(caller, "ReplicateSecretToRegions"));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", primary.getArn());
-        response.set("ReplicationStatus", replicationStatusNode(primary));
+        response.set("ReplicationStatus", replicationStatusNode(primary, regionsOf(replicaRegions)));
         return Response.ok(response).build();
     }
 
@@ -1146,18 +1090,14 @@ public class SecretsManagerJsonHandler {
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", primary.getArn());
-        response.set("ReplicationStatus", replicationStatusNode(primary));
+        response.set("ReplicationStatus", replicationStatusNode(primary, Set.of()));
         return Response.ok(response).build();
     }
 
     /** The association answers before AWS has copied the secret, so it reports the copy under way. */
     private Response handleAssociateCrossAccountReplica(JsonNode request, String region) {
         String restriction = JsonNodes.asText(request.path("ReplicaRestriction"), null);
-        if (restriction != null && !REPLICA_RESTRICTIONS.contains(restriction)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(restriction,
-                    "replicaRestriction", REPLICA_RESTRICTIONS));
-        }
-        String replicaArn = replicaArn(request);
+        String replicaArn = JsonNodes.asText(request.path("CrossAccountReplicaARN"));
         Secret primary = service.associateCrossAccountReplica(new CrossAccountReplicator.Association(
                 JsonNodes.asText(request.path("SecretId")), replicaArn, restriction,
                 JsonNodes.asText(request.path("ReplicationRoleARN"), null)), region);
@@ -1167,18 +1107,11 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleDisassociateCrossAccountReplica(JsonNode request, String region) {
-        String replicaArn = replicaArn(request);
+        String replicaArn = JsonNodes.asText(request.path("CrossAccountReplicaARN"));
         Secret primary = service.disassociateCrossAccountReplica(JsonNodes.asText(request.path("SecretId")),
                 replicaArn, region);
         return Response.ok(objectMapper.createObjectNode().put("ARN", primary.getArn())
                 .put("CrossAccountReplicaARN", replicaArn)).build();
-    }
-
-    private static String replicaArn(JsonNode request) {
-        if (!request.hasNonNull("CrossAccountReplicaARN")) {
-            throw new AwsException("InvalidParameterException", "You must provide CrossAccountReplicaARN.", 400);
-        }
-        return JsonNodes.asText(request.path("CrossAccountReplicaARN"));
     }
 
     private Response handleStopReplicationToReplica(JsonNode request, String region) {

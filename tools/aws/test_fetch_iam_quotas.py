@@ -76,6 +76,15 @@ def test_the_inline_policy_sizes_are_read_by_the_entity_each_names_with_the_whit
                                    "these limits.", "counted": False}}
 
 
+def test_the_managed_policy_size_is_read_with_its_own_white_space_note():
+    assert build()["managedPolicySize"] == {
+        "limit": "For customer managed policies",
+        "sentence": "The size of each managed policy can't exceed 6,144 characters.",
+        "size": 6144,
+        "whiteSpace": {"sentence": "IAM doesn't count white space when calculating the size of a policy against "
+                                   "this limit.", "counted": False}}
+
+
 def test_a_note_saying_white_space_counts_is_read_so():
     sizes = build(GUIDE.replace("IAM doesn't count white space", "IAM counts white space"))["inlinePolicySizes"]
     assert sizes["whiteSpace"]["counted"] is True
@@ -100,6 +109,9 @@ def test_a_note_saying_white_space_counts_is_read_so():
      "in words this does not read"),
     (GUIDE.replace("Group policy size can't exceed 5,120", "User policy size can't exceed 5,120"), REFERENCE,
      "giving 2 entities"),
+    (GUIDE.replace("The size of each managed policy can't exceed 6,144", "A managed policy has at most 6,144"),
+     REFERENCE, "in 0 character limits"),
+    (GUIDE.replace("policy against this limit.", "managed policy."), REFERENCE, "gives the size of a managed policy"),
 ])
 def test_a_changed_page_is_refused(guide, reference, message):
     with pytest.raises(ValueError, match=message):

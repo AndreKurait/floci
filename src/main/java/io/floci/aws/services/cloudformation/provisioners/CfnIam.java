@@ -152,9 +152,18 @@ public class CfnIam {
     }
 
     void putRolePermissionsBoundary(String roleName, String policyArn, String expectedRoleId) {
+        requireRoleBoundaryWrite(roleName, policyArn);
+        iam.putRolePermissionsBoundary(roleName, policyArn, expectedRoleId);
+    }
+
+    void restoreRolePermissionsBoundary(String roleName, String policyArn, String expectedRoleId) {
+        requireRoleBoundaryWrite(roleName, policyArn);
+        iam.restoreRolePermissionsBoundary(roleName, policyArn, expectedRoleId);
+    }
+
+    private void requireRoleBoundaryWrite(String roleName, String policyArn) {
         access.requireIam("iam:PutRolePermissionsBoundary",
                 form("RoleName", roleName, "PermissionsBoundary", policyArn));
-        iam.putRolePermissionsBoundary(roleName, policyArn, expectedRoleId);
     }
 
     void deleteRolePermissionsBoundary(String roleName, String expectedRoleId) {
@@ -309,9 +318,18 @@ public class CfnIam {
     }
 
     void putUserPermissionsBoundary(String userName, String policyArn, String expectedUserId) {
+        requireUserBoundaryWrite(userName, policyArn);
+        iam.putUserPermissionsBoundary(userName, policyArn, expectedUserId);
+    }
+
+    void restoreUserPermissionsBoundary(String userName, String policyArn, String expectedUserId) {
+        requireUserBoundaryWrite(userName, policyArn);
+        iam.restoreUserPermissionsBoundary(userName, policyArn, expectedUserId);
+    }
+
+    private void requireUserBoundaryWrite(String userName, String policyArn) {
         access.requireIam("iam:PutUserPermissionsBoundary",
                 form("UserName", userName, "PermissionsBoundary", policyArn));
-        iam.putUserPermissionsBoundary(userName, policyArn, expectedUserId);
     }
 
     void deleteUserPermissionsBoundary(String userName, String expectedUserId) {

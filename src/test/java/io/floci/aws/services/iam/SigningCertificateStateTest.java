@@ -21,7 +21,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -213,17 +215,12 @@ class SigningCertificateStateTest {
         int threads = 8;
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         CountDownLatch start = new CountDownLatch(1);
-        AtomicInteger accepted = new AtomicInteger();
+        List<String> answered = new CopyOnWriteArrayList<>();
         try {
             for (int i = 0; i < threads; i++) {
                 pool.submit(() -> {
                     start.await();
-                    try {
-                        service.uploadSigningCertificate("dup-race", body);
-                        accepted.incrementAndGet();
-                    } catch (AwsException expected) {
-                        // DuplicateCertificate for the losers.
-                    }
+                    answered.add(service.uploadSigningCertificate("dup-race", body).getCertificateId());
                     return null;
                 });
             }
@@ -234,8 +231,10 @@ class SigningCertificateStateTest {
             pool.shutdownNow();
         }
 
-        assertEquals(1, accepted.get(), "only one upload of the same certificate may succeed");
-        assertEquals(1, service.listSigningCertificates("dup-race").size());
+        List<SigningCertificate> stored = service.listSigningCertificates("dup-race");
+        assertEquals(1, stored.size());
+        assertEquals(Collections.nCopies(threads, stored.getFirst().getCertificateId()), answered,
+                "every upload answers the one certificate that is stored");
     }
 
     /**

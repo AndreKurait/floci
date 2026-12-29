@@ -37,6 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -63,6 +64,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -85,7 +87,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private static final String AWS_MANAGED_KEY_ALIAS = KmsResourceType.ALIAS.prefix() + AWS_MANAGED_KEY;
     /** KMS's error code for a key it holds nothing under. */
     private static final String KEY_NOT_FOUND = "NotFoundException";
-    private static final Pattern SECRET_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9/_+=.@-]+");
+    private static final Pattern ENDS_IN_RANDOM_SUFFIX = Pattern.compile(".+-[a-zA-Z0-9]{" + RANDOM_SUFFIX_LENGTH + "}");
     private static final Pattern WORD_BOUNDARY = Pattern.compile(
             "[^\\p{Alnum}]+|(?<=\\p{Lower})(?=\\p{Upper})|(?<=\\p{Alpha})(?=\\p{Digit})");
 
@@ -369,8 +371,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             // RestoreSecret, so reusing the name has to be refused rather than allowed to
             // overwrite it. Without this the create would replace the stored secret at the same
             // key AND clear its deletedDate, so the original value became unrecoverable and
-            // RestoreSecret then reported "was not deleted" - silent data loss.
-            throwIfPendingDeletion(existing);
+            // RestoreSecret had nothing left to restore - silent data loss.
+            if (existing.getDeletedDate() != null) {
+                throw new AwsException("InvalidRequestException", "You can't create this secret because a secret with "
+                        + "this name is already scheduled for deletion.", 400);
+            }
 
             // ClientRequestToken makes CreateSecret idempotent: AWS ignores a repeat that names
             // the same version and carries the same value, so a client retrying after a dropped
@@ -422,7 +427,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         secret.setRotationEnabled(false);
         secret.setCreatedDate(now);
         secret.setLastChangedDate(now);
-        secret.setTags(tags != null ? new ArrayList<>(tags) : new ArrayList<>());
+        secret.setTags(tags == null || tags.isEmpty() ? null : new ArrayList<>(tags));
         secret.setVersions(versions);
         secret.setCurrentVersionId(versionId);
         secret.setOwningService(owningService);
@@ -1259,13 +1264,13 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private boolean matchesTarget(Secret secret, String key, String targetVal, String region) {
         return switch (key) {
             case "name" -> secret.getName() != null && secret.getName().startsWith(targetVal);
-            case "description" -> secret.getDescription() != null && secret.getDescription().toLowerCase().startsWith(targetVal.toLowerCase());
+            case "description" -> secret.getDescription() != null
+                    && (secret.getDescription().toLowerCase().startsWith(targetVal.toLowerCase())
+                            || holdsPhrase(secret.getDescription(), targetVal));
             case "tag-key" -> secret.getTags() != null && secret.getTags().stream().anyMatch(t -> t.key() != null && t.key().startsWith(targetVal));
             case "tag-value" -> secret.getTags() != null && secret.getTags().stream().anyMatch(t -> t.value() != null && t.value().startsWith(targetVal));
-            // Floci does not model cross-region replication, so every secret's primary region
-            // IS the region it lives in — comparing the request region is equivalent to a
-            // per-secret attribute here (all match when the prefix fits, none otherwise).
-            case "primary-region" -> region != null && region.startsWith(targetVal);
+            case "primary-region" -> primaryRegion(secret, region)
+                    .filter(primary -> primary.startsWith(targetVal)).isPresent();
             case "owning-service" -> secret.getOwningService() != null
                     && secret.getOwningService().startsWith(targetVal);
             case "all" -> {
@@ -1291,6 +1296,23 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
         }
         return words;
+    }
+
+    /** Whether {@code text} has the words of {@code phrase} one after another, the last of them as far as it goes. */
+    private static boolean holdsPhrase(String text, String phrase) {
+        List<String> words = splitWords(text);
+        List<String> asked = splitWords(phrase);
+        if (asked.isEmpty()) {
+            return false;
+        }
+        int last = asked.size() - 1;
+        for (int start = 0; start + last < words.size(); start++) {
+            if (words.subList(start, start + last).equals(asked.subList(0, last))
+                    && words.get(start + last).startsWith(asked.get(last))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean matchesAnyWord(String attribute, List<String> filterWords) {
@@ -1434,17 +1456,17 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     public Secret deleteSecret(String secretId, Integer recoveryWindowInDays, boolean forceDelete, String region) {
         // Parameters are checked before the secret is resolved, the way AWS orders it: an invalid
-        // window is reported as such even when the secret does not exist.
-        if (forceDelete && recoveryWindowInDays != null) {
-            throw new AwsException("InvalidParameterException",
-                    "You can't use ForceDeleteWithoutRecovery in conjunction with RecoveryWindowInDays.", 400);
-        }
+        // window is reported as such even when the secret does not exist, or beside a forced delete.
         // AWS accepts 7-30 only. Zero used to fall through to the force-delete branch below, which
         // silently turned "delete with no recovery window" into an unrecoverable delete; a negative
         // value produced a DeletionDate already in the past.
         if (recoveryWindowInDays != null && (recoveryWindowInDays < 7 || recoveryWindowInDays > 30)) {
             throw new AwsException("InvalidParameterException",
-                    "The RecoveryWindowInDays value must be between 7 and 30 days, inclusive.", 400);
+                    "The RecoveryWindowInDays value must be between 7 and 30 days (inclusive).", 400);
+        }
+        if (forceDelete && recoveryWindowInDays != null) {
+            throw new AwsException("InvalidParameterException",
+                    "You can't use ForceDeleteWithoutRecovery in conjunction with RecoveryWindowInDays.", 400);
         }
 
         Secret resolved = resolveSecret(secretId, region);
@@ -1474,25 +1496,46 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 return secret;
             }
 
-            // Guard placed AFTER the force-delete branch on purpose: force-deleting a secret that is
-            // already inside its recovery window is a legitimate "skip the window, remove it now"
-            // escape hatch, so only the scheduling path is refused. Re-scheduling an already-scheduled
-            // secret silently moved its DeletionDate, which would quietly extend a window a caller
-            // believed was already counting down.
-            throwIfPendingDeletion(secret);
-
+            // A secret already scheduled gets a new window from now on, as on AWS.
             int windowDays = (recoveryWindowInDays != null) ? recoveryWindowInDays : defaultRecoveryWindowDays;
-            Instant deletedDate = clock.instant().plusSeconds((long) windowDays * 86400);
+            Instant now = clock.instant();
+            Instant deletedDate = now.plusSeconds((long) windowDays * 86400);
             secret.setDeletedDate(deletedDate);
+            secret.setDeletionRequestedDate(now);
             store.put(storageKey, secret);
             LOG.infov("Scheduled deletion of secret: {0} at {1}", secret.getName(), deletedDate);
             return secret;
         }
     }
 
+    /**
+     * A secret as DeleteSecret answers for one that {@code secretId} names and that doesn't exist, when it is told to
+     * delete without recovery: its name with a new ARN, and nothing stored. Empty where {@code secretId} is no name a
+     * secret can have, or an ARN of another account or Region.
+     */
+    Optional<Secret> deletedWithoutTrace(String secretId, String region) {
+        String name = secretId;
+        if (AwsArnUtils.looksLikeArn(secretId)) {
+            AwsArnUtils.Arn arn = parseOrNull(secretId);
+            String named = secretNameOrNull(arn);
+            if (named == null || !region.equals(arn.region()) || !currentAccountId().equals(arn.accountId())) {
+                return Optional.empty();
+            }
+            name = ENDS_IN_RANDOM_SUFFIX.matcher(named).matches() ? nameBeforeSuffix(named) : named;
+        }
+        if (SecretsManagerRequestShapes.refusalOfSecretId(name).isPresent()) {
+            return Optional.empty();
+        }
+        Secret secret = new Secret();
+        secret.setName(name);
+        secret.setArn(buildSecretArn(region, name));
+        secret.setDeletedDate(clock.instant());
+        return Optional.of(secret);
+    }
+
     // ─── Multi-region replication ──────────────────────────────────────────────
 
-    private static final String STATUS_IN_SYNC = "InSync";
+    static final String STATUS_IN_SYNC = "InSync";
     private static final String STATUS_FAILED = "Failed";
 
     /**
@@ -1512,11 +1555,15 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * days only, where the scheduler also takes minutes and weeks.
      */
     private static final Pattern ROTATION_RATE_PATTERN =
-            Pattern.compile("^rate\\(\\s*\\d+\\s+(hours?|days?)\\s*\\)$",
-                    Pattern.CASE_INSENSITIVE);
+            Pattern.compile("rate\\(\\s*(\\d{1,9})\\s+(hour|day)s?\\s*\\)", Pattern.CASE_INSENSITIVE);
 
-    /** AWS: "You can rotate a secret as often as every four hours." */
-    private static final long MIN_ROTATION_INTERVAL_MILLIS = 4 * 3_600_000L;
+    /**
+     * A cron expression "must have 0 in the minutes field" and "* in the year field" (User Guide, "Cron expression
+     * requirements in Secrets Manager"), every hour of the day is more often than a secret is rotated, and of the two
+     * day fields one is "?".
+     */
+    private static final Pattern ROTATION_CRON_PATTERN =
+            Pattern.compile("cron\\((?=.*\\?)\\s*0\\s+(?!\\*\\s)\\S+\\s.*\\s\\*\\s*\\)", Pattern.CASE_INSENSITIVE);
 
     /** Enforces the documented bounds on a RotationRules structure. */
     public static void validateRotationRules(Secret.RotationRules rules) {
@@ -1539,34 +1586,47 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 throw new AwsException("InvalidParameterException",
                         "ScheduleExpression must be between 1 and 256 characters.", 400);
             }
-            validateScheduleExpression(expression);
+            validateScheduleExpression(expression, duration);
+        } else if (duration != null && days == null) {
+            throw new AwsException("InvalidParameterException", "You must provide a schedule expression or rotation "
+                    + "frequency when using the duration option.", 400);
         }
     }
 
-    private static void validateScheduleExpression(String expression) {
-        SchedulerExpressionParser.Kind kind;
-        try {
-            kind = SchedulerExpressionParser.classify(expression);
-        } catch (IllegalArgumentException e) {
-            throw new AwsException("InvalidParameterException",
-                    "Invalid ScheduleExpression: " + e.getMessage(), 400);
-        }
-        if (kind == SchedulerExpressionParser.Kind.AT) {
-            throw new AwsException("InvalidParameterException",
-                    "Secrets Manager rotation supports only rate() and cron() expressions.", 400);
-        }
-        if (kind != SchedulerExpressionParser.Kind.RATE) {
+    private static void validateScheduleExpression(String expression, String duration) {
+        Matcher rate = ROTATION_RATE_PATTERN.matcher(expression.trim());
+        if (rate.matches()) {
+            int value = Integer.parseInt(rate.group(1));
+            if ("hour".equalsIgnoreCase(rate.group(2))) {
+                validateHourlyRate(value, duration);
+            } else if (value < 1 || value > 1000) {
+                throw new AwsException("InvalidParameterException",
+                        "Rate in day should be greater than 0 and less than 1000.", 400);
+            }
             return;
         }
-        if (!ROTATION_RATE_PATTERN.matcher(expression.trim()).matches()) {
-            throw new AwsException("InvalidParameterException",
-                    "Secrets Manager rate() expressions must be in hours or days, "
-                            + "for example rate(12 hours) or rate(10 days).", 400);
+        if (!ROTATION_CRON_PATTERN.matcher(expression.trim()).matches()) {
+            throw invalidScheduleExpression();
         }
-        if (SchedulerExpressionParser.parseRateMillis(expression) < MIN_ROTATION_INTERVAL_MILLIS) {
-            throw new AwsException("InvalidParameterException",
-                    "You can rotate a secret as often as every four hours, but no more frequently.", 400);
+        try {
+            SchedulerExpressionParser.validate(expression, null);
+        } catch (IllegalArgumentException e) {
+            throw invalidScheduleExpression();
         }
+    }
+
+    private static void validateHourlyRate(int hours, String duration) {
+        if (hours < 4 || hours >= 24) {
+            throw new AwsException("InvalidParameterException",
+                    "Rate in hour should be least 4 and less than 24.", 400);
+        }
+        if (duration != null && Integer.parseInt(duration.substring(0, duration.length() - 1)) > hours) {
+            throw new AwsException("InvalidParameterException", "Duration cannot be greater than Rate in hour.", 400);
+        }
+    }
+
+    private static AwsException invalidScheduleExpression() {
+        return new AwsException("InvalidParameterException", "Invalid schedule expression.", 400);
     }
 
     public static Instant computeNextRotationDate(Secret.RotationRules rules, Instant from) {
@@ -1593,6 +1653,26 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             return from.plusSeconds((long) rules.automaticallyAfterDays() * 86400);
         }
         return null;
+    }
+
+    /**
+     * The days between rotations of {@code secret}: those its rules give, or for a schedule expression those from one
+     * rotation to the next, one at least. Empty where the rules schedule nothing or the schedule ends.
+     */
+    Optional<Integer> daysBetweenRotations(Secret secret) {
+        Secret.RotationRules rules = secret.getRotationRules();
+        if (rules.scheduleExpression() == null || rules.scheduleExpression().isBlank()) {
+            return Optional.ofNullable(rules.automaticallyAfterDays());
+        }
+        try {
+            Instant rotation = secret.getNextRotationDate() != null ? secret.getNextRotationDate()
+                    : computeNextRotationDate(rules, clock.instant());
+            Instant following = computeNextRotationDate(rules, rotation);
+            return Optional.of((int) Math.max(1, Math.round(Duration.between(rotation, following).toHours() / 24.0)));
+        } catch (AwsException e) {
+            LOG.debugv("No two rotations left in the schedule of {0}: {1}", secret.getName(), e.getMessage());
+            return Optional.empty();
+        }
     }
 
     /** A secret paired with the region whose store holds it, for background sweeps. */
@@ -1714,7 +1794,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         putSecret(target.region(), buildReplica(primary, target, primaryRegionName, key, Map.of()));
         LOG.infov("Replicated secret {0} to region {1}", primary.getName(), target.region());
         return new Secret.ReplicaStatus(target.region(), target.kmsKeyId(), STATUS_IN_SYNC,
-                "Replication succeeded.", null);
+                "Replication succeeded", null);
     }
 
     /**
@@ -2019,19 +2099,20 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
+    /** Takes a scheduled deletion back; a secret with none stays as it is, which AWS answers the same. */
     public Secret restoreSecret(String secretId, String region) {
-        Secret secret = resolveSecret(secretId, region);
-        String storageKey = regionKey(region, secret.getName());
-
-        if (secret.getDeletedDate() == null) {
-            throw new AwsException("InvalidRequestException",
-                    "You can't perform this operation on the secret because it was not deleted.", 400);
+        Secret resolved = resolveSecret(secretId, region);
+        synchronized (lockFor(resolved.getArn())) {
+            Secret secret = resolveSecret(resolved.getArn(), region);
+            throwIfReplica(secret);
+            if (secret.getDeletedDate() != null) {
+                secret.setDeletedDate(null);
+                secret.setDeletionRequestedDate(null);
+                store.put(regionKey(region, secret.getName()), secret);
+                LOG.infov("Restored secret: {0}", secret.getName());
+            }
+            return secret;
         }
-
-        secret.setDeletedDate(null);
-        store.put(storageKey, secret);
-        LOG.infov("Restored secret: {0}", secret.getName());
-        return secret;
     }
 
     /**
@@ -2079,7 +2160,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         String finalLambdaArn = rotationLambdaArn != null ? rotationLambdaArn : secret.getRotationLambdaArn();
         if (!serviceManaged && finalLambdaArn == null) {
             throw new AwsException("InvalidRequestException",
-                    "You tried to enable rotation on a secret that doesn't already have a Lambda function ARN configured and you didn't include such an ARN as a parameter in this call.", 400);
+                    "No Lambda rotation function ARN is associated with this secret.", 400);
         }
 
         // One full ARN for the permission check, the lookup and the invoke, so all three reach the same
@@ -2389,6 +2470,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
         synchronized (lockFor(secret.getArn())) {
             secret.setRotationEnabled(false);
+            // From here on the secret reports that rotation is off, even where it was never on.
+            secret.setRotationConfigured(true);
             // The schedule goes with the rotation; leaving it set would keep the background sweep
             // firing a rotation the caller just turned off.
             secret.setNextRotationDate(null);
@@ -2679,6 +2762,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
         for (String secretId : secretIdList) {
             try {
+                checkSecretId(secretId, region);
                 Secret secret = resolveSecret(secretId, region);
                 authorizeEntry.accept(secret);
                 if (secret.getDeletedDate() != null) {
@@ -2846,7 +2930,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /**
-     * AWS accepts ASCII letters, numbers and {@code /_+=.@-} in a secret name, up to 512 chars.
+     * AWS accepts ASCII letters, numbers and {@code /_+=.@-} in a new secret's name. A {@code !} gets a refusal of its
+     * own, since it is in the names of the secrets other services manage. The length is the API model's to check.
      *
      * <p>Enforced at the wire layer rather than here on purpose. The service API is also floci's
      * internal one: RDS creates {@code rds!db-...} secrets, whose {@code !} the public constraint
@@ -2854,14 +2939,32 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * persisted by earlier versions. Validating here would make those unrepresentable.
      */
     public static void validateSecretName(String name) {
-        if (name == null || name.isEmpty() || name.length() > 512) {
-            throw new AwsException("InvalidParameterException",
-                    "Invalid name. Must be a minimum of 1 and a maximum of 512 characters.", 400);
+        if (!SecretsManagerRequestShapes.hasNameCharacters(name)) {
+            throw SecretsManagerRequestShapes.invalidName();
         }
-        if (!SECRET_NAME_PATTERN.matcher(name).matches()) {
-            throw new AwsException("InvalidParameterException",
-                    "Invalid name. Must be a valid name containing alphanumeric characters, "
-                            + "or any of the following: -/_+=.@", 400);
+        if (name.contains("!")) {
+            throw new AwsException("InvalidParameterException", "You provided an invalid name for the secret.", 400);
+        }
+    }
+
+    /**
+     * Refuses a {@code secretId} that is neither a name a secret can have nor the ARN of a secret. A secret an earlier
+     * version stored under such a name goes on being found by it.
+     */
+    void checkSecretId(String secretId, String region) {
+        Optional<AwsException> refusal = SecretsManagerRequestShapes.refusalOfSecretId(secretId);
+        if (refusal.isPresent() && !finds(secretId, region)) {
+            throw refusal.get();
+        }
+    }
+
+    private boolean finds(String secretId, String region) {
+        try {
+            resolveSecret(secretId, region);
+            return true;
+        } catch (AwsException missing) {
+            // Nothing is stored under it, so its form decides the answer.
+            return false;
         }
     }
 
@@ -2934,6 +3037,17 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
         return version.getPreviousKmsKey() == null ? List.of(version.getKmsKey())
                 : List.of(version.getKmsKey(), version.getPreviousKmsKey());
+    }
+
+    /** The {@code KmsKeyIds} ListSecretVersionIds gives for {@code version}; none for one that holds no value. */
+    List<String> versionKeyIds(Secret secret, SecretVersion version) {
+        return !holdsValue(version) ? List.of() : encryptionKeys(secret, version).stream()
+                .map(key -> AWS_MANAGED_KEY_ALIAS.equals(key) ? "DefaultEncryptionKey" : key).toList();
+    }
+
+    /** The {@code KmsKeyId} of a replica, which names the AWS managed key where the replication named none. */
+    static String replicaKeyId(String kmsKeyId) {
+        return kmsKeyId == null || kmsKeyId.isEmpty() ? AWS_MANAGED_KEY_ALIAS : kmsKeyId;
     }
 
     private EncryptedValue encrypted(Secret secret, SecretVersion version) {
@@ -3095,6 +3209,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    /** What the ARN of a secret says after {@code secret:}, or null for a value that is none. */
+    static String nameInArnOrNull(String value) {
+        return secretNameOrNull(parseOrNull(value));
     }
 
     /**

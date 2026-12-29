@@ -20,11 +20,18 @@ ordinary role the same call accepts:
 
     https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral/iam (CC0-1.0)
 
+One of the suite's recordings holds more of them, each step a request and AWS's answer to it, the values that differ
+from run to run named and given beside the steps:
+
+    https://github.com/aws/aws-emulator-evaluation-suite/tree/main/wire/iam (CC0-1.0)
+
 This script reads each check's source, never running it, and copies each refusal it asserts: the operation, from the
 IAM client method the check calls, named as botocore's IAM model names it; the code, with the HTTP status the model
 gives it; and the message, each value the check puts in it written as the request member the check passes that value
 as ({RoleName}). A CreateRole refusal also says which member it is about and what that member begins with: the
-longest word of AWS's message that the refused request's value begins with and the accepted request's does not.
+longest word of AWS's message that the refused request's value begins with and the accepted request's does not. A
+recorded refusal's operation, code and message are the step's own, its message naming the request member that holds
+the value the same way.
 
 Nothing in the output is written by hand.
 
@@ -36,6 +43,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,10 +66,13 @@ CHECKS = (
     "check_service_linked_role_trust_policy_immutable_rejected.py",
     "check_delete_permissions_boundary_service_linked_role_rejected.py",
 )
+RAW_WIRE = "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/iam/"
+# The recording of the changes made to one service-linked role.
+RECORDINGS = ("err-service-linked-role-unmodifiable.json",)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/iam/service-linked-role-refusals.json"
 # What the file is built from, read before anything is built.
-SOURCES = tuple(RAW + name for name in CHECKS)
+SOURCES = tuple(RAW + name for name in CHECKS) + tuple(RAW_WIRE + name for name in RECORDINGS)
 # What --verify compares, the file's date aside.
 FIELDS = ("refusals",)
 MODEL = Path("iam/2010-05-08")
@@ -69,6 +80,8 @@ MODEL = Path("iam/2010-05-08")
 EXPECTED = "_EXPECTED"
 REQUESTS = "requests"
 ACCEPTED = "OK"
+# What every request of the Query protocol carries beside its members.
+ENVELOPE = ("Action", "Version")
 
 
 def iam_clients(tree: ast.Module) -> set[str]:
@@ -254,6 +267,35 @@ def read_check(name: str, source: str) -> list[dict]:
     return found
 
 
+def recorded_refusals(name: str, source: str) -> list[dict]:
+    """Each refusal a recording holds, its message's value written as the member of the step's request that passes it.
+
+    The recording names a value that differs from run to run (`{{slr_role_name}}`) and gives what it was, so both the
+    request's members and the message are read with those in place."""
+    recording = json.loads(source)
+    given = {binding["name"]: binding["pinned"] for binding in recording["bindings"] if "pinned" in binding}
+
+    def filled(text: str) -> str:
+        return re.sub(r"\{\{(\w+)\}\}", lambda named: given.get(named[1], named[0]), text)
+
+    refusals = []
+    for step in recording["steps"]:
+        error = (step["output"].get("body") or {}).get("ErrorResponse", {}).get("Error")
+        if error is None:
+            continue
+        message = filled(error["Message"])
+        passed = [(member, filled(value)) for member, value in step["input"]["body"].items()
+                  if member not in ENVELOPE and filled(value) in message]
+        if len(passed) != 1:
+            raise ValueError(f"{name}: step {step['index']}'s message holds no single member of its request: {passed}")
+        member, value = passed[0]
+        refusals.append({"call": step["operation"].lower(), "code": error["Code"],
+                         "message": message.replace(value, "{" + member + "}"), "checks": [recording["scenario"]]})
+    if not refusals:
+        raise ValueError(f"{name}: no refusal found, so the recording no longer reads as it did")
+    return refusals
+
+
 def operations(model: dict) -> dict[str, str]:
     """Each operation of the model, by the client method botocore calls it as, spelled without its underscores."""
     named: dict[str, str] = {}
@@ -277,8 +319,10 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
         model = load_model(data, MODEL)
     named, status = operations(model), statuses(model)
     merged: dict[str, dict] = {}
-    for name in CHECKS:
-        for refusal in read_check(name, fetch(RAW + name)):
+    read = [(name, read_check(name, fetch(RAW + name))) for name in CHECKS]
+    read += [(name, recorded_refusals(name, fetch(RAW_WIRE + name))) for name in RECORDINGS]
+    for name, found in read:
+        for refusal in found:
             operation = named.get(refusal.pop("call").replace("_", ""))
             if operation is None or refusal["code"] not in status:
                 raise ValueError(f"{name}: botocore's IAM model has no {operation or 'operation'} answering "
@@ -295,11 +339,11 @@ def build(fetch, model: dict | None = None, provenance: str | None = None) -> di
     return {
         "_source": {
             "suite": SUITE,
-            "checks": [RAW + name for name in CHECKS],
+            "checks": list(SOURCES),
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "botocore": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "Each refusal AWS's fidelity checks of IAM around service-linked roles assert, verified against "
+            "note": "Each refusal AWS's fidelity checks and recordings of IAM around service-linked roles hold, from "
                     "real AWS: the operation, its code with the HTTP status botocore's IAM model gives it, and the "
                     "message, each value in it written as the request member it is ({RoleName}). A refusal with "
                     "'when' is about that member beginning with 'prefix'.",

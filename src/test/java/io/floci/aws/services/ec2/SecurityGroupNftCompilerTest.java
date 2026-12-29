@@ -454,6 +454,43 @@ class SecurityGroupNftCompilerTest {
                 transport, transportIpv6, Set.of("sg-1"), List.of(group));
     }
 
+    /** Without the reset a client in a VPC waits for its timeout at an address its resolver may list first. */
+    @Test
+    void aConnectToALoadBalancersIpv6AddressIsRefusedAndOneToAnotherPeerIsDropped() {
+        SecurityGroup group = ipv6Group("2600:1f18:0:a600::/64");
+        SecurityGroupNftCompiler.Endpoint client = dualStack("eni-client", "10.0.0.2", List.of(), "172.18.0.2",
+                "fd00::2", group);
+        SecurityGroupNftCompiler.Endpoint guest = dualStack("eni-guest", "10.0.0.3", List.of(), "172.18.0.3",
+                "fd00::3", group);
+        SecurityGroupNftCompiler.Endpoint node = new SecurityGroupNftCompiler.Endpoint("000000000000", "us-east-1",
+                "vpc-2", "eni-node", "10.1.0.4", List.of(), "172.18.0.4", "fd00::4", Set.of("sg-1"), List.of(group),
+                List.of(), false, Set.of(), List.of(), Map.of(), true);
+
+        for (boolean isolated : List.of(false, true)) {
+            String rules = SecurityGroupNftCompiler.compile(client, List.of(guest, node), Map.of(), List.of(),
+                    isolated);
+
+            assertTrue(rules.contains(" egress ip6 daddr fd00::4 meta l4proto tcp reject with tcp reset\n"), rules);
+            assertTrue(rules.contains(" egress ip6 daddr fd00::4 drop\n"), rules);
+            assertTrue(rules.contains(" egress ip6 daddr fd00::3 drop\n"), rules);
+            assertFalse(rules.contains("daddr fd00::3 meta l4proto tcp reject"), rules);
+            assertFalse(rules.contains("daddr 172.18.0.4 meta l4proto tcp reject"), rules);
+            assertFalse(rules.contains("saddr fd00::4 meta l4proto tcp reject"), rules);
+        }
+        SecurityGroupNftCompiler.Endpoint updated = node.withPolicy(Set.of("sg-1"), List.of(group))
+                .withIpv6Addresses(List.of("2600:1f18:0:a600::4"));
+        assertTrue(updated.ipv6InDns());
+
+        // A group that allows the address gives the client no route to it.
+        SecurityGroup open = ipv6Group("2600:1f18:0:a600::/64");
+        open.getIpPermissionsEgress().addAll(open.getIpPermissions());
+        String allowed = SecurityGroupNftCompiler.compile(dualStack("eni-client", "10.0.0.2", List.of(), "172.18.0.2",
+                "fd00::2", open), List.of(updated), Map.of());
+        int accept = allowed.indexOf(" egress ip6 daddr fd00::4 tcp dport 443 accept");
+        int reset = allowed.indexOf(" egress ip6 daddr fd00::4 meta l4proto tcp reject with tcp reset");
+        assertTrue(reset >= 0 && reset < accept, allowed);
+    }
+
     // Catches: a rule allowing a peer's IPv6 range never matching it, because only its IPv4 address was an identity.
     @Test
     void aRuleOnAnIpv6RangeMatchesThePeerOnItsIpv6Transport() {

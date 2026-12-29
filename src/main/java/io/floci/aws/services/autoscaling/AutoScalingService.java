@@ -727,6 +727,7 @@ public class AutoScalingService implements PassedRoleLookup {
                             "Valid requests must contain either LaunchTemplate, LaunchConfigurationName, "
                                     + "InstanceId or MixedInstancesPolicy parameter.", 400);
                 }
+                requireSizes(minSize, maxSize, desiredCapacity);
                 validateEffectiveLaunchImage(region, launchConfigName, launchTemplateId, launchTemplateName,
                         launchTemplateVersion, mixedInstancesPolicy, isEmptyList(subnetIds) ? List.of() : subnetIds);
                 validateOptionalFields(optionalFields, region);
@@ -839,6 +840,7 @@ public class AutoScalingService implements PassedRoleLookup {
                 AutoScalingGroup asg = requireGroup(region, name);
                 validateLaunchSource(launchConfigName, null, launchTemplateId, launchTemplateName,
                         launchTemplateVersion, mixedInstancesPolicy);
+                requireNewSizes(asg, minSize, maxSize, desiredCapacity);
                 validateOptionalFields(optionalFields, region);
                 rejectDesiredConfigurationUpdateDuringActiveRefresh(region, name,
                         launchConfigName, launchTemplateId, launchTemplateName, launchTemplateVersion, mixedInstancesPolicy);
@@ -902,6 +904,45 @@ public class AutoScalingService implements PassedRoleLookup {
                 requestReconciliation(asg);
             }
         }
+    }
+
+    /** The sizes the group has after an update that names one of them; an update that names none may leave any. */
+    private static void requireNewSizes(AutoScalingGroup asg, Integer minSize, Integer maxSize,
+                                        Integer desiredCapacity) {
+        if (minSize == null && maxSize == null && desiredCapacity == null) {
+            return;
+        }
+        int min = Objects.requireNonNullElse(minSize, asg.getMinSize());
+        int max = Objects.requireNonNullElse(maxSize, asg.getMaxSize());
+        // Without a desired capacity, the group's own moves to the limit it doesn't keep.
+        requireSizes(min, max, Objects.requireNonNullElse(desiredCapacity, min));
+    }
+
+    private static void requireSizes(int minSize, int maxSize, int desiredCapacity) {
+        if (!isRange(minSize, maxSize)) {
+            throw new AwsException("ValidationError", minSize < 0 ? "Min bound, " + minSize + ", must be non-negative"
+                    : "Max bound, " + maxSize + ", must be greater than or equal to min bound, " + minSize, 400);
+        }
+        if (desiredCapacity < minSize || desiredCapacity > maxSize) {
+            throw new AwsException("ValidationError", "Desired capacity:" + desiredCapacity
+                    + " must be between the specified min size:" + minSize + " and max size:" + maxSize, 400);
+        }
+    }
+
+    /** Whether a group may have these sizes. One stored earlier may have others. */
+    public static boolean isRange(int minSize, int maxSize) {
+        return minSize >= 0 && maxSize >= minSize;
+    }
+
+    /** Gives a group back the sizes it had before an update, though no request may set them: see {@link #isRange}. */
+    public void restoreSizes(String region, String name, int minSize, int maxSize, Integer desiredCapacity) {
+        updateGroup(region, name, asg -> {
+            asg.setMinSize(minSize);
+            asg.setMaxSize(maxSize);
+            if (desiredCapacity != null) {
+                asg.setDesiredCapacity(desiredCapacity);
+            }
+        });
     }
 
     /**
@@ -1334,10 +1375,11 @@ public class AutoScalingService implements PassedRoleLookup {
 
     public void setDesiredCapacity(String region, String name, int desiredCapacity) {
         updateGroup(region, name, asg -> {
-            if (desiredCapacity < asg.getMinSize() || desiredCapacity > asg.getMaxSize()) {
-                throw new AwsException("ValidationError",
-                        "New DesiredCapacity=" + desiredCapacity + " must be between MinSize="
-                                + asg.getMinSize() + " and MaxSize=" + asg.getMaxSize() + ".", 400);
+            boolean below = desiredCapacity < asg.getMinSize();
+            if (below || desiredCapacity > asg.getMaxSize()) {
+                throw new AwsException("ValidationError", "New SetDesiredCapacity value " + desiredCapacity + " is "
+                        + (below ? "below min value " + asg.getMinSize() : "above max value " + asg.getMaxSize())
+                        + " for the AutoScalingGroup.", 400);
             }
             asg.setDesiredCapacity(desiredCapacity);
         });
@@ -1436,10 +1478,20 @@ public class AutoScalingService implements PassedRoleLookup {
             "Launch", "Terminate", "AddToLoadBalancer", "AlarmNotification", "AZRebalance",
             "HealthCheck", "InstanceRefresh", "ReplaceUnhealthy", "ScheduledActions");
 
+    private static void requireScalingProcesses(List<String> processes) {
+        List<String> unknown = processes.stream().filter(process -> !ALL_SCALING_PROCESSES.contains(process)).toList();
+        if (!unknown.isEmpty()) {
+            throw new AwsException("ValidationError", "Request contained illegal suspendable process names: " + unknown
+                    + ".Valid names are :[AZRebalance, AddToLoadBalancer, AlarmNotification, HealthCheck, "
+                    + "InstanceRefresh, Launch, ReplaceUnhealthy, ScheduledActions, Terminate].", 400);
+        }
+    }
+
     public void suspendProcesses(String region, String name, List<String> processes) {
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
             AutoScalingGroup asg = requireGroup(region, name);
+            requireScalingProcesses(processes);
             List<String> toSuspend = processes.isEmpty() ? ALL_SCALING_PROCESSES : processes;
             AutoScalingGroup.SuspensionState previous = asg.suspensionState();
             Set<String> suspended = new LinkedHashSet<>(previous.processes());
@@ -1460,6 +1512,7 @@ public class AutoScalingService implements PassedRoleLookup {
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
             AutoScalingGroup asg = requireGroup(region, name);
+            requireScalingProcesses(processes);
             AutoScalingGroup.SuspensionState previous = asg.suspensionState();
             List<String> remaining = new ArrayList<>(previous.processes());
             if (processes.isEmpty()) {
@@ -2161,11 +2214,15 @@ public class AutoScalingService implements PassedRoleLookup {
                 throw new AwsException("ScalingActivityInProgress",
                         "Instance '" + instanceId + "' is already being terminated.", 400);
             }
-            selectForTermination(asg, instance);
             int previousDesired = asg.getDesiredCapacity();
+            if (decrementDesiredCapacity && previousDesired <= asg.getMinSize()) {
+                throw new AwsException("ValidationError", "Currently, desiredSize equals minSize (" + asg.getMinSize()
+                        + "). Terminating instance without replacement will violate group's min size constraint. "
+                        + "Either set shouldDecrementDesiredCapacity flag to false or lower group's min size.", 400);
+            }
+            selectForTermination(asg, instance);
             if (decrementDesiredCapacity) {
-                int newDesired = Math.max(asg.getMinSize(), previousDesired - 1);
-                asg.setDesiredCapacity(newDesired);
+                asg.setDesiredCapacity(previousDesired - 1);
             }
             String cause = "At " + clock.instant().truncatedTo(ChronoUnit.SECONDS) + " instance " + instanceId
                     + " was taken out of service in response to a user request"

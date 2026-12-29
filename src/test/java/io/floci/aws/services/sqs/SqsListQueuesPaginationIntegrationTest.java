@@ -101,10 +101,15 @@ class SqsListQueuesPaginationIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body(containsString("<Code>InvalidParameterValue</Code>"));
+    }
+
+    @Test
+    void queryProtocolTakesMaxResults0AsNone() {
         queryListQueues("0", null)
                 .then()
-                .statusCode(400)
-                .body(containsString("<Code>InvalidParameterValue</Code>"));
+                .statusCode(200)
+                .body(not(containsString("<NextToken>")))
+                .body(containsString(PREFIX + "c"));
     }
 
     @Test
@@ -151,6 +156,11 @@ class SqsListQueuesPaginationIntegrationTest {
 
     @Test
     void jsonProtocolRejectsOutOfRangeMaxResults() {
+        jsonListQueues("{\"QueueNamePrefix\":\"" + PREFIX + "\",\"MaxResults\":0}")
+                .then()
+                .statusCode(200)
+                .body("QueueUrls", equalTo(queueUrls))
+                .body("$", not(hasKey("NextToken")));
         jsonListQueues("{\"MaxResults\":1001}")
                 .then()
                 .statusCode(400)
@@ -162,7 +172,8 @@ class SqsListQueuesPaginationIntegrationTest {
         jsonListQueues("{\"MaxResults\":1,\"NextToken\":\"garbage-token!\"}")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
+                .body("message", equalTo("Invalid or expired next token."));
     }
 
     private static Response queryListQueues(String maxResults, String nextToken) {

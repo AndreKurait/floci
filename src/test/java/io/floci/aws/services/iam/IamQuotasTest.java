@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.OptionalInt;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -14,6 +15,21 @@ class IamQuotasTest {
         assertEquals(2_048, IamQuotas.inlinePolicySize("user"));
         assertEquals(5_120, IamQuotas.inlinePolicySize("group"));
         assertEquals(10_240, IamQuotas.inlinePolicySize("role"));
+    }
+
+    @Test
+    void aManagedPolicyAndATrustPolicyGetTheSizesAwsGivesThem() {
+        assertEquals(6_144, IamQuotas.managedPolicySize());
+        assertEquals(2_048, IamQuotas.trustPolicySize(OptionalInt.empty()));
+    }
+
+    @Test
+    void aTrustPolicysSizeIsRaisedAsFarAsAwsRaisesIt() {
+        assertEquals(2_048, IamQuotas.trustPolicySize(OptionalInt.of(2_048)));
+        assertEquals(8_192, IamQuotas.trustPolicySize(OptionalInt.of(8_192)));
+        for (int size : new int[] {0, 2_047, 8_193}) {
+            assertThrows(IllegalStateException.class, () -> IamQuotas.trustPolicySize(OptionalInt.of(size)));
+        }
     }
 
     @Test

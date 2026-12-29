@@ -202,6 +202,22 @@ public final class RequestShapeCheck {
         checkValue(model, model.shapes().get(shapeName), value, true, messages);
     }
 
+    /** The refusal of a member's {@code value} that is not of the JSON {@code type} its shape has. */
+    public static AwsException wrongType(String type, JsonNode value, Messages messages) {
+        if (value.isObject()) {
+            return refusal(messages, messages.objectNotExpected());
+        }
+        if (value.isArray()) {
+            return refusal(messages, messages.listNotExpected());
+        }
+        return refusal(messages, switch (type) {
+            case "structure" -> messages.scalarForStructure().at(true);
+            case "list" -> messages.scalarForList().at(true);
+            case "map" -> messages.scalarForMap().at(true);
+            default -> conversion(value, type, messages);
+        });
+    }
+
     private static JsonNode checkValue(RequestShapeModel model, Shape shape, JsonNode value, boolean member,
                                        Messages messages) {
         if (value == null || value.isNull()) {
@@ -337,11 +353,14 @@ public final class RequestShapeCheck {
 
     private static void requireToken(boolean accepted, JsonNode value, String type, Messages messages) {
         if (!accepted) {
-            String token = token(value, messages);
-            String format = messages.conversionByType().getOrDefault(type, messages.conversion());
-            throw refusal(messages, format.formatted(messages.scalarNames().getOrDefault(token, token),
-                    TARGETS.get(type)));
+            throw refusal(messages, conversion(value, type, messages));
         }
+    }
+
+    private static String conversion(JsonNode value, String type, Messages messages) {
+        String token = token(value, messages);
+        String format = messages.conversionByType().getOrDefault(type, messages.conversion());
+        return format.formatted(messages.scalarNames().getOrDefault(token, token), TARGETS.get(type));
     }
 
     private static String token(JsonNode value, Messages messages) {

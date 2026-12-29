@@ -6,6 +6,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
@@ -23,8 +24,6 @@ class IamServiceRolePolicyAttachIntegrationTest {
 
     private static final String SERVICE_ROLE_POLICY_ARN =
             "arn:aws:iam::aws:policy/aws-service-role/APIGatewayServiceRolePolicy";
-    private static final String DOCUMENTED_DESCRIPTION = "The request failed because AWS service role policies "
-            + "can only be attached to the service-linked role for that service.";
     private static final String ORDINARY_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess";
     private static final String POLICY_DOCUMENT =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:List*\",\"Resource\":\"*\"}]}";
@@ -55,20 +54,20 @@ class IamServiceRolePolicyAttachIntegrationTest {
                 () -> iam.attachUserPolicy(request -> request.userName(name).policyArn(SERVICE_ROLE_POLICY_ARN)));
         assertEquals(400, user.statusCode());
         assertEquals("PolicyNotAttachable", user.awsErrorDetails().errorCode());
-        assertEquals(DOCUMENTED_DESCRIPTION, user.awsErrorDetails().errorMessage());
+        assertEquals("Cannot attach AWS reserved policy to an IAM user.", user.awsErrorDetails().errorMessage());
 
         PolicyNotAttachableException group = assertThrows(PolicyNotAttachableException.class,
                 () -> iam.attachGroupPolicy(request -> request.groupName(name)
                         .policyArn(SERVICE_ROLE_POLICY_ARN)));
         assertEquals(400, group.statusCode());
         assertEquals("PolicyNotAttachable", group.awsErrorDetails().errorCode());
-        assertEquals(DOCUMENTED_DESCRIPTION, group.awsErrorDetails().errorMessage());
+        assertEquals("Cannot attach AWS reserved policy to an IAM group.", group.awsErrorDetails().errorMessage());
 
         PolicyNotAttachableException role = assertThrows(PolicyNotAttachableException.class,
                 () -> iam.attachRolePolicy(request -> request.roleName(name).policyArn(SERVICE_ROLE_POLICY_ARN)));
         assertEquals(400, role.statusCode());
         assertEquals("PolicyNotAttachable", role.awsErrorDetails().errorCode());
-        assertEquals("Cannot attach a Service Role Policy to a Customer Role", role.awsErrorDetails().errorMessage());
+        assertEquals("Cannot attach AWS reserved policy to an IAM role.", role.awsErrorDetails().errorMessage());
 
         assertEquals(List.of(), iam.listAttachedUserPolicies(request -> request.userName(name))
                 .attachedPolicies());
@@ -98,5 +97,42 @@ class IamServiceRolePolicyAttachIntegrationTest {
         assertEquals(List.of(customerArn, ORDINARY_POLICY_ARN),
                 iam.listAttachedRolePolicies(request -> request.roleName(name)).attachedPolicies().stream()
                         .map(AttachedPolicy::policyArn).toList());
+    }
+
+    /** Such a policy is no permissions boundary either, at the create of a user or role or later. */
+    @Test
+    void aServiceRolePolicyIsRefusedAsAPermissionsBoundary() {
+        String name = "service-role-boundary-" + UUID.randomUUID().toString().substring(0, 8);
+        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint);
+        cleanup.register(iam::close);
+        String user = "Cannot attach AWS reserved policy to an IAM user.";
+        String role = "Cannot attach AWS reserved policy to an IAM role.";
+
+        refused(user, () -> iam.createUser(request -> request.userName(name)
+                .permissionsBoundary(SERVICE_ROLE_POLICY_ARN)));
+        refused(role, () -> iam.createRole(request -> request.roleName(name).assumeRolePolicyDocument(TRUST_POLICY)
+                .permissionsBoundary(SERVICE_ROLE_POLICY_ARN)));
+
+        iam.createUser(request -> request.userName(name).permissionsBoundary(ORDINARY_POLICY_ARN));
+        cleanup.register(() -> iam.deleteUser(request -> request.userName(name)));
+        iam.createRole(request -> request.roleName(name).assumeRolePolicyDocument(TRUST_POLICY)
+                .permissionsBoundary(ORDINARY_POLICY_ARN));
+        cleanup.register(() -> iam.deleteRole(request -> request.roleName(name)));
+        refused(user, () -> iam.putUserPermissionsBoundary(request -> request.userName(name)
+                .permissionsBoundary(SERVICE_ROLE_POLICY_ARN)));
+        refused(role, () -> iam.putRolePermissionsBoundary(request -> request.roleName(name)
+                .permissionsBoundary(SERVICE_ROLE_POLICY_ARN)));
+
+        assertEquals(ORDINARY_POLICY_ARN, iam.getUser(request -> request.userName(name)).user()
+                .permissionsBoundary().permissionsBoundaryArn());
+        assertEquals(ORDINARY_POLICY_ARN, iam.getRole(request -> request.roleName(name)).role()
+                .permissionsBoundary().permissionsBoundaryArn());
+    }
+
+    private static void refused(String message, Executable call) {
+        PolicyNotAttachableException refusal = assertThrows(PolicyNotAttachableException.class, call);
+        assertEquals(400, refusal.statusCode());
+        assertEquals("PolicyNotAttachable", refusal.awsErrorDetails().errorCode());
+        assertEquals(message, refusal.awsErrorDetails().errorMessage());
     }
 }

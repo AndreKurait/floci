@@ -223,6 +223,28 @@ class DynamoDbFilterExpressionIntegrationTest {
     }
 
     @Test
+    void scanFilterWithOperandsInParentheses() {
+        scanWithFilter("(category) = (:a) AND attribute_exists((#s))", "{\":a\": {\"S\": \"A\"}}",
+                "{\"#s\": \"status\"}", 2);
+    }
+
+    @Test
+    void queryKeyConditionWithOperandsInParentheses() {
+        given()
+            .header("X-Amz-Target", "DynamoDB_20120810.Query")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("""
+                {"TableName": "%s", "KeyConditionExpression": "(pk) = (:pk)",
+                 "ExpressionAttributeValues": {":pk": {"S": "u2"}}}
+                """.formatted(TABLE_NAME))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Items.pk.S", contains("u2"));
+    }
+
+    @Test
     void scanFilterDoubleNestedParens() {
         // AWS DynamoDB rejects redundant (doubled) parentheses such as ((category = :a))
         // with a ValidationException at parse time — verified against moto/AWS DDB parity,

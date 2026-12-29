@@ -221,20 +221,27 @@ suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6
 
 A list or structure with nothing in it (`AliasAttributes`, `UsernameAttributes`, `AutoVerifiedAttributes`,
 `SmsConfiguration`, `UsernameConfiguration`, an app client's lists) is left out, as on AWS. What is stored stays as the
-caller gave it. Two answers differ from AWS's: a user pool made without a `PasswordPolicy` reports none and enforces
-none, where AWS gives it one of eight characters of all four kinds, and an app client made without
-`SupportedIdentityProviders` reports `COGNITO`, the provider its managed login offers. A pool that was never given
+caller gave it. One answer differs from AWS's: an app client made without `SupportedIdentityProviders` reports
+`COGNITO`, the provider its managed login offers. A pool that was never given
 `AccountRecoverySetting` still asks for a second factor by email where MFA is required; once the reported value is sent
 in `UpdateUserPool`, email is the pool's primary recovery and no second factor.
+
+A user pool made without a `PasswordPolicy` gets AWS's, and enforces it: eight characters with an uppercase and a
+lowercase letter, a number and a symbol. `SignUp`, `AdminCreateUser`, `AdminSetUserPassword`, `ChangePassword` and the
+others that set a password answer `InvalidPasswordException` with the first rule it breaks. For weaker passwords, give the
+pool a `PasswordPolicy` of its own, for example `MinimumLength=6` alone. A pool that an earlier Floci stored without a
+policy stays without until `UpdateUserPool` or its stack gives it one. `UpdateUserPool` with `Policies` but no
+`PasswordPolicy` keeps the pool's. A user whom a migration function brings may have a password outside the policy, as on
+AWS.
 
 ### User Pool Clients
 
 | Action | Description |
 |--------|-------------|
-| CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. |
+| CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. As on AWS, an `AllowedOAuthScopes` entry that no resource server of the pool defines fails with `ScopeDoesNotExistException`, and a `SupportedIdentityProviders` entry the pool does not have with `InvalidParameterException`, so create the resource server and the provider first (in a stack with `DependsOn`). |
 | DescribeUserPoolClient | Returns the app client configuration, with [AWS's value for a setting that was never given](#settings-that-were-never-given). |
 | ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
-| UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
+| UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. New scopes and providers have to exist as for `CreateUserPoolClient`; those the client has already stay. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
 | AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. While a client has two, each request that has to prove the client's secret can use either, as on AWS. A client created without a secret has one from then on, and its requests need it; AWS takes the call only for a client created with a secret. |
 | ListUserPoolClientSecrets | Lists an app client's client secrets, without their values. |
@@ -258,7 +265,7 @@ in `UpdateUserPool`, email is the pool's primary recovery and no second factor.
 | DescribeIdentityProvider | Returns a registered identity provider. |
 | ListIdentityProviders | Lists a user pool's providers as name/type/date summaries, ordered by provider name. Returns up to `MaxResults` providers (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
 | UpdateIdentityProvider | Updates a provider's details, attribute mapping or identifiers. |
-| DeleteIdentityProvider | Deletes an identity provider from a user pool. |
+| DeleteIdentityProvider | Deletes an identity provider from a user pool and, as on AWS, takes it out of the `SupportedIdentityProviders` of the app clients that name it. |
 
 Providers can be used for generic OIDC and Google authorization-code sign-in. Floci routes the
 AWS-shaped `/oauth2/authorize` and `/oauth2/idpresponse` endpoints to the configured local
@@ -561,8 +568,8 @@ passwordless pool generates a password.
 | Action | Description |
 |--------|-------------|
 | SignUp | Creates a self-service user for an app client. With `VerificationMessageTemplate.DefaultEmailOption` of `CONFIRM_WITH_LINK`, the confirmation email carries a link instead of a code. Fails with `NotAuthorizedException` in a pool whose `AdminCreateUserConfig.AllowAdminCreateUserOnly` is `true`. |
-| ConfirmSignUp | Confirms a pending self-service signup and returns a first sign-in session for eligible OTP users. |
-| ResendConfirmationCode | Issues a new sign-up confirmation to an unconfirmed user, replacing the previous one, and returns where it was sent. A `CONFIRM_WITH_LINK` pool sends another confirmation link. |
+| ConfirmSignUp | Confirms a pending self-service signup with the code it was sent and returns a first sign-in session for eligible OTP users. A user who was sent no code, as in a pool without `AutoVerifiedAttributes`, answers `ExpiredCodeException`, as on AWS: confirm such a user with `AdminConfirmSignUp` or a pre sign-up function that answers `autoConfirmUser`. |
+| ResendConfirmationCode | Issues a new sign-up confirmation to an unconfirmed user, replacing the previous one, and returns where it was sent. A `CONFIRM_WITH_LINK` pool sends another confirmation link. Fails with `NotAuthorizedException` in a pool without `AutoVerifiedAttributes`. |
 | GetUser | Returns attributes for the authenticated access-token user, filtered by the app client's `ReadAttributes` (`sub` is always returned; an unset or empty list returns every attribute; AdminGetUser and ListUsers return every attribute), and the MFA settings (`UserMFASettingList`, `PreferredMfaSetting`) once any is turned on. |
 | GetUserAuthFactors | Returns the authenticated access-token user's sign-in factors: `PASSWORD` when the user has a password, `EMAIL_OTP` and `SMS_OTP` when the email or phone number is verified, whatever the pool's `AllowedFirstAuthFactors` allows, as on AWS, `WEB_AUTHN` once the user has registered a passkey, and `SOFTWARE_TOKEN` once `VerifySoftwareToken` has confirmed an authenticator. The access token must carry the `aws.cognito.signin.user.admin` scope. `UserMFASettingList` and `PreferredMfaSetting` report the SMS, email and software-token MFA preferences set with `SetUserMFAPreference`. |
 | GetUserAttributeVerificationCode | Issues a verification code for the authenticated user's email or phone_number attribute. The CustomMessage trigger shapes its message, with triggerSource `CustomMessage_VerifyUserAttribute` and the request's `ClientMetadata`. |
@@ -1144,6 +1151,8 @@ client-credentials flow:
 - `GET /cognito-idp/oauth2/authorize` validates the app client and callback. With no
   `identity_provider`, or `identity_provider=COGNITO`, it starts managed login (below);
   with any other provider name it redirects to that OIDC provider with an opaque state and nonce.
+  The app client has to list the provider in its `SupportedIdentityProviders`, also still when the
+  provider answers; otherwise the request fails with `invalid_request`.
 - `GET /cognito-idp/oauth2/idpresponse` consumes the provider state, exchanges the provider
   code and redirects to the registered callback with a one-time Cognito authorization code.
 - `POST /cognito-idp/oauth2/token` redeems that authorization code once, checking its PKCE

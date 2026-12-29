@@ -50,7 +50,8 @@ class S3ListBucketsRegionIntegrationTest {
         String defaultBucket = prefix + "-us";
         String explicitBucket = prefix + "-eu";
         try (S3Client client = S3TestClients.pathStyle()) {
-            client.createBucket(request -> request.bucket(defaultBucket));
+            assertEquals("arn:aws:s3:::" + defaultBucket,
+                    client.createBucket(request -> request.bucket(defaultBucket)).bucketArn());
             try {
                 client.createBucket(request -> request.bucket(explicitBucket)
                         .createBucketConfiguration(configuration -> configuration.locationConstraint("eu-central-1")));
@@ -66,6 +67,8 @@ class S3ListBucketsRegionIntegrationTest {
                     Map<String, String> expected = "bucket-region".equals(parameter)
                             ? Map.of(defaultBucket, "us-east-1")
                             : Map.of(defaultBucket, "us-east-1", explicitBucket, "eu-central-1");
+                    assertEquals("arn:aws:s3:::" + defaultBucket,
+                            client.headBucket(request -> request.bucket(defaultBucket)).bucketArn());
                     for (Map.Entry<String, String> entry : expected.entrySet()) {
                         Bucket bucket = response.buckets().stream().filter(value -> entry.getKey().equals(value.name()))
                                 .findFirst().orElseThrow();
@@ -74,7 +77,7 @@ class S3ListBucketsRegionIntegrationTest {
                         } else {
                             assertEquals(entry.getValue(), bucket.bucketRegion());
                         }
-                        assertNull(bucket.bucketArn());
+                        assertEquals("arn:aws:s3:::" + bucket.name(), bucket.bucketArn());
                     }
                 } finally {
                     // S3 redirects a request for an eu-central-1 bucket signed for us-east-1.
@@ -89,14 +92,14 @@ class S3ListBucketsRegionIntegrationTest {
     }
 
     @Test
-    void unrelatedQueryParametersDoNotAddRegionOrDirectoryBucketArn() {
+    void unrelatedQueryParametersDoNotAddTheRegion() {
         String bucket = "s3-region-control-6241-" + UUID.randomUUID();
         given().put("/" + bucket).then().statusCode(200);
         try {
             given().queryParam("unrelated", "1").get("/").then().statusCode(200)
                     .body(containsString("<Name>" + bucket + "</Name>"))
                     .body(not(containsString("<BucketRegion>")))
-                    .body(not(containsString("<BucketArn>")));
+                    .body(containsString("<BucketArn>arn:aws:s3:::" + bucket + "</BucketArn>"));
         } finally {
             given().delete("/" + bucket).then().statusCode(204);
         }

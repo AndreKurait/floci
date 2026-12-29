@@ -101,6 +101,11 @@ class EventBridgePartnerEventBusIntegrationTest {
                 .when().post("/").then().statusCode(200);
         given().contentType(EB_CT).header("X-Amz-Target", "AWSEvents.DeleteEventBus")
                 .body("{\"Name\":\"" + busArn + "\"}")
+                .when().post("/")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        given().contentType(EB_CT).header("X-Amz-Target", "AWSEvents.DeleteEventBus")
+                .body("{\"Name\":\"" + bus + "\"}")
                 .when().post("/").then().statusCode(200);
 
         given().contentType(EB_CT).header("X-Amz-Target", "AWSEvents.DescribeEventBus")

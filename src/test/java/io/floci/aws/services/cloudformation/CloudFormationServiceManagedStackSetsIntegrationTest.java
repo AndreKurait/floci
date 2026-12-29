@@ -619,7 +619,7 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
         cloudFormation(management, "DeleteStackInstances")
                 .formParam("StackSetName", stackSet)
                 .formParam("DeploymentTargets.OrganizationalUnitIds.member.1", targetOu)
-                .formParam("Regions.member.1", "us-west-2")
+                .formParam("Regions.member.1", "us-west-2").formParam("RetainStacks", "false")
                 .post("/").then().statusCode(200);
         assertQueueVisible(existingAccount, queue);
         cloudFormation(management, "ListStackSetAutoDeploymentTargets")

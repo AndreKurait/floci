@@ -13,6 +13,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -209,10 +210,10 @@ class SigningCertificateIntegrationTest {
 
     /**
      * DuplicateCertificate is account-wide: "the same certificate is associated with an IAM user in
-     * the account", so a second user uploading the same material is refused too.
+     * the account", so a second user uploading the same material is refused.
      */
     @Test
-    void theSameCertificateCannotBeUploadedTwiceInTheAccount() {
+    void theCertificateOfOneUserCannotBeUploadedForAnother() {
         String first = user();
         String second = user();
         String body = certificatePem();
@@ -222,26 +223,32 @@ class SigningCertificateIntegrationTest {
             .formParam("UserName", second)
             .formParam("CertificateBody", body)
         .when().post("/").then().statusCode(409)
-            .body(containsString("DuplicateCertificate"));
+            .body("ErrorResponse.Error.Code", equalTo("DuplicateCertificate"))
+            .body("ErrorResponse.Error.Message", equalTo("Duplicate certificate uploaded."));
+        iam("ListSigningCertificates").formParam("UserName", second)
+        .when().post("/").then().statusCode(200)
+            .body(not(containsString("CertificateId")));
     }
 
     /**
-     * The duplicate check compares the encoded certificate rather than the PEM text, so the same
-     * certificate re-wrapped is still the same certificate.
+     * The same user uploading the same certificate again gets the one already stored. Certificates are compared by
+     * their encoded form rather than the PEM text, so a re-wrapped one is still the same.
      */
     @Test
-    void aReindentedCopyOfTheSameCertificateIsStillADuplicate() {
+    void uploadingACertificateAgainForItsUserAnswersTheStoredOne() {
         String userName = user();
         String body = certificatePem();
-        upload(userName, body);
+        String id = upload(userName, body);
+        upload(userName, certificatePem());
 
-        // Same DER, different surrounding whitespace.
+        // Same DER, different surrounding whitespace, and with both of the user's places taken.
         String reindented = body.replace("\n", "\r\n") + "\n";
-        iam("UploadSigningCertificate")
-            .formParam("UserName", userName)
-            .formParam("CertificateBody", reindented)
-        .when().post("/").then().statusCode(409)
-            .body(containsString("DuplicateCertificate"));
+        assertEquals(id, upload(userName, reindented));
+        assertEquals(id, upload(userName, body));
+        iam("ListSigningCertificates").formParam("UserName", userName)
+        .when().post("/").then().statusCode(200)
+            .body("ListSigningCertificatesResponse.ListSigningCertificatesResult.Certificates.member.size()",
+                    equalTo(2));
     }
 
     @Test

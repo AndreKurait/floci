@@ -9,6 +9,7 @@ import io.floci.aws.services.floci.duck.DuckLocations;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
+import io.floci.aws.services.glue.S3TablesCatalogAccess;
 import io.floci.aws.services.glue.iceberg.GlueIcebergCatalog;
 import io.floci.aws.services.glue.iceberg.GlueIcebergTokens;
 import io.floci.aws.services.glue.iceberg.IcebergRestException;
@@ -269,11 +270,13 @@ public class AthenaIcebergStatements {
      * reads {@code information_schema.columns} also describes every table of those catalogs first: the engine knows
      * the columns of an Iceberg table only once a statement has bound it, and lists a placeholder column until then.
      * The token goes once the query ends. {@code locations} are where the files of the tables the query may name in
-     * those catalogs are, and {@code written} where those of the one it changes are, null when it changes none there;
-     * both are for the caller's session, so there are none with IAM enforcement off.
+     * those catalogs are, but of one whose data Lake Formation grants the caller nothing on, {@code vended} those of
+     * them the registered role reads for the caller, with its ARN, and {@code written} where those of the one it
+     * changes are, null when it changes none there; all are for the caller's session, so there are none with IAM
+     * enforcement off.
      */
     record S3TablesAttachment(String attachSql, String searchPathSql, String token, List<String> locations,
-                              String written) {
+                              Map<String, String> vended, String written) {
     }
 
     /** A table of a table bucket's namespace. */
@@ -316,16 +319,31 @@ public class AthenaIcebergStatements {
                 : "SET search_path = " + literal(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + contextBucket)
                 + "." + GlueViewDdlBuilder.quote(contextDatabase) + ",memory.main") + ";\n";
         Set<String> locations = new LinkedHashSet<>();
+        Map<String, String> vended = new HashMap<>();
         String written = null;
         if (callerKey != null) {
-            for (List<String> name : references) {
-                s3Tables(name, contextBucket, contextDatabase).forEach(table ->
-                        location(table).ifPresent(locations::add));
-            }
             WrittenName target = writtenName(query);
             List<S3TableName> targets = target == null ? List.of()
                     : s3Tables(target.parts(), contextBucket, contextDatabase);
             written = targets.isEmpty() ? null : location(targets.getLast()).orElse(null);
+            for (List<String> name : references) {
+                for (S3TableName table : s3Tables(name, contextBucket, contextDatabase)) {
+                    String location = location(table).orElse(null);
+                    if (location == null) {
+                        continue;
+                    }
+                    // The files of the table a statement changes are its caller's to read and write.
+                    S3TablesCatalogAccess.Reader reader = location.equals(written) ? S3TablesCatalogAccess.Reader.CALLER
+                            : asCaller(callerKey, () -> catalog.tableReader(restCatalog(table.bucket()),
+                                    table.namespace(), table.table()));
+                    if (reader.allowed()) {
+                        locations.add(location);
+                    }
+                    if (reader.roleArn() != null) {
+                        vended.put(location, reader.roleArn());
+                    }
+                }
+            }
         }
         String token = tokens.mint(accountId, regionResolver.getRegion(), TOKEN_LIFETIME, callerKey);
         StringBuilder attachSql = new StringBuilder("INSTALL iceberg; LOAD iceberg;\n");
@@ -334,7 +352,7 @@ public class AthenaIcebergStatements {
                     GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + bucket), token));
         }
         return new S3TablesAttachment(attachSql.append(describes).toString(), searchPath, token,
-                List.copyOf(locations), written);
+                List.copyOf(locations), Map.copyOf(vended), written);
     }
 
     /** What {@code call} answers, asked of the catalog as the caller of {@code callerKey}, or as the account without one. */

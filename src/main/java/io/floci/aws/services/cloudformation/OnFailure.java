@@ -7,7 +7,7 @@ import java.util.List;
 
 /** {@code CreateStack}'s {@code OnFailure}: what becomes of a stack whose creation fails. */
 enum OnFailure {
-    DO_NOTHING, ROLLBACK, DELETE;
+    ROLLBACK, DELETE, DO_NOTHING;
 
     private static final List<String> VALUES = Arrays.stream(values()).map(Enum::name).toList();
 

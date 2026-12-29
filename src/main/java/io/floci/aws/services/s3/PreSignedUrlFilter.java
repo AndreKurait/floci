@@ -1,8 +1,8 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.ResteasyRequests;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
@@ -16,7 +16,6 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
@@ -500,15 +499,11 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
     }
 
     static Response errorResponse(AwsException refusal) {
-        XmlBuilder xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                  .elem("Code", refusal.getErrorCode())
-                  .elem("Message", refusal.getMessage());
-        if (refusal.getExtendedData() != null) {
-            refusal.getExtendedData().forEach((name, value) -> xml.elem(name, value.toString()));
-        }
-        return Response.status(refusal.getHttpStatus()).entity(xml.end("Error").build())
-                .type(MediaType.APPLICATION_XML).build();
+        return ProtocolErrorResponses.s3Error(refusal.getHttpStatus(), refusal.getErrorCode(), refusal.getMessage(),
+                xml -> {
+                    if (refusal.getExtendedData() != null) {
+                        refusal.getExtendedData().forEach((name, value) -> xml.elem(name, value.toString()));
+                    }
+                }).build();
     }
 }

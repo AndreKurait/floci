@@ -622,9 +622,9 @@ class SqsJsonProtocolTest {
         .when()
             .post("/")
         .then()
-            .statusCode(400)
+            .statusCode(404)
             .body("__type", equalTo("com.amazonaws.sqs#ReceiptHandleIsInvalid"))
-            .body("message", equalTo("The input receipt handle is invalid."));
+            .body("message", equalTo("The input receipt handle \"abc\" is not a valid receipt handle."));
 
         given()
             .contentType(CONTENT_TYPE)

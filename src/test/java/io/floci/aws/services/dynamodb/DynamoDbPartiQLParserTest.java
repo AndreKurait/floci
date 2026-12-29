@@ -221,6 +221,20 @@ class DynamoDbPartiQLParserTest {
     }
 
     @Test
+    void takesOnePathForEachRemove() {
+        Stmt.Update update = assertInstanceOf(Stmt.Update.class,
+                DynamoDbPartiQLParser.parse("UPDATE \"t\" REMOVE a REMOVE b[0] WHERE pk = 'p'", List.of()));
+        assertEquals(List.of("a", "b"), update.removes().stream().map(DynamoDbPartiQLParser.Path::root).toList());
+
+        for (String statement : List.of("UPDATE \"t\" REMOVE a, b WHERE pk = 'p'",
+                "UPDATE \"t\" SET c = 1 REMOVE a, b WHERE pk = 'p'", "FROM \"t\" WHERE pk = 'p' REMOVE a, b")) {
+            AwsException e = assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, List.of()));
+            assertEquals("Statement wasn't well formed, can't be processed: Unexpected token after expression",
+                    e.getMessage());
+        }
+    }
+
+    @Test
     void parsesAFromFirstUpdateAsAnUpdate() {
         Stmt stmt = DynamoDbPartiQLParser.parse(
                 "FROM \"t\" WHERE pk = 'p' AND a = 1 SET c = 1, d = 2 REMOVE b RETURNING ALL NEW *", List.of());
@@ -293,12 +307,34 @@ class DynamoDbPartiQLParserTest {
         assertEquals("val", path.root());
     }
 
-    @Test
-    void parsesAnInListAsOneCondition() {
-        Cond.In in = assertInstanceOf(Cond.In.class, firstCond(SELECT + "IN ['a', 'b']"));
+    @ParameterizedTest
+    @ValueSource(strings = {"IN ['a', 'b']", "IN ('a', 'b')", "IN (('a'), 'b')"})
+    void parsesAnInListAsOneCondition(String predicate) {
+        Cond.In in = assertInstanceOf(Cond.In.class, firstCond(SELECT + predicate));
 
         assertEquals(2, in.values().size());
         assertEquals("val", in.path().root());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            = ('a')                     | = 'a'
+            <> (('a'))                  | <> 'a'
+            >= (-1)                     | >= -1
+            = (other)                   | = other
+            BETWEEN ('a') AND (('b'))   | BETWEEN 'a' AND 'b'
+            IN [('a'), 'b']             | IN ['a', 'b']
+            """)
+    void readsAnOperandInParenthesesAsTheOperand(String inParentheses, String plain) {
+        assertEquals(firstCond(SELECT + plain), firstCond(SELECT + inParentheses));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"= ('a', 'b')", "= ('a' = 'b')", "IN (('a', 'b'))"})
+    void refusesMoreThanOneOperandInTheParentheses(String predicate) {
+        AwsException e = assertThrows(AwsException.class, () -> firstCond(SELECT + predicate));
+
+        assertEquals("Expected value literal or ?, got: (", e.getMessage());
     }
 
     @ParameterizedTest

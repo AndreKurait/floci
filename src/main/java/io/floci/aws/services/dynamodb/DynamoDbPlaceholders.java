@@ -13,6 +13,8 @@ final class DynamoDbPlaceholders {
     private static final Pattern NAME_KEY = Pattern.compile("#[A-Za-z0-9_]+");
     private static final Pattern VALUE_KEY = Pattern.compile(":[A-Za-z0-9_]+");
 
+    private static final int MAX_KEY_LENGTH = 255;
+
     private DynamoDbPlaceholders() {}
 
     static void requireValidNames(JsonNode names) {
@@ -45,6 +47,10 @@ final class DynamoDbPlaceholders {
             String key = entry.getKey();
             if (key.isEmpty()) {
                 throw invalid(member + " contains invalid key: The expression attribute map contains an empty key;");
+            }
+            if (key.length() > MAX_KEY_LENGTH) {
+                throw invalid(member + " contains invalid key: The expression attribute map contains a key that is too "
+                        + "long; size of key: " + key.length());
             }
             if (!pattern.matcher(key).matches()) {
                 throw invalid(member + " contains invalid key: Syntax error; key: \"" + key + "\"");

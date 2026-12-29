@@ -22,6 +22,8 @@ import java.util.UUID;
  */
 final class Ec2QueryProtocol {
 
+    private static final int MAX_FILTER_VALUES = 200;
+
     private Ec2QueryProtocol() {
     }
 
@@ -49,16 +51,24 @@ final class Ec2QueryProtocol {
 
     /**
      * Returns filters as a list of entries to preserve multiple filters with the same name
-     * (AND semantics across filters, OR within values of the same filter).
+     * (AND semantics across filters, OR within values of the same filter). One without a name is refused: left out,
+     * the answer would hold what the caller meant to exclude.
      */
     static List<Map.Entry<String, List<String>>> getFiltersList(MultivaluedMap<String, String> p) {
         List<Map.Entry<String, List<String>>> filters = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String name = p.getFirst("Filter." + i + ".Name");
+        int values = 0;
+        for (AwsQueryLists.IndexedMember filter : AwsQueryLists.members(p, "Filter", null)) {
+            String name = p.getFirst(filter.prefix() + ".Name");
             if (name == null) {
-                break;
+                throw new AwsException("InvalidParameterValue", "The filter 'null' is invalid", 400);
             }
-            filters.add(new AbstractMap.SimpleEntry<>(name, getList(p, "Filter." + i + ".Value")));
+            List<String> wanted = getList(p, filter.prefix() + ".Value");
+            values += wanted.size();
+            filters.add(new AbstractMap.SimpleEntry<>(name, wanted));
+        }
+        if (values > MAX_FILTER_VALUES) {
+            throw new AwsException("FilterLimitExceeded", "The maximum number of filter values specified on a single "
+                    + "call is " + MAX_FILTER_VALUES, 400);
         }
         return filters;
     }

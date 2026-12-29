@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
@@ -487,8 +488,8 @@ class AppUiProxyTest {
                 .setHost(host).setPort(4566).setURI(uri);
         headers.forEach(options::putHeader);
         return await(client.request(options)
-                .compose(request -> (body == null ? request.send() : request.send(Buffer.buffer(body)))
-                        .compose(response -> response.body().map(read -> new Answered(response, read)))));
+                .compose(request -> ClientAnswers.answer(request, body, response -> response.body()
+                        .map(read -> new Answered(response, read)))));
     }
 
     // The stand-in interface's answer to a handshake: one under /refused is turned down, one under /silent never

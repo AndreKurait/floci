@@ -8,7 +8,6 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamConditionContextResolver;
@@ -18,6 +17,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
@@ -141,7 +141,6 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static io.floci.aws.services.s3.S3RequestParser.hasQueryParam;
@@ -173,6 +172,7 @@ public class S3Controller {
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
     private static final String SOURCE_EXPECTED_BUCKET_OWNER = "x-amz-source-expected-bucket-owner";
     private static final String DELETE_OBJECTS = "s3:DeleteObjects";
+    private static final String BUCKET_ARN_HEADER = "x-amz-bucket-arn";
     /** The header and POST form field a write chooses its S3 Bucket Key in. */
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
 
@@ -451,6 +451,8 @@ public class S3Controller {
                 if (includeRegion) {
                     xml.elem("BucketRegion", s3Service.listedBucketRegion(b));
                 }
+                xml.elem("BucketArn", S3ResourceArns.bucket(
+                        AwsRegions.partitionFor(s3Service.listedBucketRegion(b)), b.getName()));
                 xml.end("Bucket");
             }
             xml.end("Buckets");
@@ -505,11 +507,17 @@ public class S3Controller {
             s3Service.headBucket(bucket);
             String bucketRegion = s3Service.findBucketRegion(bucket).orElse(regionResolver.getDefaultRegion());
             return Response.ok()
+                    .type(MediaType.APPLICATION_XML)
                     .header("x-amz-bucket-region", bucketRegion)
+                    .header(BUCKET_ARN_HEADER, bucketArn(bucket))
                     .build();
         } catch (AwsException e) {
-            return Response.status(e.getHttpStatus()).build();
+            return Response.status(e.getHttpStatus()).type(MediaType.APPLICATION_XML).build();
         }
+    }
+
+    private String bucketArn(String bucket) {
+        return S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket);
     }
 
     @PUT
@@ -724,6 +732,7 @@ public class S3Controller {
             }
             return Response.ok()
                     .header("Location", "/" + bucket)
+                    .header(BUCKET_ARN_HEADER, bucketArn(bucket))
                     .build();
         } catch (AwsException e) {
             return xmlErrorResponse(e, bucket);
@@ -1672,36 +1681,19 @@ public class S3Controller {
     }
 
     private Response invalidRangeResponse(String rangeHeader, long totalSize) {
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                .elem("Code", "InvalidRange")
-                .elem("Message", ByteRange.NOT_SATISFIABLE_MESSAGE)
-                .elem("RangeRequested", rangeHeader)
-                .elem("ActualObjectSize", totalSize)
-                .elem("RequestId", AwsRequestIds.s3())
-                .end("Error")
-                .build();
-        return Response.status(416)
-                .entity(xml)
-                .type(MediaType.APPLICATION_XML)
+        return ProtocolErrorResponses.s3Error(416, "InvalidRange", ByteRange.NOT_SATISFIABLE_MESSAGE, xml -> xml
+                        .elem("RangeRequested", rangeHeader)
+                        .elem("ActualObjectSize", totalSize))
                 .header("Content-Range", ByteRange.unsatisfiedContentRange(totalSize))
                 .build();
     }
 
     /** S3's 416 for a part the object does not have, naming the part asked for and how many it has. */
     private static Response invalidPartNumberResponse(BigInteger partNumber, int actualPartCount) {
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                .elem("Code", "InvalidPartNumber")
-                .elem("Message", PartRange.NOT_SATISFIABLE_MESSAGE)
-                .elem("PartNumberRequested", partNumber.toString())
-                .elem("ActualPartCount", actualPartCount)
-                .elem("RequestId", AwsRequestIds.s3())
-                .end("Error")
+        return ProtocolErrorResponses.s3Error(416, "InvalidPartNumber", PartRange.NOT_SATISFIABLE_MESSAGE, xml -> xml
+                        .elem("PartNumberRequested", partNumber.toString())
+                        .elem("ActualPartCount", actualPartCount))
                 .build();
-        return Response.status(416).entity(xml).type(MediaType.APPLICATION_XML).build();
     }
 
     @HEAD
@@ -1841,17 +1833,7 @@ public class S3Controller {
                 s3Service.evaluateCors(bucket, origin, requestMethod, requestHeaders);
 
         if (evalResult.isEmpty()) {
-            String body = new XmlBuilder()
-                    .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                    .start("Error")
-                    .elem("Code", "CORSResponse")
-                    .elem("Message", "This CORS request is not allowed.")
-                    .end("Error")
-                    .build();
-            return Response.status(403)
-                    .entity(body)
-                    .type(MediaType.APPLICATION_XML)
-                    .build();
+            return ProtocolErrorResponses.s3Xml("CORSResponse", "This CORS request is not allowed.", null, 403);
         }
 
         S3Service.CorsEvalResult cors = evalResult.get();
@@ -4531,22 +4513,28 @@ public class S3Controller {
     }
 
     private Response xmlErrorResponse(AwsException e, String bucketName) {
-        String condition = e instanceof S3PreconditionFailedException preconditionFailedException
-                ? preconditionFailedException.condition()
-                : null;
         if (e.getMessage() == null) {
             return Response.status(e.getHttpStatus()).build();
         }
-        XmlBuilder xmlBuilder = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                .elem("Code", e.getErrorCode())
-                .elem("Message", e.getMessage());
-        if (bucketName != null && BUCKET_NAME_ERROR_CODES.contains(e.getErrorCode())) {
-            xmlBuilder.elem("BucketName", bucketName);
+        Response.ResponseBuilder response = ProtocolErrorResponses.s3Error(e.getHttpStatus(), e.getErrorCode(),
+                e.getMessage(), xml -> writeErrorDetails(xml, e, bucketName));
+        // A request refused because it reached a delete marker says so in x-amz-delete-marker.
+        if (e.getExtendedData() != null && "DeleteMarker".equals(e.getExtendedData().get("ResourceType"))) {
+            response.header("x-amz-delete-marker", "true");
         }
-        if (condition != null) {
-            xmlBuilder.elem("Condition", condition);
+        return response.build();
+    }
+
+    private static void writeErrorDetails(XmlBuilder xml, AwsException e, String bucketName) {
+        if (bucketName != null && BUCKET_NAME_ERROR_CODES.contains(e.getErrorCode())) {
+            xml.elem("BucketName", bucketName);
+        }
+        if (e instanceof S3PreconditionFailedException precondition && precondition.condition() != null) {
+            xml.elem("Condition", precondition.condition());
+        }
+        Map<String, Object> data = e.getExtendedData();
+        if (data == null) {
+            return;
         }
         // S3 InvalidArgument responses carry ArgumentName and ArgumentValue so the SDK can
         // surface which input was rejected, and EntityTooSmall and EntityTooLarge the proposed and
@@ -4555,51 +4543,23 @@ public class S3Controller {
         // the key and version that are missing, and InvalidObjectState the storage class. A policy
         // refused for a statement carries the Detail locating it.
         // They travel through AwsException.extendedData.
-        if (e.getExtendedData() != null) {
-            for (String field : List.of("Detail", "StorageClass", "Key", "VersionId", "Method", "ResourceType",
-                    "ProposedSize", "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag")) {
-                Object value = e.getExtendedData().get(field);
-                if (value != null) {
-                    xmlBuilder.elem(field, value.toString());
-                }
-            }
-            Object resource = e.getExtendedData().get("Resource");
-            if (resource != null) {
-                xmlBuilder.elem("Resource", resource.toString());
-            }
-            Object argumentName = e.getExtendedData().get("ArgumentName");
-            Object argumentValue = e.getExtendedData().get("ArgumentValue");
-            if (argumentName != null) {
-                xmlBuilder.elem("ArgumentName", argumentName.toString());
-            }
-            if (argumentValue != null) {
-                xmlBuilder.elem("ArgumentValue", argumentValue.toString());
-            }
-            for (int index = 1; ; index++) {
-                Object numberedName = e.getExtendedData().get("ArgumentName" + index);
-                Object numberedValue = e.getExtendedData().get("ArgumentValue" + index);
-                if (numberedName == null && numberedValue == null) {
-                    break;
-                }
-                if (numberedName != null) {
-                    xmlBuilder.elem("ArgumentName" + index, numberedName.toString());
-                }
-                if (numberedValue != null) {
-                    xmlBuilder.elem("ArgumentValue" + index, numberedValue.toString());
-                }
-            }
+        for (String field : List.of("Detail", "StorageClass", "Key", "VersionId", "Method", "ResourceType",
+                "ProposedSize", "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag", "Resource",
+                "ArgumentName", "ArgumentValue")) {
+            writeErrorDetail(xml, data, field);
         }
-        String xml = xmlBuilder
-                .elem("RequestId", AwsRequestIds.s3())
-                .end("Error")
-                .build();
-        Response.ResponseBuilder response = Response.status(e.getHttpStatus())
-                .entity(xml).type(MediaType.APPLICATION_XML);
-        // A request refused because it reached a delete marker says so in x-amz-delete-marker.
-        if (e.getExtendedData() != null && "DeleteMarker".equals(e.getExtendedData().get("ResourceType"))) {
-            response.header("x-amz-delete-marker", "true");
+        for (int index = 1; data.get("ArgumentName" + index) != null || data.get("ArgumentValue" + index) != null;
+                index++) {
+            writeErrorDetail(xml, data, "ArgumentName" + index);
+            writeErrorDetail(xml, data, "ArgumentValue" + index);
         }
-        return response.build();
+    }
+
+    private static void writeErrorDetail(XmlBuilder xml, Map<String, Object> data, String field) {
+        Object value = data.get(field);
+        if (value != null) {
+            xml.elem(field, value.toString());
+        }
     }
 
     /**

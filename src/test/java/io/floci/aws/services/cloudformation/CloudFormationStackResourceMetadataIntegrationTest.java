@@ -20,7 +20,6 @@ import java.util.stream.Collectors;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -62,7 +61,7 @@ class CloudFormationStackResourceMetadataIntegrationTest {
         assertTrue(command.path("ignoreErrors").isBoolean());
         assertTrue(command.path("cwd").isMissingNode());
         assertEquals("{{resolve:secretsmanager:not-there}}", config.path("secret").asString());
-        assertNull(metadata("Other"));
+        assertEquals("{}", metadata("Other"));
     }
 
     @Test

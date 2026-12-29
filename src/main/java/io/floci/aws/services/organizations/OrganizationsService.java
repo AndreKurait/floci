@@ -1299,8 +1299,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      * {@inheritDoc}
      *
      * <p>Levels are ordered root → OUs on the path → account. Only bites when
-     * {@code floci.services.organizations.scp-enforcement-enabled} is set (and, in practice,
-     * IAM enforcement too — {@code IamEnforcementFilter} is the only consumer). The management
+     * {@code floci.services.organizations.scp-enforcement-enabled} is set and, for requests, IAM
+     * enforcement too. A simulation of a principal's policies reads them without it. The management
      * account is exempt, matching AWS.</p>
      */
     @Override

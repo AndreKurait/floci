@@ -226,6 +226,51 @@ the previous native display name only for literal `TopicName`/`DisplayName` upda
 on the same topic. Broader SNS rollback and concurrent delete/recreate atomicity
 are outside that bounded support.
 
+## What DescribeStacks and ListStacks return
+
+Both return the template's description, when the stack was created and last updated, and what drift detection found.
+`LastUpdatedTime` is the time the last update began: a stack made with `CreateStack` has none before its first update,
+and one made by executing a change set has the time of that execution. `ChangeSetId` names the change set
+`ExecuteChangeSet` ran last. A nested stack names its parent in `ParentId` and the stack at the top in `RootId`.
+`DescribeStacks` adds the description of each output that has one, and leaves out `Capabilities`, `Parameters` and
+`Outputs` where the stack has none.
+
+`DriftInformation` is `NOT_CHECKED` until a detection ran. A stack is `DRIFTED` while the last check of one of its
+resources found a difference, also when only that resource was checked. A resource that was replaced after its check is
+`NOT_CHECKED` again.
+
+## Notification topics, rollback configuration and deployment mode
+
+`CreateStack`, `UpdateStack` and `CreateChangeSet` keep `NotificationARNs`, `RollbackConfiguration` and
+`DeploymentConfig` with the stack or the change set, `CreateStack` also `TimeoutInMinutes`, and `DescribeStacks` and
+`DescribeChangeSet` return them. An update that leaves out the topics, the triggers or the monitoring time keeps the
+stack's; an empty list drops them. The stack has what an update gives once the update has completed, and an update that
+is rolled back changes none of it. A nested stack has the `NotificationARNs` and `TimeoutInMinutes` of its resource.
+
+An operation with `DeploymentConfig.Mode` `EXPRESS` that fails is not rolled back unless `DisableRollback` is `false`,
+in the request or in `DeploymentConfig`; two values that differ are refused. A nested stack has its parent's mode. The
+mode of `RollbackStack` and `DeleteStack` is not kept.
+
+Every event `DescribeStackEvents` returns is published to the stack's topics as the `Key='value'` lines CloudFormation
+sends, with the subject `AWS CloudFormation Notification`. An update that gives topics publishes to those and to the
+stack's former ones, and its last event to the given ones alone. An update that is rolled back publishes that to both.
+With IAM enforcement on, the stack's service role or, without one, the caller needs `sns:Publish` on the topic and, for an
+encrypted topic, the use of its key. AWS does not document who publishes, so this is Floci's reading. An event that cannot
+be published is logged and the operation goes on. `ResourceProperties` is always `null`, and events not yet published when
+Floci stops are not sent later.
+
+Floci does not watch the triggers' alarms and does not end a stack's creation after `TimeoutInMinutes`.
+
+## Request constraints
+
+Every request is held to the lengths, patterns, ranges, enum values and required members of CloudFormation's API before
+the operation looks for what it names. One that breaks a constraint is a `ValidationError` with every broken one in its
+message: `1 validation error detected: Value 'delete' at 'onFailure' failed to satisfy constraint: Member must satisfy
+enum value set: [ROLLBACK, DELETE, DO_NOTHING]`. A list with a value that breaks one is quoted whole, with all the rules
+of its values. A `TemplateBody` has at most 51,200 characters, except in `GetTemplateSummary`; a longer template goes to
+S3 and is given as `TemplateURL`.
+`tools/aws/regen_cloudformation_shapes.py` generates the constraints from botocore's service model.
+
 ## Stack event request tokens
 
 `DescribeStackEvents` returns the supplied `ClientRequestToken` captured when each

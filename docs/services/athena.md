@@ -522,7 +522,21 @@ In Glue the database is `database/s3tablescatalog/<bucket>/<namespace>` and the 
 
 A query that lists namespaces or tables, as one of `information_schema` does, also needs `s3tables:ListNamespaces` and `s3tables:ListTables` on the table bucket, and `glue:GetTables` on the database. A table that does not exist yet has no ID, so a policy that names tables has to hold for `<table-bucket-arn>/table/*`. The table bucket's and the table's own policies count too, and so do the condition keys `aws:ViaAWSService` and `aws:CalledVia` and, for the actions the Service Authorization Reference gives them to, `s3tables:namespace` and `s3tables:tableName`. A statement without one of the permissions fails with the refusal as its `StateChangeReason`, `IF EXISTS` and `IF NOT EXISTS` included.
 
-A table under a KMS key also needs the caller's permissions on [the key](s3tables.md#kms-keys). The Athena guide's list is vendored by `tools/aws/fetch_athena_s3tables_permissions.py`.
+Under Lake Formation's access control, set up as [Permissions on a table bucket's catalog](glue.md#permissions-on-a-table-buckets-catalog) has it, "if the principal has access, Lake Formation vends temporary credentials to Athena" ([Use Athena to query data registered with Lake Formation](https://docs.aws.amazon.com/athena/latest/ug/lf-athena-access.html)). A statement then needs `lakeformation:GetDataAccess`, the permissions of Glue above and Lake Formation's grants:
+
+| Statement | Permission of Lake Formation | Permissions of S3 Tables |
+|---|---|---|
+| `SELECT` | `SELECT`, `INSERT` or `DELETE` on the table, each of which lets its holder [read the data](https://docs.aws.amazon.com/lake-formation/latest/dg/lf-permissions-reference.html) | none |
+| `CREATE DATABASE` | `CREATE_DATABASE` on the catalog | none |
+| `CREATE TABLE` | `CREATE_TABLE` on the database | those above |
+| `DROP TABLE` | `DROP` on the table | those above |
+| `INSERT INTO`, `UPDATE`, `DELETE FROM`, `MERGE INTO` | `DESCRIBE` on the table it changes, that of `SELECT` on each other one | those above, on the table it changes; its `s3tables:GetTableBucket`, `s3tables:GetNamespace` and `s3tables:GetTable` are not needed |
+
+- The files of a table that is only read are read with the permissions of the role registered with Lake Formation, which needs `s3tables:GetTableData` and, for a table under a KMS key, `kms:Decrypt` on the key. S3 refuses the query the files of a table without one of those grants.
+- A statement that changes a table needs the caller's own permissions of S3 Tables, since "DDL operations on Iceberg tables require the user to have direct Amazon S3 access to the Iceberg table location" ([Athena's limitations](https://docs.aws.amazon.com/athena/latest/ug/lf-athena-limitations.html)) and Lake Formation "doesn't support managing permissions on write operations such as `VACUUM`, `MERGE`, `UPDATE` and `OPTIMIZE`" ([Lake Formation Developer Guide](https://docs.aws.amazon.com/lake-formation/latest/dg/athena-lf.html)).
+- Whoever created a table or a database, a data lake administrator, and `ALL` to `IAM_ALLOWED_PRINCIPALS` count as for a request signed for Glue, and so do the grants that do not: by LF-Tags, on some columns, on a data cells filter or under a condition.
+
+Where the caller reads or writes the files itself, a table under a KMS key also needs the caller's permissions on [the key](s3tables.md#kms-keys). The Athena guide's list is vendored by `tools/aws/fetch_athena_s3tables_permissions.py`.
 
 ## Configuration
 

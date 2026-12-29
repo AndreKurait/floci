@@ -864,6 +864,7 @@ public class LaunchTemplateData {
         private Integer coreCount;
         private Integer threadsPerCore;
         private String amdSevSnp;
+        private String nestedVirtualization;
 
         public Integer getCoreCount() { return coreCount; }
         public void setCoreCount(Integer coreCount) { this.coreCount = coreCount; }
@@ -873,6 +874,11 @@ public class LaunchTemplateData {
 
         public String getAmdSevSnp() { return amdSevSnp; }
         public void setAmdSevSnp(String amdSevSnp) { this.amdSevSnp = amdSevSnp; }
+
+        public String getNestedVirtualization() { return nestedVirtualization; }
+        public void setNestedVirtualization(String nestedVirtualization) {
+            this.nestedVirtualization = nestedVirtualization;
+        }
     }
 
     @RegisterForReflection

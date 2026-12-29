@@ -42,6 +42,7 @@ class DynamoDbConditionKeysTest {
             "SELECT PK FROM FgacTable WHERE PK = hidden | PK,hidden",
             "SELECT PK FROM FgacTable WHERE PK <> document.child | PK,document",
             "SELECT PK FROM FgacTable WHERE PK IN ['a', hidden] | PK,hidden",
+            "SELECT PK FROM FgacTable WHERE PK IN ('a', hidden) | PK,hidden",
             "SELECT PK FROM FgacTable WHERE PK BETWEEN payload AND hidden | PK,payload,hidden",
             "SELECT PK FROM FgacTable WHERE begins_with(PK, hidden) | PK,hidden"
     })
@@ -735,6 +736,7 @@ class DynamoDbConditionKeysTest {
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 1.50 | 1.5",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 1e999999 | ''",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK IN ['mine', 'other'] | ''",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK IN ('mine', 'other') | ''",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE payload = 'mine' | ''",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable | ''",
             "dynamodb:PartiQLInsert | INSERT INTO FgacTable VALUE {'PK': 'mine', 'SK': 'a'} | mine",
@@ -922,6 +924,7 @@ class DynamoDbConditionKeysTest {
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = true AND payload > 1 | false",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK = 'mine' OR PK = 'other' | true",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK IN ['mine'] | true",
+            "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE PK IN ('mine') | true",
             "dynamodb:PartiQLSelect | SELECT * FROM FgacTable WHERE SK = 'a' | true",
             "dynamodb:PartiQLSelect | SELECT * FROM \"FgacTable\".\"EmailGSI\" WHERE PK = 'mine' | true",
             "dynamodb:PartiQLSelect | SELECT * FROM \"FgacTable\".\"EmailGSI\" WHERE GSI_PK = 'a' | false",

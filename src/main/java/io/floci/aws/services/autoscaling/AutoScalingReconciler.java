@@ -73,9 +73,10 @@ public class AutoScalingReconciler {
     private static final String LAUNCH_ABANDONED = "The instance stopped before it came into service.";
     static final int MAX_PENDING_CHANGES = 4096;
 
-    /** The codes DescribeLaunchTemplates raises for an explicit name or id that does not exist. */
+    /** The codes DescribeLaunchTemplates raises for a name or id of no template, be it one none can have. */
     private static final Set<String> LAUNCH_TEMPLATE_NOT_FOUND_CODES =
-            Set.of("InvalidLaunchTemplateName.NotFoundException", "InvalidLaunchTemplateId.NotFound");
+            Set.of("InvalidLaunchTemplateName.NotFoundException", "InvalidLaunchTemplateName.MalformedException",
+                    "InvalidLaunchTemplateId.NotFound");
 
     /** EC2 states in which a launch that never came up is given up on. */
     private static final Set<String> ABANDONED_LAUNCH_STATES =
@@ -1493,7 +1494,7 @@ public class AutoScalingReconciler {
      * The launch template a group points at, or null when it is gone. DescribeLaunchTemplates
      * reports an explicitly requested name or id that does not exist as an error, which must not
      * abort a reconcile pass: a group whose template was deleted simply has nothing to launch from.
-     * Only those NotFound codes read as "gone"; any other failure propagates rather than quietly
+     * Only those codes read as "gone"; any other failure propagates rather than quietly
      * skipping the group's scaling.
      */
     private LaunchTemplate lookupLaunchTemplate(AutoScalingGroup asg, String ltId, String ltName) {

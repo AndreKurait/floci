@@ -65,8 +65,31 @@ def run(ctx):
     assert msg_attach == want
 '''
 
+# A recording of changes to one role, laid out as the suite's are: the values that differ from run to run named where
+# they stand and given beside the steps, the role's name in the request built from another of them.
+RECORDED = {
+    "scenario": "service-linked-role-changes",
+    "bindings": [{"name": "account", "kind": "env"},
+                 {"name": "suffix", "kind": "input", "pinned": "probe-1"},
+                 {"name": "role_name", "kind": "input", "pinned": "AWSServiceRoleForExample_probe-1"}],
+    "steps": [
+        {"index": 1, "operation": "CreateServiceLinkedRole",
+         "input": {"body": {"Action": "CreateServiceLinkedRole", "Version": "2010-05-08",
+                            "CustomSuffix": "{{suffix}}"}},
+         "output": {"status": 200, "body": {"CreateServiceLinkedRoleResponse": {}}}},
+        {"index": 2, "operation": "DetachRolePolicy",
+         "input": {"body": {"Action": "DetachRolePolicy", "Version": "2010-05-08",
+                            "RoleName": "AWSServiceRoleForExample_{{suffix}}", "PolicyArn": "arn"}},
+         "output": {"status": 400, "body": {"ErrorResponse": {"Error": {
+             "Code": "UnmodifiableEntity",
+             "Message": "Cannot perform the operation on the protected role '{{role_name}}' - "
+                        "this role is only modifiable by AWS"}}}}},
+    ],
+}
+
 MODEL = {
-    "operations": {"CreateRole": {}, "DeleteRole": {}, "AttachRolePolicy": {}, "DeleteRolePermissionsBoundary": {}},
+    "operations": {"CreateRole": {}, "DeleteRole": {}, "AttachRolePolicy": {}, "DetachRolePolicy": {},
+                   "DeleteRolePermissionsBoundary": {}},
     "shapes": {
         "InvalidInputException": {"type": "structure", "exception": True,
                                   "error": {"code": "InvalidInput", "httpStatusCode": 400, "senderFault": True}},
@@ -79,8 +102,9 @@ MODEL = {
 }
 
 
-def built(tabled: str = TABLED, asserted: str = ASSERTED) -> list[dict]:
+def built(tabled: str = TABLED, asserted: str = ASSERTED, recorded: dict = RECORDED) -> list[dict]:
     served = {f.RAW + name: (tabled if name == f.CHECKS[0] else asserted) for name in f.CHECKS}
+    served |= {f.RAW_WIRE + name: json.dumps(recorded) for name in f.RECORDINGS}
     return f.build(served.__getitem__, MODEL, "botocore test")["refusals"]
 
 
@@ -103,6 +127,26 @@ def test_an_asserted_refusal_names_its_operation_and_the_member_its_message_hold
     assert by_operation["DeleteRole"]["status"] == 400
     # The control's message holds the role's id, which the request does not pass, so it is left out.
     assert "DeleteRolePermissionsBoundary" not in by_operation
+
+
+def test_a_recorded_refusal_names_the_member_of_its_request_that_holds_the_value():
+    detach = [entry for entry in built() if entry["operation"] == "DetachRolePolicy"]
+    assert detach == [{
+        "operation": "DetachRolePolicy", "code": "UnmodifiableEntity", "status": 400,
+        "message": "Cannot perform the operation on the protected role '{RoleName}' - this role is only modifiable by "
+                   "AWS",
+        "checks": ["service-linked-role-changes"]}]
+
+
+def test_a_recorded_message_that_holds_no_member_of_its_request_stops_the_build():
+    recorded = json.loads(json.dumps(RECORDED).replace("protected role '{{role_name}}'", "protected role"))
+    with pytest.raises(ValueError, match="no single member of its request"):
+        built(recorded=recorded)
+
+
+def test_a_recording_without_a_refusal_stops_the_build():
+    with pytest.raises(ValueError, match="no refusal found"):
+        built(recorded={**RECORDED, "steps": RECORDED["steps"][:1]})
 
 
 def test_the_same_refusal_asserted_by_several_checks_is_one_entry_naming_each():
@@ -144,7 +188,8 @@ def test_the_vendored_file_holds_the_refusals_the_java_reads():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     operations = {entry["operation"] for entry in vendored["refusals"]}
     assert {"CreateRole", "DeleteRole", "AttachRolePolicy", "PutRolePolicy", "UpdateAssumeRolePolicy",
-            "DeleteRolePermissionsBoundary"} <= operations
+            "DeleteRolePermissionsBoundary", "DetachRolePolicy", "PutRolePermissionsBoundary",
+            "UpdateRole"} <= operations
     for entry in vendored["refusals"]:
         assert entry["checks"], entry
         assert ("when" in entry) == (entry["operation"] == "CreateRole"), entry

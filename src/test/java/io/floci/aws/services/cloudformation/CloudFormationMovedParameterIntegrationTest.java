@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.testing.CfnStackWaits.FAILING_RESOURCE_REASON;
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
 import static io.floci.aws.testing.CfnStackWaits.failingResourceAfter;
 import static io.floci.aws.testing.CfnStackWaits.output;
@@ -72,7 +73,7 @@ class CloudFormationMovedParameterIntegrationTest extends CloudFormationMovedPar
         put("retention", "12");
         stack.update(template.formatted(failingResourceAfter("Db")), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
         assertInstance(created, database, "us-east-1a", 9);
         assertEquals("9", keptValues().get(reference("retention")));
     }
@@ -141,7 +142,7 @@ class CloudFormationMovedParameterIntegrationTest extends CloudFormationMovedPar
 
         stack.update(template.formatted(failingResourceAfter("Alarm")), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
         assertNotifications(created, "then", 5);
         assertEquals(Map.of(reference("display"), "then", reference("threshold"), "5"), keptValues());
 
@@ -238,7 +239,7 @@ class CloudFormationMovedParameterIntegrationTest extends CloudFormationMovedPar
 
         stack.update(template.formatted("12", failingResourceAfter("Cluster")), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertThat(failedResourceReason(stack.name()), containsString(FAILING_RESOURCE_REASON));
         RdsClient rds = stack.client(RdsClient.builder());
         assertEquals(List.of(7, 7), List.of(instance(output(created, "Db")).backupRetentionPeriod(),
                 rds.describeDBClusters(request -> request.dbClusterIdentifier(output(created, "Cluster"))).dbClusters()

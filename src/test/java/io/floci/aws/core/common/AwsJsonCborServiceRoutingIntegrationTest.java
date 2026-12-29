@@ -38,7 +38,7 @@ class AwsJsonCborServiceRoutingIntegrationTest {
             "timestream-influxdb");
     private static final Map<String, Operation> OPERATIONS = Map.ofEntries(
             operation("ssm", "DescribeParameters"),
-            operation("sqs", "ListQueues"),
+            operation("sqs", "CreateQueue", "{\"QueueName\":\"json-and-cbor\"}"),
             operation("dynamodb", "ListTables"),
             operation("sns", "ListTopics"),
             operation("memorydb", "DescribeClusters"),

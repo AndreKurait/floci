@@ -399,9 +399,11 @@ class CfnReplacementIntegrationTest {
                 createOnlyRow("flow log TrafficType",
                         json("'Vpc': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.74.0.0/16'}}"), "",
                         "AWS::EC2::FlowLog", json("'ResourceId': {'Ref': 'Vpc'}, 'ResourceType': 'VPC',"
-                                + " 'LogGroupName': 'repl-flows', 'TrafficType': 'ALL'"),
+                                + " 'LogGroupName': 'repl-flows', 'TrafficType': 'ALL', 'DeliverLogsPermissionArn':"
+                                + " 'arn:aws:iam::000000000000:role/flow-logs-role'"),
                         json("'ResourceId': {'Ref': 'Vpc'}, 'ResourceType': 'VPC',"
-                                + " 'LogGroupName': 'repl-flows', 'TrafficType': 'REJECT'"), "True", false, null),
+                                + " 'LogGroupName': 'repl-flows', 'TrafficType': 'REJECT', 'DeliverLogsPermissionArn':"
+                                + " 'arn:aws:iam::000000000000:role/flow-logs-role'"), "True", false, null),
                 createOnlyRow("table bucket TableBucketName", "", "", "AWS::S3Tables::TableBucket",
                         json("'TableBucketName': 'repl-tables-@V@'"), json("'TableBucketName': 'repl-tables-@V@'"),
                         "True", false, null),

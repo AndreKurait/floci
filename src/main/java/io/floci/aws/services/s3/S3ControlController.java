@@ -5,8 +5,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
@@ -49,10 +49,6 @@ import java.util.Optional;
 public class S3ControlController {
 
     private static final Logger LOG = Logger.getLogger(S3ControlController.class);
-
-    private static final String AMZ_REQUEST_ID = "x-amz-request-id";
-    private static final String AMZN_REQUEST_ID = "x-amzn-RequestId";
-    private static final String AMZ_ID_2 = "x-amz-id-2";
 
     private final S3Service s3Service;
     private final S3AccessPointService accessPointService;
@@ -650,7 +646,7 @@ public class S3ControlController {
     /**
      * S3 Control is a REST-XML protocol, so error responses must also be XML.
      * AWS S3 Control wraps errors in an {@code <ErrorResponse xmlns=...>} envelope
-     * containing the inner {@code <Error>} block and a top-level {@code <RequestId>}.
+     * containing the inner {@code <Error>} block and behind it {@code <RequestId>} and {@code <HostId>}.
      *
      * <p>References: AWS Go SDK v2 s3control error deserializer expects this wrapper;
      * bare {@code <Error>} collapses to "UnknownError" at the SDK layer.
@@ -676,33 +672,17 @@ public class S3ControlController {
     }
 
     private static Response xmlErrorResponse(AwsException e, String accessPointName) {
-        String requestId = AwsRequestIds.current();
-        XmlBuilder xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("ErrorResponse", AwsNamespaces.S3_CONTROL)
-                .start("Error")
-                .elem("Code", e.getErrorCode())
-                .elem("Message", e.getMessage());
-        // A policy refused for a statement carries the Detail locating it, as S3 Control sent it to the callers AWS's
-        // evaluation suite recorded (S3BucketPolicyValidator); it travels through AwsException.extendedData.
-        Object detail = e.getExtendedData() != null ? e.getExtendedData().get("Detail") : null;
-        if (detail != null) {
-            xml.elem("Detail", detail.toString());
-        }
-        if (("NoSuchAccessPoint".equals(e.getErrorCode()) || "NoSuchAccessPointPolicy".equals(e.getErrorCode()))
-                && accessPointName != null && !accessPointName.isBlank()) {
-            xml.elem("AccessPointName", accessPointName);
-        }
-        xml.elem("RequestId", requestId)
-                .end("Error")
-                .elem("RequestId", requestId)
-                .end("ErrorResponse");
-        return Response.status(e.getHttpStatus())
-                .type(MediaType.APPLICATION_XML)
-                .header(AMZ_REQUEST_ID, requestId)
-                .header(AMZN_REQUEST_ID, requestId)
-                .header(AMZ_ID_2, requestId)
-                .entity(xml.build())
-                .build();
+        return ProtocolErrorResponses.s3ControlError(e.getHttpStatus(), e.getErrorCode(), e.getMessage(), xml -> {
+            // A policy refused for a statement carries the Detail locating it, as S3 Control sent it to the callers
+            // AWS's evaluation suite recorded (S3BucketPolicyValidator); it travels through extendedData.
+            Object detail = e.getExtendedData() != null ? e.getExtendedData().get("Detail") : null;
+            if (detail != null) {
+                xml.elem("Detail", detail.toString());
+            }
+            if (("NoSuchAccessPoint".equals(e.getErrorCode()) || "NoSuchAccessPointPolicy".equals(e.getErrorCode()))
+                    && accessPointName != null && !accessPointName.isBlank()) {
+                xml.elem("AccessPointName", accessPointName);
+            }
+        });
     }
 }

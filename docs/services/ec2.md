@@ -1529,6 +1529,25 @@ DescribeFlowLogs, DescribeHosts and DescribeAddressesAttribute among them, so th
 not known to refuse it. Of the other actions that answer in pages, DescribeInstances, DescribeNetworkInterfaces and
 DescribeFleets refuse it too, and DescribeVolumes answers it.
 
+### Filters
+
+A describe action refuses a filter without a name (`InvalidParameterValue`, "The filter 'null' is invalid") and more
+than 200 filter values in one call (`FilterLimitExceeded`), as AWS does.
+
+### IDs that are not there
+
+A describe action that names an ID which is not there is refused, with the code and text AWS uses for that action, and
+names the first such ID of the request; `DescribeInstances` and `DescribeInstanceStatus` name them all. The codes are
+those AWS's [evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/main/wire/ec2) records, such as
+`InvalidGroup.NotFound` for `DescribeSecurityGroups` and `InvalidParameterValue` for a Region name that
+`DescribeRegions` does not know. An instance, network interface or VPC endpoint ID, a key pair ID and a launch template
+name of a form that cannot exist are refused as malformed before that. A filter only narrows what is named: an ID that
+is there and that a filter leaves out is no error. `DescribeSecurityGroups` looks a `GroupName` up in the default VPC
+alone, as AWS does; the `group-name` filter finds groups in every VPC.
+
+DescribeImages, DescribeInstanceTypes, DescribeAddressesAttribute, DescribeEgressOnlyInternetGateways, DescribeFlowLogs
+and DescribeVpcEndpointServices leave out what is not there instead.
+
 ### Client tokens
 
 A request sent again with its `ClientToken` is answered with what the first one made, as it is now, and makes nothing.
@@ -1566,8 +1585,8 @@ that it may be used again.
 | ModifyInstancePlacement | Changes the [placement group](#placement-groups), tenancy, [Dedicated Host](#dedicated-hosts) or affinity of an instance. All but the affinity need the instance stopped, as on AWS, and answer `InvalidInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`, `HostResourceGroupArn` with `UnsupportedOperation`. |
 | ModifyPrivateDnsNameOptions | Changes the [options for an instance's host names](#instance-host-names) the request names. Another `PrivateDnsHostnameType` needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`. |
 
-`DescribeInstances` evaluates every filter name the API reference lists, and `tag-value`. A value is compared with
-what the response reports for the instance, case-sensitively, and `*` and `?` are wildcards (`?` stands for exactly
+`DescribeInstances` evaluates every filter name the API reference lists, `tag-value` and `group-id`. A value is compared
+with what the response reports for the instance, case-sensitively, and `*` and `?` are wildcards (`?` stands for exactly
 one character). A name for something Floci always reports the same way, such as
 `network-interface.deny-all-igw-traffic`, `network-interface.ipv6-native` and
 `network-interface.operator.managed` (all `false`), matches that value only, on an instance that has an interface for
@@ -1576,7 +1595,8 @@ below, so a filter on one of them matches no instance, whatever its values and a
 widens the result. Floci logs each such filter at debug level (logger `io.floci.aws.services.ec2.Ec2Service`), so an
 empty answer can be traced to it:
 
-`boot-mode`, `current-instance-boot-mode`, `metadata-options.http-protocol-ipv4`,
+`boot-mode`, `current-instance-boot-mode`, `group-id` (AWS takes it for the groups of EC2-Classic; for a VPC's it is
+`instance.group-id`), `metadata-options.http-protocol-ipv4`,
 `network-interface.addresses.association.carrier-ip`, `network-interface.addresses.association.customer-owned-ip`,
 `network-interface.association.carrier-ip`, `network-interface.association.customer-owned-ip`,
 `network-interface.attachment.network-card-index`,
@@ -1682,7 +1702,7 @@ caller's policies. See [VPC gateway endpoints](iam.md#vpc-gateway-endpoints).
 | Action | Description |
 |--------|-------------|
 | CreateSubnet | Creates a subnet in a VPC, with the requested blocks or with [blocks out of IPAM pools](#ipam) (`Ipv4IpamPoolId`, `Ipv4NetmaskLength`, `Ipv6IpamPoolId`, `Ipv6NetmaskLength`). `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error or a missing `VpcId` or VPC keeps its own error; the CIDR block, zone, IPv6 block and overlap with other subnets are checked only without `DryRun`. |
-| DescribeSubnets | Lists or returns stored subnets. The `default-for-az` filter and its `defaultForAz` alias select default or non-default subnets; values are ORed and separate filters are ANDed. Every other documented filter name is answered from the subnet's own response, and a name DescribeSubnets does not document is refused with `InvalidParameterValue`; `customer-owned-ipv4-pool`, `enable-lni-at-device-index` and `outpost-arn` match no subnet, and `ipv6-native` matches `false` only, because no subnet carries them. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeSubnets | Lists or returns stored subnets. The `default-for-az` filter and its `defaultForAz` alias select default or non-default subnets, and `vpcId` and `mapPublicIpOnLaunch` stand for `vpc-id` and `map-public-ip-on-launch` as on AWS; values are ORed and separate filters are ANDed. Every other documented filter name is answered from the subnet's own response, and a name DescribeSubnets does not document is refused with `InvalidParameterValue`; `customer-owned-ipv4-pool`, `enable-lni-at-device-index` and `outpost-arn` match no subnet, and `ipv6-native` matches `false` only, because no subnet carries them. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteSubnet | Deletes a subnet from the local EC2 store. Fails with `DependencyViolation` while the subnet still has a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything holding a network interface in it: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version whose `VpcConfig` names the subnet. |
 | ModifySubnetAttribute | Updates supported subnet attributes. |
 | AssociateSubnetCidrBlock | Associates an IPv6 block with a subnet that has none; it is `associated` at once. The block must lie in one of the VPC's IPv6 blocks and have a [prefix length](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-associate-ipv6-cidr.html) from /44 to /64 in steps of 4 (`InvalidSubnet.Range`), and overlap no other subnet's (`InvalidSubnet.Conflict`). A second block is refused with `InvalidParameterValue`. `Ipv6IpamPoolId` takes the block [out of an IPAM pool](#ipam). |
@@ -2904,7 +2924,7 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 
 | Action | Description |
 |--------|-------------|
-| CreateLaunchTemplate | Creates a launch template with an initial version. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `LaunchTemplateName` is given and the tags and numbers are valid; as on AWS, the template data and the name aren't checked further first. |
+| CreateLaunchTemplate | Creates a launch template with an initial version. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `LaunchTemplateName` is given, the tags and numbers are valid and every member of the template data is one AWS has; as on AWS, the template data and the name aren't checked further first. |
 | CreateLaunchTemplateVersion | Creates a new launch template version, optionally from a source version. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes: an unknown template keeps the real call's error, as AWS refuses it on a dry run. |
 | DescribeLaunchTemplates | Lists or returns stored launch templates. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. Every documented filter name is answered from what the template stores (`create-time`, `launch-template-name`, `tag:<key>`, `tag-key`), and so are `launch-template-id` and `tag-value`, which AWS does not list; any other name is refused with `InvalidParameterValue` instead of matching every template. |
 | DescribeLaunchTemplateVersions | Lists versions stored for a launch template. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. Filters are answered from what each version stores (`create-time`, `ebs-optimized`, `http-endpoint`, `http-tokens`, `host-resource-group-arn`, `iam-instance-profile` as the stored ARN, `image-id`, `instance-type`, `is-default-version`, `kernel-id`, `network-card-index`, `ram-disk-id`), with `*` wildcards. `http-protocol-ipv4` and `license-configuration-arn`, which Floci does not store, and a filter without values match no version. Any other name is refused with `InvalidParameterValue` instead of matching every version. |
@@ -2915,6 +2935,17 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 Launch templates store versioned launch data. New template versions can be created from an existing source version, and `ModifyLaunchTemplate` updates the default version used by later launches.
 Deleting versions updates `$Latest` to the highest surviving version. New versions receive numbers
 above every previously issued version, including deleted versions, and the counter survives restart.
+
+Every call that names a template or a version which isn't there is refused with AWS's code and names it:
+`InvalidLaunchTemplateId.NotFound`, `InvalidLaunchTemplateName.NotFoundException` and, for a version of a template that
+is there, `InvalidLaunchTemplateId.VersionNotFound`. A template name that cannot exist is
+`InvalidLaunchTemplateName.MalformedException`, and a version that is neither a number nor `$Default` or `$Latest`
+is `InvalidParameterValue`. `DeleteLaunchTemplateVersions` answers what isn't there for each version instead, and
+refuses a version that is no number, like `MinVersion` and `MaxVersion` of `DescribeLaunchTemplateVersions`, with
+`InvalidLaunchTemplateVersion.Malformed`.
+`DescribeLaunchTemplateVersions` takes version numbers only with a template, without one `$Default` and `$Latest`
+alone. `RunInstances` uses the default version where none is given; `CreateFleet` refuses that
+with `MissingParameter`, though not on a dry run.
 
 `ModifyLaunchTemplate` honors `DryRun` for requests by template ID or name. A valid
 dry run returns `DryRunOperation` with HTTP 412 and leaves the default version,
@@ -3043,6 +3074,23 @@ with its `Min`, which the service model declares required; a request missing eit
 `MissingParameter`. A connection tracking timeout outside the range its member documents fails
 with `InvalidParameterValue`: `TcpEstablishedTimeout` runs from 60 to 432000 seconds,
 `UdpTimeout` from 30 to 60, and `UdpStreamTimeout` from 60 to 180.
+
+Both actions also refuse these with AWS's code and text, and a stack's `AWS::EC2::LaunchTemplate` fails with them:
+
+| Refused | Code |
+|---|---|
+| A name that isn't 3 to 128 letters, digits and `-` `(` `)` `.` `/` `_` (`CreateLaunchTemplate`) | `InvalidLaunchTemplateName.MalformedException` |
+| A `VersionDescription` over 255 characters | `InvalidParameterValue` |
+| A member `RequestLaunchTemplateData` [does not have](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_RequestLaunchTemplateData.html), as `AssociatePublicIpAddress` outside a network interface | `UnknownParameter` |
+| An `ImageId` that begins with neither `ami-` nor `resolve:ssm:` | `InvalidAMIID.Malformed` |
+| `UserData` that is not base64 text | `InvalidUserData.Malformed` |
+| Another value than those AWS lists, in the case AWS writes them: `HttpTokens`, `HttpEndpoint` and `HttpProtocolIpv6` of `MetadataOptions`, `PrivateDnsNameOptions.HostnameType`, `MaintenanceOptions.AutoRecovery`, `AmdSevSnp` and `NestedVirtualization` of `CpuOptions`, `InstanceGenerations`, `BareMetal`, `BurstablePerformance`, `AcceleratorManufacturers` and `AcceleratorNames` of `InstanceRequirements` | `InvalidParameterValue` |
+| Over 400 `AllowedInstanceTypes` or `ExcludedInstanceTypes`, or one that isn't 1 to 30 letters, digits, `.`, `*` and `-` | `InvalidParameterValue` |
+| `Placement` with both `AvailabilityZone` and `AvailabilityZoneId` | `InvalidParameterCombination` |
+
+As on AWS, an instance type, a tenancy or a market type that does not exist is stored as it is given. A new
+version is checked for what its request gives, not for what it takes from its source version, so a template stored
+earlier with such a value can still get versions. A `resolve:ssm:` parameter is not looked up.
 
 Three combinations the service model documents in prose rather than in its constraints are
 rejected with `InvalidParameterCombination`:
@@ -3381,9 +3429,30 @@ With volume block devices on (see [Volumes](#volumes)), a snapshot keeps a copy 
 
 | Action | Description |
 |--------|-------------|
-| CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. The partition flags give the files' prefix, as AWS's [Flow log files](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-path.html) page lists it: `AWSLogs/<account>/vpcflowlogs/<region>/<year>/<month>/<day>/`, a folder for the hour below it with `PerHourPartition`, and `<name>=<value>` folders with `HiveCompatiblePartitions`; the files are plain text whatever `FileFormat` says. `DeliverCrossAccountRole` and `TagFieldSpecification` (one to three entries, each a resource type of `network-interface`, `instance` or `auto-scaling-group` with one or two tag keys of 1 to 128 characters) are stored and returned by `DescribeFlowLogs`; no role is looked up and records do not carry the tag values. A request naming a VPC, subnet, network interface, transit gateway or transit gateway attachment that does not exist is refused whole (`InvalidVpcId.NotFound`, `InvalidSubnetId.NotFound`, `InvalidNetworkInterfaceId.NotFound`, `InvalidTransitGatewayID.NotFound`, `InvalidTransitGatewayAttachmentID.NotFound`), dry run or not, and nothing is created, as AWS answers it. So is one for a flow log that is there already, on the same resource with the same settings and destination (`FlowLogAlreadyExists`). `DryRun=true` is answered with `DryRunOperation` once the request is one Floci would carry out, and nothing is created. |
+| CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. The partition flags give the files' prefix, as AWS's [Flow log files](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-path.html) page lists it: `AWSLogs/<account>/vpcflowlogs/<region>/<year>/<month>/<day>/`, a folder for the hour below it with `PerHourPartition`, and `<name>=<value>` folders with `HiveCompatiblePartitions`; the files are plain text whatever `FileFormat` says. `DeliverCrossAccountRole` and `TagFieldSpecification` (one to three entries, each a resource type of `network-interface`, `instance` or `auto-scaling-group` with one or two tag keys of 1 to 128 characters) are stored and returned by `DescribeFlowLogs`; no role is looked up and records do not carry the tag values. A request naming a VPC, subnet, network interface, transit gateway or transit gateway attachment that does not exist is refused whole (`InvalidVpcId.NotFound`, `InvalidSubnetId.NotFound`, `InvalidNetworkInterfaceId.NotFound`, `InvalidTransitGatewayID.NotFound`, `InvalidTransitGatewayAttachmentID.NotFound`), dry run or not, and nothing is created, as AWS answers it. So is one for a flow log that is there already, on the same resource with the same settings and destination (`FlowLogAlreadyExists`). Settings AWS refuses are refused, [see below](#settings-of-a-flow-log). `DryRun=true` is answered with `DryRunOperation` once the request is one Floci would carry out, and nothing is created. |
 | DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. `deliver-log-status`, `flow-log-id`, `log-destination-type`, `log-group-name`, `resource-id`, `traffic-type`, `tag-key` and `tag:<key>` filters are answered from the flow log, and a filter with no values matches nothing. A name AWS does not document is refused with `InvalidParameterValue` instead of listing every flow log. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteFlowLogs | Deletes the named flow logs. One ID that names no flow log of the account and region refuses the request with `InvalidFlowLogId.NotFound`, a malformed one with `InvalidParameterValue`, and none is deleted. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
+
+#### Settings of a flow log
+
+`CreateFlowLogs` refuses these with AWS's code and text, and a stack's `AWS::EC2::FlowLog` fails with them:
+
+| Refused | Code |
+|---|---|
+| A `ResourceType`, `TrafficType`, `LogDestinationType` or `FileFormat` that is none of [those AWS lists](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateFlowLogs.html), in the case AWS writes them; a malformed `ResourceId`; a `LogDestination` that is no ARN; a `LogFormat` that is not `${field}`s separated by spaces | `InvalidParameterValue` |
+| A `MaxAggregationInterval` other than 60 or 600 | `InvalidParameter` |
+| A `LogFormat` with a field neither the [records of a VPC](https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html) nor [those of a transit gateway](https://docs.aws.amazon.com/vpc/latest/tgw/tgw-flow-logs.html) have | `InvalidParameter` |
+| Both `LogGroupName` and `LogDestination`, or neither; a `LogGroupName` for another destination type than `cloud-watch-logs` | `InvalidParameter` |
+| `cloud-watch-logs` without `DeliverLogsPermissionArn`, or with the ARN of something else than a log group | `InvalidParameter` |
+| `s3` with `DeliverLogsPermissionArn`, and `DestinationOptions` for another type than `s3` | `InvalidParameter` |
+| `kinesis-data-firehose` with the ARN of something else, or of a stream in another Region, or with only one of `DeliverLogsPermissionArn` and `DeliverCrossAccountRole` | `InvalidParameter` |
+
+The form of the members is checked first, then whether the resources are there, then the rest. A field Floci has no
+value for is `-` in every record, and the version of a record is the highest of its fields' versions. Flow logs stored
+earlier with such settings stay and are delivered as before; only a field AWS does not have no longer raises the version
+of the record. Two things differ from AWS: without `LogDestinationType`, the type is `s3` when `LogDestination` is not
+the ARN of a log group, where AWS's default is `cloud-watch-logs`; and with IAM enforcement off, or for a delivery
+stream, nobody checks that the destination is there.
 
 With IAM enforcement on, a flow log's files go to its S3 bucket only where the bucket's
 policy lets `delivery.logs.amazonaws.com` read the bucket's ACL (`s3:GetBucketAcl`) and
@@ -3445,7 +3514,7 @@ Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived det
 | Action | Description |
 |--------|-------------|
 | CreateFleet | Creates a fleet of type `instant`, `request` or `maintain` (the default) from up to 50 launch template configurations and their overrides. An `instant` fleet launches its whole target capacity while the request waits and answers its instances; if one launch fails, the others are taken back and the request fails. The other types answer only `fleetId` and launch in the background. `DryRun` is answered once every launch has been resolved. |
-| DescribeFleets | Lists fleets, by `FleetId` or filtered by `activity-status`, `excess-capacity-termination-policy`, `fleet-state`, `replace-unhealthy-instances` and `type`. As on AWS, an `instant` fleet is returned only when its ID is given. |
+| DescribeFleets | Lists fleets, by `FleetId` or filtered by `activity-status`, `excess-capacity-termination-policy`, `fleet-state`, `replace-unhealthy-instances`, `type` and `tag:<key>`. As on AWS, an `instant` fleet is returned only when its ID is given. |
 | DescribeFleetInstances | Lists the running instances of a `request` or `maintain` fleet, optionally filtered by `instance-type`. An `instant` fleet is refused; its instances are in `DescribeFleets`. |
 | DescribeFleetHistory | Lists what happened to a fleet since `StartTime`, optionally by `EventType`: at most its last 1000 events of the last 48 hours. |
 | ModifyFleet | Changes the target capacity and the excess capacity termination policy of a `maintain` fleet that is `submitted` or `active`. `LaunchTemplateConfig` is refused with `UnsupportedOperation`. |

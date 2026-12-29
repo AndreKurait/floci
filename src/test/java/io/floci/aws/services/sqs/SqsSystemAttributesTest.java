@@ -197,6 +197,14 @@ class SqsSystemAttributesTest {
     }
 
     @Test
+    void theDigestIsTheOneAwsAnswers() {
+        assertEquals("5ae4d5d7636402d80f4eb6d213245a88", SqsSystemAttributes.md5(
+                "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1"));
+        assertEquals("9dc4c84e332e7cc292219f7da3f37b84", SqsSystemAttributes.md5(
+                "Root=1-675d3c10-9f8e7d6c5b4a39281706f5e4;Parent=a1b2c3d4e5f60718;Sampled=0"));
+    }
+
+    @Test
     void size_sumsNameTypeAndValue() {
         assertEquals(0, SqsSystemAttributes.size(null));
         assertEquals(14 + 6 + 3, SqsSystemAttributes.size(List.of(string("AWSTraceHeader", "abc"))));

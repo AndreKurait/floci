@@ -11,8 +11,10 @@ import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -297,7 +299,12 @@ class CloudFormationOnFailureTest {
     @ParameterizedTest
     @ValueSource(strings = {"true", "false"})
     void onFailureAndDisableRollbackAreRefusedTogether(String disableRollback) {
-        AwsException refused = refusal("DELETE", disableRollback);
+        MultivaluedMap<String, String> params = creation("DELETE");
+        params.putSingle("DisableRollback", disableRollback);
+        CloudFormationQueryHandler handler = handler();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> handler.handle("CreateStack", params, REGION));
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertGone();
@@ -306,11 +313,14 @@ class CloudFormationOnFailureTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "delete", "RETAIN"})
     void anActionThatIsNotOneOfTheThreeIsRefused(String onFailure) {
-        AwsException refused = refusal(onFailure, null);
-
-        assertEquals("ValidationError", refused.getErrorCode());
-        assertEquals("1 validation error detected: Value '" + onFailure + "' at 'onFailure' failed to satisfy constraint: "
-                + "Member must satisfy enum value set: [DO_NOTHING, ROLLBACK, DELETE]", refused.getMessage());
+        try (Response refused = handler().handle("CreateStack", creation(onFailure), REGION)) {
+            XmlPath answer = XmlPath.from((String) refused.getEntity());
+            assertEquals(400, refused.getStatus());
+            assertEquals("ValidationError", StackSetRequests.value(answer, "Code"));
+            assertEquals("1 validation error detected: Value '" + onFailure
+                    + "' at 'onFailure' failed to satisfy constraint: Member must satisfy enum value set: "
+                    + "[ROLLBACK, DELETE, DO_NOTHING]", StackSetRequests.value(answer, "Message"));
+        }
         assertGone();
     }
 
@@ -330,16 +340,16 @@ class CloudFormationOnFailureTest {
         service.executeChangeSetForRequest(STACK, "retry", REGION, true, null).get(10, TimeUnit.SECONDS);
     }
 
-    private AwsException refusal(String onFailure, String disableRollback) {
+    private CloudFormationQueryHandler handler() {
+        return new CloudFormationQueryHandler(service, mock(StackSetService.class));
+    }
+
+    private static MultivaluedMap<String, String> creation(String onFailure) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("StackName", STACK);
         params.putSingle("TemplateBody", FAILING);
         params.putSingle("OnFailure", onFailure);
-        if (disableRollback != null) {
-            params.putSingle("DisableRollback", disableRollback);
-        }
-        CloudFormationQueryHandler handler = new CloudFormationQueryHandler(service, mock(StackSetService.class));
-        return assertThrows(AwsException.class, () -> handler.handle("CreateStack", params, REGION));
+        return params;
     }
 
     /** The name is free, now and for a restart, which reads what was stored. */

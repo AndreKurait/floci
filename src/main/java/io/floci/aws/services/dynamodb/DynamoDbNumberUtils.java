@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -189,8 +190,8 @@ final class DynamoDbNumberUtils {
     }
 
     /**
-     * Recursively normalizes all N-type number attribute values in the given item and
-     * puts set members in DynamoDB's order. Returns a new ObjectNode. Input must be a
+     * Recursively normalizes all N-type number attribute values in the given item, makes a
+     * boolean of a BOOL or NULL flag written as a string, and puts set members in DynamoDB's order. Returns a new ObjectNode. Input must be a
      * DynamoDB item where attribute values are DynamoDB typed values (e.g. {S: "x"}, {N: "42"}).
      */
     static ObjectNode normalizeNumbersInItem(JsonNode item) {
@@ -215,6 +216,12 @@ final class DynamoDbNumberUtils {
         // DynamoDB stores a NULL flag written as a string as true.
         if (attr.path("NULL").isString()) {
             return JsonNodeFactory.instance.objectNode().put("NULL", true);
+        }
+
+        // It reads a BOOL written as a string too, and answers a boolean.
+        if (attr.path("BOOL").isString()) {
+            Boolean read = JsonBooleanCoercion.deserialized(attr.get("BOOL"));
+            return read == null ? attr : JsonNodeFactory.instance.objectNode().put("BOOL", read);
         }
 
         if (attr.has("N")) {

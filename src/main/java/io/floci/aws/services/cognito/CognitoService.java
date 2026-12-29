@@ -144,6 +144,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final Duration MAX_REFRESH_TOKEN_VALIDITY = Duration.ofDays(3650);
     static final List<String> DEFAULT_EXPLICIT_AUTH_FLOWS =
             List.of("ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_CUSTOM_AUTH");
+    /** The policy AWS gives a pool created without one. How long a temporary password lasts isn't chosen in it. */
+    public static final Map<String, Object> DEFAULT_PASSWORD_POLICY = Map.of("MinimumLength", 8,
+            "RequireUppercase", true, "RequireLowercase", true, "RequireNumbers", true, "RequireSymbols", true);
+    private static final String PASSWORD_REFUSED = "Password does not conform to policy: ";
+    private static final String SIGN_UP_PASSWORD_REFUSED = "Password did not conform with policy: ";
+    private static final String CREATED_PASSWORD_REFUSED = "Password did not conform with password policy: ";
     private static final String COGNITO_PASSWORD_SYMBOLS =
             "^$*.[]{}()?\"!@#%&/\\,><':;|_~`=+-";
     private static final int GENERATED_PASSWORD_MINIMUM_LENGTH = 8;
@@ -597,6 +603,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         pool.setArn(regionResolver.buildArn("cognito-idp", region, CognitoResourceType.USER_POOL.prefix() + id));
         pool.setClientIdOverride(getClientIdOverride(userPoolTags));
         pool.setClientSecretOverride(ReservedTags.extractOverrideCognitoClientSecret(userPoolTags));
+        pool.setPolicies(Map.of("PasswordPolicy", DEFAULT_PASSWORD_POLICY));
         populateUserPool(pool, request);
         String senderKey = customSenderKey(pool);
         if (senderKey != null) {
@@ -817,27 +824,33 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * failed to satisfy constraint: Member must have value greater than or equal to 6").
      *
      * <p>{@code TemporaryPasswordValidityDays} defaults to 7 (the one default the API reference
-     * documents explicitly).
+     * documents explicitly). {@link #DEFAULT_PASSWORD_POLICY} is stored as it stands, as in a pool created
+     * without a policy.
      *
      * <p>RequireUppercase, RequireLowercase, RequireNumbers and RequireSymbols are deliberately
      * left alone: absence means "not required", which {@link CognitoReportedSettings#policies} reports
      * as false.
      *
-     * <p>Deliberately does not fabricate a {@code PasswordPolicy} for a pool that supplies none
-     * at all — every other test and fixture in this codebase creates pools that way, relying on
-     * "no policy configured" meaning no password validation, and defaulting one into existence
-     * here would enforce it retroactively on all of them. Whether an unconfigured pool should
-     * get AWS's default policy is tracked separately (hectorvent's follow-up on #2066).
+     * <p>Policies without a {@code PasswordPolicy} keep the pool's own: a new pool has
+     * {@link #DEFAULT_PASSWORD_POLICY}, and one stored before pools got it has none.
      */
     @SuppressWarnings("unchecked")
-    private void normalizePasswordPolicy(UserPool pool) {
-        Map<String, Object> policies = pool.getPolicies();
-        if (policies == null || !(policies.get("PasswordPolicy") instanceof Map<?, ?> raw)) {
+    private void setPolicies(UserPool pool, Map<String, Object> requested) {
+        Map<String, Object> policies = requested == null ? Map.of() : requested;
+        if (!(policies.get("PasswordPolicy") instanceof Map<?, ?> raw)) {
+            Map<String, Object> kept = new HashMap<>(policies);
+            kept.remove("PasswordPolicy");
+            if (pool.getPolicies() != null && pool.getPolicies().get("PasswordPolicy") instanceof Map<?, ?> own) {
+                kept.put("PasswordPolicy", own);
+            }
+            pool.setPolicies(kept);
             return;
         }
         Map<String, Object> passwordPolicy = new HashMap<>((Map<String, Object>) raw);
         validatePasswordPolicy(passwordPolicy);
-        passwordPolicy.putIfAbsent("TemporaryPasswordValidityDays", DEFAULT_TEMPORARY_PASSWORD_DAYS);
+        if (!DEFAULT_PASSWORD_POLICY.equals(raw)) {
+            passwordPolicy.putIfAbsent("TemporaryPasswordValidityDays", DEFAULT_TEMPORARY_PASSWORD_DAYS);
+        }
         Map<String, Object> normalized = new HashMap<>(policies);
         normalized.put("PasswordPolicy", passwordPolicy);
         pool.setPolicies(normalized);
@@ -846,8 +859,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /**
      * Gives a pool without a {@code SignInPolicy} AWS's default, {@code PASSWORD} alone. DescribeUserPool on
      * AWS reports {@code {"AllowedFirstAuthFactors": ["PASSWORD"]}} for a pool created without one, on any
-     * tier. Unlike {@link #normalizePasswordPolicy}, defaulting this one enforces nothing new: a pool with no
-     * sign-in policy already offers only password challenges.
+     * tier. A pool with no sign-in policy already offers only password challenges.
      */
     private static void defaultSignInPolicy(UserPool pool) {
         Map<String, Object> policies = pool.getPolicies() == null ? new HashMap<>() : new HashMap<>(pool.getPolicies());
@@ -934,8 +946,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     @SuppressWarnings("unchecked")
     private void populateUserPool(UserPool pool, Map<String, Object> request) {
         if (request.containsKey("Policies")) {
-            pool.setPolicies((Map<String, Object>) request.get("Policies"));
-            normalizePasswordPolicy(pool);
+            setPolicies(pool, (Map<String, Object>) request.get("Policies"));
         }
         defaultSignInPolicy(pool);
         if (request.containsKey("DeletionProtection")) pool.setDeletionProtection((String) request.get("DeletionProtection"));
@@ -1534,6 +1545,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (client.getSupportedIdentityProviders().isEmpty()) {
             client.setSupportedIdentityProviders(List.of("COGNITO"));
         }
+        requireExistingScopes(userPoolId, client.getAllowedOAuthScopes(), List.of());
         client.setClientId(clientId);
         client.setUserPoolId(userPoolId);
         client.setGenerateSecret(generateSecret);
@@ -1559,6 +1571,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         synchronized (poolLock(userPoolId)) {
             // Deleted meanwhile, the pool would leave this client to the next one of its id.
             describeUserPoolRefusingSilently(userPoolId);
+            requireExistingProviders(userPoolId, client.getSupportedIdentityProviders(), List.of());
             clientStore.put(clientId, client);
         }
         LOG.infov("Created User Pool Client: {0} for pool {1}", clientId, userPoolId);
@@ -1782,6 +1795,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     idTokenValidity, logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
                     enableTokenRevocation, authSessionValidity, enablePropagateAdditionalUserContextData);
+            requireExistingScopes(userPoolId, settings.getAllowedOAuthScopes(),
+                    normalizeStringList(stored.getAllowedOAuthScopes()));
+            requireExistingProviders(userPoolId, settings.getSupportedIdentityProviders(),
+                    normalizeStringList(stored.getSupportedIdentityProviders()));
             UserPoolClient client = copyOf(stored);
             copyUserPoolClientSettings(settings, client);
 
@@ -1790,6 +1807,50 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             LOG.infov("Updated User Pool Client: {0} for pool {1}", clientId, userPoolId);
             return client;
         }
+    }
+
+    /**
+     * Refuses a scope that no resource server of the pool defines. One the client {@code held} already is not asked
+     * again: a client keeps the scopes that its resource server drops.
+     */
+    private void requireExistingScopes(String userPoolId, List<String> scopes, List<String> held) {
+        Set<String> defined = null;
+        for (String scope : scopes) {
+            if (isBuiltInScope(scope) || held.contains(scope)) {
+                continue;
+            }
+            if (defined == null) {
+                defined = resourceServerScopes(userPoolId);
+            }
+            if (!defined.contains(scope)) {
+                throw new AwsException("ScopeDoesNotExistException", "Invalid scope requested: " + scope, 400);
+            }
+        }
+    }
+
+    private Set<String> resourceServerScopes(String userPoolId) {
+        Set<String> scopes = new HashSet<>();
+        for (ResourceServer server : listResourceServers(userPoolId)) {
+            for (ResourceServerScope scope : server.getScopes()) {
+                scopes.add(server.getIdentifier() + "/" + scope.getScopeName());
+            }
+        }
+        return scopes;
+    }
+
+    /** Refuses an identity provider that the pool does not have, but for one the client {@code held} already. */
+    private void requireExistingProviders(String userPoolId, List<String> providers, List<String> held) {
+        for (String provider : providers) {
+            if (!held.contains(provider) && !hasProvider(userPoolId, provider)) {
+                throw new AwsException("InvalidParameterException",
+                        "The provider " + provider + " does not exist for User Pool " + userPoolId + ".", 400);
+            }
+        }
+    }
+
+    private boolean hasProvider(String userPoolId, String provider) {
+        return "COGNITO".equals(provider)
+                || identityProviderStore.get(identityProviderKey(userPoolId, provider)).isPresent();
     }
 
     /**
@@ -1817,13 +1878,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /**
      * Puts back the settings {@link #userPoolClientSettings} copied, exactly as they were, which
      * {@link #updateUserPoolClient} cannot do since it applies a create's defaults and normalization.
-     * The client's id, secrets and branding stay as they are now.
+     * An identity provider deleted since then stays out. The client's id, secrets and branding stay as
+     * they are now.
      */
     public UserPoolClient restoreUserPoolClientSettings(UserPoolClient settings) {
         UserPoolClient restored;
         synchronized (poolLock(settings.getUserPoolId())) {
             restored = copyOf(describeUserPoolClient(settings.getUserPoolId(), settings.getClientId()));
             copyUserPoolClientSettings(copyOf(settings), restored);
+            restored.setSupportedIdentityProviders(normalizeStringList(restored.getSupportedIdentityProviders())
+                    .stream().filter(provider -> hasProvider(settings.getUserPoolId(), provider)).toList());
             restored.setLastModifiedDate(System.currentTimeMillis() / 1000L);
             clientStore.put(restored.getClientId(), restored);
         }
@@ -2186,10 +2250,24 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /**
+     * Deletes the provider and takes it out of the app clients that name it, as AWS does. A later provider of the
+     * same name then signs nobody in to them until they name it again.
+     */
     public void deleteIdentityProvider(String userPoolId, String providerName) {
-        synchronized (identityProviderLock) {
+        synchronized (poolLock(userPoolId)) {
             describeIdentityProvider(userPoolId, providerName);
-            identityProviderStore.delete(identityProviderKey(userPoolId, providerName));
+            for (UserPoolClient stored : listUserPoolClients(userPoolId)) {
+                List<String> left = new ArrayList<>(normalizeStringList(stored.getSupportedIdentityProviders()));
+                if (left.remove(providerName)) {
+                    UserPoolClient client = copyOf(stored);
+                    client.setSupportedIdentityProviders(left);
+                    clientStore.put(client.getClientId(), client);
+                }
+            }
+            synchronized (identityProviderLock) {
+                identityProviderStore.delete(identityProviderKey(userPoolId, providerName));
+            }
         }
     }
 
@@ -2856,9 +2934,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 ? temporaryPassword : generateTemporaryPassword(pool);
         // Checked and sent before the stored user changes, so a refused password or a failed
         // delivery leaves the user's current temporary password working.
-        validatePasswordAgainstPolicy(pool, existing, password);
+        validatePasswordAgainstPolicy(pool, existing, password, CREATED_PASSWORD_REFUSED);
         deliverInvitation(pool, existing, new Invitation(password, deliveryMediums, customMessage));
-        updateUserPassword(existing, password);
+        updateUserPassword(existing, password, CREATED_PASSWORD_REFUSED);
         existing.setTemporaryPassword(true);
         existing.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         userStore.put(userKey(userPoolId, existing.getUsername()), existing);
@@ -2984,7 +3062,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
 
         if (password != null) {
-            updateUserPassword(user, password);
+            updateUserPassword(user, password, CREATED_PASSWORD_REFUSED);
             user.setTemporaryPassword(true);
             user.setUserStatus("FORCE_CHANGE_PASSWORD");
         } else {
@@ -3138,7 +3216,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             user.getAttributes().put("sub", UUID.randomUUID().toString());
         }
         if (password != null && !password.isEmpty()) {
-            updateUserPassword(user, password);
+            // "If the password doesn't meet the password policy that you configured, Amazon Cognito still accepts the
+            // password so that it can continue to migrate the user."
+            setUserPassword(describeUserPool(userPoolId), user, password);
             user.setTemporaryPassword(false);
         }
         user.setUserStatus(finalUserStatus == null ? "CONFIRMED" : finalUserStatus);
@@ -3532,7 +3612,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private void adminSetUserPasswordUnderUserLock(String userPoolId, String username, String password,
                                                     boolean permanent) {
         CognitoUser user = adminGetUser(userPoolId, username);
-        updateUserPassword(user, password);
+        updateUserPassword(user, password, PASSWORD_REFUSED);
         user.setTemporaryPassword(!permanent);
         user.setUserStatus(permanent ? "CONFIRMED" : "FORCE_CHANGE_PASSWORD");
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
@@ -4882,7 +4962,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         CognitoUser user = new CognitoUser();
         user.setUsername(canonicalUsername);
         user.setUserPoolId(userPoolId);
-        updateUserPassword(user, password);
+        updateUserPassword(user, password, SIGN_UP_PASSWORD_REFUSED);
         user.setUserStatus("UNCONFIRMED");
         user.getAttributes().putAll(resolvedAttributes);
 
@@ -4905,17 +4985,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             user.getAttributes().put("phone_number_verified", "true");
         }
 
-        DeliveryTarget deliveryTarget = null;
-        boolean requiresConfirmationCode =
-                !preSignUp.autoConfirmUser() && verificationCodeService != null
-                        && messageDispatcher != null && isSignUpConfirmationEnabled(pool);
-        if (requiresConfirmationCode) {
-            deliveryTarget = resolveSignUpDeliveryTarget(pool, user);
-            if (deliveryTarget == null) {
-                throw new AwsException("InvalidParameterException",
-                        "Cannot confirm user because email or phone_number is missing", 400);
-            }
-        }
+        // A user without an auto-verified attribute signs up too, and is sent no code.
+        DeliveryTarget deliveryTarget = !preSignUp.autoConfirmUser() && verificationCodeService != null
+                && messageDispatcher != null ? resolveSignUpDeliveryTarget(pool, user) : null;
 
         // Capture trigger data before publishing the live, mutable user to admin requests.
         CognitoUser triggerUser = MAPPER.convertValue(user, CognitoUser.class);
@@ -4934,7 +5006,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         LOG.infov("Signed up user {0} in pool {1} (status={2})",
                 username, userPoolId, user.getUserStatus());
 
-        if (requiresConfirmationCode) {
+        if (deliveryTarget != null) {
             try {
                 String code = issueSignUpCode(pool, triggerUser, deliveryTarget);
                 if (!sendThroughCustomEmailSender(pool, client.getClientId(), triggerUser,
@@ -5059,7 +5131,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         CognitoUser user = adminGetUser(client.getUserPoolId(), username);
         requireUnconfirmed(user);
         String attribute = null;
-        if (verificationCodeService != null && isSignUpConfirmationEnabled(pool)) {
+        if (verificationCodeService != null) {
             DeliveryTarget target = resolveSignUpDeliveryTarget(pool, user);
             String destination;
             try {
@@ -5073,7 +5145,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                             }
                         });
             } catch (VerificationCodeException e) {
-                throw mapVerificationCodeException(e);
+                // Who was sent no code is confirmed by an administrator or the pre sign-up function.
+                throw e.getKind() == VerificationCodeException.Kind.NOT_FOUND
+                        ? expiredCode() : mapVerificationCodeException(e);
             }
 
             if (target != null) {
@@ -5126,11 +5200,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         UserPoolClient client = describeUserPoolClient(clientId);
         UserPool pool = describeUserPool(client.getUserPoolId());
         CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
-        requireUnconfirmed(user);
         if (!isSignUpConfirmationEnabled(pool)) {
-            throw new AwsException("InvalidParameterException",
-                    "User pool does not have sign-up confirmation delivery configured", 400);
+            throw new AwsException("NotAuthorizedException",
+                    "Cannot resend codes. Auto verification not turned on.", 400);
         }
+        requireUnconfirmed(user);
 
         DeliveryTarget deliveryTarget = resolveSignUpDeliveryTarget(pool, user);
         if (deliveryTarget == null) {
@@ -6010,7 +6084,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw CognitoErrors.incorrectCredentials();
         }
 
-        updateUserPassword(user, proposedPassword);
+        updateUserPassword(user, proposedPassword, PASSWORD_REFUSED);
         user.setTemporaryPassword(false);
         user.setUserStatus("CONFIRMED");
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
@@ -7348,13 +7422,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
         }
 
-        Set<String> validCustomScopes = new HashSet<>();
-        for (ResourceServer server : listResourceServers(userPoolId)) {
-            for (ResourceServerScope serverScope : server.getScopes()) {
-                validCustomScopes.add(server.getIdentifier() + "/" + serverScope.getScopeName());
-            }
-        }
-
+        Set<String> validCustomScopes = resourceServerScopes(userPoolId);
         for (String scope : effectiveScopes) {
             if (isBuiltInScope(scope)) {
                 continue;
@@ -7793,9 +7861,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return Digests.sha256Hex(password);
     }
 
-    private void updateUserPassword(CognitoUser user, String password) {
+    private void updateUserPassword(CognitoUser user, String password, String refused) {
         UserPool pool = describeUserPool(user.getUserPoolId());
-        validatePasswordAgainstPolicy(pool, user, password);
+        validatePasswordAgainstPolicy(pool, user, password, refused);
+        setUserPassword(pool, user, password);
+    }
+
+    private void setUserPassword(UserPool pool, CognitoUser user, String password) {
         String previousPasswordHash = user.getPasswordHash();
         String passwordHash = hashPassword(password);
         String saltHex = CognitoSrpHelper.generateSalt();
@@ -7838,11 +7910,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * The policy's days. AWS reads 0 as not given, and the older {@code UnusedAccountValidityDays} "is effective until
      * you set a value for TemporaryPasswordValidityDays"
      * (<a href="https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_AdminCreateUserConfigType.html">
-     * AdminCreateUserConfigType</a>). A stored policy has the default filled in, which can't be told from a chosen 7:
-     * the longer of the two counts then.
+     * AdminCreateUserConfigType</a>). A policy given without days is stored with the default, which can't be told from
+     * a chosen 7: the longer of the two counts then.
      */
     @SuppressWarnings("unchecked")
-    private int temporaryPasswordValidityDays(UserPool pool) {
+    static int temporaryPasswordValidityDays(UserPool pool) {
         int days = pool.getPolicies() != null && pool.getPolicies().get("PasswordPolicy") instanceof Map<?, ?> policy
                 ? policyInt((Map<String, Object>) policy, "TemporaryPasswordValidityDays") : 0;
         int unused = pool.getAdminCreateUserConfig() == null ? 0
@@ -7854,31 +7926,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     @SuppressWarnings("unchecked")
-    private void validatePasswordAgainstPolicy(UserPool pool, CognitoUser user, String password) {
+    private void validatePasswordAgainstPolicy(UserPool pool, CognitoUser user, String password, String refused) {
         Map<String, Object> policies = pool.getPolicies();
         if (policies == null || !(policies.get("PasswordPolicy") instanceof Map<?, ?> rawPolicy)) {
             return;
         }
 
         Map<String, Object> policy = (Map<String, Object>) rawPolicy;
-        boolean invalid = password == null
-                || password.length() < policyInt(policy, "MinimumLength")
-                || policyBoolean(policy, "RequireUppercase")
-                    && password.codePoints().noneMatch(Character::isUpperCase)
-                || policyBoolean(policy, "RequireLowercase")
-                    && password.codePoints().noneMatch(Character::isLowerCase)
-                || policyBoolean(policy, "RequireNumbers")
-                    && password.codePoints().noneMatch(Character::isDigit)
-                || policyBoolean(policy, "RequireSymbols")
-                    && password.codePoints().noneMatch(
-                            codePoint -> COGNITO_PASSWORD_SYMBOLS.indexOf(codePoint) >= 0);
-
-        if (invalid) {
-            throw new AwsException(
-                    "InvalidPasswordException",
-                    "Password does not conform to the configured password policy.",
-                    400
-            );
+        String missing = missingFromPassword(policy, password);
+        if (missing != null) {
+            throw new AwsException("InvalidPasswordException", refused + missing, 400);
         }
 
         String passwordHash = password == null ? "" : hashPassword(password);
@@ -7903,6 +7960,28 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     400
             );
         }
+    }
+
+    /** The first rule of the policy the password breaks, in AWS's words, or null. */
+    private static String missingFromPassword(Map<String, Object> policy, String password) {
+        if (password == null || password.length() < policyInt(policy, "MinimumLength")) {
+            return "Password not long enough";
+        }
+        if (policyBoolean(policy, "RequireUppercase") && password.codePoints().noneMatch(Character::isUpperCase)) {
+            return "Password must have uppercase characters";
+        }
+        if (policyBoolean(policy, "RequireLowercase") && password.codePoints().noneMatch(Character::isLowerCase)) {
+            return "Password must have lowercase characters";
+        }
+        if (policyBoolean(policy, "RequireNumbers") && password.codePoints().noneMatch(Character::isDigit)) {
+            return "Password must have numeric characters";
+        }
+        // "Non-leading, non-trailing space characters" count among the symbols.
+        if (policyBoolean(policy, "RequireSymbols") && password.strip().codePoints().noneMatch(
+                codePoint -> codePoint == ' ' || COGNITO_PASSWORD_SYMBOLS.indexOf(codePoint) >= 0)) {
+            return "Password must have symbol characters";
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -7975,7 +8054,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         + "' failed to satisfy constraint: Member must be an integer");
     }
 
-    private boolean policyBoolean(Map<String, Object> policy, String key) {
+    private static boolean policyBoolean(Map<String, Object> policy, String key) {
         Object value = policy.get(key);
         return value instanceof Boolean booleanValue
                 ? booleanValue
@@ -8851,6 +8930,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 400);
     }
 
+    private static AwsException expiredCode() {
+        return new AwsException("ExpiredCodeException", "Invalid code provided, please request a code again.", 400);
+    }
+
     private boolean isSignUpConfirmationEnabled(UserPool pool) {
         return pool.getAutoVerifiedAttributes() != null
                 && !pool.getAutoVerifiedAttributes().isEmpty();
@@ -8905,8 +8988,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return switch (e.getKind()) {
             case MISMATCH, NOT_FOUND -> new AwsException("CodeMismatchException",
                     "Invalid verification code provided, please try again.", 400);
-            case EXPIRED -> new AwsException("ExpiredCodeException",
-                    "Invalid code provided, please request a code again.", 400);
+            case EXPIRED -> expiredCode();
             case RATE_LIMIT -> new AwsException("LimitExceededException",
                     "Attempt limit exceeded, please try again later", 400);
         };

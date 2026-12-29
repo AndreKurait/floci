@@ -31,6 +31,7 @@ import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
+import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Image;
 import io.floci.aws.services.ec2.model.Instance;
@@ -97,6 +98,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.awaitility.Awaitility;
 import org.bouncycastle.openssl.PEMKeyPair;
@@ -1188,6 +1190,60 @@ class Ec2ServiceTest {
         assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isEmpty());
         vpcs.delete("222222222222/us-east-1::vpc-default");
         assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isPresent());
+    }
+
+    /** A template stored with values that are refused now keeps them, and so does a version made from it. */
+    @Test
+    void aVersionOfATemplateStoredWithARefusedValueIsMade() {
+        LaunchTemplateData.MetadataOptions metadata = new LaunchTemplateData.MetadataOptions();
+        metadata.setHttpTokens("on");
+        LaunchTemplateData data = new LaunchTemplateData();
+        data.setMetadataOptions(metadata);
+        LaunchTemplate stored = new LaunchTemplate();
+        stored.setLaunchTemplateId("lt-0123456789abcdef0");
+        stored.setLaunchTemplateName("my template");
+        stored.setRegion("us-east-1");
+        stored.setData(data);
+        InMemoryStorage<String, LaunchTemplate> templates = new InMemoryStorage<>();
+        templates.put("000000000000/us-east-1::lt-0123456789abcdef0", stored);
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-launch-templates.json",
+                new AccountAwareStorageBackend<>(templates, null, "000000000000"))));
+        LaunchTemplateData asked = new LaunchTemplateData();
+        asked.setInstanceType("t3.small");
+
+        LaunchTemplate version = service.createLaunchTemplateVersion("us-east-1", null, "my template", "$Latest",
+                asked);
+
+        assertEquals("2", version.getLatestVersionNumber());
+        assertEquals("on", version.getData().getMetadataOptions().getHttpTokens());
+        assertEquals("t3.small", version.getData().getInstanceType());
+    }
+
+    /** Default VPCs and subnets from before their IDs were the account's keep their names, and their flow logs. */
+    @ParameterizedTest
+    @CsvSource({"VPC, vpc-default", "VPC, vpc-default-us-east-1", "Subnet, subnet-default-a"})
+    void aDefaultNetworkStoredUnderANameGetsItsFlowLog(String type, String id) {
+        InMemoryStorage<String, Vpc> vpcs = new InMemoryStorage<>();
+        InMemoryStorage<String, Subnet> subnets = new InMemoryStorage<>();
+        vpcs.put("000000000000/us-east-1::" + id, new Vpc());
+        subnets.put("000000000000/us-east-1::" + id, new Subnet());
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of(
+                "ec2-vpcs.json", new AccountAwareStorageBackend<>(vpcs, null, "000000000000"),
+                "ec2-subnets.json", new AccountAwareStorageBackend<>(subnets, null, "000000000000"))));
+        FlowLogService flowLogs = new FlowLogService(service, mock(FlowLogBucketAccess.class),
+                new InMemoryStorage<>());
+        Ec2QueryHandler handler = new Ec2QueryHandler(service, mock(EmulatorConfig.class), flowLogs,
+                mock(Ec2EbsEncryptionService.class), mock(Ec2BlockPublicAccessService.class),
+                mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"));
+        MultivaluedMap<String, String> asked = new MultivaluedHashMap<>(Map.of("ResourceType", type,
+                "ResourceId.1", id, "TrafficType", "ALL", "LogDestinationType", "s3",
+                "LogDestination", "arn:aws:s3:::flows"));
+
+        Response response = handler.handle("CreateFlowLogs", asked, "us-east-1");
+
+        assertEquals(200, response.getStatus());
+        assertEquals(List.of(id), flowLogs.describeFlowLogs("us-east-1", List.of()).stream()
+                .map(FlowLog::getResourceId).toList());
     }
 
     @Test
@@ -6909,17 +6965,17 @@ class Ec2ServiceTest {
         legacy.setVpcId("vpc-0legacy000000000");
         legacy.setRegion("us-east-1");
         NatGatewayAddress address = new NatGatewayAddress();
-        address.setNetworkInterfaceId("eni-0legacy000000000");
+        address.setNetworkInterfaceId("eni-0123456789abcdef0");
         address.setPrivateIp("10.0.0.5");
         legacy.getNatGatewayAddresses().add(address);
         rawGateways.put("us-east-1::nat-0legacy000000000", legacy);
 
         NetworkInterface ni = service.describeNetworkInterfaces(service.callerAccountId(), "us-east-1",
-                List.of("eni-0legacy000000000"), Map.of()).networkInterfaces().getFirst();
+                List.of("eni-0123456789abcdef0"), Map.of()).networkInterfaces().getFirst();
         assertEquals("nat_gateway", ni.getInterfaceType());
         assertEquals("us-east-1a", ni.getAvailabilityZone());
         AwsException e = assertThrows(AwsException.class, () -> service.describeNetworkInterfaces(
-                "999999999999", "us-east-1", List.of("eni-0legacy000000000"), Map.of()));
+                "999999999999", "us-east-1", List.of("eni-0123456789abcdef0"), Map.of()));
         assertEquals("InvalidNetworkInterfaceID.NotFound", e.getErrorCode());
     }
 
@@ -10896,7 +10952,7 @@ class Ec2ServiceTest {
         Ec2Service service = mockModeService();
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.describeKeyPairs("us-east-1", List.of(), List.of("key-missing")));
+                () -> service.describeKeyPairs("us-east-1", List.of(), List.of("key-0123456789abcdef0")));
         assertEquals("InvalidKeyPair.NotFound", error.getErrorCode());
     }
 
@@ -17885,7 +17941,7 @@ class Ec2ServiceTest {
         service.deleteLaunchTemplateVersions("us-east-1", template.getLaunchTemplateId(), null, List.of("2"), false);
         AwsException error = assertThrows(AwsException.class, () -> service.resolveLaunchTemplateData(
                 "us-east-1", template.getLaunchTemplateId(), null, "2"));
-        assertEquals("InvalidLaunchTemplateVersion.NotFound", error.getErrorCode());
+        assertEquals("InvalidLaunchTemplateId.VersionNotFound", error.getErrorCode());
         assertNotNull(service.resolveLaunchTemplateData("us-east-1", template.getLaunchTemplateId(), null, "1"));
     }
 

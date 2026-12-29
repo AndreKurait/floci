@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.S3TablesCatalogAccess;
 import io.floci.aws.services.glue.iceberg.GlueIcebergCatalog;
 import io.floci.aws.services.glue.iceberg.GlueIcebergTokens;
 import io.floci.aws.services.glue.iceberg.IcebergRestException;
@@ -69,6 +70,8 @@ class AthenaIcebergStatementsTest {
     @BeforeEach
     void setUp() {
         catalog = Mockito.mock(GlueIcebergCatalog.class);
+        when(catalog.tableReader(anyString(), anyString(), anyString()))
+                .thenReturn(S3TablesCatalogAccess.Reader.CALLER);
         glue = Mockito.mock(GlueService.class);
         s3 = Mockito.mock(S3Service.class);
         tokens = Mockito.mock(GlueIcebergTokens.class);
@@ -283,6 +286,33 @@ class AthenaIcebergStatementsTest {
         assertThrows(IcebergRestException.class, () -> attachment("SELECT * FROM orders"));
 
         verify(tokens, never()).mint(anyString(), anyString(), any(), any());
+    }
+
+    /**
+     * Under Lake Formation's access control the registered role reads a table for a caller with a permission on its
+     * data, and nobody for one without. The table a statement changes is its caller's to read and write.
+     */
+    @Test
+    void anAttachmentSaysWhichTablesTheRegisteredRoleReads() {
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any(), any())).thenReturn("tok");
+        when(catalog.tableLocation(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+        s3Table("lake", "sales", "orders");
+        s3Table("lake", "sales", "secret");
+        s3Table("lake", "ops", "runs");
+        String role = "arn:aws:iam::111122223333:role/vends";
+        when(catalog.tableReader("s3tablescatalog:lake", "ops", "runs"))
+                .thenReturn(new S3TablesCatalogAccess.Reader(true, role));
+        when(catalog.tableReader("s3tablescatalog:lake", "sales", "secret"))
+                .thenReturn(S3TablesCatalogAccess.Reader.NOBODY);
+
+        AthenaIcebergStatements.S3TablesAttachment read = attachment("SELECT * FROM orders, ops.runs, secret");
+        assertEquals(Set.of("s3://sales-orders", "s3://ops-runs"), Set.copyOf(read.locations()));
+        assertEquals(Map.of("s3://ops-runs", role), read.vended());
+        AthenaIcebergStatements.S3TablesAttachment write = attachment("INSERT INTO secret SELECT * FROM ops.runs");
+        assertEquals(Set.of("s3://sales-secret", "s3://ops-runs"), Set.copyOf(write.locations()));
+        assertEquals(Map.of("s3://ops-runs", role), write.vended());
+        assertEquals("s3://sales-secret", write.written());
+        assertEquals(Map.of(), attachment("INSERT INTO ops.runs SELECT * FROM ops.runs").vended());
     }
 
     private AthenaIcebergStatements.S3TablesAttachment attachment(String query) {

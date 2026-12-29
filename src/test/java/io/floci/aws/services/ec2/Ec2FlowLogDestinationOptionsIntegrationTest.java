@@ -108,7 +108,8 @@ class Ec2FlowLogDestinationOptionsIntegrationTest {
                 "ResourceType", "VPC",
                 "TrafficType", "ALL",
                 "LogDestinationType", "cloud-watch-logs",
-                "LogGroupName", "flow-logs-group")
+                "LogGroupName", "flow-logs-group",
+                "DeliverLogsPermissionArn", "arn:aws:iam::000000000000:role/flow-logs-role")
             .statusCode(200).extract().path("CreateFlowLogsResponse.flowLogIdSet.item");
 
         ec2("DescribeFlowLogs", "FlowLogId.1", flowLogId)

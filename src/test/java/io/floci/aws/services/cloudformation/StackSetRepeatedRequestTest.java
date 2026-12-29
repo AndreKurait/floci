@@ -71,7 +71,7 @@ class StackSetRepeatedRequestTest {
         requests.assertRefused("CreateStackInstances",
                 instances("OperationId", "create-1", "Regions.member.2", "us-west-2"),
                 "OperationIdAlreadyExistsException", "Operation with Id create-1 already exists");
-        requests.assertRefused("DeleteStackInstances", instances("OperationId", "create-1"),
+        requests.assertRefused("DeleteStackInstances", instances("OperationId", "create-1", "RetainStacks", "false"),
                 "OperationIdAlreadyExistsException", "Operation with Id create-1 already exists");
         assertEquals(List.of("create-1"), operations());
         assertEquals(1, service.listStackInstances(SET, null, null).size());

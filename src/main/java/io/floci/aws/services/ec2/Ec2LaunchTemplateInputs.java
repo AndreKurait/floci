@@ -333,6 +333,7 @@ public final class Ec2LaunchTemplateInputs {
             cpuOptions.setCoreCount(intParam(p, prefix + "CpuOptions.CoreCount"));
             cpuOptions.setThreadsPerCore(intParam(p, prefix + "CpuOptions.ThreadsPerCore"));
             cpuOptions.setAmdSevSnp(p.getFirst(prefix + "CpuOptions.AmdSevSnp"));
+            cpuOptions.setNestedVirtualization(p.getFirst(prefix + "CpuOptions.NestedVirtualization"));
             data.setCpuOptions(cpuOptions);
         }
         Boolean enclaved = boolParam(p, prefix + "EnclaveOptions.Enabled");
