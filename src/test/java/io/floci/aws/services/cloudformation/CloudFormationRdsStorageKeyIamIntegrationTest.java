@@ -22,8 +22,8 @@ import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The key of a stack's DB cluster, new or restored, or of its DB instance is used as who the stack acts as: its
- * service role, or the caller of the operation without one.
+ * The key of a stack's DB cluster of RDS, DocumentDB or Neptune, new or restored, or of its DB instance is used as who
+ * the stack acts as: its service role, or the caller of the operation without one.
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
@@ -56,12 +56,92 @@ class CloudFormationRdsStorageKeyIamIntegrationTest extends CloudFormationEnforc
         }
     }
 
-    private void assertNeedsTheKey(String key, String template) {
+    // Catches: a stack that makes a DocumentDB cluster, or restores one, under a key its caller may not use.
+    @Test
+    void aStacksDocumentDbClusterNeedsItToo() {
+        String key = key();
+        assertNeedsTheKey(key, documents(OWNER + ", \"StorageEncrypted\": true, \"KmsKeyId\": \"" + key + "\""));
+        try (RdsClient rds = rds()) {
+            rds.createDBCluster(request -> request.dbClusterIdentifier("source").engine("docdb")
+                    .masterUsername("dbadmin").masterUserPassword("password123").storageEncrypted(true).kmsKeyId(key));
+            rds.createDBClusterSnapshot(request -> request.dbClusterIdentifier("source")
+                    .dbClusterSnapshotIdentifier("source"));
+            assertNeedsTheKey(key, documents("\"SnapshotIdentifier\": \"source\""));
+            assertNeedsTheKey(key, documents("\"SourceDBClusterIdentifier\": \"source\", "
+                    + "\"UseLatestRestorableTime\": true"));
+            rds.deleteDBCluster(request -> request.dbClusterIdentifier("source").skipFinalSnapshot(true));
+        }
+    }
+
+    // Catches: a stack that makes a Neptune cluster, or restores one, under a key its caller may not use as Neptune's
+    // guide asks, with the rights RDS's guide asks for alone.
+    @Test
+    void aStacksNeptuneClusterNeedsWhatNeptuneAsksFor() {
+        String key = key();
+        String[] others = {"kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext",
+                "kms:ReEncryptFrom", "kms:ReEncryptTo"};
+        assertNeedsTheKey(key, graph("\"StorageEncrypted\": true, \"KmsKeyId\": \"" + key + "\""), others);
+        try (RdsClient rds = rds()) {
+            rds.createDBCluster(request -> request.dbClusterIdentifier("source").engine("neptune")
+                    .storageEncrypted(true).kmsKeyId(key));
+            rds.createDBClusterSnapshot(request -> request.dbClusterIdentifier("source")
+                    .dbClusterSnapshotIdentifier("source"));
+            assertNeedsTheKey(key, graph("\"SnapshotIdentifier\": \"source\""), others);
+            rds.deleteDBCluster(request -> request.dbClusterIdentifier("source").skipFinalSnapshot(true));
+        }
+    }
+
+    private static String graph(String properties) {
+        return """
+                {"Resources": {"Database": {"Type": "AWS::Neptune::DBCluster", "DeletionPolicy": "Delete",
+                  "Properties": {%s}}}}""".formatted(properties);
+    }
+
+    private static String documents(String properties) {
+        return """
+                {"Resources": {"Database": {"Type": "AWS::DocDB::DBCluster", "DeletionPolicy": "Delete", "Properties": {
+                  %s}}}}""".formatted(properties);
+    }
+
+    // Catches: a stack that makes a DB instance of another one, under the key of that one or, for a read replica, under
+    // the key it names, without the right to use the key.
+    @Test
+    void aStacksInstanceMadeOfAnotherNeedsItForTheKeyItGets() {
+        String key = key();
+        try (RdsClient rds = rds()) {
+            rds.createDBInstance(request -> request.dbInstanceIdentifier("source").engine("postgres")
+                    .dbInstanceClass("db.t4g.small").allocatedStorage(20).masterUsername("dbadmin")
+                    .masterUserPassword("password123").storageEncrypted(true).kmsKeyId(key));
+            rds.createDBSnapshot(request -> request.dbInstanceIdentifier("source").dbSnapshotIdentifier("source"));
+            assertNeedsTheKey(key, copy("\"SourceDBInstanceIdentifier\": \"source\""));
+            assertNeedsTheKey(key, copy("\"DBSnapshotIdentifier\": \"source\""));
+            assertNeedsTheKey(key, copy("\"SourceDBInstanceIdentifier\": \"source\", "
+                    + "\"UseLatestRestorableTime\": true"));
+
+            rds.createDBInstance(request -> request.dbInstanceIdentifier("plain").engine("postgres")
+                    .dbInstanceClass("db.t4g.small").allocatedStorage(20).masterUsername("dbadmin")
+                    .masterUserPassword("password123"));
+            assertNeedsTheKey(key, copy("\"SourceDBInstanceIdentifier\": \"plain\", \"StorageEncrypted\": true, "
+                    + "\"KmsKeyId\": \"" + key + "\""));
+            for (String source : List.of("source", "plain")) {
+                rds.deleteDBInstance(request -> request.dbInstanceIdentifier(source).skipFinalSnapshot(true));
+            }
+        }
+    }
+
+    private static String copy(String source) {
+        return """
+                {"Resources": {"Database": {"Type": "AWS::RDS::DBInstance", "DeletionPolicy": "Delete", "Properties": {
+                  "DBInstanceClass": "db.t4g.small", %s}}}}""".formatted(source);
+    }
+
+    private void assertNeedsTheKey(String key, String template, String... others) {
         List<String> before = keys();
-        String describes = statement("Allow", "kms:DescribeKey", key);
-        String grants = statement("Allow", "kms:CreateGrant", key);
-        for (String half : List.of(describes, grants)) {
-            createAs(caller(STACKS_ONLY, RDS, half), template, null);
+        List<String> needed = Stream.concat(Stream.of("kms:DescribeKey", "kms:CreateGrant"), Stream.of(others))
+                .toList();
+        for (String missing : needed) {
+            createAs(caller(STACKS_ONLY, RDS, statement("Allow",
+                    needed.stream().filter(action -> !action.equals(missing)).toList(), key)), template, null);
             assertEquals("ROLLBACK_COMPLETE", terminal());
             assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                     containsString("The specified KMS key [" + key + "] does not exist, is not enabled or you do not "
@@ -70,7 +150,7 @@ class CloudFormationRdsStorageKeyIamIntegrationTest extends CloudFormationEnforc
             assertEquals(before, keys());
         }
         createAs(root, template, serviceRole(EnforcementFixtures.uniqueName("database"),
-                String.join(",", RDS, describes, grants)));
+                String.join(",", RDS, statement("Allow", needed, key))));
         assertEquals("CREATE_COMPLETE", terminal());
         assertEquals(Stream.concat(before.stream(), Stream.of(key)).sorted().toList(), keys());
         deleteStack(root);

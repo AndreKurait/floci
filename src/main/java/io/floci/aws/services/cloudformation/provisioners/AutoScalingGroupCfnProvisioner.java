@@ -1454,6 +1454,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 launchTemplate.setLaunchTemplateSpecification(specification);
             }
             for (JsonNode overrideNode : launchTemplateNode.path("Overrides")) {
+                JsonNode ownTemplate = overrideNode.path("LaunchTemplateSpecification");
+                AutoScalingService.requireTemplateOfVersion(engine.resolve(ownTemplate.path("LaunchTemplateId")),
+                        engine.resolve(ownTemplate.path("LaunchTemplateName")),
+                        blankToNull(engine.resolve(ownTemplate.path("Version"))));
                 String instanceType = engine.resolve(overrideNode.path("InstanceType"));
                 if (instanceType != null && !instanceType.isBlank()) {
                     MixedInstancesPolicy.LaunchTemplateOverride override =

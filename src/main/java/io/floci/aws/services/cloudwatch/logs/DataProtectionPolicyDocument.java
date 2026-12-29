@@ -33,8 +33,11 @@ record DataProtectionPolicyDocument(Set<String> identifiers, List<SensitiveDataP
     private static final int MAX_CUSTOM_IDENTIFIERS = 10;
     private static final String MANAGED = "data-identifier/";
     private static final Pattern CUSTOM_NAME = Pattern.compile("[a-zA-Z0-9_-]{1,128}");
-    /** "The following characters are supported", of which RE2 has every expression. */
-    private static final Pattern CUSTOM_REGEX = Pattern.compile("[a-zA-Z0-9_#=@/;,\\- '\"^$?\\[\\]{}|\\\\*+.]{1,200}");
+    /**
+     * "The following characters are supported", of which RE2 has every expression, and the colon: that list leaves it
+     * out, but stacks with one are reported to deploy on AWS.
+     */
+    private static final Pattern CUSTOM_REGEX = Pattern.compile("[a-zA-Z0-9_#=@/:;,\\- '\"^$?\\[\\]{}|\\\\*+.]{1,200}");
     private static final ObjectMapper MAPPER = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(16).build()).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();

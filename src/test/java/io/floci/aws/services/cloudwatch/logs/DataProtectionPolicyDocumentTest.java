@@ -95,6 +95,7 @@ class DataProtectionPolicyDocumentTest {
                 CUSTOM.replace("EmployeeId", "EmailAddress"),
                 CUSTOM.replace("EID-[0-9]{4}", "EID-("),
                 CUSTOM.replace("EID-[0-9]{4}", "[0-9"),
+                CUSTOM.replace("EID-[0-9]{4}", "EID%[0-9]{4}"),
                 CUSTOM.replace("EID-[0-9]{4}", "a".repeat(201)),
                 CUSTOM.replace("EID-[0-9]{4}", ""),
                 CUSTOM.replace("[{\"Name\"", "[" + elevenIdentifiers + ",{\"Name\""),

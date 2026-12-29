@@ -590,8 +590,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
                 "VPCSecurityGroups":["sg-1"]"""));
 
         assertEquals(Arrays.asList(created.getPhysicalId(), "snap", null, "us-east-1b", true, null, List.of("sg-1"),
-                Map.of(), "us-east-1", 6000, true, new RequestedStorage(50, "gp3", 12000, 500), null, false),
-                arguments("restoreDbInstanceFromDbSnapshot").getFirst());
+                Map.of(), "us-east-1", 6000, true, new RequestedStorage(50, "gp3", 12000, 500), null, false, null,
+                null), arguments("restoreDbInstanceFromDbSnapshot").getFirst());
         assertEquals(Arrays.asList(created.getPhysicalId(), "password2", null, null, null, "options", "us-east-1", false,
                 new DbInstanceSettings(null, null, 7, "01:00-02:00", "sun:03:00-sun:04:00", true, 60, ROLE, true, 31,
                         "open-source-rds-extended-support-disabled", List.of("postgresql", "upgrade"), null, 200, "gp3",

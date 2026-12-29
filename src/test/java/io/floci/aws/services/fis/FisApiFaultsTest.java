@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.fis.model.ExperimentTemplate;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -16,17 +17,26 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 /**
- * The {@code aws:fis:inject-api-*} actions in {@link FisService}: the parameters a template must give them, the
- * faults a running one puts in force, and how each completes once its duration runs out.
+ * The {@code aws:fis:inject-api-*} and Kinesis stream fault actions in {@link FisService}: the parameters a
+ * template must give them, the faults a running one puts in force, and how each completes once its duration runs out.
  */
 class FisApiFaultsTest {
 
@@ -34,10 +44,12 @@ class FisApiFaultsTest {
     private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT_ID + ":role/fis-role";
     private static final String TARGET_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/app/checkout";
+    private static final String STREAM_ARN = "arn:aws:kinesis:" + REGION + ":" + ACCOUNT_ID + ":stream/orders";
     private static final String THROTTLE = "aws:fis:inject-api-throttle-error";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SteppedClock clock = new SteppedClock();
+    private final FisExperimentRole role = AllowingAuthorizers.allowing(FisExperimentRole.class);
     private FisStores stores;
     private FisService service;
 
@@ -179,7 +191,7 @@ class FisApiFaultsTest {
 
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT_ID);
         FisService restarted = new FisService(stores, mapper, resolver, new FisCatalog(mapper, resolver),
-                new Random(), () -> false, clock);
+                new Random(), () -> false, clock, role);
 
         assertEquals(1, restarted.activeApiFaults(REGION).size());
     }
@@ -210,11 +222,118 @@ class FisApiFaultsTest {
         assertTrue(service.activeApiFaults(REGION).isEmpty());
     }
 
+    @Test
+    void aStreamActionIsAFaultOnItsStreamsUntilItsDurationRunsOut() throws Exception {
+        String id = start(createStreamTemplate("40", "PT1M"));
+
+        assertEquals(List.of(new FisStreamFault(40, Set.of(STREAM_ARN))), service.activeStreamFaults(REGION));
+        assertTrue(service.activeApiFaults(REGION).isEmpty());
+
+        clock.advance(Duration.ofSeconds(61));
+        assertTrue(service.activeStreamFaults(REGION).isEmpty());
+        assertEquals("completed", experiment(id).path("state").path("status").asString());
+    }
+
+    @Test
+    void aStreamActionsParametersAreChecked() {
+        AwsException percentage = assertThrows(AwsException.class, () -> createStreamTemplate("101", "PT1M"));
+        assertTrue(percentage.getMessage().contains("from 1 to 100"), percentage.getMessage());
+        AwsException duration = assertThrows(AwsException.class, () -> createStreamTemplate("100", "PT13H"));
+        assertTrue(duration.getMessage().contains("one minute to 12 hours"), duration.getMessage());
+    }
+
+    @Test
+    void anActionTheRoleMayNotInjectFailsTheExperiment() throws Exception {
+        refuse("StopInstances", null);
+        String id = start(createTemplate(actions(
+                "wait", "{\"actionId\":\"aws:fis:wait\",\"parameters\":{\"duration\":\"PT1M\"}}",
+                "api", action(THROTTLE, "ec2", "StopInstances", "100", "PT1M", null),
+                "after", action(THROTTLE, "ec2", "DescribeInstances", "100", "PT1M", "api"))));
+
+        assertTrue(service.activeApiFaults(REGION).isEmpty());
+        assertEquals(0, service.keptApiFaultKeys());
+        JsonNode experiment = experiment(id);
+        assertEquals("failed", experiment.path("state").path("status").asString());
+        assertEquals("not allowed", experiment.path("state").path("reason").asString());
+        assertEquals("""
+                {"accountId":"000000000000","code":"AuthorizationFailure","location":"api"}""",
+                experiment.path("state").path("error").toString());
+        assertEquals(List.of("stopped", "failed", "cancelled"), statuses(experiment, "wait", "api", "after"));
+    }
+
+    @Test
+    void anActionThatWaitsIsJudgedWhenItStarts() throws Exception {
+        refuse("RunInstances", null);
+        String id = start(createTemplate(actions(
+                "second", action(THROTTLE, "ec2", "RunInstances", "100", "PT10M", "first"),
+                "first", action(THROTTLE, "ec2", "DescribeInstances", "100", "PT2M", null),
+                "short", action(THROTTLE, "ec2", "DescribeImages", "100", "PT1M", null),
+                "long", action(THROTTLE, "ec2", "DescribeVolumes", "100", "PT3M", null))));
+        assertEquals(3, service.activeApiFaults(REGION).size());
+
+        clock.advance(Duration.ofMinutes(5));
+
+        assertTrue(service.activeApiFaults(REGION).isEmpty());
+        JsonNode experiment = experiment(id);
+        assertEquals("failed", experiment.path("state").path("status").asString());
+        assertEquals(List.of("failed", "completed", "completed", "stopped"),
+                statuses(experiment, "second", "first", "short", "long"));
+        assertEquals(experiment.path("startTime").asDouble() + 120, experiment.path("endTime").asDouble());
+    }
+
+    @Test
+    void aMultiAccountExperimentIsJudgedOnItsOwnAccountsTargets() throws Exception {
+        String accountRole = "arn:aws:iam::" + ACCOUNT_ID + ":role/target-account";
+        refuse("DescribeInstances", accountRole);
+        String action = action(THROTTLE, "ec2", "DescribeInstances", "100", "PT1M", null);
+        String foreignRole = TARGET_ROLE.replace(ACCOUNT_ID, "111122223333");
+
+        String ownAccount = multiAccountTemplate(TARGET_ROLE + "\",\"" + foreignRole, action);
+        service.createTargetAccountConfiguration(REGION, ownAccount, ACCOUNT_ID, mapper.readTree("""
+                {"clientToken":"%s","roleArn":"%s"}""".formatted(UUID.randomUUID(), accountRole)));
+        assertEquals("failed", experiment(start(ownAccount)).path("state").path("status").asString());
+        verify(role).refusal(any(), any(), eq(Set.of(TARGET_ROLE)), eq(accountRole));
+
+        String otherAccount = multiAccountTemplate(foreignRole, action);
+        service.createTargetAccountConfiguration(REGION, otherAccount, "111122223333", mapper.readTree("""
+                {"clientToken":"%s","roleArn":"%s"}""".formatted(UUID.randomUUID(), foreignRole)));
+        assertEquals("running", experiment(start(otherAccount)).path("state").path("status").asString());
+        verifyNoMoreInteractions(role);
+    }
+
+    /** Refuses the fault in {@code operation} to an experiment with {@code accountRole}, null for none. */
+    private void refuse(String operation, String accountRole) {
+        when(role.refusal(any(), argThat(action -> action != null && operation.equals(
+                action.path("parameters").path("operations").asString())), any(), eq(accountRole)))
+                .thenReturn(Optional.of("not allowed"));
+        clearInvocations(role);
+    }
+
+    private static List<String> statuses(JsonNode experiment, String... actions) {
+        return Stream.of(actions).map(action -> experiment.path("actions").path(action).path("state")
+                .path("status").asString()).toList();
+    }
+
+    private String multiAccountTemplate(String roles, String action) throws Exception {
+        return createTemplate("""
+                {"roles":{"resourceType":"aws:iam:role","resourceArns":["%s"],"selectionMode":"ALL"}}
+                """.formatted(roles), actions("api", action), "multi-account");
+    }
+
+    private String createStreamTemplate(String percentage, String duration) throws Exception {
+        return createTemplate("""
+                {"streams":{"resourceType":"aws:kinesis:stream","resourceArns":["%s"],"selectionMode":"ALL"}}
+                """.formatted(STREAM_ARN), actions("throttle", """
+                {"actionId":"%s","targets":{"KinesisStreams":"streams"},
+                 "parameters":{"percentage":"%s","duration":"%s"}}
+                """.formatted(FisStreamFault.ACTION_ID, percentage, duration)));
+    }
+
     private FisService service(boolean anyService) {
         stores = FisStores.inMemory();
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT_ID);
         return new FisService(stores, mapper, resolver, new FisCatalog(mapper, resolver), new Random(),
-                () -> anyService, clock);
+                () -> anyService, clock, role);
     }
 
     private static String action(String actionId, String service, String operations, String percentage,
@@ -236,16 +355,27 @@ class FisApiFaultsTest {
     }
 
     private String createTemplate(String actions) throws Exception {
+        return createTemplate("""
+                {"roles":{"resourceType":"aws:iam:role","resourceArns":["%s"],"selectionMode":"ALL"}}
+                """.formatted(TARGET_ROLE), actions);
+    }
+
+    private String createTemplate(String targets, String actions) throws Exception {
+        return createTemplate(targets, actions, "single-account");
+    }
+
+    private String createTemplate(String targets, String actions, String accountTargeting) throws Exception {
         ObjectNode template = (ObjectNode) mapper.readTree("""
                 {
                   "clientToken":"%s",
                   "description":"inject-api template",
                   "roleArn":"%s",
                   "stopConditions":[{"source":"none"}],
-                  "targets":{"roles":{"resourceType":"aws:iam:role","resourceArns":["%s"],"selectionMode":"ALL"}},
+                  "experimentOptions":{"accountTargeting":"%s"},
+                  "targets":%s,
                   "actions":%s
                 }
-                """.formatted(UUID.randomUUID(), ROLE_ARN, TARGET_ROLE, actions));
+                """.formatted(UUID.randomUUID(), ROLE_ARN, accountTargeting, targets, actions));
         return service.createExperimentTemplate(REGION, template).path("experimentTemplate").path("id").asString();
     }
 

@@ -325,7 +325,7 @@ public class AwsQueryController {
                                 && neptuneService.hasClusterSnapshot(formParams.getFirst("DBClusterSnapshotIdentifier")))
                         || neptuneService.hasClusterSnapshot(formParams.getFirst("SnapshotIdentifier"))
                         || neptuneService.hasResourceWithArn(formParams.getFirst("ResourceName"))) {
-                    yield neptuneQueryHandler.handle(action, formParams);
+                    yield neptuneQueryHandler.handle(action, formParams, authorization);
                 }
 
                 if ("docdb".equalsIgnoreCase(engine)
@@ -337,7 +337,7 @@ public class AwsQueryController {
                                && docDbService.hasClusterSnapshot(formParams.getFirst("DBClusterSnapshotIdentifier"), region))
                        || docDbService.hasClusterSnapshot(formParams.getFirst("SnapshotIdentifier"), region)
                        || namesDocDbResource(formParams.getFirst("ResourceName"), region)) {
-                        yield docDbQueryHandler.handle(action, formParams);
+                        yield docDbQueryHandler.handle(action, formParams, authorization);
                 }
                 yield rdsQueryHandler.handle(action, formParams, region, authorization);
             }
@@ -345,7 +345,7 @@ public class AwsQueryController {
                 requireFreeIdentifier(action, formParams, region);
                 yield isFamilyListing(action, formParams)
                         ? rdsQueryHandler.handle(action, formParams, region, authorization)
-                        : neptuneQueryHandler.handle(action, formParams);
+                        : neptuneQueryHandler.handle(action, formParams, authorization);
             }
             case "docdb" -> {
                 // The same check as on the rds scope: DocumentDB is reachable under either, and a
@@ -356,7 +356,7 @@ public class AwsQueryController {
                 if (isFamilyListing(action, formParams)) {
                     yield rdsQueryHandler.handle(action, formParams, region, authorization);
                 }
-                yield docDbQueryHandler.handle(action, formParams);
+                yield docDbQueryHandler.handle(action, formParams, authorization);
             }
             case "email" -> sesQueryHandler.handle(action, formParams, region);
             case "monitoring" -> cloudWatchMetricsQueryHandler.handle(action, formParams, region);

@@ -12,6 +12,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -32,6 +33,8 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
             "ConnectionSettings", "CrossZone");
     private static final String ATTACH_SUBNETS = "elasticloadbalancing:AttachLoadBalancerToSubnets";
     private static final String APPLY_GROUPS = "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer";
+    private static final String CREATE_LISTENERS = "elasticloadbalancing:CreateLoadBalancerListeners";
+    private static final String DELETE_LISTENERS = "elasticloadbalancing:DeleteLoadBalancerListeners";
     private static final String SNAPSHOT = "__FlociClassicLoadBalancerUpdateSnapshot";
     private static final String USED_SUBNET = CfnRollback.USES_ATTR_PREFIX + "Subnet.";
     private static final String USED_GROUP = CfnRollback.USES_ATTR_PREFIX + "SecurityGroup.";
@@ -260,11 +263,8 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
 
     private void reconcileListeners(String region, String name, List<ClassicListener> wanted) {
         List<ClassicListener> current = List.copyOf(service.requireLoadBalancer(region, name).getListeners());
-        List<Integer> removed = current.stream().filter(old -> wanted.stream()
-                        .noneMatch(value -> MAPPER.valueToTree(value).equals(MAPPER.valueToTree(old))))
-                .map(ClassicListener::getLoadBalancerPort).toList();
-        List<ClassicListener> added = wanted.stream().filter(value -> current.stream()
-                .noneMatch(old -> MAPPER.valueToTree(value).equals(MAPPER.valueToTree(old)))).toList();
+        List<Integer> removed = others(current, wanted).stream().map(ClassicListener::getLoadBalancerPort).toList();
+        List<ClassicListener> added = others(wanted, current);
         if (!removed.isEmpty()) {
             service.deleteLoadBalancerListeners(region, name, removed);
         }
@@ -314,13 +314,37 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                     "elasticloadbalancing:DisableAvailabilityZonesForLoadBalancer", request);
         }
         if (!left.test("Listeners")) {
-            ObjectNode listening = request.deepCopy();
-            listening.set("Listeners", props.path("Listeners"));
-            ctx.requireMoves(resource, prior.getListeners().stream().map(MAPPER::<JsonNode>valueToTree).toList(),
-                    listeners.stream().map(MAPPER::<JsonNode>valueToTree).toList(),
-                    "elasticloadbalancing:CreateLoadBalancerListeners",
-                    "elasticloadbalancing:DeleteLoadBalancerListeners", listening);
+            List<ClassicListener> added = others(listeners, prior.getListeners());
+            if (!added.isEmpty()) {
+                ctx.requireMove(resource, CREATE_LISTENERS, DELETE_LISTENERS, listening(request, added));
+            }
+            List<ClassicListener> removed = others(prior.getListeners(), listeners);
+            if (!removed.isEmpty()) {
+                ctx.requireMove(resource, DELETE_LISTENERS, CREATE_LISTENERS, listening(request, removed));
+            }
         }
+    }
+
+    /** {@code request} with {@code listeners}, those alone that it makes: one that stays is not decided on again. */
+    private static ObjectNode listening(ObjectNode request, List<ClassicListener> listeners) {
+        ObjectNode listening = request.deepCopy();
+        ArrayNode entries = listening.putArray("Listeners");
+        for (ClassicListener listener : listeners) {
+            ObjectNode entry = entries.addObject().put("Protocol", listener.getProtocol())
+                    .put("LoadBalancerPort", listener.getLoadBalancerPort())
+                    .put("InstanceProtocol", listener.getInstanceProtocol())
+                    .put("InstancePort", listener.getInstancePort());
+            if (listener.getSslCertificateId() != null) {
+                entry.put("SSLCertificateId", listener.getSslCertificateId());
+            }
+        }
+        return listening;
+    }
+
+    /** The {@code listeners} that none of {@code known} is the same as. */
+    private static List<ClassicListener> others(List<ClassicListener> listeners, List<ClassicListener> known) {
+        return listeners.stream().filter(value -> known.stream()
+                .noneMatch(old -> MAPPER.valueToTree(value).equals(MAPPER.valueToTree(old)))).toList();
     }
 
     /** Not those of a load balancer whose template never had any: an Auto Scaling group may have registered them. */

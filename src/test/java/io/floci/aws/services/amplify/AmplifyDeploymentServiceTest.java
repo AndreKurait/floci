@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -64,6 +65,7 @@ class AmplifyDeploymentServiceTest {
 
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);
+    private final AmplifySourceAccess sourceAccess = allowing(AmplifySourceAccess.class);
     private final AccountAwareStorageBackend<Job> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
     private final AmplifyJobStore jobs = new AmplifyJobStore(stored, s3,
@@ -289,7 +291,7 @@ class AmplifyDeploymentServiceTest {
 
     @Test
     void deploymentLargerThanTheLimitFails() {
-        AmplifySiteFiles small = new AmplifySiteFiles(s3, new ZipExtractor(), 10);
+        AmplifySiteFiles small = new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess, 10);
         deployments = deploymentsAt(START, small, workers::add);
         create();
         uploadZip();
@@ -330,7 +332,7 @@ class AmplifyDeploymentServiceTest {
 
     @Test
     void jobNoWorkerTakesFails() {
-        deployments = deploymentsAt(START, new AmplifySiteFiles(s3, new ZipExtractor()), task -> {
+        deployments = deploymentsAt(START, new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess), task -> {
             throw new RejectedExecutionException("full");
         });
         create();
@@ -350,7 +352,7 @@ class AmplifyDeploymentServiceTest {
     }
 
     private AmplifyDeploymentService deploymentsAt(Instant now) {
-        return deploymentsAt(now, new AmplifySiteFiles(s3, new ZipExtractor()), workers::add);
+        return deploymentsAt(now, new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess), workers::add);
     }
 
     private AmplifyDeploymentService deploymentsAt(Instant now, AmplifySiteFiles files, Executor executor) {

@@ -4643,10 +4643,16 @@
               "LifecycleHookSpecificationList[].NotificationTargetARN": "LifecycleHookSpecificationList[]/NotificationTargetARN"
             },
             "conditions": {
+              "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds[]": "CapacityReservationSpecification/CapacityReservationTarget/CapacityReservationIds",
+              "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns[]": "CapacityReservationSpecification/CapacityReservationTarget/CapacityReservationResourceGroupArns",
               "LaunchConfigurationName": "LaunchConfigurationName",
+              "LaunchTemplate.LaunchTemplateId": "LaunchTemplate/LaunchTemplateId",
+              "LaunchTemplate.LaunchTemplateName": "LaunchTemplate/LaunchTemplateName",
+              "LaunchTemplate.Version": "LaunchTemplate/Version",
               "LoadBalancerNames[]": "LoadBalancerNames",
               "MaxSize": "MaxSize",
               "MinSize": "MinSize",
+              "MixedInstancesPolicy": "MixedInstancesPolicy",
               "TargetGroupARNs[]": "TargetGroupARNs",
               "TrafficSources": "TrafficSources",
               "VPCZoneIdentifier": "VPCZoneIdentifier"
@@ -4662,9 +4668,13 @@
               "AutoScalingGroupName": "AutoScalingGroupName"
             },
             "changed": {
+              "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds[]": "CapacityReservationSpecification/CapacityReservationTarget/CapacityReservationIds",
+              "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns[]": "CapacityReservationSpecification/CapacityReservationTarget/CapacityReservationResourceGroupArns",
               "LaunchConfigurationName": "LaunchConfigurationName",
+              "LaunchTemplate": "LaunchTemplate",
               "MaxSize": "MaxSize",
               "MinSize": "MinSize",
+              "MixedInstancesPolicy": "MixedInstancesPolicy",
               "VPCZoneIdentifier": "VPCZoneIdentifier"
             }
           },
@@ -20201,6 +20211,7 @@
               "Name": "LoadBalancerName"
             },
             "conditions": {
+              "Listeners": "Listeners",
               "Scheme": "Scheme",
               "SecurityGroups[]": "SecurityGroups",
               "Subnets[]": "Subnets"
@@ -20252,6 +20263,9 @@
             "call": "elasticloadbalancing:CreateLoadBalancerListeners",
             "members": {
               "LoadBalancerName": "LoadBalancerName"
+            },
+            "changed": {
+              "Listeners": "Listeners"
             }
           },
           {
@@ -20528,6 +20542,9 @@
               "call": "elasticloadbalancing:CreateLoadBalancerListeners",
               "members": {
                 "LoadBalancerName": "LoadBalancerName"
+              },
+              "changed": {
+                "Listeners": "Listeners"
               }
             }
           ],
@@ -20632,6 +20649,10 @@
               "Certificates[].CertificateArn": "Certificates[]/CertificateArn",
               "DefaultActions[].TargetGroupArn": "DefaultActions[]/TargetGroupArn"
             },
+            "conditions": {
+              "Protocol": "Protocol",
+              "SslPolicy": "SslPolicy"
+            },
             "requestTags": true
           }
         ],
@@ -20643,6 +20664,10 @@
               "ListenerArn": "ListenerArn",
               "Certificates[].CertificateArn": "Certificates[]/CertificateArn",
               "DefaultActions[].TargetGroupArn": "DefaultActions[]/TargetGroupArn"
+            },
+            "changed": {
+              "Protocol": "Protocol",
+              "SslPolicy": "SslPolicy"
             }
           },
           {

@@ -19,7 +19,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -217,6 +219,47 @@ class ElbClassicCfnProvisionerTest {
         assertEquals(List.of("elasticloadbalancing:CreateLoadBalancerListeners",
                 "elasticloadbalancing:DeleteLoadBalancerListeners"), asked);
         verify(service, never()).deregisterInstances(anyString(), anyString(), anyList());
+    }
+
+    /** The request that makes listeners has those the load balancer lacks, and the one that undoes a delete its own. */
+    @Test
+    void onlyTheListenersThatMoveAreAskedFor() {
+        when(service.hasLoadBalancer(REGION, "web")).thenReturn(true);
+        loadBalancer.setListeners(List.of(listener("HTTP", 80), listener("TCP", 81)));
+        resource.setPhysicalId("web");
+        Map<String, JsonNode> asked = new LinkedHashMap<>();
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        doAnswer(call -> asked.put(call.getArgument(0), call.getArgument(1))).when(access)
+                .require(anyString(), any(), any());
+        CfnHandlerWork work = new CfnHandlerWork(access, new CfnHandlerAccess(CfnResourceAccesses.unchecked()),
+                provisioner, false);
+
+        ObjectNode moved = properties();
+        moved.withArray("Listeners").addObject().put("Protocol", "ssl").put("LoadBalancerPort", 443)
+                .put("InstancePort", 8080);
+        provisioner.provision(resource, moved, new ProvisionContext(context("web", null).engine(), REGION,
+                "000000000000", "test-stack", "web", event -> { }, null, null, null, null, null, null,
+                new CfnPassedRoles(null, false), work));
+
+        assertEquals(List.of("ssl"), protocols(asked.get("elasticloadbalancing:CreateLoadBalancerListeners")));
+        JsonNode undo = MAPPER.readTree(resource.getAttributes().get(CfnHandlerWork.CALLS_ATTR));
+        assertEquals(List.of(List.of("TCP")), undo.valueStream()
+                .filter(call -> "elasticloadbalancing:CreateLoadBalancerListeners"
+                        .equals(call.path("operation").asString()))
+                .map(call -> protocols(call.path("body"))).toList());
+    }
+
+    private static List<String> protocols(JsonNode request) {
+        return request.path("Listeners").valueStream().map(value -> value.path("Protocol").asString()).toList();
+    }
+
+    private static ClassicListener listener(String protocol, int port) {
+        ClassicListener listener = new ClassicListener();
+        listener.setProtocol(protocol);
+        listener.setLoadBalancerPort(port);
+        listener.setInstancePort(8080);
+        return listener;
     }
 
     private static ObjectNode properties() {

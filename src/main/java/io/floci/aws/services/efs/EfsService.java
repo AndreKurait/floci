@@ -53,6 +53,7 @@ import io.floci.aws.services.efs.model.Tag;
 import io.floci.aws.services.efs.model.TagResourceRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemProtectionRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -98,6 +99,7 @@ public class EfsService implements Resettable {
     private final ConcurrentHashMap<String, Object> syncLocks = new ConcurrentHashMap<>();
     private final RegionResolver regionResolver;
     private final Ec2Service ec2Service;
+    private final EfsFileSystemKeys keys;
     private final SignedMarkers pageMarkers = new SignedMarkers(128);
 
     private Object lockFor(String key) {
@@ -105,9 +107,11 @@ public class EfsService implements Resettable {
     }
 
     @Inject
-    public EfsService(StorageFactory storageFactory, RegionResolver regionResolver, Ec2Service ec2Service) {
+    public EfsService(StorageFactory storageFactory, RegionResolver regionResolver, Ec2Service ec2Service,
+                      EfsFileSystemKeys keys) {
         this.regionResolver = regionResolver;
         this.ec2Service = ec2Service;
+        this.keys = keys;
         this.fileSystemStore = storageFactory.create("efs", "efs-filesystems.json",
                 new TypeReference<Map<String, FileSystem>>() {});
         this.mountTargetStore = storageFactory.create("efs", "efs-mounttargets.json",
@@ -139,6 +143,19 @@ public class EfsService implements Resettable {
     // --- File Systems ---
 
     public FileSystem createFileSystem(CreateFileSystemRequest request, String region) {
+        return createFileSystem(request, region, null);
+    }
+
+    /**
+     * @param caller who uses the key the request names, checked for the permissions on it; for null it is looked up
+     *               alone
+     */
+    public FileSystem createFileSystem(CreateFileSystemRequest request, String region, Caller caller) {
+        return createFileSystem("CreateFileSystem", request, region, caller);
+    }
+
+    private FileSystem createFileSystem(String operation, CreateFileSystemRequest request, String region,
+                                        Caller caller) {
         String token = request.getCreationToken() != null ? request.getCreationToken() : UUID.randomUUID().toString();
 
         synchronized (lockFor(region + "::create::" + token)) {
@@ -165,7 +182,7 @@ public class EfsService implements Resettable {
             fs.setProvisionedThroughputInMibps(request.getProvisionedThroughputInMibps());
         }
         fs.setEncrypted(request.getEncrypted() != null ? request.getEncrypted() : false);
-        fs.setKmsKeyId(request.getKmsKeyId());
+        fs.setKmsKeyId(keys.use(operation, caller, request.getKmsKeyId(), fs.getFileSystemArn()));
         if (request.getAvailabilityZoneName() != null) {
             fs.setAvailabilityZoneName(request.getAvailabilityZoneName());
             fs.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, request.getAvailabilityZoneName()));
@@ -532,6 +549,16 @@ public class EfsService implements Resettable {
 
     public ReplicationConfigurationDescription createReplicationConfiguration(
             String region, String sourceFileSystemIdOrArn, CreateReplicationConfigurationRequest request) {
+        return createReplicationConfiguration(region, sourceFileSystemIdOrArn, request, null);
+    }
+
+    /**
+     * @param caller who uses the key the request names for a new destination, checked for the permissions on it; for
+     *               null it is looked up alone
+     */
+    public ReplicationConfigurationDescription createReplicationConfiguration(
+            String region, String sourceFileSystemIdOrArn, CreateReplicationConfigurationRequest request,
+            Caller caller) {
         String sourceFileSystemId = localFileSystemId(region, sourceFileSystemIdOrArn);
         List<DestinationToCreate> destinations = request == null ? null : request.getDestinations();
         if (destinations == null || destinations.size() != 1 || destinations.getFirst() == null) {
@@ -568,7 +595,7 @@ public class EfsService implements Resettable {
                 created.setEncrypted(true);
                 created.setKmsKeyId(wanted.getKmsKeyId());
                 created.setAvailabilityZoneName(wanted.getAvailabilityZoneName());
-                destination = createFileSystem(created, destinationRegion);
+                destination = createFileSystem("CreateReplicationConfiguration", created, destinationRegion, caller);
             } else {
                 destination = getFileSystem(destinationRegion, destinationId);
                 if (destinationId.equals(sourceFileSystemId) && destinationRegion.equals(region)) {

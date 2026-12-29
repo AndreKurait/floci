@@ -344,7 +344,8 @@ the first one) and of the account's as `inheritedProperties`.
 The document is the one AWS describes: two statements with the same `DataIdentifier` list, one with an `Audit`
 operation and one with `Deidentify` and an empty `MaskConfig`, of at most 30,720 characters. Any other is refused with
 `InvalidParameterException`. Up to 10 custom identifiers (`Configuration.CustomDataIdentifier`) take a `Name` and a
-`Regex`.
+`Regex`. Floci takes a colon in it as well: AWS's list of its characters leaves that out, but stacks with one are
+reported to deploy on AWS.
 
 As on AWS, data is detected when an event is ingested: events from before the policy aren't masked, and
 in Floci those masked while there was one stay so after it is deleted. `GetLogEvents`, `FilterLogEvents`, Logs
@@ -700,6 +701,27 @@ and containers whose output Floci sends to CloudWatch Logs.
   first.
 - AWS counts events that it cannot read in `EMFValidationErrors` and `EMFParsingErrors` of `AWS/Logs`. Floci has neither.
 
+### CloudWatch metrics {#logs-cloudwatch-metrics}
+
+Once a minute Floci publishes two of the
+[metrics of CloudWatch Logs](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatch-Logs-Monitoring-CloudWatch-Metrics.html)
+under `AWS/Logs`: `IncomingLogEvents` (no unit) and `IncomingBytes` (`Bytes`). Each is there for every log group, with the
+dimension `LogGroupName`, and for all log groups of the account in the Region, without a dimension.
+
+- An event counts in the minute in which it was sent, whatever its own timestamp is, and whether a client or a service
+  such as Lambda wrote it. A log group that is deleted within the minute still has it counted.
+- A minute without events has no datapoint. An alarm that is to notice when an application stops writing needs
+  `TreatMissingData` set to `breaching`.
+- `IncomingBytes` is the length of each message in UTF-8 plus 26 bytes, before a data protection policy masks it. AWS
+  calls it "the volume of log events in uncompressed bytes" and gives no formula; the 26 bytes are those it counts for
+  each event in the size of a [`PutLogEvents`](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html)
+  batch.
+- What came in since the last minute's metrics is not counted when Floci stops.
+- The other metrics of `AWS/Logs` are not published.
+- `FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED=false` turns the two off. While they are on, Floci deletes
+  every datapoint in `AWS/Logs` that is older than 15 days or [over the ceiling](#metric-storage), including those that a
+  client put there with `PutMetricData`.
+
 ### Logs Insights {#logs-insights}
 
 `StartQuery` accepts log group names and canonical log group ARNs in `logGroupIdentifiers`.
@@ -789,6 +811,7 @@ given rather than by omitting it, which is what its SDK paginators expect.
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_ENABLED` | `true` | Enable or disable the CloudWatch Logs service |
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_EVENTS_PER_QUERY` | `10000` | Maximum events returned per `FilterLogEvents` / `GetLogEvents` call, and the upper bound for a Logs Insights `limit` |
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_QUERY_COMPLETION_DELAY_MS` | `0` | Artificial Logs Insights query delay. With `0` a query completes immediately. A positive value emulates the real asynchronous lifecycle (`Running` → `Complete` after the delay), which also makes `StopQuery` on a still-running query return `success=true` |
+| `FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Logs` metrics `IncomingLogEvents` and `IncomingBytes` of the log groups that took in events to CloudWatch once a minute |
 
 ### Storage
 
@@ -1179,7 +1202,8 @@ SQS publishes its queue metrics under `AWS/SQS` once a minute; see
 MWAA publishes its environments' metrics under `AmazonMWAA` and `AWS/MWAA` once a minute; see
 [MWAA CloudWatch metrics](mwaa.md#cloudwatch-metrics). Managed Service for Prometheus publishes its workspaces' and
 anomaly detectors' metrics under `AWS/Prometheus` once a minute; see
-[Managed Prometheus CloudWatch metrics](managed-prometheus.md#cloudwatch-metrics).
+[Managed Prometheus CloudWatch metrics](managed-prometheus.md#cloudwatch-metrics). CloudWatch Logs publishes what
+its log groups take in under `AWS/Logs` once a minute; see [CloudWatch metrics](#logs-cloudwatch-metrics).
 
 Composite alarms support boolean rules over alarm states. Request `AlarmTypes` containing
 `CompositeAlarm` when describing them; the default describes metric alarms. Composite
@@ -1197,7 +1221,7 @@ Nothing is lost by it: every period, statistic and percentile gives the same ans
 Services that publish their own metrics fill the store without a `PutMetricData` call: an active SQS
 queue adds 8 to 11 datapoints a minute. Floci therefore keeps at most 100,000 entries per account in
 each namespace it publishes itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`,
-`AWS/MWAA` and `AWS/Prometheus` (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
+`AWS/MWAA`, `AWS/Prometheus` and `AWS/Logs` (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 entries there, by their first timestamp and whichever metrics they belong to, until nine tenths
 of the ceiling are left. A store loaded from disk above the ceiling is cut back the same way a

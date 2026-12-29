@@ -29,8 +29,8 @@ public final class OlderBuildRecords {
         }
         Response response = RequestScopes.callAs(account, region, () -> switch (service) {
             case "rds" -> handler(RdsQueryHandler.class).handle(action, form, region);
-            case "docdb" -> handler(DocDbQueryHandler.class).handle(action, form);
-            case "neptune" -> handler(NeptuneQueryHandler.class).handle(action, form);
+            case "docdb" -> handler(DocDbQueryHandler.class).handle(action, form, null);
+            case "neptune" -> handler(NeptuneQueryHandler.class).handle(action, form, null);
             case "elasticache" -> handler(ElastiCacheQueryHandler.class).handle(action, form, region);
             default -> throw new IllegalArgumentException(service);
         });

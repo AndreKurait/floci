@@ -2054,6 +2054,9 @@ public class AutoScalingQueryHandler {
             if (!hasAnyPrefix(p, prefix + ".")) {
                 break;
             }
+            String ownTemplate = prefix + ".LaunchTemplateSpecification.";
+            AutoScalingService.requireTemplateOfVersion(p.getFirst(ownTemplate + "LaunchTemplateId"),
+                    p.getFirst(ownTemplate + "LaunchTemplateName"), p.getFirst(ownTemplate + "Version"));
             MixedInstancesPolicy.LaunchTemplateOverride override =
                     new MixedInstancesPolicy.LaunchTemplateOverride();
             override.setInstanceType(p.getFirst(prefix + ".InstanceType"));

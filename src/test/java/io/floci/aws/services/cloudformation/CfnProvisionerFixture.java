@@ -889,7 +889,8 @@ final class CfnProvisionerFixture {
             }
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
-            discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class), mock(RdsFamilyIdentifiers.class)));
+            discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class), mock(RdsFamilyIdentifiers.class),
+                    mock(CfnOperationCaller.class)));
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
                     mock(CfnResourceAccess.class)));
             discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
@@ -971,7 +972,8 @@ final class CfnProvisionerFixture {
                     mock(ResolverConfigService.class), CfnResourceAccesses.unchecked(), mock(RegionResolver.class)));
             discovered.add(new BudgetsCfnProvisioner(mock(BudgetsService.class), mock(BudgetsJsonHandler.class),
                     mock(RegionResolver.class)));
-            discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class), mock(RdsFamilyIdentifiers.class)));
+            discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class), mock(RdsFamilyIdentifiers.class),
+                    mock(CfnOperationCaller.class)));
             discovered.add(new GlueSchemaRegistryCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueCatalogCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new RumCfnProvisioner(mock(RumService.class), mock(RumDataService.class)));
@@ -1084,7 +1086,8 @@ final class CfnProvisionerFixture {
                         objectMapper, Mockito.mock(HostVolumePolicy.class))));
             }
             if (efsService != null) {
-                discovered.add(new EfsCfnProvisioner(efsService, mock(EfsFileSystemPolicies.class)));
+                discovered.add(new EfsCfnProvisioner(efsService, mock(EfsFileSystemPolicies.class),
+                        mock(CfnOperationCaller.class)));
             }
             if (apiGatewayService != null) {
                 discovered.add(new ApiGatewayAccountCfnProvisioner(apiGatewayService));

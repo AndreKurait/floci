@@ -726,11 +726,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
     public List<String> registerInstances(String region, String name, List<String> instanceIds) {
         try (RuntimeWrite ignored = runtimeWrite(region, name)) {
             ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
-            for (String id : instanceIds) {
-                if (!lb.getInstanceIds().contains(id)) {
-                    lb.getInstanceIds().add(id);
-                }
-            }
+            lb.registerInstanceIds(instanceIds);
             persist(region, lb);
             if (frontends == null || !frontends.enabled()) {
                 healthChecker.registerInstances(lb, instanceIds);

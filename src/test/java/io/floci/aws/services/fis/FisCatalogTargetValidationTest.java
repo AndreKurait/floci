@@ -3,6 +3,7 @@ package io.floci.aws.services.fis;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -36,7 +37,8 @@ class FisCatalogTargetValidationTest {
         mapper = JacksonConfig.jsonMapper();
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT_ID);
         catalog = new FisCatalog(mapper, resolver);
-        service = new FisService(FisStores.inMemory(), mapper, resolver, catalog);
+        service = new FisService(FisStores.inMemory(), mapper, resolver, catalog,
+                AllowingAuthorizers.allowing(FisExperimentRole.class));
     }
 
     @Test
@@ -202,7 +204,8 @@ class FisCatalogTargetValidationTest {
     void countSelectionSamplesArnsInsteadOfTakingRequestOrder() throws Exception {
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT_ID);
         service = new FisService(
-                FisStores.inMemory(), mapper, resolver, catalog, new Random(12345L));
+                FisStores.inMemory(), mapper, resolver, catalog, new Random(12345L),
+                AllowingAuthorizers.allowing(FisExperimentRole.class));
         ObjectNode request = ec2Template("COUNT(1)");
         String firstArn = request.path("targets").path("instances")
                 .path("resourceArns").path(0).asString();

@@ -66,6 +66,11 @@ public record Job(String accountId, String region, String appId, String branchNa
         return padded(number);
     }
 
+    @JsonIgnore
+    public String branchArn() {
+        return jobArn.substring(0, jobArn.lastIndexOf("/jobs/"));
+    }
+
     public static String padded(int number) {
         return String.format("%010d", number);
     }

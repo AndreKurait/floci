@@ -2,7 +2,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneClusterSettings;
@@ -39,11 +41,14 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
 
     private final NeptuneService neptune;
     private final RdsFamilyIdentifiers familyIdentifiers;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public NeptuneCfnProvisioner(NeptuneService neptune, RdsFamilyIdentifiers familyIdentifiers) {
+    public NeptuneCfnProvisioner(NeptuneService neptune, RdsFamilyIdentifiers familyIdentifiers,
+                                 CfnOperationCaller operationCaller) {
         this.neptune = neptune;
         this.familyIdentifiers = familyIdentifiers;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -81,7 +86,7 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
             }
             create(DB_CLUSTER, name, "DBClusterAlreadyExistsFault", () -> {
                 familyIdentifiers.requireFreeCluster(name, ctx.region());
-                createCluster(name, values, logs, tags);
+                createCluster(name, values, logs, tags, operationCaller.caller(ctx.region()));
             });
             r.setPhysicalId(name);
             roles.forEach(role -> neptune.addRoleToDbCluster(name, role));
@@ -189,18 +194,19 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
         return from.stream().filter(member -> !other.contains(member)).toList();
     }
 
-    private void createCluster(String name, JsonNode values, List<String> logs, Map<String, String> tags) {
+    private void createCluster(String name, JsonNode values, List<String> logs, Map<String, String> tags,
+                               Caller caller) {
         NeptuneClusterSettings settings = clusterSettings(values, true, logs, null);
         String snapshot = text(values, "SnapshotIdentifier");
         if (snapshot != null) {
             neptune.restoreDbClusterFromSnapshot(name, snapshot, text(values, "EngineVersion"),
-                    flag(values, "IamAuthEnabled"), settings, tags);
+                    flag(values, "IamAuthEnabled"), settings, tags, caller);
         } else if (text(values, "SourceDBClusterIdentifier") != null) {
             throw new AwsException("InvalidParameterValue",
                     "Floci does not restore Neptune clusters to a point in time; use SnapshotIdentifier.", 400);
         } else {
             neptune.createDbCluster(name, text(values, "EngineVersion"),
-                    Boolean.TRUE.equals(flag(values, "IamAuthEnabled")), settings, tags);
+                    Boolean.TRUE.equals(flag(values, "IamAuthEnabled")), settings, tags, caller);
         }
     }
 

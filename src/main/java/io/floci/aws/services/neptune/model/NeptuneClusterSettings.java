@@ -110,6 +110,15 @@ public record NeptuneClusterSettings(List<String> availabilityZones,
                 LOWEST_SERVERLESS_CAPACITY, HIGHEST_SERVERLESS_CAPACITY);
     }
 
+    /** The same settings for a cluster with this encryption and key. */
+    public NeptuneClusterSettings encrypted(boolean encrypted, String keyId) {
+        return new NeptuneClusterSettings(availabilityZones, port, backupRetentionPeriod, preferredBackupWindow,
+                preferredMaintenanceWindow, dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds,
+                encrypted, keyId, storageType, deletionProtection, copyTagsToSnapshot, enableLogTypes,
+                disableLogTypes, replicationSourceIdentifier, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                networkType);
+    }
+
     public NeptuneClusterSettings withNetworkType(String type) {
         return new NeptuneClusterSettings(availabilityZones, port, backupRetentionPeriod, preferredBackupWindow,
                 preferredMaintenanceWindow, dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds,

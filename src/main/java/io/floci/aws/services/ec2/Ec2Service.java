@@ -212,6 +212,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -2100,6 +2101,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         runInstancesReplay.recoverPending(recovery -> RequestScopes.runAs(recovery.account(), recovery.region(),
                 () -> compensateRunInstances(recovery.region(), recovery.allocations())));
         migrateTagsToRegionKeys();
+        correctOwners();
         correctInterfaceOwners();
         dropSecondInterfaceRecords();
         Consumer<Instance> persister = inst -> {
@@ -3004,12 +3006,140 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * As {@link #correctInterfaceOwners}, for everything else on which earlier versions named the default account as
+     * the owner of what another account made. Each is in the store of the account that has it. The ARNs stay as they
+     * were given out. An instance that has no owner yet gets the account that has it. Runs once at startup.
+     */
+    void correctOwners() {
+        correctOwners(securityGroups, SecurityGroup::getOwnerId, SecurityGroup::setOwnerId);
+        correctOwners(securityGroupRules, SecurityGroupRule::getGroupOwnerId, SecurityGroupRule::setGroupOwnerId);
+        correctOwners(subnets, Subnet::getOwnerId, Subnet::setOwnerId);
+        correctOwners(routeTables, RouteTable::getOwnerId, RouteTable::setOwnerId);
+        correctOwners(internetGateways, InternetGateway::getOwnerId, InternetGateway::setOwnerId);
+        correctOwners(managedPrefixLists, ManagedPrefixList::getOwnerId, ManagedPrefixList::setOwnerId);
+        correctOwners(snapshots, Snapshot::getOwnerId, Snapshot::setOwnerId);
+        correctOwners(registeredImages, Image::getOwnerId, Image::setOwnerId);
+        correctOwners(capacityReservations, CapacityReservation::getOwnerId, CapacityReservation::setOwnerId);
+        correctOwners(transitGateways, TransitGateway::getOwnerId, TransitGateway::setOwnerId);
+        correctOwners(transitGatewayVpcAttachments, TransitGatewayVpcAttachment::getVpcOwnerId,
+                TransitGatewayVpcAttachment::setVpcOwnerId);
+        // A peering is in the store of the account that asked for it.
+        correctOwners(transitGatewayPeeringAttachments, peering -> peering.getRequesterTgwInfo().getOwnerId(),
+                (peering, account) -> peering.getRequesterTgwInfo().setOwnerId(account));
+        // Its other gateway can be that account's as well, named as the gateway itself was.
+        for (AccountAwareStorageBackend.AccountEntry<TransitGatewayPeeringAttachment> entry
+                : entriesOfEveryAccount(transitGatewayPeeringAttachments)) {
+            TransitGatewayPeeringAttachment.TgwInfo accepter = entry.value().getAccepterTgwInfo();
+            if (isMisnamed(transitGateways, entry.accountId(), accepter.getOwnerId(),
+                    key(accepter.getRegion(), accepter.getTransitGatewayId()))) {
+                accepter.setOwnerId(entry.accountId());
+                putForOwner(transitGatewayPeeringAttachments, entry, entry.value());
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry
+                : entriesOfEveryAccount(transitGatewayVpcAttachments)) {
+            TransitGatewayVpcAttachment attachment = entry.value();
+            if (isMisnamed(transitGateways, entry.accountId(), attachment.getTransitGatewayOwnerId(),
+                    key(regionOfKey(entry.key()), attachment.getTransitGatewayId()))) {
+                attachment.setTransitGatewayOwnerId(entry.accountId());
+                putForOwner(transitGatewayVpcAttachments, entry, attachment);
+            }
+        }
+        correctGroupReferences();
+        for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
+            if (entry.value().getOwnerId() == null && entry.accountId() != null) {
+                entry.value().setOwnerId(entry.accountId());
+                putForOwner(instances, entry, entry.value());
+            }
+        }
+    }
+
+    private <T> void correctOwners(StorageBackend<String, T> store, Function<T, String> owner,
+                                   BiConsumer<T, String> rename) {
+        for (AccountAwareStorageBackend.AccountEntry<T> entry : entriesOfEveryAccount(store)) {
+            if (entry.accountId() != null && !defaultAccountId.equals(entry.accountId())
+                    && defaultAccountId.equals(owner.apply(entry.value()))) {
+                rename.accept(entry.value(), entry.accountId());
+                putForOwner(store, entry, entry.value());
+            }
+        }
+    }
+
+    /**
+     * Corrects the account of the groups that security group rules name, where the group is the rule's own account's.
+     * A rule that was authorized again since, and so is there with the right account too, is left alone.
+     */
+    private void correctGroupReferences() {
+        Set<String> right = new HashSet<>();
+        List<AccountAwareStorageBackend.AccountEntry<SecurityGroupRule>> rules =
+                entriesOfEveryAccount(securityGroupRules);
+        for (AccountAwareStorageBackend.AccountEntry<SecurityGroupRule> entry : rules) {
+            ReferencedSecurityGroup peer = entry.value().getReferencedGroupInfo();
+            if (peer != null && Objects.equals(entry.accountId(), peer.getUserId())) {
+                right.add(referenceKey(entry.accountId(), entry.value().getGroupId(), entry.value().isEgress(),
+                        identityOf(entry.value()), peer.getGroupId()));
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<SecurityGroupRule> entry : rules) {
+            SecurityGroupRule rule = entry.value();
+            ReferencedSecurityGroup peer = rule.getReferencedGroupInfo();
+            if (peer != null && peer.getGroupId() != null
+                    && isMisnamed(securityGroups, entry.accountId(), peer.getUserId(),
+                            key(regionOfKey(entry.key()), peer.getGroupId()))
+                    && !right.contains(referenceKey(entry.accountId(), rule.getGroupId(), rule.isEgress(),
+                            identityOf(rule), peer.getGroupId()))) {
+                peer.setUserId(entry.accountId());
+                putForOwner(securityGroupRules, entry, rule);
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<SecurityGroup> entry : entriesOfEveryAccount(securityGroups)) {
+            SecurityGroup group = entry.value();
+            boolean ingress = correctGroupReferences(entry, group.getIpPermissions(), false, right);
+            boolean egress = correctGroupReferences(entry, group.getIpPermissionsEgress(), true, right);
+            if (ingress || egress) {
+                putForOwner(securityGroups, entry, group);
+            }
+        }
+    }
+
+    private boolean correctGroupReferences(AccountAwareStorageBackend.AccountEntry<SecurityGroup> entry,
+                                           List<IpPermission> permissions, boolean egress, Set<String> right) {
+        boolean changed = false;
+        for (IpPermission permission : nullToEmpty(permissions)) {
+            for (UserIdGroupPair pair : nullToEmpty(permission.getUserIdGroupPairs())) {
+                if (pair.getGroupId() != null
+                        && isMisnamed(securityGroups, entry.accountId(), pair.getUserId(),
+                                key(regionOfKey(entry.key()), pair.getGroupId()))
+                        && !right.contains(referenceKey(entry.accountId(), entry.value().getGroupId(), egress,
+                                identityOf(permission), pair.getGroupId()))) {
+                    pair.setUserId(entry.accountId());
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static String referenceKey(String accountId, String groupId, boolean egress, String shape, String peer) {
+        return String.join("/", accountId, groupId, String.valueOf(egress), shape, peer);
+    }
+
+    /**
+     * Whether {@code named} is the default account, which has nothing under {@code resourceKey}, while
+     * {@code holder} has.
+     */
+    private <T> boolean isMisnamed(StorageBackend<String, T> store, String holder, String named, String resourceKey) {
+        return holder != null && defaultAccountId.equals(named) && !named.equals(holder)
+                && getForOwner(store, named, resourceKey).isEmpty()
+                && getForOwner(store, holder, resourceKey).isPresent();
+    }
+
+    /**
      * Drops the records that earlier versions made of a lent interface in the account of the instance it was attached
      * to. By such a record that account could change the interface, lend it and attach it again as its own. The
-     * owner's record stays, and one whose interface the owner no longer has is left alone. So are both where they name
-     * the default account and it is not proven to be the owner: earlier versions named it on every account's
-     * interfaces, so the other record may be the owner's. One that has permissions may be, too, as a second record was
-     * made without any. Runs once at startup.
+     * owner's record stays, and one whose interface the owner no longer has is left alone. So are all of them where
+     * {@link #provenInterfaceOwner} is not certain of the owner, as its only right record may be the other one. Runs
+     * once at startup.
      */
     void dropSecondInterfaceRecords() {
         if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface>)) {
@@ -3023,8 +3153,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     || getForOwner(networkInterfaces, owner, entry.key()).isEmpty()) {
                 continue;
             }
-            if (defaultAccountId.equals(owner) && (!ni.getPermissions().isEmpty() || !Optional.of(owner).equals(
-                    provenInterfaceOwner(regionOfKey(entry.key()), ni.getNetworkInterfaceId(), ni.getSubnetId())))) {
+            if (!Optional.of(owner).equals(provenInterfaceOwner(regionOfKey(entry.key()), ni.getNetworkInterfaceId(),
+                    ni.getSubnetId()))) {
                 LOG.warnv("Kept the records that accounts {0} and {1} both have of network interface {2}: account {1}"
                         + " is not proven to be its owner", entry.accountId(), owner, ni.getNetworkInterfaceId());
                 continue;
@@ -3036,11 +3166,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The one account whose record of the interface no other account's record lends to it, or, where the records do
-     * not tell that, the only one of them that has the interface's subnet. A record that has permissions is not taken
-     * for a lent one's, as a second record was made without any. Between two records a default subnet does not count:
-     * those of a Region once had the same IDs in every account, and one could be deleted with an interface in it. Nor
-     * does a subnet count against the default account's record, as another account can share it with that account.
+     * The owner of an interface, where the records of it leave no doubt; else names and records stay as they are. The
+     * account of the only record is the owner if it has the interface's subnet. Of several records, one alone has to
+     * name its own account, and no other may have permissions, as a second record was made without any. Earlier
+     * versions named the default account on every account's interfaces, so that account has to have the subnet as well,
+     * and not as a default one: those of a Region once had the same IDs in every account.
      */
     private Optional<String> provenInterfaceOwner(String region, String networkInterfaceId, String subnetId) {
         if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware)) {
@@ -3048,36 +3178,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         List<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> records =
                 aware.findAllAccountEntries(key(region, networkInterfaceId));
+        boolean several = records.size() > 1;
         List<String> owners = records.stream()
-                .filter(record -> !record.value().getPermissions().isEmpty() || records.stream().noneMatch(other ->
-                        !record.accountId().equals(other.accountId())
-                                && isLentTo(other.value(), region, record.accountId())))
-                .map(AccountAwareStorageBackend.AccountEntry::accountId).distinct().toList();
-        if (records.size() > 1 && owners.size() == 1) {
-            return Optional.of(owners.getFirst());
+                .filter(record -> !several || record.accountId().equals(record.value().getOwnerId()))
+                .map(AccountAwareStorageBackend.AccountEntry::accountId).toList();
+        if (owners.size() != 1) {
+            return Optional.empty();
         }
-        List<String> withSubnet = owners.stream()
-                .filter(account -> getForOwner(subnets, account, key(region, subnetId))
-                        .filter(subnet -> records.size() < 2 || !subnet.isDefaultForAz()).isPresent())
-                .toList();
-        boolean proven = withSubnet.size() == 1 && (records.size() < 2
-                || withSubnet.contains(defaultAccountId)
-                || records.stream().noneMatch(record -> defaultAccountId.equals(record.accountId())));
-        return proven ? Optional.of(withSubnet.getFirst()) : Optional.empty();
-    }
-
-    /**
-     * Whether the record {@code ni} lets {@code accountId} attach the interface, or has it on an instance of that
-     * account. The instance itself tells whose it is: the attachment of an earlier version may name another account.
-     */
-    private boolean isLentTo(NetworkInterface ni, String region, String accountId) {
-        NetworkInterfaceAttachment attachment = ni.getAttachment();
-        return grantsInstanceAttach(ni, accountId)
-                || attachment != null && attachment.getInstanceId() != null
-                && getForOwner(instances, accountId, key(region, attachment.getInstanceId()))
-                        .filter(instance -> nullToEmpty(instance.getNetworkInterfaces()).stream().anyMatch(eni ->
-                                ni.getNetworkInterfaceId().equals(eni.getNetworkInterfaceId())))
-                        .isPresent();
+        String owner = owners.getFirst();
+        boolean anotherLends = records.stream().anyMatch(record -> !owner.equals(record.accountId())
+                && !record.value().getPermissions().isEmpty());
+        boolean namedForSure = several && !defaultAccountId.equals(owner);
+        boolean hasSubnet = getForOwner(subnets, owner, key(region, subnetId))
+                .filter(subnet -> !several || !subnet.isDefaultForAz()).isPresent();
+        return !anotherLends && (namedForSure || hasSubnet) ? Optional.of(owner) : Optional.empty();
     }
 
     /**
@@ -23830,6 +23944,51 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * A reservation and how many of its instances each account runs: the owner first, then the others by id. For an
+     * account that it is shared with, only what that account runs.
+     */
+    public record CapacityReservationUsage(CapacityReservation reservation,
+                                           PaginatedResult<Map.Entry<String, Integer>> accounts) {
+    }
+
+    /**
+     * "If the Capacity Reservation is shared, it shows usage information for the Capacity Reservation owner and each
+     * AWS account that is currently using the shared capacity. If the Capacity Reservation is not shared, it shows
+     * only the Capacity Reservation owner's usage."
+     * (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_GetCapacityReservationUsage.html)
+     * An account that it is shared with is not told what the others run: "Consumers can only view the total capacity
+     * and available capacity in the shared reservation."
+     * (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservation-sharing.html)
+     */
+    public CapacityReservationUsage capacityReservationUsage(String region, String id, Integer maxResults,
+            String nextToken) {
+        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
+            throw new AwsException("InvalidParameterValue", "Value (" + maxResults
+                    + ") for parameter MaxResults is invalid. Expecting a value between 1 and 1000.", 400);
+        }
+        CapacityReservation reservation = describeCapacityReservations(region, List.of(id), List.of()).getFirst();
+        String owner = reservation.getOwnerId();
+        String caller = callerAccountId();
+        boolean owned = caller.equals(owner);
+        Map<String, Integer> used = new TreeMap<>(Comparator.comparing((String account) -> !account.equals(owner))
+                .thenComparing(Comparator.naturalOrder()));
+        if (owned) {
+            used.put(owner, 0);
+        }
+        for (String instanceId : reservation.getInstanceIds()) {
+            String user = capacityMemberOwner(reservation, instanceId);
+            if (owned || user.equals(caller)) {
+                used.merge(user, 1, Integer::sum);
+            }
+        }
+        // The cursor sorts as the list does, so that the owner stays before an account with a lower id.
+        return new CapacityReservationUsage(reservation, Pagination.paginate(List.copyOf(used.entrySet()),
+                account -> (account.getKey().equals(owner) ? "0" : "1") + account.getKey(),
+                maxResults == null ? 1000 : maxResults, nextToken, "capacity-reservation-usage:" + id,
+                invalid -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400)));
+    }
+
+    /**
      * Applies an in-place update. AWS forbids changing instance type, EBS optimization,
      * platform, instance store, Availability Zone or tenancy after creation, and the caller
      * (the AWS provider's own update path) never asks for that, so nothing here re-checks it.
@@ -34138,7 +34297,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex,
                     networkCardIndex, false);
             storeInstance(region, inst);
-            instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
+            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             // IMDS lists the interface under network/interfaces/macs/ from now on, as EC2 does.
             if (containerManager != null) {
                 containerManager.refreshInstanceMetadata(inst);
@@ -34181,7 +34340,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attached.setSubnetId(ni.getSubnetId());
         attached.setVpcId(ni.getVpcId());
         attached.setDescription(ni.getDescription());
-        attached.setOwnerId(ni.getOwnerId());
+        attached.setOwnerId(account);
         attached.setStatus("in-use");
         attached.setMacAddress(ni.getMacAddress());
         attached.setPrivateIpAddress(ni.getPrivateIpAddress());
@@ -34395,10 +34554,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The interface holding {@code attachmentId} in this Region, with its owning account: one of the caller's, or
-     * another account's attached to an instance of the caller's, which the instance owner may detach as AWS lets it
-     * under the {@code INSTANCE-ATTACH} permission that attached it. The one answer for the detach and for the
-     * resources IAM checks it on, so the two cannot disagree.
+     * The interface holding {@code attachmentId} in this Region: one of the caller's, or another account's attached to
+     * an instance of the caller's, which the instance owner may detach as AWS lets it under the
+     * {@code INSTANCE-ATTACH} permission that attached it. The account is the one that has the record, as a record of an
+     * earlier version may name another as the owner, and one as the instance's that does not have it. The one answer
+     * for the detach and for the resources IAM checks it on, so the two cannot disagree.
      */
     private Optional<AccountAwareStorageBackend.OwnedEntry<NetworkInterface>> attachmentHolder(String region,
                                                                                               String attachmentId) {
@@ -34413,14 +34573,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(caller, own.get()));
         }
         if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
-            for (Map.Entry<String, NetworkInterface> entry : aware.scanAllAccountsWithRawKeys().entrySet()) {
-                NetworkInterface candidate = entry.getValue();
-                NetworkInterfaceAttachment attachment = candidate.getAttachment();
+            for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                    : aware.scanAllAccountEntries(k -> k.startsWith(region + "::"))) {
+                NetworkInterfaceAttachment attachment = entry.value().getAttachment();
                 if (attachment != null && attachmentId.equals(attachment.getAttachmentId())
-                        && entry.getKey().contains("/" + region + "::")
                         && caller.equals(attachment.getInstanceOwnerId())
-                        && candidate.getOwnerId() != null && !caller.equals(candidate.getOwnerId())) {
-                    return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(candidate.getOwnerId(), candidate));
+                        && getForOwner(instances, caller, key(region, attachment.getInstanceId())).isPresent()) {
+                    return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(entry.accountId(), entry.value()));
                 }
             }
         }
@@ -34453,7 +34612,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             markReleased(ni);
             putNetworkInterface(held.account(), region, ni);
             detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
-            instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
+            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             unpluggedInstance = holder;
             unpluggedInterface = device;
             result = detached;

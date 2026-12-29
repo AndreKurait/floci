@@ -359,11 +359,15 @@ class TransferCfnProvisionerTest {
     }
 
     @Test
-    void updateReplacesTheGivenSettingsAndLeavesTheOnesTheTemplateOmits() throws Exception {
+    void updateReplacesTheGivenSettingsAndClearsOrLeavesTheOnesTheTemplateOmitsAsAwsDoes() throws Exception {
         Server server = server();
         server.setDomain("S3");
         server.setIdentityProviderType("SERVICE_MANAGED");
-        server.setSettings(new ServerSettings("cert-1", "IPV4", "old banner", "after banner", null, null, null, null));
+        server.setSecurityPolicyName("TransferSecurityPolicy-2024-01");
+        server.setIdentityProviderDetails(Map.of("DirectoryId", "d-1"));
+        server.setSettings(new ServerSettings("cert-1", "IPV4", "old banner", "after banner",
+                Map.of("PassiveIp", "AUTO"), Map.of("DirectoryListingOptimization", "ENABLED"),
+                List.of("log-group-1"), Map.of("OnUpload", List.of())));
         when(transfer.getServer(server.getServerId())).thenReturn(server);
         when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any(),
                 any(), any())).thenReturn(server);
@@ -373,8 +377,9 @@ class TransferCfnProvisionerTest {
                 context(server.getArn()));
 
         verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                "SERVICE_MANAGED", null, null, "TransferSecurityPolicy-2020-06",
-                new ServerSettings("cert-1", "IPV4", "new banner", "after banner", null, null, null, null));
+                "SERVICE_MANAGED", Map.of("DirectoryId", "d-1"), null, "TransferSecurityPolicy-2024-01",
+                new ServerSettings("cert-1", "IPV4", "new banner", null, Map.of("PassiveIp", "AUTO"),
+                        Map.of("DirectoryListingOptimization", "ENABLED"), null, null));
     }
 
     @Test

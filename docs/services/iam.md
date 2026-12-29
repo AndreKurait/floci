@@ -3931,6 +3931,11 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   [AWS KMS keys](ecr.md#kms-keys).
   RDS's come from the user guides of Amazon RDS and Amazon Aurora, for each operation with a `KmsKeyId`. Neither says
   what the grant holds, so the condition keys on it are undecided: see [Customer managed keys](rds.md#kms-keys).
+  Neptune's come from its user guide, for the operations of `rds` that make a DB cluster, under `neptune`, as it asks
+  more. What it doesn't say of a request is `undocumented`: see [KMS keys](neptune.md#kms-keys).
+  EFS's come from AWS's create handler of `AWS::EFS::FileSystem`, for each operation with a `KmsKeyId`, where its user
+  guide requires them too, with the encryption context the guide gives. It doesn't say what the grant holds, so the
+  condition keys on it are undecided: see [KMS keys](efs.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -6846,6 +6851,35 @@ floci populates:
   reference lists `acm:DomainNames` on `ExportCertificate` and `RevokeCertificate` too, whose requests name no domain.
   No AWS page says what the key holds there, so it has no value on them. `tools/aws/fetch_acm_conditions.py` vendors
   the rows and sentences into `tools/aws/sources/acm-condition-keys.json`.
+- The Auto Scaling keys on what a group is made with, as the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html)
+  and the
+  [Amazon EC2 Auto Scaling user guide](https://docs.aws.amazon.com/autoscaling/ec2/userguide/security_iam_id-based-policy-examples.html)
+  give them, on `CreateAutoScalingGroup` and `UpdateAutoScalingGroup`: `autoscaling:InstanceTypes` is the instance type
+  of each override of a mixed instances policy, `autoscaling:TargetCapacityTypes` what each of its distribution segments
+  lists, also in the desired configuration of a `StartInstanceRefresh`, `autoscaling:CapacityReservationIds` and
+  `autoscaling:CapacityReservationResourceGroupArns` what the capacity reservation target lists, and
+  `autoscaling:OperatorPrincipal` the principal of the `Operator` of a create.
+  `autoscaling:LaunchTemplateVersionSpecified` is `true` where the request names its launch template, and with a mixed
+  instances policy that of each override that has its own, with a version number, and `false` for `$Latest`, `$Default`
+  or no version. A request with a launch configuration has no value, and one with a version but no launch template is
+  refused. `autoscaling:ForceDelete` is the `ForceDelete` of a
+  `DeleteAutoScalingGroup`, `false` without it. No AWS page says whether a stack deletes its group by force, so a stack's
+  delete is not refused for this key. The reference lists `autoscaling:ImageId` on these requests too, as "the AMI ID for
+  the launch configuration". They make none, and no page says that the key holds the image of an override, so it has no
+  value on them. `tools/aws/fetch_autoscaling_group_conditions.py` vendors the rows and sentences into
+  `tools/aws/sources/autoscaling-group-condition-keys.json`.
+- The Elastic Load Balancing keys of a listener, as the
+  [Elastic Load Balancing user guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/security_iam_service-with-iam.html)
+  gives them. `elasticloadbalancing:ListenerProtocol` is the `Protocol` of a `CreateListener` and a `ModifyListener`,
+  and that of each of the `Listeners` of a Classic `CreateLoadBalancer` and `CreateLoadBalancerListeners`, in capital
+  letters however the request writes it. `elasticloadbalancing:SecurityPolicy` is the `SslPolicy` of a `CreateListener`
+  and a `ModifyListener`. A `CreateListener` that names no protocol, or no policy for an HTTPS or a TLS listener, is
+  checked with what the listener is made with, `HTTP` and `ELBSecurityPolicy-2016-08`. The guide lists
+  `elasticloadbalancing:SecurityPolicy` on the Classic `CreateLoadBalancerPolicy` and
+  `SetLoadBalancerPoliciesOfListener` too. No AWS page says which attribute or policy name of theirs it holds, so it has
+  no value on them. `tools/aws/fetch_elasticloadbalancing_conditions.py` vendors the rows and sentences into
+  `tools/aws/sources/elasticloadbalancing-condition-keys.json`.
 - The ElastiCache keys, each read from the parameters its row in the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticache.html)
   names: `elasticache:CacheNodeType`, `elasticache:EngineVersion`, `elasticache:SnapshotRetentionLimit` and the others

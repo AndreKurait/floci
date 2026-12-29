@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -21,11 +22,14 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.verify;
 
 /**
  * With signature validation on, a function URL whose auth type is AWS_IAM takes a signature made for Lambda and no
@@ -106,6 +110,10 @@ class LambdaFunctionUrlSignatureIntegrationTest {
 
         for (boolean presigned : new boolean[]{false, true}) {
             invoke(url, "execute-api", presigned).statusCode(200).body(equalTo("invoked"));
+            ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
+            verify(lambdaService, atLeastOnce()).invokeArn(any(), event.capture(), eq(InvocationType.RequestResponse));
+            assertThat(new String(event.getValue(), StandardCharsets.UTF_8),
+                    containsString("/execute-api/aws4_request"));
         }
     }
 

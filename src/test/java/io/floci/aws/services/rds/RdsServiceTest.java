@@ -10866,7 +10866,8 @@ class RdsServiceTest {
         String snapshot = rdsService.createDbClusterSnapshot("csnap", "source", Map.of()).getDbClusterSnapshotArn();
 
         DbInstance restored = rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", snapshot, null, null, false,
-                null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null);
+                null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null,
+                null, null);
 
         assertEquals(expected, restored.getEngine());
         assertEquals(version, restored.getEngineVersion());
@@ -10894,7 +10895,7 @@ class RdsServiceTest {
             AwsException failure = assertThrows(AwsException.class,
                     () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", refused.getFirst(), null, null,
                             false, null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null),
-                            null, null));
+                            null, null, null, null));
             assertEquals(refused.getLast(), failure.getErrorCode());
         }
         assertTrue(rdsService.listDbInstances(null).isEmpty());
@@ -11111,7 +11112,8 @@ class RdsServiceTest {
         for (Executable request : List.<Executable>of(
                 () -> rdsService.copyDbClusterSnapshot(arn, "csnap-copy", false, null),
                 () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", arn, null, null, false, null,
-                        List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null),
+                        List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null,
+                null, null),
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", arn, "aurora-postgresql", null, null,
                         null, null, null, null, null, null, false, null, "us-east-1", null))) {
             assertEquals("DBClusterSnapshotNotFoundFault",
@@ -16938,14 +16940,14 @@ class RdsServiceTest {
 
         assertEquals("rds-ca-ecc384-g1", rdsService.restoreDbInstanceFromDbSnapshot("ca-restored", "ca-snapshot",
                 null, null, false, null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null),
-                "rds-ca-ecc384-g1", null)
+                "rds-ca-ecc384-g1", null, null, null)
                 .getCaCertificateIdentifier());
         assertEquals("rds-ca-rsa2048-g1", rdsService.restoreDbInstanceFromDbSnapshot("ca-default", "ca-snapshot",
                 null, null, false, null, List.of(), Map.of(), "us-east-1").getCaCertificateIdentifier());
         assertEquals("CertificateNotFound", assertThrows(AwsException.class, () ->
                 rdsService.restoreDbInstanceFromDbSnapshot("ca-refused", "ca-snapshot", null, null, false, null,
                         List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), "rds-ca-2019",
-                        null)).getErrorCode());
+                        null, null, null)).getErrorCode());
 
         assertEquals("rds-ca-rsa4096-g1", rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(
                 "ca-replica", "ca-source", null, null, null, null, null, null, null, null, null, null, null, null,

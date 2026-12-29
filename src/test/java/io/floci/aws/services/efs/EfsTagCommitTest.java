@@ -45,7 +45,7 @@ class EfsTagCommitTest {
         accessPoints = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         service = new EfsService(new InMemoryStorageFactory(ACCOUNT).withStore("efs-filesystems.json", fileSystems)
                 .withStore("efs-accesspoints.json", accessPoints), new RegionResolver(REGION, ACCOUNT),
-                mock(Ec2Service.class));
+                mock(Ec2Service.class), mock(EfsFileSystemKeys.class));
     }
 
     private static Tag tag(String key, String value) {

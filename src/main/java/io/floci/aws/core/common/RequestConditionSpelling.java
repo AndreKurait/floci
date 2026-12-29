@@ -2,7 +2,9 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Spells a value a request member carries the way its service spells the member's botocore shape, for the condition
@@ -30,6 +32,17 @@ public interface RequestConditionSpelling {
      */
     default JsonNode requestBody(JsonNode body) {
         return body;
+    }
+
+    /**
+     * What the service takes for {@code member} where a request for {@code action} with the {@code values}, by member,
+     * leaves it out, beside what it gives, where it makes a resource with a value the request does not name: a load
+     * balancer's listener without a {@code Protocol} is an HTTP one, so it is checked as one, and of several launch
+     * templates each named without a {@code Version} is taken in its default one. Empty where the request leaves none
+     * out, or the service takes none either.
+     */
+    default List<String> omitted(String action, String member, Function<String, List<String>> values) {
+        return List.of();
     }
 
     /**

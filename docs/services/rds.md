@@ -180,7 +180,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and [KMS key](#kms-keys) |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`); an Aurora cluster's snapshot is refused, and so is an `Engine` that is not compatible with the snapshot's |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`), under the snapshot's [KMS key](#kms-keys) or one of its own; an Aurora cluster's snapshot is refused, and so is an `Engine` that is not compatible with the snapshot's |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |
@@ -250,7 +250,8 @@ returned as the key ARN; a key that does not exist or is not enabled is
 `KMSKeyNotAccessibleFault`. A `CreateDBInstance` request with `StorageEncrypted` and no
 `KmsKeyId` encrypts the instance with the account's AWS managed `aws/rds` key, which
 `DescribeDBInstances` returns as its `KmsKeyId`, as AWS does. Only a standalone instance created through
-this request gets the default: an instance in a DB cluster does not, a read replica follows its source,
+this request gets the default: an instance in a DB cluster does not, a read replica follows its source or its own
+`KmsKeyId`,
 and `AWS::RDS::DBInstance` sends the `KmsKeyId` its template declares. The key is stored with the instance as its ARN, so
 when RDS state is persisted but KMS state is not, a restore or copy that reuses the ARN fails with
 `KMSKeyNotAccessibleFault` after a restart, as it does for a key you created. Where AWS picks a random window,
@@ -478,18 +479,22 @@ request gives are read as `rds:req-tag/<key>` beside `aws:RequestTag/<key>`, on 
 
 ## Customer managed keys {#kms-keys}
 
-`CreateDBInstance`, `CreateDBCluster`, `RestoreDBClusterFromSnapshot`, `RestoreDBClusterToPointInTime`,
-`CopyDBSnapshot`, `CopyDBClusterSnapshot` and `StartDBInstanceAutomatedBackupsReplication` take the key for the storage
-of what they make in `KmsKeyId`, as a key ID, a key ARN, an alias or an alias ARN. An alias stands for the key it names
-at the time: the ARN of that key is stored and returned, and stays when the alias moves. The key has to be an enabled
-symmetric encryption key of the request's Region. For any other the request is refused with `KMSKeyNotAccessibleFault`
+`CreateDBInstance`, `CreateDBInstanceReadReplica`, `RestoreDBInstanceFromDBSnapshot`, `RestoreDBInstanceToPointInTime`,
+`CreateDBCluster`, `RestoreDBClusterFromSnapshot`, `RestoreDBClusterToPointInTime`, `CopyDBSnapshot`,
+`CopyDBClusterSnapshot` and `StartDBInstanceAutomatedBackupsReplication` take the key for the storage of what they make
+in `KmsKeyId`, as a key ID, a key ARN, an alias or an alias ARN. An alias stands for the key it names at the time: the
+ARN of that key is stored and returned, and stays when the alias moves. A copy, a restore or a read replica that names
+no key has the one of its source, and a restore from an automated backup replicated from another Region has that of the
+backup, or the AWS managed key `aws/rds` where the replication named none. Either way it has to be an enabled symmetric
+encryption key of the request's Region.
+For any other the request is refused with `KMSKeyNotAccessibleFault`
 (400), "The specified KMS key [...] does not exist, is not enabled or you do not have permissions to access it.", and
 makes nothing. `CopyDBSnapshot` calls it "The target KMS key" and `CopyDBClusterSnapshot` "Specified KMS key", as AWS
 does. `CopyDBClusterSnapshot` takes no key for a snapshot that is not encrypted and refuses one with
 `InvalidParameterCombination`.
 
-With IAM enforcement on, the caller also needs `kms:DescribeKey` and `kms:CreateGrant` on a customer managed key, as
-the user guides of [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html)
+With IAM enforcement on, the caller also needs `kms:DescribeKey` and `kms:CreateGrant` on a customer managed key, the
+one the request names or that of the source, as the user guides of [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html)
 and [Amazon Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Overview.Encryption.Keys.html) say, and
 one who lacks either is answered with the same fault. A database of a stack needs them of whoever the stack acts as.
 Both requests carry `kms:ViaService` as `rds.<region>.amazonaws.com`, and the one for the grant carries
@@ -498,8 +503,8 @@ that limits `kms:CreateGrant` by its principals, operations or encryption contex
 key `aws/rds` needs neither permission.
 
 Floci does not encrypt the data it stores, so a key disabled later does not stop a database. A cluster stored by an
-earlier Floci version keeps its key as the request gave it. A DB instance that is a read replica or restored has the key
-of its source. The key of a managed master password has
+earlier Floci version keeps its key as the request gave it, and is copied, restored or replicated under it when it
+names a key that is there. The key of a managed master password has
 [permissions of its own](#managed-passwords-under-iam-enforcement).
 
 ## Boolean parameters
@@ -1237,8 +1242,10 @@ request overrides them, the instance class, storage and minor version upgrade se
 as `CreateDBInstance` takes it. A replica
 in the source's region also inherits the source's parameter group, option group, subnet group and
 security groups; a replica in another region (source given by ARN, `--region` set to the
-destination) gets that region's defaults. IAM authentication and `CopyTagsToSnapshot` are off
-unless requested. The replica starts with `BackupRetentionPeriod` 0. Both ends report the link
+destination) gets that region's defaults. It has the source's encryption and [KMS key](#kms-keys) unless `KmsKeyId`
+names a key, under which the replica of an unencrypted DB instance is encrypted too. An unencrypted Multi-AZ DB cluster,
+or a DB instance in another region that is not encrypted, takes no `KmsKeyId`, and an encrypted source in another region
+needs one: a request that does otherwise is refused with `InvalidParameterCombination`. IAM authentication and `CopyTagsToSnapshot` are off unless requested. The replica starts with `BackupRetentionPeriod` 0. Both ends report the link
 the way `DescribeDBInstances` does: the replica carries `ReadReplicaSourceDBInstanceIdentifier`
 and a `StatusInfos` entry of type `read replication`, the source lists it under
 `ReadReplicaDBInstanceIdentifiers`; within a region the link is the identifier, across regions
@@ -1565,8 +1572,9 @@ An instance source is named by `SourceDBInstanceIdentifier`, `SourceDbiResourceI
 `SourceDBInstanceAutomatedBackupsArn`, a cluster source by `SourceDBClusterIdentifier` (identifier
 or ARN) or `SourceDbClusterResourceId`. A resource ID or backups ARN can also name a deleted source
 through the automated backup it kept; see [Automated backups](#automated-backups). A restored instance takes the source's engine, version,
-credentials and encryption, and its database name, [storage](#modifying-a-db-instance) and instance class unless the
-request names them; everything else is the request's or the default a new instance gets. A restored cluster takes
+and credentials, and its encryption with the [KMS key](#kms-keys), database name,
+[storage](#modifying-a-db-instance) and instance class unless the request names them; everything else is the request's or
+the default a new instance gets. A restored cluster takes
 the source's engine, version, credentials, database name and encryption, and has no instances until
 they are added with `CreateDBInstance`, as on AWS.
 
@@ -2094,7 +2102,7 @@ The parameters a PostgreSQL client sends when it connects (`options` such as `-c
 
 A logical replication connection (`replication=database`) can log in with an IAM token when the token's role may replicate: it is a member of `rds_replication`, directly or through another role, or has the `REPLICATION` attribute. Any other role is refused with `FATAL: permission denied to start WAL sender`. A physical replication connection (`replication=true`) is refused by the instance, as it is for a password login. On a logical replication connection, physical replication commands are refused, as on RDS, where `rds_replication` covers logical replication only: `BASE_BACKUP`, `START_REPLICATION` other than `START_REPLICATION SLOT ... LOGICAL`, `CREATE_REPLICATION_SLOT` other than a `LOGICAL` slot, `READ_REPLICATION_SLOT`, `TIMELINE_HISTORY` and `UPLOAD_MANIFEST` fail with `ERROR: permission denied to use physical replication` (SQLSTATE `42501`) and the session stays open. PostgreSQL raises that error from PL/pgSQL, so it carries a `CONTEXT` line. Two things differ from RDS. RDS accepts these logins only once `rds.iam_auth_for_replication` and `rds.logical_replication` are both set to 1 in the parameter group; Floci accepts them whenever IAM database authentication is enabled. And PostgreSQL lets a login open a replication connection only for a role with the `REPLICATION` attribute, so a member of `rds_replication` that logs in with its password cannot open one, and needs an IAM token for one: for an IAM login the proxy gives such a role `REPLICATION` for the moment the backend starts, as it does the password above, and takes it back after the last such login. For that moment the role's other sessions have it too, so they may, for instance, create a physical replication slot with the SQL functions below, which stays until it is dropped; and if Floci stops during it, the role keeps `REPLICATION`. The master cannot give a role `REPLICATION`, as it does not have the attribute itself, except where the master is the bootstrap superuser (see [PostgreSQL master user](#postgresql-master-user)).
 
-Over an ordinary connection, a member of `rds_replication`, directly or through another role, can call the SQL functions that manage and read logical replication slots, as on RDS, whether it logs in with its password or an IAM token: `pg_create_logical_replication_slot()`, `pg_drop_replication_slot()`, `pg_replication_slot_advance()`, `pg_copy_logical_replication_slot()`, `pg_logical_slot_get_changes()`, `pg_logical_slot_peek_changes()`, their `_binary_` forms, and `pg_sync_replication_slots()` on PostgreSQL 17 and later. The membership is read on every call, so after `REVOKE rds_replication` the next call is refused with PostgreSQL's own error (SQLSTATE `42501`), and the role's `REPLICATION` attribute is never changed. A member is refused a physical slot with the same error: `pg_create_physical_replication_slot()`, `pg_copy_physical_replication_slot()`, and dropping or advancing a physical slot. Where the current role is a superuser or has `REPLICATION`, including one switched to with `SET ROLE`, PostgreSQL decides as it does without Floci, physical slots included; any other role that is not a member is refused. To do this Floci renames each of those built-ins in `pg_catalog` with a `floci_` prefix, where a direct call still runs PostgreSQL's own check, and puts a function with the same signature, argument names and defaults under the original name. It calls the built-in with the caller's own privileges for such a role, and otherwise a `SECURITY DEFINER` function that checks the membership and that the role may still execute the function under its original name, so `REVOKE EXECUTE` on it refuses a member too. The function under the original name keeps the `EXECUTE` grants the built-in had when Floci installed it. A member needs `EXECUTE` on it for both the role it logged in as and its current role, and on the `floci_` function for its current role, since PostgreSQL checks the current role on both and Floci checks the login role. Floci installs them in every database that accepts connections when the instance starts, in each database a snapshot restore recreates before its schema is replayed, and in a database that lacks them, such as one created from `template0`, when a session other than a replication connection opens it. They are not part of a `pg_dump`, but a view created before they were installed that calls one of the built-ins is dumped with its `floci_` name, which a server without them cannot restore. Two things differ from RDS: a refusal is raised from PL/pgSQL, so it carries a `CONTEXT` line, and the membership checked is that of the role the session logged in as (`session_user`), when it is not a superuser, not of a role it switched to with `SET ROLE` or of the owner of a `SECURITY DEFINER` function that calls a slot function.
+Over an ordinary connection, a member of `rds_replication`, directly or through another role, can call the SQL functions that manage and read logical replication slots, as on RDS, whether it logs in with its password or an IAM token: `pg_create_logical_replication_slot()`, `pg_drop_replication_slot()`, `pg_replication_slot_advance()`, `pg_copy_logical_replication_slot()`, `pg_logical_slot_get_changes()`, `pg_logical_slot_peek_changes()`, their `_binary_` forms, and `pg_sync_replication_slots()` on PostgreSQL 17 and later. The membership is read on every call, so after `REVOKE rds_replication` the next call is refused with PostgreSQL's own error (SQLSTATE `42501`), and the role's `REPLICATION` attribute is never changed. A member is refused a physical slot with the same error: `pg_create_physical_replication_slot()`, `pg_copy_physical_replication_slot()`, and dropping or advancing a physical slot. Where the current role is a superuser or has `REPLICATION`, including one switched to with `SET ROLE`, PostgreSQL decides as it does without Floci, physical slots included; any other role that is not a member is refused. To do this Floci renames each of those built-ins in `pg_catalog` with a `floci_` prefix, where a direct call still runs PostgreSQL's own check, and puts a function with the same signature, argument names and defaults under the original name. It calls the built-in with the caller's own privileges for such a role, and otherwise a `SECURITY DEFINER` function that checks the membership and that the role may still execute the function under its original name, so `REVOKE EXECUTE` on it refuses a member too. Both reach the built-in through one more function, with a `floci_call_` prefix, so that a call of `pg_create_logical_replication_slot()` succeeds while other sessions create or drop objects. The function under the original name and the `floci_call_` one get the `EXECUTE` grants the built-in had when Floci installed them. A member needs `EXECUTE` on it for both the role it logged in as and its current role, and on the `floci_call_` function for its current role, since PostgreSQL checks the current role on both and Floci checks the login role. Floci installs them in every database that accepts connections when the instance starts, in each database a snapshot restore recreates before its schema is replayed, and in a database that lacks them, such as one created from `template0`, when a session other than a replication connection opens it. They are not part of a `pg_dump`, but a view created before they were installed that calls one of the built-ins is dumped with its `floci_` name, which a server without them cannot restore. Two things differ from RDS: a refusal is raised from PL/pgSQL, so it carries a `CONTEXT` line, and the membership checked is that of the role the session logged in as (`session_user`), when it is not a superuser, not of a role it switched to with `SET ROLE` or of the owner of a `SECURITY DEFINER` function that calls a slot function.
 
 On MySQL, `AWSAuthenticationPlugin` is proprietary to RDS and ships in no public MySQL build, so
 `CREATE USER ... IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` would fail against the container

@@ -2,6 +2,8 @@ package io.floci.aws.services.route53;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.DnsLookupHelper;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -225,6 +227,30 @@ class Route53PublicAliasTest {
         service.changeResourceRecordSets(child, List.of(change("UPSERT",
                 alias("api.example.test.", "AAAA", "child.elb.example.net.", TARGET_ZONE))), null);
         assertEquals("child.elb.example.net.", service.lookupPublicAlias("api.example.test.").dnsName());
+    }
+
+    @Test
+    void anAliasAcrossZonesLeadsToAnotherAccountsZoneWhileThatAloneAnswersForTheName() {
+        String cell = service.createHostedZone("cell.example.test.", "cell", null, null).zone().getId();
+        service.changeResourceRecordSets(cell, List.of(change("UPSERT",
+                record("api.cell.example.test.", "A", "192.0.2.9"))), null);
+        stores.values().forEach(store -> giveToAnotherAccount(store, cell));
+        put(alias("api.example.test.", "A", "api.cell.example.test.", cell));
+        when(config.services().route53().aliasesAcrossZones()).thenReturn(true);
+        Route53DnsRecordSource source = new Route53DnsRecordSource(service, config, mock(DnsLookupHelper.class),
+                mock(EmbeddedDnsServer.class));
+
+        assertEquals(List.of("192.0.2.9"),
+                source.resolveAuthoritative("api.example.test.", 1, "192.0.2.20").orElseThrow().addresses());
+        service.createHostedZone("cell.example.test.", "second", null, null);
+        assertEquals(5, source.resolveAuthoritative("api.example.test.", 1, "192.0.2.20").orElseThrow().responseCode());
+    }
+
+    private static <V> void giveToAnotherAccount(AccountAwareStorageBackend<V> store, String zoneId) {
+        store.scanAllAccountEntries(key -> key.contains(zoneId)).forEach(entry -> {
+            store.putForAccount("111111111111", entry.key(), entry.value());
+            store.deleteForAccount(ACCOUNT, entry.key());
+        });
     }
 
     @Test

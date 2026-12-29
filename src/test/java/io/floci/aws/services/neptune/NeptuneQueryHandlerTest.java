@@ -36,14 +36,14 @@ class NeptuneQueryHandlerTest {
 
     @Test
     void unhandledExceptionRendersXmlInternalFailure() {
-        when(service.createDbCluster(any(), any(), anyBoolean(), any(), any()))
+        when(service.createDbCluster(any(), any(), anyBoolean(), any(), any(), any()))
                 .thenThrow(new RuntimeException("Docker daemon connection failed"));
 
         MultivaluedMap<String, String> p = new MultivaluedHashMap<>();
         p.add("DBClusterIdentifier", "mycluster");
         p.add("Engine", "neptune");
 
-        Response response = handler.handle("CreateDBCluster", p);
+        Response response = handler.handle("CreateDBCluster", p, null);
         assertEquals(500, response.getStatus());
         assertEquals("application/xml", response.getMediaType().toString());
 
@@ -64,7 +64,7 @@ class NeptuneQueryHandlerTest {
         p.add("DBClusterIdentifier", "mycluster");
         p.add("Engine", "neptune");
 
-        Response response = handler.handle("CreateDBInstance", p);
+        Response response = handler.handle("CreateDBInstance", p, null);
         assertEquals(500, response.getStatus());
         assertEquals("application/xml", response.getMediaType().toString());
 
@@ -83,7 +83,7 @@ class NeptuneQueryHandlerTest {
         p.add("DBInstanceIdentifier", "myinstance");
         p.add("DBSubnetGroupName", "gone");
 
-        Response response = handler.handle("ModifyDBInstance", p);
+        Response response = handler.handle("ModifyDBInstance", p, null);
 
         assertEquals(404, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<Code>DBSubnetGroupNotFoundFault</Code>"));
@@ -98,7 +98,7 @@ class NeptuneQueryHandlerTest {
         MultivaluedMap<String, String> p = new MultivaluedHashMap<>();
         p.add("DBClusterIdentifier", "missing");
 
-        Response response = handler.handle("DescribeDBClusters", p);
+        Response response = handler.handle("DescribeDBClusters", p, null);
         assertEquals(404, response.getStatus());
         assertEquals("application/xml", response.getMediaType().toString());
 
@@ -110,7 +110,7 @@ class NeptuneQueryHandlerTest {
     @ParameterizedTest
     @ValueSource(strings = {"DescribeDBClusters", "DescribeDBInstances"})
     void unpagedListDescribesOmitMarker(String action) {
-        Response response = handler.handle(action, new MultivaluedHashMap<>());
+        Response response = handler.handle(action, new MultivaluedHashMap<>(), null);
 
         assertEquals(200, response.getStatus(), (String) response.getEntity());
         assertFalse(((String) response.getEntity()).contains("<Marker"), "A list with no next page must omit Marker");
@@ -118,7 +118,7 @@ class NeptuneQueryHandlerTest {
 
     @Test
     void unsupportedOperationReturnsQueryError() {
-        Response response = handler.handle("NoSuchAction", new MultivaluedHashMap<>());
+        Response response = handler.handle("NoSuchAction", new MultivaluedHashMap<>(), null);
         assertEquals(400, response.getStatus());
         assertEquals("application/xml", response.getMediaType().toString());
 

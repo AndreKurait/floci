@@ -79,6 +79,8 @@ public final class CfnHandlerAccess {
     private static final List<String> ANY_TAGS = List.of(REQUEST_TAG + "*", TAG_KEYS);
     /** The properties of an API with its OpenAPI definition. */
     private static final List<String> API_DOCUMENT = List.of("Body", "BodyS3Location");
+    /** The properties of an Auto Scaling group that name a launch template. */
+    private static final List<String> LAUNCH_TEMPLATES = List.of("LaunchTemplate", "MixedInstancesPolicy");
 
     private final CfnResourceAccess access;
     private final Predicate<String> asksItself;
@@ -221,6 +223,12 @@ public final class CfnHandlerAccess {
                 .anyMatch(CfnHandlerAccess::gives)) {
             // The API is imported then, and its OpenAPI definition may say what the properties do not.
             open.add("apigateway:Request/DisableExecuteApiEndpoint");
+        }
+        if ("autoscaling:CreateAutoScalingGroup".equals(need.call())
+                && LAUNCH_TEMPLATES.stream().map(given).noneMatch(CfnHandlerAccess::gives)) {
+            // A group of a launch configuration names no template: "attempt to use a launch configuration instead, the
+            // action fails", under a policy on the template's version.
+            open.add(IamPolicyEvaluator.NOT_OPEN + "autoscaling:LaunchTemplateVersionSpecified");
         }
         return open;
     }
@@ -441,9 +449,17 @@ public final class CfnHandlerAccess {
                 .findFirst();
     }
 
-    /** The keys the request of an update may have beside those it is known to. */
+    /**
+     * The keys the request of an update or a deletion may have beside those it is known to. No AWS page says whether
+     * the handler of an Auto Scaling group deletes it by force.
+     */
     private static List<String> leftOpen(Need need, CfnUpdatedValues updated) {
-        return Stream.concat(ANY_TAGS.stream(), updated.unchangedDefaults(need).stream()).toList();
+        List<String> open = new ArrayList<>(ANY_TAGS);
+        open.addAll(updated.unchangedDefaults(need));
+        if ("autoscaling:DeleteAutoScalingGroup".equals(need.call())) {
+            open.add("autoscaling:ForceDelete");
+        }
+        return open;
     }
 
     private Optional<String> refusal(Needed needed, Stream<CfnUpdatedValues.Request> requests, String region) {

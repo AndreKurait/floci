@@ -1618,6 +1618,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 options.processorFeatures(), options.useDefaultProcessorFeatures(),
                 options.additionalStorageVolumes(), options.masterUserAuthenticationType()));
 
+        // AWS's handler sends the template's KmsKeyId for a read replica alone.
+        Caller keyCaller = operationCaller.caller(region);
         boolean pointInTime = restoreTime != null || Boolean.TRUE.equals(latestTime) || sourceBackups != null
                 || sourceResourceId != null;
         if (pointInTime) {
@@ -1626,13 +1628,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     blankToNull(resolveOptional(props, "DBName", engine)), null, null, publiclyAccessible, subnetGroup,
                     groups, null, iamAuthentication, null, null, null, tags, storage.storageType(), null,
                     allocatedStorage, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume()),
-                    region);
+                    region, null, keyCaller);
         } else if (source != null || sourceCluster != null) {
             rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass, availabilityZone,
                     multiAz, null, null, null, publiclyAccessible, subnetGroup, groups, null, iamAuthentication,
                     allocatedStorage, resolveOptional(props, "ReplicaMode", engine), tags, storage.storageType(), null,
                     port, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume(), sourceCluster),
-                    region);
+                    region, resolveOptional(props, "KmsKeyId", engine), keyCaller);
         } else {
             String snapshot = blankToNull(resolveOptional(props, "DBSnapshotIdentifier", engine));
             String clusterSnapshot = blankToNull(resolveOptional(props, "DBClusterSnapshotIdentifier", engine));
@@ -1642,11 +1644,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (clusterSnapshot != null) {
                 rdsService.restoreDbInstanceFromDbClusterSnapshot(id, clusterSnapshot, instanceClass, availabilityZone,
                         Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
-                        iamAuthentication, storage, null, publiclyAccessible);
+                        iamAuthentication, storage, null, publiclyAccessible, null, keyCaller);
             } else {
                 rdsService.restoreDbInstanceFromDbSnapshot(id, snapshot, instanceClass, availabilityZone,
                         Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
-                        iamAuthentication, storage, null, publiclyAccessible);
+                        iamAuthentication, storage, null, publiclyAccessible, null, keyCaller);
             }
         }
         // A replica has the windows of its source. A restored instance has the default ones, so where the template gives
@@ -2515,7 +2517,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
                 String kmsKeyId = blankToNull(resolveOptional(props, "KmsKeyId", engine));
                 // checked before the cluster exists: neither a key nor a zone it can't have leaves one behind
-                String kmsKeyArn = rdsService.newClusterKeyArn(id, kmsKeyId, region, operationCaller.caller(region));
+                String kmsKeyArn = rdsService.newClusterKeyArn("CreateDBCluster", id, kmsKeyId, region,
+                        operationCaller.caller(region));
                 List<String> zones = gateway ? List.of()
                         : rdsService.requireClusterAvailabilityZones(region, subnetGroup, null, availabilityZones);
                 if (gateway) {

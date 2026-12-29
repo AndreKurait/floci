@@ -45,6 +45,28 @@ def test_a_create_is_named_by_what_it_makes_and_not_by_another_resource_it_names
     assert r.request("create", entry(), PERMISSIONS, resources)["members"] == {"Name": "ThingName"}
 
 
+def test_a_structure_around_a_list_that_is_given_whole_is_given_once():
+    keys = {"test:Types": ["Policy.Template.Overrides.*.Type"], "test:Version": [
+        "Policy.Template.Version", "Policy.Template.Overrides.*.Version", "Template.Version"]}
+    place = lambda name, steps: steps
+    assert r.conditions(keys, {}, ["Policy", "Template"], None, place) == {
+        "Policy": "Policy", "Template.Version": "Template/Version"}
+
+
+def test_an_update_gives_a_structure_whole_of_which_one_key_reads_several_members():
+    keys = {"test:Version": ["Template.Id", "Template.Version"], "test:Size": ["Limits.Size"],
+            "test:Kind": ["Limits.Kind"]}
+    changed = {"Template.Id": "Template/Id", "Template.Version": "Template/Version", "Limits.Size": "Limits/Size",
+               "Limits.Kind": "Limits/Kind"}
+    rest = {"Limits.Kind": "Limits/Kind", "Limits.Size": "Limits/Size"}
+
+    assert r.given_whole(changed, ["test:Version"], keys, None) == {**rest, "Template": "Template"}
+    assert r.given_whole(changed, [], keys, None) == dict(sorted(changed.items()))
+    # A member the property has under another name is not the request's as it stands.
+    renamed = changed | {"Template.Id": "Template/Identifier"}
+    assert r.given_whole(renamed, ["test:Version"], keys, None) == dict(sorted(renamed.items()))
+
+
 def test_a_delete_reads_the_identifier_alone():
     delete = entry("delete", ["test:DeleteThing"])
 
@@ -218,7 +240,8 @@ def test_a_create_needs_the_action_a_page_gives_a_property_its_request_takes_too
 def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups():
     types = json.loads(r.OUTPUT.read_text())["types"]
     network = {"Scheme": "Scheme", "SecurityGroups[]": "SecurityGroups", "Subnets[]": "Subnets"}
-    assert types["AWS::ElasticLoadBalancing::LoadBalancer"]["needs"]["create"][0]["conditions"] == network
+    assert types["AWS::ElasticLoadBalancing::LoadBalancer"]["needs"]["create"][0]["conditions"] == network | {
+        "Listeners": "Listeners"}
     assert types["AWS::ElasticLoadBalancingV2::LoadBalancer"]["needs"]["create"][0]["conditions"] == {
         **network, "SubnetMappings": "SubnetMappings"}
 

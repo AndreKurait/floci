@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.fis.model.ExperimentTemplate;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
@@ -94,6 +95,7 @@ class FisStoredTagsTest {
 
     private FisService service(InMemoryStorageFactory storage) {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        return new FisService(new FisStores(storage), mapper, regionResolver, new FisCatalog(mapper, regionResolver));
+        return new FisService(new FisStores(storage), mapper, regionResolver, new FisCatalog(mapper, regionResolver),
+                AllowingAuthorizers.allowing(FisExperimentRole.class));
     }
 }

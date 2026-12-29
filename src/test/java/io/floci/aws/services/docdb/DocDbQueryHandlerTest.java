@@ -26,7 +26,7 @@ class DocDbQueryHandlerTest {
     @ParameterizedTest
     @ValueSource(strings = {"DescribeDBClusters", "DescribeDBInstances"})
     void unpagedListDescribesOmitMarker(String action) {
-        Response response = handler.handle(action, new MultivaluedHashMap<>());
+        Response response = handler.handle(action, new MultivaluedHashMap<>(), null);
 
         assertEquals(200, response.getStatus(), (String) response.getEntity());
         assertFalse(((String) response.getEntity()).contains("<Marker"), "A list with no next page must omit Marker");

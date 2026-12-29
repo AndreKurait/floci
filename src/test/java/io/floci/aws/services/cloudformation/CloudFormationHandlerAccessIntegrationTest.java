@@ -69,6 +69,11 @@ class CloudFormationHandlerAccessIntegrationTest {
     private static final String NO_GLOBAL_WEBHOOK = """
             ,{"Effect": "Deny", "Action": "codebuild:*", "Resource": "*",
               "Condition": {"StringEquals": {"codebuild:scopeConfiguration.scope": "GITHUB_GLOBAL"}}}""";
+    private static final String NO_HTTP_LISTENER = """
+            ,{"Effect": "Deny", "Action": "elasticloadbalancing:CreateLoadBalancerListeners", "Resource": "*",
+              "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:ListenerProtocol": "HTTP"}}}""";
+    private static final String TCP_LISTENER =
+            "{\"Protocol\": \"TCP\", \"LoadBalancerPort\": \"81\", \"InstancePort\": \"8080\"}";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -610,6 +615,7 @@ class CloudFormationHandlerAccessIntegrationTest {
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | true | false | "Name": "%s", "Type": "TEST", "ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "reports", "EncryptionDisabled": "VALUE"}}
             AWS::ECS::Cluster | ecs:CreateCluster | ecs:capacity-provider | FARGATE_SPOT | FARGATE | "ClusterName": "%s", "CapacityProviders": ["FARGATE", "FARGATE_SPOT"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "VALUE"}]
             AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | true | false | "Family": "%s", "ContainerDefinitions": [{"Name": "a", "Image": "busybox", "Memory": 64}, {"Name": "b", "Image": "busybox", "Memory": 64, "Privileged": "VALUE"}]
+            AWS::ElasticLoadBalancing::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:ListenerProtocol | HTTP | TCP | "LoadBalancerName": "%s", "AvailabilityZones": ["us-east-1a"], "Listeners": [{"Protocol": "TCP", "LoadBalancerPort": "81", "InstancePort": "8080"}, {"Protocol": "VALUE", "LoadBalancerPort": "82", "InstancePort": "8080"}]
             AWS::Events::Rule | events:PutRule | events:source | aws.iam | aws.ec2 | "Name": "%s", "EventPattern": {"source": ["VALUE"]}
             AWS::Events::Rule | events:PutTargets | events:TargetArn | :blocked | :open | "Name": "%s", "EventPattern": {"source": ["aws.ec2"]}, "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:000000000000VALUE"}]
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | aws:kms | AES256 | "TableBucketName": "%s", "EncryptionConfiguration": {"SSEAlgorithm": "VALUE"}
@@ -628,6 +634,97 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertReason("CREATE_FAILED", action);
         CfnStackWaits.deleteStack(root, stack);
         CfnStackWaits.createStack(deployer, stack, template.replace("VALUE", allowed), "CREATE_COMPLETE");
+    }
+
+    /** A listener is one of the protocol and with the security policy it gets, also where the template names none. */
+    @Test
+    void aListenerIsMadeOnlyWithTheProtocolAndPolicyItsCallerMayGiveIt() {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "elasticloadbalancing:*", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:ListenerProtocol": "HTTP"}}},
+                 {"Effect": "Deny", "Action": "elasticloadbalancing:*", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {
+                    "elasticloadbalancing:SecurityPolicy": "ELBSecurityPolicy-2016-08"}}}""");
+        String secure = "\"Protocol\": \"TLS\", \"Certificates\": [{\"CertificateArn\": "
+                + "\"arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000\"}],";
+        for (String refused : List.of("", "\"Protocol\": \"HTTP\",", secure)) {
+            CfnStackWaits.createStack(deployer, stack, listener(refused), "ROLLBACK_COMPLETE");
+            assertReason("CREATE_FAILED", "elasticloadbalancing:CreateListener");
+            CfnStackWaits.deleteStack(root, stack);
+        }
+        CfnStackWaits.createStack(deployer, stack, listener(secure
+                + "\"SslPolicy\": \"ELBSecurityPolicy-TLS13-1-2-2021-06\","), "ROLLBACK_COMPLETE");
+        assertTrue(reasons("CREATE_FAILED").noneMatch(reason -> reason.contains("not authorized")),
+                () -> reasons("CREATE_FAILED").toList().toString());
+        CfnStackWaits.deleteStack(root, stack);
+
+        CfnStackWaits.createStack(deployer, stack, listener("\"Protocol\": \"TCP\","), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, listener(""), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "elasticloadbalancing:ModifyListener");
+    }
+
+    /** A template that named no protocol made an HTTP listener, so taking its update back makes one again. */
+    @Test
+    void aListenerGetsAnEarlierProtocolBackOnlyFromWhoMayGiveIt() {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "elasticloadbalancing:ModifyListener", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:ListenerProtocol": "HTTP"}}}""");
+        String tcp = listener("\"Protocol\": \"TCP\",");
+        CfnStackWaits.createStack(root, stack, tcp, "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, thenFailing(listener("\"Protocol\": \"TCP_UDP\",")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStack(root, stack, listener(""), "UPDATE_COMPLETE");
+
+        CfnStackWaits.updateStack(deployer, stack, thenFailing(tcp), "UPDATE_ROLLBACK_FAILED");
+        assertReason("UPDATE_FAILED", "elasticloadbalancing:ModifyListener");
+    }
+
+    /** The Classic API makes a listener an update adds with a request of its own. */
+    @Test
+    void aClassicBalancerGetsOnlyListenersOfAProtocolItsCallerMayGiveIt() {
+        grantStatements(statement("Allow", "*", "*") + NO_HTTP_LISTENER);
+        String made = classic("\"AvailabilityZones\": [\"us-east-1a\"]").replace("\"HTTP\"", "\"TCP\"");
+        String added = ", {\"Protocol\": \"%s\", \"LoadBalancerPort\": \"81\", \"InstancePort\": \"8080\"}]";
+        CfnStackWaits.createStack(deployer, stack, made, "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(deployer, stack, made.replace("}],", "}" + added.formatted("HTTP") + ","),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "elasticloadbalancing:CreateLoadBalancerListeners");
+        CfnStackWaits.updateStack(deployer, stack, made.replace("}],", "}" + added.formatted("TCP") + ","),
+                "UPDATE_COMPLETE");
+    }
+
+    /** A listener that stays is no part of the request that makes another beside it, on an update or its rollback. */
+    @Test
+    void aClassicBalancerKeepsAListenerItsCallerMayNotMakeBesideOthers() {
+        grantStatements(statement("Allow", "*", "*") + NO_HTTP_LISTENER);
+        String http = classic("\"AvailabilityZones\": [\"us-east-1a\"]");
+        String both = http.replace("}],", "}, " + TCP_LISTENER + "],");
+        CfnStackWaits.createStack(root, stack, http, "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(deployer, stack, both, "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, thenFailing(http), "UPDATE_ROLLBACK_COMPLETE");
+        String tcp = http.replaceFirst("\\{\"Protocol\"[^}]*}", TCP_LISTENER);
+        CfnStackWaits.updateStack(deployer, stack, thenFailing(tcp), "UPDATE_ROLLBACK_FAILED");
+        assertReason("UPDATE_FAILED", "elasticloadbalancing:CreateLoadBalancerListeners");
+    }
+
+    /** "only if a launch template and the version number of the launch template are specified", by a stack too. */
+    @Test
+    void anAutoScalingGroupLaunchesFromANumberedVersionOfItsTemplate() {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Resource": "*",
+                  "Action": ["autoscaling:CreateAutoScalingGroup", "autoscaling:UpdateAutoScalingGroup"],
+                  "Condition": {"Bool": {"autoscaling:LaunchTemplateVersionSpecified": "false"}}}""");
+        String numbered = "{\"Fn::GetAtt\": [\"Template\", \"LatestVersionNumber\"]}";
+        CfnStackWaits.createStack(deployer, stack, scalingGroup("\"$Latest\"", 1), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "autoscaling:CreateAutoScalingGroup");
+        CfnStackWaits.deleteStack(deployer, stack);
+
+        CfnStackWaits.createStack(deployer, stack, scalingGroup(numbered, 1), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, scalingGroup("\"$Default\"", 1), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "autoscaling:UpdateAutoScalingGroup");
+        CfnStackWaits.updateStack(deployer, stack, scalingGroup(numbered, 2), "UPDATE_COMPLETE");
     }
 
     /** The scope is what CreateWebhook is given, also where the template named it before it turned the webhook on. */
@@ -1175,6 +1272,35 @@ class CloudFormationHandlerAccessIntegrationTest {
         return """
                 {"Resources": {"Set": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
                   "Name": "%s", %s}}}}""".formatted(stack, more);
+    }
+
+    private String listener(String more) {
+        return """
+                {"Resources": {"Balancer": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
+                  "Name": "%1$s", "Type": "network", "Subnets": ["%2$s"]}},
+                  "Group": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup", "Properties": {
+                  "Name": "%1$s", "Protocol": "TCP", "Port": 8080, "VpcId": "%3$s"}},
+                  "Set": {"Type": "AWS::ElasticLoadBalancingV2::Listener", "Properties": {
+                  "LoadBalancerArn": {"Ref": "Balancer"}, "Port": 81, %4$s
+                  "DefaultActions": [{"Type": "forward", "TargetGroupArn": {"Ref": "Group"}}]}}}}"""
+                .formatted(stack, Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT),
+                        Ec2Service.defaultVpcId("us-east-1", ACCOUNT), more);
+    }
+
+    private String scalingGroup(String version, int maxSize) {
+        return """
+                {"Resources": {"Template": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {
+                  "LaunchTemplateName": "%1$s",
+                  "LaunchTemplateData": {"ImageId": "ami-12345678", "InstanceType": "t3.micro"}}},
+                  "Set": {"Type": "AWS::AutoScaling::AutoScalingGroup", "Properties": {"AutoScalingGroupName": "%1$s",
+                  "MinSize": "0", "MaxSize": "%2$d", "AvailabilityZones": ["us-east-1a"],
+                  "LaunchTemplate": {"LaunchTemplateId": {"Ref": "Template"}, "Version": %3$s}}}}}"""
+                .formatted(stack, maxSize, version);
+    }
+
+    /** {@code template}, a stack that has a {@code Set}, with a resource whose create fails once that is updated. */
+    private static String thenFailing(String template) {
+        return template.substring(0, template.length() - 2) + CfnStackWaits.failingResourceAfter("Set") + "}}";
     }
 
     private String classic(String more) {

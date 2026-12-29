@@ -64,6 +64,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String LISTENER = "AWS::ElasticLoadBalancingV2::Listener";
     private static final String LISTENER_RULE = "AWS::ElasticLoadBalancingV2::ListenerRule";
     private static final String LISTENER_CERTIFICATE = "AWS::ElasticLoadBalancingV2::ListenerCertificate";
+    private static final String MODIFY_LISTENER = "elasticloadbalancing:ModifyListener";
     private static final String SET_SUBNETS = "elasticloadbalancing:SetSubnets";
     private static final String SET_SECURITY_GROUPS = "elasticloadbalancing:SetSecurityGroups";
     private static final String REGISTER_TARGETS = "elasticloadbalancing:RegisterTargets";
@@ -1056,7 +1057,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             reconcileTags(r, tags, ctx);
             return;
         }
-        requireChangedSignIn("elasticloadbalancing:ModifyListener", "DefaultActions", r, props, ctx);
+        requireListenerSecurity(r, prior, gateway ? null : protocol, sslPolicy, ctx);
+        requireChangedSignIn(MODIFY_LISTENER, "DefaultActions", r, props, ctx);
         ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions, prior.getDefaultActions());
         nameListener(r, prior.getListenerArn());
         if (!ctx.changesTagsAlone(r)) {
@@ -1072,6 +1074,28 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
             reconcileTags(r, tags, ctx);
         }, () -> listenerSettings.isListenerAsBefore(r) && leftNoSnapshot(r));
+    }
+
+    /**
+     * Requires the request that gives a listener another protocol than it has: the default one where the template
+     * stopped naming one, which the check on what the update changes does not know. The rollback asks for the one that
+     * gives the listener its protocol and security policy back, which the template before may not have named either.
+     */
+    private static void requireListenerSecurity(StackResource r, Listener prior, String protocol, String sslPolicy,
+                                                ProvisionContext ctx) {
+        ObjectNode undo = MAPPER.createObjectNode().put("ListenerArn", prior.getListenerArn());
+        boolean moved = protocol != null && !protocol.equalsIgnoreCase(prior.getProtocol());
+        if (moved) {
+            ctx.requireUpdateCall(r, MODIFY_LISTENER, undo.deepCopy().put("Protocol", protocol));
+            undo.put("Protocol", prior.getProtocol());
+        }
+        boolean secured = sslPolicy != null && !sslPolicy.equals(prior.getSslPolicy());
+        if (prior.getSslPolicy() != null && (moved || secured)) {
+            undo.put("SslPolicy", prior.getSslPolicy());
+        }
+        if (undo.size() > 1) {
+            ctx.undoneBy(r, MODIFY_LISTENER, undo);
+        }
     }
 
     /**

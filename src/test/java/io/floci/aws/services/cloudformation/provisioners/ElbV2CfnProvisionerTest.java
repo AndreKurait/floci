@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -865,6 +867,45 @@ class ElbV2CfnProvisionerTest {
         verify(elb).removeTags(List.of(RULE_ARN), List.of("new"));
         verify(elb).addTags(List.of(RULE_ARN), Map.of("old", "1"));
         assertEquals("[\"old\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    /** What the rollback gives the listener back is what it had, also where no template named it. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", textBlock = """
+            HTTP,  none, TCP,   none, '{"Protocol":"HTTP"}'
+            HTTPS, old,  HTTPS, new,  '{"SslPolicy":"old"}'
+            HTTPS, old,  HTTP,  none, '{"Protocol":"HTTPS","SslPolicy":"old"}'
+            HTTP,  none, HTTPS, new,  '{"Protocol":"HTTP"}'
+            HTTPS, old,  HTTPS, none, none
+            HTTP,  none, none,  none, none
+            """)
+    void theRollbackOfAListenerAsksForTheProtocolAndPolicyItGivesBack(String held, String heldPolicy, String protocol,
+                                                                      String policy, String undone) {
+        Listener current = listener(LB_ARN);
+        current.setProtocol(held);
+        current.setSslPolicy(heldPolicy);
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(current));
+        when(elb.modifyListener(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(current);
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        CfnHandlerWork work = new CfnHandlerWork(access, new CfnHandlerAccess(CfnResourceAccesses.unchecked()),
+                provisioner, false);
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.setPhysicalId(LISTENER_ARN);
+
+        provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Protocol", protocol)
+                .put("Port", "443").put("SslPolicy", policy), new ProvisionContext(ctx().engine(), REGION,
+                "000000000000", "my-stack", LISTENER_ARN, event -> { }, null, null, null, null, null, null,
+                new CfnPassedRoles(null, false), work));
+
+        String calls = r.getAttributes().get(CfnHandlerWork.CALLS_ATTR);
+        ObjectNode call = undone == null ? null : mapper.createObjectNode()
+                .put("operation", "elasticloadbalancing:ModifyListener");
+        if (call != null) {
+            call.putObject("body").put("ListenerArn", LISTENER_ARN).setAll((ObjectNode) mapper.readTree(undone));
+        }
+        assertEquals(call == null ? null : mapper.createArrayNode().add(call),
+                calls == null ? null : mapper.readTree(calls));
     }
 
     @Test

@@ -221,7 +221,7 @@ Table	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of
 TargetGroup	ba	elbv2-target-groups.<R>.attributes	open: no AWS page says what dropping it does
 Trail	ba	cloudtrail-trails.trail.IncludeGlobalServiceEvents	open: no AWS page says what dropping it does
 Trail	ba	cloudtrail-trails.trail.SnsTopicARN	open: no AWS page says what dropping it does
-TransferServer	ba	transfer-servers.settings	open: no AWS page says what dropping it does
+TransferServer	ba	transfer-servers.securityPolicyName	stays, as on AWS: its handler sends nothing for a property that the template drops, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-transfer/blob/b0019f0b3c945621210db6d070f03725b54cc8e8/aws-transfer-server/src/main/java/software/amazon/transfer/server/UpdateHandler.java#L310-L326
 UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent
 VerifiedPermissionsPolicyStore	ba	verifiedpermissions-policy-stores.description	taken away by an empty one
 Volume	both	ec2-volume-modifications	EC2 keeps the last modification of a volume

@@ -13,6 +13,7 @@ import io.floci.aws.services.docdb.model.DocDbClusterSettings;
 import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rds.RdsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -40,17 +41,19 @@ public class DocDbQueryHandler {
         this.config = config;
     }
 
-    public Response handle(String action, MultivaluedMap<String, String> params) {
+    /** Serves a request for the caller signing it, {@code authorization} as the enforcement filter reads it. */
+    public Response handle(String action, MultivaluedMap<String, String> params, String authorization) {
         LOG.infov("DocDB action: {0}", action);
+        Caller caller = Caller.signer(authorization);
         try {
             return switch (action) {
-                case "CreateDBCluster"    -> handleCreateDbCluster(params);
+                case "CreateDBCluster"    -> handleCreateDbCluster(params, caller);
                 case "DescribeDBClusters" -> handleDescribeDbClusters(params);
                 case "DescribeDBClusterSnapshots" -> handleDescribeDbClusterSnapshots(params);
                 case "CreateDBClusterSnapshot" -> handleCreateDbClusterSnapshot(params);
                 case "DeleteDBClusterSnapshot" -> handleDeleteDbClusterSnapshot(params);
-                case "RestoreDBClusterFromSnapshot" -> handleRestoreDbClusterFromSnapshot(params);
-                case "RestoreDBClusterToPointInTime" -> handleRestoreDbClusterToPointInTime(params);
+                case "RestoreDBClusterFromSnapshot" -> handleRestoreDbClusterFromSnapshot(params, caller);
+                case "RestoreDBClusterToPointInTime" -> handleRestoreDbClusterToPointInTime(params, caller);
                 case "DescribeGlobalClusters" -> handleDescribeGlobalClusters(params);
                 case "DeleteDBCluster"    -> handleDeleteDbCluster(params);
                 case "ModifyDBCluster"    -> handleModifyDbCluster(params);
@@ -76,7 +79,7 @@ public class DocDbQueryHandler {
 
     // ── Clusters ──────────────────────────────────────────────────────────────
 
-    private Response handleCreateDbCluster(MultivaluedMap<String, String> params) {
+    private Response handleCreateDbCluster(MultivaluedMap<String, String> params, Caller caller) {
         String id = params.getFirst("DBClusterIdentifier");
         if (id == null || id.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue",
@@ -90,7 +93,7 @@ public class DocDbQueryHandler {
 
         // Tags given at create are readable back on a live account; they go in with the record.
         DocDbCluster cluster = service.createDbCluster(id, engineVersion,
-                masterUsername, masterPassword, iamEnabled, clusterSettings(params, true), parseTags(params));
+                masterUsername, masterPassword, iamEnabled, clusterSettings(params, true), parseTags(params), caller);
         return Response.ok(AwsQueryResponse.envelope("CreateDBCluster", AwsNamespaces.RDS,
                 clusterXml(cluster))).build();
     }
@@ -183,7 +186,7 @@ public class DocDbQueryHandler {
                 snapshotXml(snapshot))).build();
     }
 
-    private Response handleRestoreDbClusterFromSnapshot(MultivaluedMap<String, String> params) {
+    private Response handleRestoreDbClusterFromSnapshot(MultivaluedMap<String, String> params, Caller caller) {
         String id = params.getFirst("DBClusterIdentifier");
         String snapshotId = params.getFirst("SnapshotIdentifier");
         if (id == null || id.isBlank() || snapshotId == null || snapshotId.isBlank()) {
@@ -191,12 +194,12 @@ public class DocDbQueryHandler {
                     "DBClusterIdentifier and SnapshotIdentifier are required.", AwsNamespaces.RDS, 400);
         }
         DocDbCluster cluster = service.restoreDbClusterFromSnapshot(id, snapshotId,
-                params.getFirst("EngineVersion"), clusterSettings(params, true), parseTags(params));
+                params.getFirst("EngineVersion"), clusterSettings(params, true), parseTags(params), caller);
         return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterFromSnapshot", AwsNamespaces.RDS,
                 clusterXml(cluster))).build();
     }
 
-    private Response handleRestoreDbClusterToPointInTime(MultivaluedMap<String, String> params) {
+    private Response handleRestoreDbClusterToPointInTime(MultivaluedMap<String, String> params, Caller caller) {
         String id = params.getFirst("DBClusterIdentifier");
         String sourceId = params.getFirst("SourceDBClusterIdentifier");
         if (id == null || id.isBlank() || sourceId == null || sourceId.isBlank()) {
@@ -221,7 +224,7 @@ public class DocDbQueryHandler {
                     AwsNamespaces.RDS, 400);
         }
         DocDbCluster cluster = service.restoreDbClusterToPointInTime(id, sourceId,
-                clusterSettings(params, true), parseTags(params));
+                clusterSettings(params, true), parseTags(params), caller);
         return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterToPointInTime", AwsNamespaces.RDS,
                 clusterXml(cluster))).build();
     }

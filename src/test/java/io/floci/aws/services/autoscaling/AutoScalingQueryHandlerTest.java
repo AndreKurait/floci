@@ -980,6 +980,40 @@ class AutoScalingQueryHandlerTest {
         assertTrue(xml.contains("<SpotAllocationStrategy>capacity-optimized</SpotAllocationStrategy>"));
     }
 
+    /** A version alone would leave the group with its other launch source, under a version its request gives. */
+    @ParameterizedTest
+    @CsvSource({
+            "LaunchTemplate., LaunchConfigurationName",
+            "LaunchTemplate., InstanceId",
+            "LaunchTemplate., MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId",
+            "MixedInstancesPolicy.LaunchTemplate.Overrides.member.2.LaunchTemplateSpecification., "
+                    + "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId"
+    })
+    void aLaunchTemplateVersionWithoutItsTemplateIsRefusedAndMakesNoGroup(String template, String source) {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+        for (String blank : List.of("", "LaunchTemplateId", "LaunchTemplateName")) {
+            MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>(Map.of(
+                    "AutoScalingGroupName", "versioned", source, "a-source", template + "Version", "3",
+                    "MinSize", "0", "MaxSize", "0", "AvailabilityZones.member.1", "us-east-1a",
+                    "MixedInstancesPolicy.LaunchTemplate.Overrides.member.1.InstanceType", "m5.large"));
+            if (!source.startsWith("Mixed")) {
+                params.remove("MixedInstancesPolicy.LaunchTemplate.Overrides.member.1.InstanceType");
+            }
+            if (!blank.isEmpty()) {
+                params.add(template + blank, " ");
+            }
+
+            Response response = handler.handle("CreateAutoScalingGroup", params, REGION);
+
+            String body = (String) response.getEntity();
+            assertEquals(400, response.getStatus(), body);
+            assertTrue(body.contains("LaunchTemplateVersion requires a LaunchTemplateId or LaunchTemplateName."), body);
+            assertTrue(service.describeAutoScalingGroups(REGION, List.of("versioned")).isEmpty());
+        }
+    }
+
     @Test
     void overrideThatSetsOnlyInstanceRequirementsSurvivesCreateAndDescribe() {
         AutoScalingService service = new AutoScalingService();
