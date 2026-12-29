@@ -135,6 +135,17 @@ class LambdaPolicyPrincipalIdsTest {
                 principals());
     }
 
+    /** Nobody wrote the policy, so a RevisionId read before the user went still is the latest. */
+    @Test
+    void aDeletedUserLeavesThePolicysRevision() {
+        Object revision = service.getPolicy(REGION, FUNCTION, null).get("revisionId");
+
+        iam.deleteUser("dev");
+
+        assertEquals(List.of(dev.getUserId()), principals());
+        assertEquals(revision, service.getPolicy(REGION, FUNCTION, null).get("revisionId"));
+    }
+
     /** The IDs are stored with the function, and a function stored before they were kept is read as it is. */
     @Test
     void theIdsAreStoredWithTheFunction() {

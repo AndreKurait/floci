@@ -994,6 +994,10 @@ is omitted; an explicitly empty weights map or routing object clears them. Scala
 the `AdditionalVersionWeights` field are rejected before alias changes. These are alias configuration and deletion rules;
 weighted invocation and provisioned allocation support are unchanged.
 
+`AddPermission`, `RemovePermission`, `UpdateAlias` and `PublishVersion` with a `RevisionId` other than the latest answer
+`412` `PreconditionFailedException` and change nothing, as `UpdateFunctionCode` and `UpdateFunctionConfiguration` do. A
+policy's revision is the one `GetPolicy` answers; it moves with the policy's statements, not with the function.
+
 **AWS-managed layers:** a layer AWS publishes for every account attaches to a function by its ARN with no
 configuration (`lambda/aws-managed-layers.tsv` lists each region's owner account, from the AppConfig and
 CloudWatch Lambda Insights documentation). Lambda Insights attaches and mounts nothing. The AWS AppConfig agent
