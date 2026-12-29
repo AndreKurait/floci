@@ -291,7 +291,13 @@ class FlowLogBucketPolicyIntegrationTest {
         ValidatableResponse created = request(authorization, folder).statusCode(200);
         String id = created.extract().xmlPath().getString(CREATED);
         if (!id.isEmpty()) {
-            cleanup.register(() -> query(port, EC2, "DeleteFlowLogs", "FlowLogId.1", id).statusCode(200));
+            // A case that deletes it itself leaves nothing to take away.
+            cleanup.register(() -> {
+                if (id.equals(query(port, EC2, "DescribeFlowLogs", "FlowLogId.1", id).statusCode(200).extract()
+                        .xmlPath().getString("DescribeFlowLogsResponse.flowLogSet.item.flowLogId"))) {
+                    query(port, EC2, "DeleteFlowLogs", "FlowLogId.1", id).statusCode(200);
+                }
+            });
         }
         return created;
     }

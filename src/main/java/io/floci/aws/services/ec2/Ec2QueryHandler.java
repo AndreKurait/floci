@@ -2840,7 +2840,7 @@ public class Ec2QueryHandler {
         List<String> ids = getList(p, "FlowLogId");
         flowLogService.requireMayDelete(region, ids);
         checkDryRun(p);
-        flowLogService.deleteFlowLogs(region, ids);
+        flowLogService.deleteNamedFlowLogs(region, ids);
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
