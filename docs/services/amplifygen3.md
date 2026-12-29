@@ -125,7 +125,15 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
   manifest allows, the visitor is redirected to it. Floci caches no page.
 - The sample of visits that `SamplingRate` sets goes to the environment's log group as JSON lines, with the fields AWS
   documents. Those only a CDN has a value for, such as `edge_location`, are left out. The stream is the day of the
-  visit, which is Floci's own choice. Delivery to S3 is stored as a setting and writes nothing.
+  visit, which is Floci's own choice.
+- The sample for an S3 bucket, which has a rate of its own, is delivered once a minute and when Floci stops, as gzip
+  files of the same lines, one for each hour of visits:
+  `AWSLogs/<account>/amplifygen3/<region>/<yyyy>/<MM>/<dd>/<HH>/<app>_<environment>_<time>_<random>.log.gz`. AWS does not
+  document the names of the files, so they are Floci's own. With IAM enforcement on, each file is written only where the
+  bucket's policy lets `delivery.logs.amazonaws.com` `s3:PutObject` with the `bucket-owner-full-control` ACL, for
+  `aws:SourceAccount` the environment's account and `aws:SourceArn` `arn:aws:logs:<region>:<account>:delivery-source:*`,
+  and where the policy of the KMS key the bucket encrypts with lets it use the key. A file that is refused is dropped
+  with a warning in Floci's log.
 - With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
   certificate.
 

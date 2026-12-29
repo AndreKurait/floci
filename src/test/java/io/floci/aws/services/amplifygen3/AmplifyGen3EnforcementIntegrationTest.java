@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PresignedUploads;
@@ -9,6 +10,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -16,10 +18,12 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.createBucket;
 import static io.floci.aws.testing.EnforcementFixtures.createUser;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.putUserPolicy;
@@ -29,6 +33,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** A policy that names an app or environment by its ARN or its tags decides the requests that name it by its name. */
 @QuarkusTest
@@ -44,6 +49,9 @@ class AmplifyGen3EnforcementIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Inject
+    Gen3AccessLogs accessLogs;
 
     private String iam;
     private String user;
@@ -146,6 +154,48 @@ class AmplifyGen3EnforcementIntegrationTest {
                 {"SourceConfig":{"ManualUploadSource":{"SourceUploadId":"%s","SourceType":"PREBUILT_ARTIFACT"}},
                  "Tags":{"stage":"%s"}}""".formatted(upload, stage))
                 .when().post(deployments).then().statusCode(200).extract().path("DeploymentId");
+    }
+
+    /** "If you use your own bucket, its bucket policy must let CloudWatch Logs (delivery.logs.amazonaws.com) write". */
+    @Test
+    void aBucketGetsTheAccessLogsOnlyWhileItsPolicyLetsThemIn() {
+        String app = app("dev");
+        String bucket = uniqueName("gen3-logs-");
+        createBucket(cleanup, endpoint.getPort(), auth(ACCOUNT, "s3"), bucket);
+        gen3(ACCOUNT).body("""
+                {"Web":{"AccessLogConfig":{"S3Config":{"Status":"ENABLED","SamplingRate":100,
+                 "BucketArn":"arn:aws:s3:::%s"}}}}""".formatted(bucket)).when()
+                .patch("/apps/" + app + "/environments/preview").then().statusCode(200);
+
+        assertEquals(0, filesAfterAVisit(app, bucket));
+        letIn(bucket, "434343434356");
+        assertEquals(0, filesAfterAVisit(app, bucket));
+        letIn(bucket, ACCOUNT);
+        assertEquals(1, filesAfterAVisit(app, bucket));
+    }
+
+    private int filesAfterAVisit(String app, String bucket) {
+        RequestScopes.runAs(ACCOUNT, "us-east-1", () -> accessLogs.add(app, "preview", "us-east-1",
+                new Gen3AccessLogs.Visited(Instant.parse("2026-12-28T10:00:00Z"), "id", "127.0.0.1", "curl", "GET", "/",
+                        null, app + ".amplify.app", "HTTP/1.1", null, 0, 200, 12, "text/html", 3)));
+        accessLogs.deliver();
+        return s3().when().get("/" + bucket + "?list-type=2").then().statusCode(200).extract().xmlPath()
+                .getInt("ListBucketResult.KeyCount");
+    }
+
+    /** Gives {@code bucket} the policy that "Logs sent to Amazon S3" has for the logs of {@code account}. */
+    private void letIn(String bucket, String account) {
+        s3().body("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":"delivery.logs.amazonaws.com"},"Action":"s3:PutObject",
+                 "Resource":"arn:aws:s3:::%s/AWSLogs/%s/*","Condition":{
+                 "StringEquals":{"s3:x-amz-acl":"bucket-owner-full-control","aws:SourceAccount":"%3$s"},
+                 "ArnLike":{"aws:SourceArn":"arn:aws:logs:us-east-1:%3$s:delivery-source:*"}}}]}"""
+                .formatted(bucket, ACCOUNT, account)).when().put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    private RequestSpecification s3() {
+        return given().port(endpoint.getPort()).header("Authorization", auth(ACCOUNT, "s3"));
     }
 
     @Test
