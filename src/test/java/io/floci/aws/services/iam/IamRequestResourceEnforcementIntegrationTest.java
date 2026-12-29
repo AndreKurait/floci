@@ -6743,6 +6743,21 @@ class IamRequestResourceEnforcementIntegrationTest {
                 tags);
     }
 
+    /** GetWebACL reads the web ACL its {@code ARN} names, so it is checked on that one, whatever else it names. */
+    @Test
+    void aWafV2LookupByArnIsCheckedOnTheWebAclOfTheArn() {
+        JsonPath data = webAcl("data");
+        JsonPath web = webAcl("web");
+        User user = user("res-waf-arn");
+        String get = "wafv2:GetWebACL";
+        user.policy(allowOn(get, data.getString("Summary.ARN")));
+        wafV2(user, "GetWebACL", "{\"ARN\":\"" + data.getString("Summary.ARN") + "\"}").statusCode(200)
+                .body("WebACL.Id", equalTo(data.getString("Summary.Id")));
+        String other = "\"ARN\":\"" + web.getString("Summary.ARN") + "\"";
+        refusedJson(wafV2(user, "GetWebACL", "{" + other + "}"), get);
+        refusedJson(wafV2(user, "GetWebACL", "{" + webAclKey(data) + "," + other + "}"), get);
+    }
+
     /** A regional web ACL allowing every request, tagged with the team, deleted afterwards; its summary. */
     private JsonPath webAcl(String team) {
         JsonPath acl = adminJson("wafv2", "AWSWAF_20190729.CreateWebACL").body("{\"Name\":\"res-waf-" + team + "-"
