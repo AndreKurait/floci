@@ -663,6 +663,22 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertReason("UPDATE_FAILED", "elasticloadbalancing:ModifyListener");
     }
 
+    /** A template that named no protocol made an HTTP listener, so taking its update back makes one again. */
+    @Test
+    void aListenerGetsAnEarlierProtocolBackOnlyFromWhoMayGiveIt() {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "elasticloadbalancing:ModifyListener", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:ListenerProtocol": "HTTP"}}}""");
+        String tcp = listener("\"Protocol\": \"TCP\",");
+        CfnStackWaits.createStack(root, stack, tcp, "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, thenFailing(listener("\"Protocol\": \"TCP_UDP\",")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStack(root, stack, listener(""), "UPDATE_COMPLETE");
+
+        CfnStackWaits.updateStack(deployer, stack, thenFailing(tcp), "UPDATE_ROLLBACK_FAILED");
+        assertReason("UPDATE_FAILED", "elasticloadbalancing:ModifyListener");
+    }
+
     /** The Classic API makes a listener an update adds with a request of its own. */
     @Test
     void aClassicBalancerGetsOnlyListenersOfAProtocolItsCallerMayGiveIt() {
@@ -1282,7 +1298,7 @@ class CloudFormationHandlerAccessIntegrationTest {
                 .formatted(stack, maxSize, version);
     }
 
-    /** {@code template}, a stack of {@code Set} alone, with a resource whose create fails once that is updated. */
+    /** {@code template}, a stack that has a {@code Set}, with a resource whose create fails once that is updated. */
     private static String thenFailing(String template) {
         return template.substring(0, template.length() - 2) + CfnStackWaits.failingResourceAfter("Set") + "}}";
     }
