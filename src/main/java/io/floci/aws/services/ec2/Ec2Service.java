@@ -31690,15 +31690,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * answers them, which the IAM condition keys the request-resources table reads from a resource's members are
      * valued from: a network interface of any kind, stored, held by an instance or owned by an endpoint or a NAT
      * gateway, a peering connection the caller is a party to, seen from the Region of either side, an image under
-     * the id a request names it by, one a launch takes the catalog's default image for included, and the caller's
-     * record of each other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
-     * EC2 answers for included, read as {@link #iamReadInstance(Instance, String, String)} reads it, and a volume as
-     * {@link #iamReadVolume} does, an Elastic IP address as {@link #iamReadAddress} does, and a placement group and a
-     * key pair by its name, which its ARN ends in. All of them come from one pass over the stores, so a request naming
-     * many costs no more lookups than one naming a single resource. Empty for a type it does not answer for. An id it
-     * holds nothing under is absent, and the request fails on it. Reads only: it creates no default resources, moves no
-     * record kept before records were the account's, and an interface still recorded on an instance that has ended is
-     * answered released, as Describe answers it, without the release being written.
+     * the id a request names it by, one a launch takes the catalog's default image for included, a transit gateway
+     * attachment of either kind, a VPC attachment of the caller's or another account's to a gateway of the caller's and
+     * a peering attachment the caller is a party to, seen from the Region, and the caller's record of each other type
+     * EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster EC2 answers for included,
+     * read as {@link #iamReadInstance(Instance, String, String)} reads it, and a volume as {@link #iamReadVolume} does,
+     * an Elastic IP address as {@link #iamReadAddress} does, and a placement group and a key pair by its name, which its
+     * ARN ends in. All of them come from one pass over the stores, so a request naming many costs no more lookups than
+     * one naming a single resource. Empty for a type it does not answer for. An id it holds nothing under is absent, and
+     * the request fails on it. Reads only: it creates no default resources, moves no record kept before records were the
+     * account's, and an interface still recorded on an instance that has ended is answered released, as Describe answers
+     * it, without the release being written.
      */
     public Map<String, Object> heldResources(String region, String type, Collection<String> ids) {
         if (ids.isEmpty()) {
@@ -31746,6 +31748,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             ids.forEach(name -> keyPairId(account, region, name)
                     .flatMap(id -> AccountAwareStorageBackend.readInAccount(keyPairs, account, key(region, id)))
                     .ifPresent(pair -> held.put(name, iamReadKeyPair(pair.getKeyName(), keyTypeOf(pair)))));
+            return held;
+        }
+        if ("transit-gateway-attachment".equals(type)) {
+            // Kept apart by kind, each read where it is stored, as Describe answers them: a VPC attachment under its
+            // owner's account and Region, the gateway's owner seeing one another account made to its gateway, and a
+            // peering attachment under its id in the account that made it, seen from either side. One read per
+            // account holding the key, no scan.
+            Map<String, Object> held = new HashMap<>();
+            String account = callerAccountId();
+            for (String id : ids) {
+                String storeKey = key(region, id);
+                AccountAwareStorageBackend.readInAccount(transitGatewayVpcAttachments, account, storeKey)
+                        .or(() -> entryInAnyAccount(transitGatewayVpcAttachments, defaultAccountId, storeKey,
+                                attachment -> AccountAwareStorageBackend.readInAccount(transitGateways, account,
+                                        key(region, attachment.getTransitGatewayId())).isPresent())
+                                .map(AccountAwareStorageBackend.AccountEntry::value))
+                        .ifPresent(attachment -> held.putIfAbsent(id, attachment));
+                entryInAnyAccount(transitGatewayPeeringAttachments, defaultAccountId, id,
+                        attachment -> isPartyTo(attachment, account, region))
+                        .ifPresent(entry -> held.putIfAbsent(id, entry.value()));
+            }
             return held;
         }
         if (!Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {
