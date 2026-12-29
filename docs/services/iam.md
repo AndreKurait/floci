@@ -7088,9 +7088,18 @@ floci populates:
   gives them: "the key ARN of the KMS key in the request", "the list of Regions in which to replicate the secret",
   "whether the rotation rules of the secret are to be modified", and the member holding each. The User Guide's policy
   requiring a customer managed key denies both operations by `secretsmanager:KmsKeyArn`. `false` without
-  `RotationRules` is Floci's reading and has not been verified against AWS. The keys describing the stored secret
-  (`secretsmanager:SecretPrimaryRegion`, `secretsmanager:resource/AllowRotationLambdaArn`,
-  `secretsmanager:resource/Type`) are not read.
+  `RotationRules` is Floci's reading and has not been verified against AWS.
+- `secretsmanager:resource/AllowRotationLambdaArn`, `secretsmanager:resource/Type` and
+  `secretsmanager:SecretPrimaryRegion` on every operation acting on a secret: what Secrets Manager holds of it before
+  the request, as DescribeSecret answers it in `RotationLambdaARN`, `Type` and `PrimaryRegion`. So the policy AWS SAM's
+  `AWSSecretsManagerRotationPolicy` gives a rotation function's role reaches the secrets that function rotates, and no
+  other. A secret that no function rotates, one that is not a managed external secret, or one in a single Region has no
+  such key; the last is "if the secret is a multi-Region secret" in the reference. A `RotateSecret` or an
+  `UpdateSecret` giving another function or type is checked with the one the secret has, and what it asks for is
+  `secretsmanager:RotationLambdaARN` and `secretsmanager:Type`. `tools/aws/fetch_secretsmanager_conditions.py` vendors
+  the three rows with what the [API
+  reference](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_DescribeSecret.html) says of each
+  member.
 - `securityhub:TargetAccount`: the `AwsAccountId` of each finding of a `BatchImportFindings`, each finding checked with
   its own. `securityhub:ASFFSyntaxPath/<field>`: what a `BatchUpdateFindings` gives a specific field, as
   `securityhub:ASFFSyntaxPath/Workflow.Status`, every value of a list and of `UserDefinedFields` alike. As the

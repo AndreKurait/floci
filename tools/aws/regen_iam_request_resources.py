@@ -606,6 +606,7 @@ import fetch_s3_multi_region_access_points
 import fetch_s3_object_lambda
 import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
+import fetch_secretsmanager_conditions
 import fetch_secretsmanager_cross_account_replication
 import fetch_secretsmanager_required_permissions
 import fetch_ses_address_conditions
@@ -1203,13 +1204,17 @@ STRUCTURE_KEYS = ("ec2",)
 # (tools/aws/fetch_rds_conditions.py: "the type of DB instance class"), held by botocore's `DBInstance`. Its source also
 # gives the value of an instance holding none (`unset`: "To indicate a DB instance that does not have PIOPS enabled,
 # specify 0"), and says a request naming the value itself is read first (`requestFirst`): the class a ModifyDBInstance
-# asks for, not the one the instance has.
+# asks for, not the one the instance has; and for Secrets Manager, whose secret the Service Reference gives
+# `secretsmanager:SecretPrimaryRegion`, `secretsmanager:resource/AllowRotationLambdaArn` and
+# `secretsmanager:resource/Type`, whose rows name what of it each holds (tools/aws/fetch_secretsmanager_conditions.py:
+# "the ARN of the rotation Lambda function associated with the secret"), each a member of DescribeSecret's answer.
 # Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
                       "events": (fetch_eventbridge_conditions.OUTPUT, "records", "member"),
                       "kms": (fetch_kms_conditions.OUTPUT, "properties", "property"),
                       "rds": (fetch_rds_conditions.OUTPUT, "storedKeys", "member"),
+                      "secretsmanager": (fetch_secretsmanager_conditions.OUTPUT, "storedKeys", "member"),
                       "ssm": (fetch_ssm_conditions.OUTPUT, "documentKeys", "member")}
 # ---------------------------------------------------------------------------------------------------------------------
 # SUPPLIED_TAG_SOURCES: namespaces whose vendored source gives the tags the service itself applies to a resource, which
@@ -15446,7 +15451,8 @@ def validate(document: dict) -> list[str]:
             not isinstance(kinds, dict) or any(
                 kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
                 or list(keys) != sorted(keys) or any(
-                    not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
+                    not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+(?:/[A-Za-z0-9]+)?", key)
+                    or not isinstance(spec, dict)
                     or set(spec) - {"member", "alias", "arn", "fill", "identityPoliciesOnly", "partitions", "unset",
                                     "requestFirst", "asked"}
                     or not _valid_asked(spec.get("asked", {"": ""}), namespace, kind, document.get("operations", {}))

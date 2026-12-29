@@ -2973,20 +2973,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * Authorizes a resource a handler reads entry by entry, one of many the request does not name, as {@link #filter}
      * checks one a request names: with the condition keys of the tags its service holds on it ({@code
-     * aws:ResourceTag/<key>}, {@code secretsmanager:ResourceTag/<key>}), so a grant or a deny scoped to a tag holds for
-     * each entry as it does for a request reading that entry alone. A Secrets Manager batch read checks each secret it
+     * aws:ResourceTag/<key>}, {@code secretsmanager:ResourceTag/<key>}) and of what else it holds of it
+     * ({@code secretsmanager:resource/AllowRotationLambdaArn}), so a grant or a deny scoped to either holds for each
+     * entry as it does for a request reading that entry alone. A Secrets Manager batch read checks each secret it
      * returns so.
      */
     public void authorizeEntryResource(String authorizationHeader, String action, String resource) {
         authorizeEntryResource(authorizationHeader, action, resource, Map.of());
     }
 
-    /** Authorizes an entry with its stored tags and the request's authentication conditions. */
+    /** Authorizes an entry with what its service holds of it and the request's authentication conditions. */
     public void authorizeEntryResource(String authorizationHeader, String action, String resource,
                                        Map<String, List<String>> authenticationConditions) {
-        Map<String, List<String>> tags = conditionContextResolver.resourceTags(action, resource);
-        authorizeAdditionalResource(authorizationHeader, action, resource, null, null,
-                authenticationConditions, null, tags == null ? Map.of() : tags);
+        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, authenticationConditions, null,
+                conditionContextResolver.withResourceContext(Map.of(), action, resource));
     }
 
     /**
