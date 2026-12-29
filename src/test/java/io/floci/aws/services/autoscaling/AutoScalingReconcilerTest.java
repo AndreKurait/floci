@@ -1264,13 +1264,14 @@ class AutoScalingReconcilerTest {
         verify(asgService, times(2)).saveAutoScalingGroupIfPresent(asg);
     }
 
-    @Test
-    void deletedLaunchTemplateDoesNotAbortTheReconcilePass() {
+    @ParameterizedTest
+    @ValueSource(strings = {"InvalidLaunchTemplateName.NotFoundException",
+            "InvalidLaunchTemplateName.MalformedException", "InvalidLaunchTemplateId.NotFound"})
+    void aLaunchTemplateThatIsNotThereDoesNotAbortTheReconcilePass(String code) {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         AutoScalingGroup asg = asgWhoseLaunchTemplateLookupFails(ec2Service,
-                new AwsException("InvalidLaunchTemplateName.NotFoundException",
-                        "The launch template 'app-lt' does not exist.", 400));
+                new AwsException(code, "The launch template 'app-lt' does not exist.", 400));
         AutoScalingReconciler reconciler =
                 new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
