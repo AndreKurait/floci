@@ -1151,6 +1151,8 @@ client-credentials flow:
 - `GET /cognito-idp/oauth2/authorize` validates the app client and callback. With no
   `identity_provider`, or `identity_provider=COGNITO`, it starts managed login (below);
   with any other provider name it redirects to that OIDC provider with an opaque state and nonce.
+  The app client has to list the provider in its `SupportedIdentityProviders`, also still when the
+  provider answers; otherwise the request fails with `invalid_request`.
 - `GET /cognito-idp/oauth2/idpresponse` consumes the provider state, exchanges the provider
   code and redirects to the registered callback with a one-time Cognito authorization code.
 - `POST /cognito-idp/oauth2/token` redeems that authorization code once, checking its PKCE
