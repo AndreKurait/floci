@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tags are an authorization input: a store that refuses a tag or untag write must leave readers the stored tags, for
@@ -86,8 +87,9 @@ class BedrockAgentCoreTagCommitTest {
 
     @Test
     void aRefusedMemoryTagOrUntagLeavesTheStoredTags() {
-        BedrockAgentCoreMemoryService service = new BedrockAgentCoreMemoryService(refusingStore(), regions);
-        Memory memory = service.create("tagged", 30, null, null, null, tags(), null, REGION);
+        BedrockAgentCoreMemoryService service = new BedrockAgentCoreMemoryService(refusingStore(), regions,
+                mock(BedrockAgentCoreMemoryKeys.class));
+        Memory memory = service.create("tagged", 30, null, null, null, MemorySettings.NONE, tags(), null, REGION, null);
         String arn = service.arn(memory, REGION);
         refuse.set(true);
 

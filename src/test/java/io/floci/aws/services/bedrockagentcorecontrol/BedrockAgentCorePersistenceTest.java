@@ -135,12 +135,13 @@ class BedrockAgentCorePersistenceTest {
     @Test
     void memorySurvivesPersistentStorageRoundTrip(@TempDir Path dir) {
         BedrockAgentCoreMemoryService svc = new BedrockAgentCoreMemoryService(
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
+                mock(BedrockAgentCoreMemoryKeys.class));
 
         Memory created = svc.create("persistMem", 45, "a memory",
                 "arn:aws:kms:us-east-1:000000000000:key/mem-key",
-                "arn:aws:iam::000000000000:role/mem-role",
-                Map.of("team", "core"), null, REGION);
+                "arn:aws:iam::000000000000:role/mem-role", MemorySettings.NONE,
+                Map.of("team", "core"), null, REGION, null);
         String id = created.getMemoryId();
         svc.tagByArn(REGION, svc.arn(created, REGION), Map.of("env", "prod"));
         Memory before = svc.get(id, REGION);

@@ -1398,7 +1398,7 @@ final class CfnProvisionerFixture {
             }
             if (bedrockAgentCoreControlService != null && bedrockAgentCoreMemoryService != null) {
                 discovered.add(new BedrockAgentCoreCfnProvisioner(bedrockAgentCoreControlService,
-                        bedrockAgentCoreMemoryService));
+                        bedrockAgentCoreMemoryService, mock(CfnOperationCaller.class)));
                 discovered.add(new BedrockAgentCoreToolCfnProvisioner(mock(BedrockAgentCoreToolsService.class)));
                 discovered.add(new BedrockAgentCoreCredentialProviderCfnProvisioner(
                         mock(BedrockAgentCoreCredentialProviderService.class)));

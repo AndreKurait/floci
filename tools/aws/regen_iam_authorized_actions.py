@@ -564,6 +564,9 @@ LAMBDA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-kms-permissions.j
 # What the principal creating a web function revision with a customer managed key needs of AWS KMS, and the encryption
 # context of the requests: the Lambda developer guide's page, as tools/aws/fetch_lambda_web_kms_permissions.py copies it.
 LAMBDA_WEB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-web-kms-permissions.json"
+# The AWS KMS permissions whoever makes a resource of Amazon Bedrock AgentCore with a customer managed key needs: the
+# developer guide's page on a memory, as tools/aws/fetch_agentcore_kms_permissions.py copies it.
+AGENTCORE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/agentcore-kms-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
@@ -2447,6 +2450,13 @@ def load_lambda_web_kms_permissions(source: Path = LAMBDA_WEB_KMS_PERMISSIONS) -
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_agentcore_kms_permissions(source: Path = AGENTCORE_KMS_PERMISSIONS) -> dict:
+    """The vendored Bedrock AgentCore developer guide's sentence on the policy whoever sets up a memory with a customer
+    managed key needs, and that policy. The file is required: without it a caller could have a memory encrypted with a
+    key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_kinesis_stream_key_permissions(source: Path = KINESIS_STREAM_KEY_PERMISSIONS) -> dict:
     """The vendored Amazon Kinesis Data Streams pages' sentences on the AWS KMS permissions a producer and a
     consumer of a stream encrypted with a customer managed key need (`fetch_kinesis_stream_key_permissions`).
@@ -3225,6 +3235,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **firehose_forwarded(documents, load_firehose_kms_permissions(), via_services),
             **dsql_forwarded(documents, load_dsql_kms_permissions(), load_managed_policy_documents()),
             **opensearch_forwarded(documents, load_opensearch_kms_permissions(), load_via_services()),
+            **agentcore_forwarded(documents, load_agentcore_kms_permissions()),
             **route53_forwarded(documents)}
 
 
@@ -9270,6 +9281,53 @@ def opensearch_forwarded(documents: list[dict], source: dict, via_services: dict
     return {"es": {name: _undocumented_uses(by_name, [action], endpoint, name) for name in names}}
 
 
+AGENTCORE = "bedrock-agentcore"
+AGENTCORE_MEMORY = "AWS::BedrockAgentCore::Memory"
+AGENTCORE_MEMORY_KEY_MEMBER = "encryptionKeyArn"
+REGION_VIA_RE = re.compile(r"(?P<endpoint>[a-z0-9-]+)\.[a-z0-9-]+\.amazonaws\.com")
+
+
+def agentcore_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                        handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Bedrock AgentCore operation making a memory with a customer managed key makes as the
+    caller, on the key the request names, from the developer guide (`source`, `load_agentcore_kms_permissions`): the
+    policy "to the IAM user or role that you are using to setup memory", its wildcard spelled out by the Service
+    Reference. AWS's create handler of AWS::BedrockAgentCore::Memory (`handlers`, the vendored CloudFormation handler
+    permissions), which calls AgentCore as whom the stack acts as, needs the same ones. The operations are those the
+    handler calls whose request names an `encryptionKeyArn` in botocore's `model` of the control plane: CreateMemory.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the guide's endpoint, which botocore signs the control plane's requests for. The guide says nothing of a grant or an
+    encryption context, so a condition on anything else is undecided (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint, other permissions of the handler than the guide's, no such operation, or an action the reference
+    doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if AGENTCORE not in by_name or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("bedrock-agentcore-control")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    memory = source["memory"]
+    via = REGION_VIA_RE.fullmatch(memory["viaService"])
+    if via is None or via.group("endpoint") != model["metadata"]["signingName"]:
+        raise ValueError(f"the AgentCore guide allows a memory's key through {memory['viaService']}, not through the "
+                         f"service botocore signs its requests for, {model['metadata']['signingName']}")
+    created = handlers[AGENTCORE_MEMORY]["handlers"]["create"]
+    needed = _granted_actions(by_name, memory["actions"], "the AgentCore guide's policy for a memory")
+    handled = [action for action in created if action.startswith("kms:")]
+    if sorted(needed) != sorted(handled):
+        raise ValueError(f"the AgentCore guide has who sets up a memory need {needed}, and the create handler of "
+                         f"{AGENTCORE_MEMORY} needs {handled}")
+    names = [name for name in model["operations"] if f"{AGENTCORE}:{name}" in created
+             and AGENTCORE_MEMORY_KEY_MEMBER in _members_at_any_depth(model, name)]
+    if not needed or not names:
+        raise ValueError(f"no operation of the create handler of {AGENTCORE_MEMORY} names an "
+                         f"{AGENTCORE_MEMORY_KEY_MEMBER}, or the guide names no AWS KMS action any more")
+    return {AGENTCORE: {name: _undocumented_uses(by_name, needed, via.group("endpoint"), name)
+                        for name in sorted(names)}}
+
+
 # The CloudFormation type whose handlers make and change a cluster, botocore's name of the key a request names, and the
 # managed policy with the permissions of someone who selects one.
 DSQL_CLUSTER = "AWS::DSQL::Cluster"
@@ -13909,6 +13967,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_efs_kms_permissions
                 import fetch_firehose_kms_permissions
                 import fetch_lambda_web_kms_permissions
+                import fetch_agentcore_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
@@ -13973,6 +14032,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_firehose_kms_permissions.fetch_all, "Amazon Data Firehose developer guide"),
                     (LAMBDA_WEB_KMS_PERMISSIONS, load_lambda_web_kms_permissions(), fetch_lambda_web_kms_permissions,
                      fetch_lambda_web_kms_permissions.fetch_all, "Lambda developer guide"),
+                    (AGENTCORE_KMS_PERMISSIONS, load_agentcore_kms_permissions(), fetch_agentcore_kms_permissions,
+                     fetch_agentcore_kms_permissions.fetch_all, "Bedrock AgentCore developer guide"),
                     (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
                     (OPENSEARCH_KMS_PERMISSIONS, load_opensearch_kms_permissions(), fetch_opensearch_kms_permissions,

@@ -3953,6 +3953,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Lambda's for a Web Function revision come from its developer guide, for the two operations that create one, with the
   encryption context the guide gives. What Lambda itself needs on the key is under `serviceGrants`: see
   [KMS keys](lambda-web-functions.md#kms-keys).
+  Bedrock AgentCore's for a memory come from its developer guide's policy for whoever sets one up, which names the
+  actions AWS's create handler of `AWS::BedrockAgentCore::Memory` needs too. It says nothing of the grant or the
+  encryption context, so the condition keys on them are undecided: see [KMS keys](bedrock-agentcore.md#kms-keys).
   Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
   `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
   [KMS keys](dsql.md#kms-keys).

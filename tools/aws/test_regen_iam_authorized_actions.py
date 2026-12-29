@@ -10409,6 +10409,77 @@ def test_an_opensearch_guide_the_generator_cannot_read_fails_rather_than_droppin
         opensearch_forwarded(**changed)
 
 
+# The AgentCore developer guide on the key of a memory, as tools/aws/fetch_agentcore_kms_permissions.py copies it.
+AGENTCORE_KEY_SOURCE = {"memory": {"actions": ["kms:CreateGrant", "kms:ReEncrypt*"],
+                                   "viaService": "bedrock-agentcore.us-east-1.amazonaws.com"}}
+AGENTCORE_KEY_REFERENCE = [
+    {"Name": "bedrock-agentcore", "Actions": [{"Name": "CreateMemory"}, {"Name": "GetMemory"}]},
+    {"Name": "kms", "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantOperations", "kms:ViaService"]},
+        {"Name": "ReEncryptTo", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:ReEncryptOnSameKey", "kms:ViaService"]}]}]
+AGENTCORE_HANDLERS = {"AWS::BedrockAgentCore::Memory": {"handlers": {"create": [
+    "bedrock-agentcore:CreateMemory", "bedrock-agentcore:GetMemory", "kms:ReEncryptTo", "kms:CreateGrant"]}}}
+AGENTCORE_MODEL = {
+    "metadata": {"endpointPrefix": "bedrock-agentcore-control", "signingName": "bedrock-agentcore"},
+    "operations": {name: {"input": {"shape": name}} for name in ("CreateMemory", "GetMemory", "CreatePolicyEngine")},
+    "shapes": {"CreateMemory": {"type": "structure", "members": {"encryptionKeyArn": {"shape": "Text"}}},
+               "GetMemory": {"type": "structure", "members": {"memoryId": {"shape": "Text"}}},
+               "CreatePolicyEngine": {"type": "structure", "members": {"encryptionKeyArn": {"shape": "Text"}}},
+               "Text": {"type": "string"}}}
+
+
+def agentcore_forwarded(documents=AGENTCORE_KEY_REFERENCE, source=AGENTCORE_KEY_SOURCE, model=AGENTCORE_MODEL,
+                        handlers=AGENTCORE_HANDLERS):
+    return r.agentcore_forwarded(documents, source, model, handlers)
+
+
+def test_creating_a_memory_with_a_key_needs_what_the_guide_and_the_handler_list():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "bedrock-agentcore"}
+    found = agentcore_forwarded()
+    # Not the policy engine, which the memory's handler doesn't make and the memory's page says nothing of.
+    assert found == {"bedrock-agentcore": {"CreateMemory": [
+        {"action": "kms:CreateGrant", **use, "request": dict.fromkeys((*r.UNDOCUMENTED_GRANT, "Operations"))},
+        {"action": "kms:ReEncryptTo", **use, "undocumented": ["kms:ReEncryptOnSameKey"]}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert agentcore_forwarded(AGENTCORE_KEY_REFERENCE[1:]) == agentcore_forwarded(AGENTCORE_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_agentcore_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["bedrock-agentcore"]
+    assert {name: [use["action"] for use in uses] for name, uses in vendored.items()} == {"CreateMemory": [
+        "kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]}
+
+
+def test_the_vendored_agentcore_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_agentcore_kms_permissions(tmp_path / "agentcore-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {"memory": {**AGENTCORE_KEY_SOURCE["memory"], "viaService": "bedrock.us-east-1.amazonaws.com"}}},
+     "not through the service botocore signs"),
+    ({"source": {"memory": {**AGENTCORE_KEY_SOURCE["memory"], "viaService": "bedrock-agentcore.*.amazonaws.com"}}},
+     "not through the service botocore signs"),
+    ({"source": {"memory": {**AGENTCORE_KEY_SOURCE["memory"], "actions": ["kms:CreateGrant"]}}}, "and the create handler"),
+    ({"source": {"memory": {**AGENTCORE_KEY_SOURCE["memory"], "actions": ["kms:Unlisted"]}}}, "does not list"),
+    ({"handlers": {"AWS::BedrockAgentCore::Memory": {"handlers": {"create": [
+        "bedrock-agentcore:CreateMemory", "kms:CreateGrant"]}}}}, "and the create handler"),
+    ({"handlers": {"AWS::BedrockAgentCore::Memory": {"handlers": {"create": [
+        "bedrock-agentcore:GetMemory", "kms:ReEncryptTo", "kms:CreateGrant"]}}}}, "no operation of the create handler"),
+    ({"documents": [AGENTCORE_KEY_REFERENCE[0], {"Name": "kms", "Actions": [
+        AGENTCORE_KEY_REFERENCE[1]["Actions"][0], {"Name": "ReEncryptTo", "Resources": [{"Name": "alias"}]}]}]},
+     "does not give a key alone"),
+])
+def test_an_agentcore_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        agentcore_forwarded(**changed)
+
+
 # The Lambda developer guide on the key of a web function revision, as tools/aws/fetch_lambda_web_kms_permissions.py
 # copies it.
 WEB_REVISIONS = "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"

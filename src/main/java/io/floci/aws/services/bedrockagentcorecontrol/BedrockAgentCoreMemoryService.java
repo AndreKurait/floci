@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
@@ -34,6 +35,7 @@ public class BedrockAgentCoreMemoryService {
 
     private final StorageBackend<String, Memory> storage;
     private final RegionResolver regionResolver;
+    private final BedrockAgentCoreMemoryKeys keys;
     // clientToken idempotency: tokens of completed deletes, so a replayed delete succeeds
     // instead of 404ing. In-memory only (reset on restart), and each entry expires after
     // DeletedTokenLedger.TTL, after which a replay 404s like an unknown token.
@@ -55,38 +57,35 @@ public class BedrockAgentCoreMemoryService {
     public record MemoryDeleted(String memoryId) {}
 
     @Inject
-    public BedrockAgentCoreMemoryService(StorageFactory storageFactory, RegionResolver regionResolver, Clock clock,
-                                         Event<MemoryDeleted> deleted) {
+    public BedrockAgentCoreMemoryService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                         BedrockAgentCoreMemoryKeys keys, Clock clock, Event<MemoryDeleted> deleted) {
         this(storageFactory.create("bedrockagentcore", "bedrock-agentcore-memories.json",
-                new TypeReference<Map<String, Memory>>() {}), regionResolver, clock, deleted::fire);
+                new TypeReference<Map<String, Memory>>() {}), regionResolver, keys, clock, deleted::fire);
     }
 
-    BedrockAgentCoreMemoryService(StorageBackend<String, Memory> storage, RegionResolver regionResolver) {
-        this(storage, regionResolver, Clock.systemUTC());
+    BedrockAgentCoreMemoryService(StorageBackend<String, Memory> storage, RegionResolver regionResolver,
+                                  BedrockAgentCoreMemoryKeys keys) {
+        this(storage, regionResolver, keys, Clock.systemUTC());
     }
 
-    BedrockAgentCoreMemoryService(StorageBackend<String, Memory> storage, RegionResolver regionResolver, Clock clock) {
-        this(storage, regionResolver, clock, deleted -> { });
+    BedrockAgentCoreMemoryService(StorageBackend<String, Memory> storage, RegionResolver regionResolver,
+                                  BedrockAgentCoreMemoryKeys keys, Clock clock) {
+        this(storage, regionResolver, keys, clock, deleted -> { });
     }
 
-    BedrockAgentCoreMemoryService(StorageBackend<String, Memory> storage, RegionResolver regionResolver, Clock clock,
-                                  Consumer<MemoryDeleted> onDelete) {
+    BedrockAgentCoreMemoryService(StorageBackend<String, Memory> storage, RegionResolver regionResolver,
+                                  BedrockAgentCoreMemoryKeys keys, Clock clock, Consumer<MemoryDeleted> onDelete) {
         this.storage = storage;
         this.regionResolver = regionResolver;
+        this.keys = keys;
         this.deletedTokens = new DeletedTokenLedger(clock);
         this.onDelete = onDelete;
     }
 
-    public Memory create(String name, Integer eventExpiryDuration, String description,
-                         String encryptionKeyArn, String memoryExecutionRoleArn,
-                         Map<String, String> tags, String clientToken, String region) {
-        return create(name, eventExpiryDuration, description, encryptionKeyArn, memoryExecutionRoleArn,
-                MemorySettings.NONE, tags, clientToken, region);
-    }
-
+    /** As {@code caller}, who has to be allowed the memory's key where the request names one. */
     public Memory create(String name, Integer eventExpiryDuration, String description,
                          String encryptionKeyArn, String memoryExecutionRoleArn, MemorySettings settings,
-                         Map<String, String> tags, String clientToken, String region) {
+                         Map<String, String> tags, String clientToken, String region, Caller caller) {
         if (clientToken != null) {
             Optional<Memory> replay = storage.scan(k -> k.startsWith(keyPrefix(region))).stream()
                     .filter(m -> clientToken.equals(m.getClientToken()))
@@ -122,6 +121,9 @@ public class BedrockAgentCoreMemoryService {
         memory.setClientToken(clientToken);
         if (tags != null) {
             memory.getTags().putAll(tags);
+        }
+        if (encryptionKeyArn != null) {
+            keys.use(caller, encryptionKeyArn, arn(memory, region));
         }
         storage.put(key(region, id), memory);
         return memory;

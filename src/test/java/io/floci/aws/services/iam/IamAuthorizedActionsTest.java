@@ -300,6 +300,16 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("kms:Decrypt"), IamAuthorizedActions.grantedTo("lambda", "kms"));
     }
 
+    // Catches: a memory whose creator is not asked for the permissions of the AgentCore guide's policy, or not for the
+    // grant first, which AWS names where it refuses a key.
+    @Test
+    void theCreatorOfAnAgentCoreMemoryIsAskedForItsKey() {
+        assertEquals(List.of("kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey",
+                "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"),
+                keyActions("bedrock-agentcore:CreateMemory"));
+        assertEquals(List.of(), keyActions("bedrock-agentcore:UpdateMemory"));
+    }
+
     /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
     @Test
     void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {

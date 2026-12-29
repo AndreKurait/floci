@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -11,6 +12,7 @@ import io.floci.aws.services.bedrockagentcore.model.Branch;
 import io.floci.aws.services.bedrockagentcore.model.MemoryEvent;
 import io.floci.aws.services.bedrockagentcore.model.PayloadType;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -25,6 +27,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -64,14 +67,16 @@ public class BedrockAgentCoreMemoryController {
 
     @POST
     @Path("/create")
-    public Response createMemory(@Context HttpHeaders headers, String body) {
+    public Response createMemory(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
             Integer expiry = req.hasNonNull("eventExpiryDuration") ? JsonNodes.asInt(req.get("eventExpiryDuration"), 0) : null;
+            Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
+                    headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
             Memory memory = service.create(text(req, "name"), expiry, text(req, "description"),
                     text(req, "encryptionKeyArn"), text(req, "memoryExecutionRoleArn"),
-                    settings(req, "indexedKeys"), stringMap(req.get("tags")), text(req, "clientToken"), region);
+                    settings(req, "indexedKeys"), stringMap(req.get("tags")), text(req, "clientToken"), region, caller);
             return Response.status(202).entity(wrapped(memory, region)).build();
         } catch (Exception e) {
             return error(e, "creating memory");

@@ -274,7 +274,7 @@ changing stored tags. An empty map is valid; keys omitted from a request stay un
 - Timestamps (`createdAt`, `lastUpdatedAt`) are ISO-8601 strings.
 - Config blobs (`agentRuntimeArtifact`, `networkConfiguration`, …) are otherwise stored opaquely
   and echoed back; they are not deeply validated.
-- `CreateMemory` persists `tags`, `encryptionKeyArn`, and `memoryExecutionRoleArn`;
+- `CreateMemory` persists `tags`, `encryptionKeyArn` (see [KMS keys](#kms-keys)), and `memoryExecutionRoleArn`;
   `UpdateMemory` applies `description`, `eventExpiryDuration`, and
   `memoryExecutionRoleArn`. As in AWS, memory tags are returned only by
   `ListTagsForResource`, never embedded in the `memory` response shape.
@@ -287,6 +287,29 @@ changing stored tags. An empty map is valid; keys omitted from a request stay un
   `memoryStrategyId`, `actorId` or `sessionId`) with up to 10 allowed values each, and at most one
   Kinesis stream with a single `MEMORY_RECORDS` content configuration. The stream ARN is checked for its shape only:
   nothing is delivered, and the memory's role is not checked against it.
+
+## KMS keys {#kms-keys}
+
+`CreateMemory` uses the key in `encryptionKeyArn` when it makes the memory, and so does a stack's
+`AWS::BedrockAgentCore::Memory`. A disabled or asymmetric key is refused as on AWS, with
+`400 ValidationException` "Validation failed during CreateMemory: Provided encryption key <arn> is
+missing required kms:CreateGrant permission.", and no memory is kept. Floci answers the same for a key
+that does not exist, is in another region or is pending deletion, as AWS KMS makes no grant on these
+either.
+
+With IAM enforcement on, whoever creates the memory also needs the permissions of the policy in the
+[developer guide](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/storage-encryption.html):
+`kms:CreateGrant`, `kms:Decrypt`, `kms:DescribeKey`, `kms:GenerateDataKey`,
+`kms:GenerateDataKeyWithoutPlaintext`, `kms:ReEncryptFrom` and `kms:ReEncryptTo`. The requests carry
+`kms:ViaService` with the value `bedrock-agentcore.<region>.amazonaws.com`. The first permission that
+is missing is named in the message above, so the message does not tell a key's state from a missing
+permission. A stack needs the permissions of whoever it acts as, and only for a memory it creates.
+
+AWS's guide does not say what the memory's grant or the encryption context of the requests holds, so a
+policy that limits either, such as one with `kms:GrantOperations`, allows nothing here.
+
+Floci checks the key when the memory is created, and not again. It makes no grant on the key and does not
+encrypt the memory's events with it.
 
 ## CloudFormation
 
