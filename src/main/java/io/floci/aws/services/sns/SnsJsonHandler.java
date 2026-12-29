@@ -81,7 +81,7 @@ public class SnsJsonHandler {
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(request);
             case "Subscribe" -> handleSubscribe(request, region);
-            case "Unsubscribe" -> handleUnsubscribe(request, region);
+            case "Unsubscribe" -> handleUnsubscribe(request, region, caller);
             case "ListSubscriptions" -> handleListSubscriptions(request, region);
             case "ListSubscriptionsByTopic" -> handleListSubscriptionsByTopic(request, region);
             case "Publish" -> handlePublish(request, region, caller);
@@ -294,9 +294,9 @@ public class SnsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleUnsubscribe(JsonNode request, String region) {
+    private Response handleUnsubscribe(JsonNode request, String region, Caller caller) {
         String subscriptionArn = JsonNodes.asText(request.path("SubscriptionArn"), null);
-        snsService.unsubscribe(subscriptionArn, region);
+        SnsQueryHandler.unsubscribe(snsService, subscriptionArn, region, caller);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -466,7 +466,8 @@ public class SnsJsonHandler {
     private Response handleConfirmSubscription(JsonNode request, String region) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         String token = JsonNodes.asText(request.path("Token"), null);
-        String subscriptionArn = snsService.confirmSubscription(topicArn, token, region);
+        String subscriptionArn = snsService.confirmSubscription(topicArn, token,
+                "true".equalsIgnoreCase(JsonNodes.asText(request.path("AuthenticateOnUnsubscribe"), null)), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("SubscriptionArn", subscriptionArn);
         return Response.ok(response).build();
