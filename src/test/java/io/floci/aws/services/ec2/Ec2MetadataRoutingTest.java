@@ -45,6 +45,23 @@ class Ec2MetadataRoutingTest {
         assertEquals("-w 2 -t nat -S OUTPUT\n", Files.readString(directory.resolve("firewall")));
     }
 
+    /**
+     * A started instance's resolver file searches the domain of its VPC. For a name of one label, musl's resolver ends
+     * with that domain's answer, so the name is found as it stands, or in the hosts file, where it has no dot.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"floci.", "floci"})
+    void aHostNameOfOneLabelIsFoundPastTheVpcsDomain(String found, @TempDir Path directory) throws Exception {
+        Map<String, String> environment = tools(directory, "172.17.0.1", "172.17.0.1 dev eth0 src 240.10.0.2");
+        HelperShellFixture.writeTool(directory.resolve("bin"), "getent",
+                "[ \"$2\" = '" + found + "' ] || exit 2\nprintf '172.17.0.1 STREAM floci\\n'\n");
+
+        int result = HelperShellFixture.run(Ec2MetadataProxy.ec2RoutingCommand("floci", 9169, false), directory,
+                environment);
+
+        assertEquals(43, result, HelperShellFixture.output(directory));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
         "0.1.2.3", "127.0.0.2", "169.254.169.254", "224.0.0.1", "239.255.255.255",

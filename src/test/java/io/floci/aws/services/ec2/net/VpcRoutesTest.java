@@ -232,7 +232,9 @@ class VpcRoutesTest {
         Path calls = directory.resolve("calls");
         Path output = directory.resolve("output");
         String stubs = """
-                getent() { case "$2" in floci) echo "10.0.0.6 STREAM floci" ;; *) echo "$2 STREAM" ;; esac; }
+                # The helper's file searches the VPC's domain, where musl ends with an answer that names no address.
+                getent() { case "$2" in floci.) echo "10.0.0.6 STREAM floci" ;; floci) return 2 ;;
+                    *) echo "$2 STREAM" ;; esac; }
                 ip() {
                     case "$*" in
                         "-4 route show default") echo "default via $FLOCI_TEST_GATEWAY dev eth0" ;;

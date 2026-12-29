@@ -461,7 +461,7 @@ public final class VpcRoutes {
                 return script.append("echo 'an address of Floci is not a host name: none programmed, blackholes kept' >&2\n")
                         .append(failClosed).toString();
             }
-            script.append("addresses=$(getent ahostsv4 '").append(host).append("' | awk '{print $1}' | sort -u)\n");
+            script.append("addresses=$(").append(lookup(host)).append(" | awk '{print $1}' | sort -u)\n");
             if (i < flociHosts.size()) {
                 script.append("if [ -z \"$addresses\" ]; then\n")
                         .append("  echo 'could not resolve ").append(host)
@@ -604,6 +604,16 @@ public final class VpcRoutes {
     /** The device the script reaches the router at {@code router} through: its address in hex. */
     public static String tunnelDevice(String router) {
         return TUNNEL_PREFIX + String.format("%08x", Cidr4.parse(router + "/32").orElseThrow().network());
+    }
+
+    /**
+     * The shell command that prints the IPv4 addresses of {@code host} in an instance's network namespace. The resolver
+     * file there completes a name of one label with the domain name of the VPC, and musl's resolver ends with whatever
+     * that domain answers, unless it is NXDOMAIN. So such a name is looked up as it stands first.
+     */
+    public static String lookup(String host) {
+        String completed = "getent ahostsv4 '" + host + "'";
+        return host.indexOf('.') >= 0 ? completed : "{ getent ahostsv4 '" + host + ".' || " + completed + "; }";
     }
 
     /** Whether {@code host} is a name, or an IPv4 address, that {@link #script} can look up. */
