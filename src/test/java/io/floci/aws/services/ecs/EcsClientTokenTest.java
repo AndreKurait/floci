@@ -40,7 +40,10 @@ class EcsClientTokenTest {
 
     @BeforeEach
     void setUp() {
-        service = EcsServiceFixtures.builder().clock(clock).build();
+        // Each launch ends with its RunTask, so a task's stop is dated when StopTask is called and not at a later time
+        // of the clock, when a launch in the background would have carried it out.
+        service = EcsServiceFixtures.builder().clock(clock)
+                .taskExecutors(EcsTestExecutors.inlineExecutor(), EcsTestExecutors.inlineExecutor()).build();
         handler = new EcsJsonHandler(service, mapper,
                 new HostVolumePolicy(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
         send("CreateCluster", "");
