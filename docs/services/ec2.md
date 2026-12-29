@@ -2918,7 +2918,7 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 
 | Action | Description |
 |--------|-------------|
-| CreateLaunchTemplate | Creates a launch template with an initial version. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `LaunchTemplateName` is given and the tags and numbers are valid; as on AWS, the template data and the name aren't checked further first. |
+| CreateLaunchTemplate | Creates a launch template with an initial version. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `LaunchTemplateName` is given, the tags and numbers are valid and every member of the template data is one AWS has; as on AWS, the template data and the name aren't checked further first. |
 | CreateLaunchTemplateVersion | Creates a new launch template version, optionally from a source version. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes: an unknown template keeps the real call's error, as AWS refuses it on a dry run. |
 | DescribeLaunchTemplates | Lists or returns stored launch templates. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. Every documented filter name is answered from what the template stores (`create-time`, `launch-template-name`, `tag:<key>`, `tag-key`), and so are `launch-template-id` and `tag-value`, which AWS does not list; any other name is refused with `InvalidParameterValue` instead of matching every template. |
 | DescribeLaunchTemplateVersions | Lists versions stored for a launch template. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. Filters are answered from what each version stores (`create-time`, `ebs-optimized`, `http-endpoint`, `http-tokens`, `host-resource-group-arn`, `iam-instance-profile` as the stored ARN, `image-id`, `instance-type`, `is-default-version`, `kernel-id`, `network-card-index`, `ram-disk-id`), with `*` wildcards. `http-protocol-ipv4` and `license-configuration-arn`, which Floci does not store, and a filter without values match no version. Any other name is refused with `InvalidParameterValue` instead of matching every version. |
@@ -3057,6 +3057,23 @@ with its `Min`, which the service model declares required; a request missing eit
 `MissingParameter`. A connection tracking timeout outside the range its member documents fails
 with `InvalidParameterValue`: `TcpEstablishedTimeout` runs from 60 to 432000 seconds,
 `UdpTimeout` from 30 to 60, and `UdpStreamTimeout` from 60 to 180.
+
+Both actions also refuse these with AWS's code and text, and a stack's `AWS::EC2::LaunchTemplate` fails with them:
+
+| Refused | Code |
+|---|---|
+| A name that isn't 3 to 128 letters, digits and `-` `(` `)` `.` `/` `_` (`CreateLaunchTemplate`) | `InvalidLaunchTemplateName.MalformedException` |
+| A `VersionDescription` over 255 characters | `InvalidParameterValue` |
+| A member `RequestLaunchTemplateData` [does not have](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_RequestLaunchTemplateData.html), as `AssociatePublicIpAddress` outside a network interface | `UnknownParameter` |
+| An `ImageId` that begins with neither `ami-` nor `resolve:ssm:` | `InvalidAMIID.Malformed` |
+| `UserData` that is not base64 text | `InvalidUserData.Malformed` |
+| Another value than those AWS lists, in the case AWS writes them: `HttpTokens`, `HttpEndpoint` and `HttpProtocolIpv6` of `MetadataOptions`, `PrivateDnsNameOptions.HostnameType`, `MaintenanceOptions.AutoRecovery`, `AmdSevSnp` and `NestedVirtualization` of `CpuOptions`, `InstanceGenerations`, `BareMetal`, `BurstablePerformance`, `AcceleratorManufacturers` and `AcceleratorNames` of `InstanceRequirements` | `InvalidParameterValue` |
+| Over 400 `AllowedInstanceTypes` or `ExcludedInstanceTypes`, or one that isn't 1 to 30 letters, digits, `.`, `*` and `-` | `InvalidParameterValue` |
+| `Placement` with both `AvailabilityZone` and `AvailabilityZoneId` | `InvalidParameterCombination` |
+
+As on AWS, an instance type, a tenancy or a market type that does not exist is stored as it is given. A new
+version is checked for what its request gives, not for what it takes from its source version, so a template stored
+earlier with such a value can still get versions. A `resolve:ssm:` parameter is not looked up.
 
 Three combinations the service model documents in prose rather than in its constraints are
 rejected with `InvalidParameterCombination`:

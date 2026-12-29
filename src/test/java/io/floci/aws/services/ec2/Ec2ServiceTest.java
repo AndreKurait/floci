@@ -1192,6 +1192,33 @@ class Ec2ServiceTest {
         assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isPresent());
     }
 
+    /** A template stored with values that are refused now keeps them, and so does a version made from it. */
+    @Test
+    void aVersionOfATemplateStoredWithARefusedValueIsMade() {
+        LaunchTemplateData.MetadataOptions metadata = new LaunchTemplateData.MetadataOptions();
+        metadata.setHttpTokens("on");
+        LaunchTemplateData data = new LaunchTemplateData();
+        data.setMetadataOptions(metadata);
+        LaunchTemplate stored = new LaunchTemplate();
+        stored.setLaunchTemplateId("lt-0123456789abcdef0");
+        stored.setLaunchTemplateName("my template");
+        stored.setRegion("us-east-1");
+        stored.setData(data);
+        InMemoryStorage<String, LaunchTemplate> templates = new InMemoryStorage<>();
+        templates.put("000000000000/us-east-1::lt-0123456789abcdef0", stored);
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-launch-templates.json",
+                new AccountAwareStorageBackend<>(templates, null, "000000000000"))));
+        LaunchTemplateData asked = new LaunchTemplateData();
+        asked.setInstanceType("t3.small");
+
+        LaunchTemplate version = service.createLaunchTemplateVersion("us-east-1", null, "my template", "$Latest",
+                asked);
+
+        assertEquals("2", version.getLatestVersionNumber());
+        assertEquals("on", version.getData().getMetadataOptions().getHttpTokens());
+        assertEquals("t3.small", version.getData().getInstanceType());
+    }
+
     /** Default VPCs and subnets from before their IDs were the account's keep their names, and their flow logs. */
     @ParameterizedTest
     @CsvSource({"VPC, vpc-default", "VPC, vpc-default-us-east-1", "Subnet, subnet-default-a"})

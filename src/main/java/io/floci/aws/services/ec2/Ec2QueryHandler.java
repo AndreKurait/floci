@@ -7580,6 +7580,7 @@ public class Ec2QueryHandler {
                 .elem("threadsPerCore", String.valueOf(cpuOptions != null && cpuOptions.getThreadsPerCore() != null
                         ? cpuOptions.getThreadsPerCore() : 1))
                 .elem("amdSevSnp", cpuOptions == null ? null : cpuOptions.getAmdSevSnp())
+                .elem("nestedVirtualization", cpuOptions == null ? null : cpuOptions.getNestedVirtualization())
                 .end("cpuOptions");
         appendLicenses(xml, inst.getLicenses());
         appendMetadataOptions(xml, "metadataOptions", inst.effectiveMetadataOptions());
@@ -8193,6 +8194,7 @@ public class Ec2QueryHandler {
                     .elem("coreCount", str(cpuOptions.getCoreCount()))
                     .elem("threadsPerCore", str(cpuOptions.getThreadsPerCore()))
                     .elem("amdSevSnp", cpuOptions.getAmdSevSnp())
+                    .elem("nestedVirtualization", cpuOptions.getNestedVirtualization())
                     .end("cpuOptions");
         }
 
@@ -8374,6 +8376,7 @@ public class Ec2QueryHandler {
      * {@code BlockDeviceMappings.N}.
      */
     private LaunchTemplateData parseLaunchTemplateData(MultivaluedMap<String, String> p) {
+        LaunchTemplateRules.requireKnownMembers(p);
         String prefix = "LaunchTemplateData";
         LaunchTemplateData data = new LaunchTemplateData();
         data.setImageId(p.getFirst(prefix + ".ImageId"));
@@ -8384,7 +8387,7 @@ public class Ec2QueryHandler {
 
         String encodedUserData = p.getFirst(prefix + ".UserData");
         data.setEncodedUserData(encodedUserData);
-        data.setUserData(Ec2UserDataDecoder.decode(encodedUserData));
+        data.setUserData(Ec2UserDataDecoder.decodeOfTemplate(encodedUserData));
 
         String profileArn = p.getFirst(prefix + ".IamInstanceProfile.Arn");
         String profileName = p.getFirst(prefix + ".IamInstanceProfile.Name");
