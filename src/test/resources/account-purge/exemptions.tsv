@@ -83,6 +83,7 @@ services.quicksight.QuickSightService	storage only
 services.quicksight.QuickSightSessionExpirationScheduler	no account state: a sweep over stored records
 services.rds.integration.RdsIntegrationService	storage only
 services.redshift.RedshiftDynamoDbZeroEtlConsumer	to do: integration timers and stream positions
+services.redshift.RedshiftEndpointAccessService	storage only
 services.redshift.RedshiftS3AutoCopyConsumer	to do: queued COPY jobs
 services.redshift.RedshiftScheduledActionScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftScheduledActionService	storage only
