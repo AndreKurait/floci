@@ -31,6 +31,23 @@ This script copies the row of each key the table gives in one of those three for
   member of the resource's botocore shape documented as holding those aliases (an image's `ImageOwnerAlias`, "The owner
   alias (amazon | aws-backup-vault | aws-marketplace)").
 
+The same table gives a key a few values, in parentheses after what it holds, and other keys only what they hold:
+
+    ec2:PlacementGroupStrategy    Filters access by the instance placement strategy used by the placement group
+                                  (cluster, spread, or partition)
+    ec2:VolumeSize                Filters access by the size of the volume, in GiB
+
+This script copies those too, as they stand, beside `ec2:Region`, whose "the name of the AWS Region" is the Region
+called and nothing a resource has (`regionCalled`):
+
+- "<what> (<value>, <value>, or <value>)", with the values, other than an alias row's: the key holds one of them,
+  which regen_iam_request_resources.py reads, where no member of a resource's botocore shape is named as the key,
+  from the one member whose enum holds every value (a placement group's `Strategy`).
+- "the <what>", any other row ("the the" where the page doubles the article), with what the key holds past the
+  article: regen_iam_request_resources.py reads it, where no member of a resource's botocore shape is named as the key
+  and the row ends with the resource's type ("of the volume, in GiB"), from the one member whose documentation's head
+  is the row's (a volume's `Size`, "The size of the volume, in GiBs").
+
 A row in none of these forms is read here only where `MEMBERS` gives it: the keys whose value is a member of what they
 are on by no name of theirs, each with the resource type, the botocore shape and the member that holds it, the key's row
 and what botocore says of the member, both copied as they stand:
@@ -42,8 +59,12 @@ and what botocore says of the member, both copied as they stand:
 `ec2:InstanceMarketType` is "the market or purchasing option of an instance (capacity-block, on-demand, or spot)", and
 botocore's `InstanceLifecycle` of an instance has the first and the last of them alone: an On-Demand Instance has no
 lifecycle, so the key is `on-demand` there (`unset`). `ec2:AssociatePublicIpAddress`, "whether the user wants to
-associate a public IP address with the instance", is on the network interface a launch makes, whose request says so. A
-row or a sentence worded otherwise, or a value of a key that is neither the member's nor its `unset`, is refused.
+associate a public IP address with the instance", is on the network interface a launch makes, whose request says so.
+`ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and `ec2:InstanceBandwidthWeighting` name a field of an instance
+after a structure or the type, which no page says a name is made by, so they are read here by their rows and botocore's
+sentences too. `ec2:InstanceAutoRecovery`'s row is on what "the instance type supports", which an instance has nowhere
+but in its automatic recovery: without that reading a `Deny` on the key would let every launch through. A row or a
+sentence worded otherwise, or a value of a key that is neither the member's nor its `unset`, is refused.
 
 One key is no member of what it is on, but what the request gives it (`REQUESTED`), each action's request in the member
 of botocore's that the sentence is on:
@@ -126,9 +147,22 @@ MEMBERS = (
      "shape": "InstanceNetworkInterfaceSpecification", "member": "AssociatePublicIpAddress",
      "row": "Filters access by whether the user wants to associate a public IP address with the instance",
      "sentence": "Indicates whether to assign a public IPv4 address to an instance you launch in a VPC."},
+    {"key": "ec2:CpuOptionsAmdSevSnp", "type": "instance", "shape": "Instance", "member": "CpuOptions.AmdSevSnp",
+     "row": "Filters access by the state of AMD SEV-SNP CPU Options. Currently, only US East (Ohio) and Europe "
+            "(Ireland) are supported",
+     "sentence": "Indicates whether the instance is enabled for AMD SEV-SNP."},
     {"key": "ec2:Domain", "type": "elastic-ip", "shape": "Address", "member": "Domain",
      "row": "Filters access by the domain of the Elastic IP address",
      "sentence": "The network (vpc)."},
+    {"key": "ec2:InstanceAutoRecovery", "type": "instance", "shape": "Instance",
+     "member": "MaintenanceOptions.AutoRecovery",
+     "row": "Filters access by whether the instance type supports auto recovery",
+     "sentence": "Provides information on the current automatic recovery behavior of your instance."},
+    {"key": "ec2:InstanceBandwidthWeighting", "type": "instance", "shape": "Instance",
+     "member": "NetworkPerformanceOptions.BandwidthWeighting",
+     "row": "Filters access by the bandwidth weighting of an instance",
+     "sentence": "When you configure network bandwidth weighting, you can boost your baseline bandwidth for either "
+                 "networking or EBS by up to 25%."},
     {"key": "ec2:InstanceMarketType", "type": "instance", "shape": "Instance", "member": "InstanceLifecycle",
      "unset": "on-demand",
      "row": "Filters access by the market or purchasing option of an instance (capacity-block, on-demand, or spot)",
@@ -136,9 +170,6 @@ MEMBERS = (
     {"key": "ec2:InstanceProfile", "type": "instance", "shape": "Instance", "member": "IamInstanceProfile.Arn",
      "row": "Filters access by the ARN of an instance profile",
      "sentence": "The Amazon Resource Name (ARN) of the instance profile."},
-    {"key": "ec2:KeyPairName", "type": "key-pair", "shape": "KeyPairInfo", "member": "KeyName",
-     "row": "Filters access by the name of a key pair",
-     "sentence": "The name of the key pair."},
     {"key": "ec2:KeyPairType", "type": "key-pair", "shape": "KeyPairInfo", "member": "KeyType",
      "row": "Filters access by the type of a key pair",
      "sentence": "The type of key pair."},
@@ -154,15 +185,9 @@ MEMBERS = (
      "row": "Filters access by whether tokens are required when calling the instance metadata service (optional or "
             "required)",
      "sentence": "Indicates whether IMDSv2 is required."},
-    {"key": "ec2:PlacementGroupName", "type": "placement-group", "shape": "PlacementGroup", "member": "GroupName",
-     "row": "Filters access by the name of a placement group",
-     "sentence": "The name of the placement group."},
     {"key": "ec2:PublicIpAddress", "type": "elastic-ip", "shape": "Address", "member": "PublicIp",
      "row": "Filters access by a public IP address",
      "sentence": "The Elastic IP address."},
-    {"key": "ec2:SecurityGroupID", "type": "security-group", "shape": "SecurityGroup", "member": "GroupId",
-     "row": "Filters access by the ID of a security group",
-     "sentence": "The ID of the security group."},
 )
 # The keys holding what a request gives what they are on, by the request's member, with the actions whose requests have
 # it, their row and botocore's sentence on the member of each.
@@ -177,8 +202,6 @@ ASKED_RE = re.compile(r"(?P<keys>(?:ec2:[A-Za-z]+ )+)(?P<row>These condition key
                       r"(?P<actions>[A-Za-z]+(?:(?: and the |, the |, and the )[A-Za-z]+)*) APIs and corresponding CLIs\. "
                       r"If a policy is created, and a parameter in the API call does not match the state specified in the "
                       r"policy using the condition key, the API or CLI call fails with an UnauthorizedOperation response\.)")
-# The values a row gives a key: "(capacity-block, on-demand, or spot)", "(optional or required)".
-VALUES_RE = re.compile(r"\((?P<values>[a-z-]+(?:(?:, | or |, or )[a-z-]+)+)\)$")
 
 WORDS = r"[a-z]+(?: [a-z]+)*"
 # A row giving the key's value as the ARN of the one thing of a kind the request uses.
@@ -194,6 +217,11 @@ ALIASES_RE = re.compile(rf"^Filters access by the {NAMED} of the {NAMED} \((?P<a
                         rf"AWS account ID\)$")
 # A key holding the Region called: "Filters access by the name of the AWS Region".
 REGION_RE = re.compile(r"^Filters access by the name of the AWS Region$")
+# A row giving the key's value as one of a few values, in parentheses after what it holds: "the type of volume (gp2,
+# gp3, io1, io2, st1, sc1, or standard)", "whether tokens are required ... (optional or required)".
+VALUES_RE = re.compile(r"^Filters access by [^()]+ \((?P<values>[^()]+?),? or (?P<last>[^()]+)\)$")
+# A row giving what the key holds, past the article the page may double: "the size of the volume, in GiB".
+DESCRIBES_RE = re.compile(r"^Filters access by (?:the )+(?P<what>.+)$")
 KEY_RE = re.compile(r"^ec2:[A-Za-z/${}]+$")
 # An action of the page's table of actions, by the anchor its row starts with.
 ACTION_RE = re.compile(r'<span id="list_ec2-action-(?P<action>[A-Za-z0-9]+)"></span>')
@@ -268,9 +296,9 @@ def member_rows(rows: dict[str, str], model: dict, members=MEMBERS) -> list[dict
         if reading["sentence"] not in re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", documentation)):
             raise ValueError(f"botocore no longer says '{reading['sentence']}' of {reading['shape']}'s "
                              f"{reading['member']}: its wording changed")
-        listed = VALUES_RE.search(reading["row"])
+        listed = VALUES_RE.match(reading["row"])
         unset = {reading["unset"]} if "unset" in reading else set()
-        given = set(re.split(r", or |, | or ", listed.group("values"))) if listed else unset
+        given = {*listed.group("values").split(", "), listed.group("last")} if listed else unset
         if unset & set(shape.get("enum", ())) or not given <= unset | set(shape.get("enum", ())):
             raise ValueError(f"{key} holds {', '.join(sorted(given))}, and {reading['shape']}'s {reading['member']} "
                              f"{', '.join(shape.get('enum', ())) or 'none'}")
@@ -317,6 +345,7 @@ def build(fetch, model: dict | None = None) -> dict:
     rows = dict(key_rows(page, KEY_RE, PAGE))
     for key, row in rows.items():
         arn_of, overridden, aliases = ARN_OF_RE.match(row), OVERRIDE_RE.match(row), ALIASES_RE.match(row)
+        values, describes = VALUES_RE.match(row), DESCRIBES_RE.match(row)
         if arn_of:
             keys.append({"key": key, "arnOf": arn_of.group("thing"), "row": row})
         elif overridden:
@@ -325,10 +354,16 @@ def build(fetch, model: dict | None = None) -> dict:
             keys.append({"key": key, "aliases": aliases.group("aliases").split(", "), "row": row})
         elif REGION_RE.match(row):
             keys.append({"key": key, "regionCalled": True, "row": row})
-    if not all(any(form in entry for entry in keys) for form in ("arnOf", "specifiedIn", "aliases", "regionCalled")):
+        elif values:
+            keys.append({"key": key, "values": [*values.group("values").split(", "), values.group("last")],
+                         "row": row})
+        elif describes:
+            keys.append({"key": key, "describes": describes.group("what"), "row": row})
+    if not all(any(form in entry for entry in keys)
+               for form in ("arnOf", "specifiedIn", "aliases", "regionCalled", "values", "describes")):
         raise ValueError(f"{PAGE} gives no key on the ARN of a thing a request uses, none on whether a resource is "
-                         f"one a thing specifies, none holding an alias or an account, or none holding the Region: its "
-                         f"layout changed")
+                         f"one a thing specifies, none holding an alias or an account, none holding the Region, none "
+                         f"of a few values or none holding what a thing has: its layout changed")
     actions = checked_as_rows(page)
     if not actions:
         raise ValueError(f"{PAGE} gives no action whose resources a thing specifies are checked under another action's "
@@ -343,12 +378,14 @@ def build(fetch, model: dict | None = None) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a "
                     "request uses, with the thing, on whether users are able to override resources a thing "
-                    "specifies, with the thing, on one of a few aliases or an AWS account ID, with the aliases, or on "
-                    "the name of the AWS Region, each with the row; and each key read from a member none of its names gives, with the resource type, "
-                    "botocore's shape and member, the value where the member has none, the row and botocore's sentence "
-                    "on the member; and each key holding what a request gives, with the request's member and the "
-                    "actions, the row and botocore's sentence; and the keys the third page says hold a parameter of the call, with the actions and "
-                    "its sentences; and each action whose description in the page's table of actions says the "
+                    "specifies, with the thing, on one of a few aliases or an AWS account ID, with the aliases, on "
+                    "the name of the AWS Region, on one of a few values, with the values, or on what it describes, "
+                    "with that past the article, each with the row; and each key read from a member none of its names "
+                    "gives, with the resource type, botocore's shape and member, the value where the member has none, "
+                    "the row and botocore's sentence on the member; and each key holding what a request gives, with "
+                    "the request's member and the actions, the row and botocore's sentence; and the keys the third "
+                    "page says hold a parameter of the call, with the actions and its sentences; and each action "
+                    "whose description in the page's table of actions says the "
                     "resources a thing specifies are checked under another action's statement, with the thing and "
                     "that action, each with the description; and each sentence of the second page listing the "
                     "resources a thing specifies, with the thing and the resources, each with the sentence; copied as "

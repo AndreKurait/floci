@@ -1,113 +1,97 @@
 #!/usr/bin/env python3
-"""Vendor which member of an AWS RAM request each of RAM's request condition keys holds the value of into
-tools/aws/sources/ram-condition-keys.json, a source of the request condition key table.
+"""Vendor what the AWS RAM condition keys of a resource share hold, where no member is named as the key, into
+tools/aws/sources/ram-condition-keys.json, a source of the request-resources table.
 
-AWS's Service Reference gives CreateResourceShare the keys `ram:RequestedPrincipals`, `ram:RequestedResourceArns` and
-`ram:RequestedPermissionArns`, and the resource share it makes `ram:RequestedAllowsExternalPrincipals`, without saying
-where a request carries them, and no member of the request is named as the key is. The RAM user guide's list of
-condition keys says what each tests, and for most on which actions:
+AWS's Service Reference gives the resource share and resource share invitation types `ram:ResourceShareName`, without
+saying what it holds, and botocore's `ResourceShare` has no member named so. The Service Authorization Reference's table
+of the keys RAM defines does:
 
-    ram:RequestedAllowsExternalPrincipals – Tests whether the service request includes the allowExternalPrincipals
-    parameter and whether its argument matches the value you specify in the policy.
-    ram:RequestedPrincipals – Tests all of the principals specified in the request. This key is multivalued and is
-    available on the CreateResourceShare, AssociateResourceShare, and DisassociateResourceShare actions.
+    ram:ResourceShareName  Filters access by a resource share with the specified name
 
-    https://docs.aws.amazon.com/ram/latest/userguide/security-iam-policies.html
+    https://docs.aws.amazon.com/service-authorization/latest/reference/list_ram.html
 
-and the RAM API reference's page on each operation gives the parameters its request takes:
-
-    https://docs.aws.amazon.com/ram/latest/APIReference/API_CreateResourceShare.html
-
-This script copies, for each `ram:Requested...` key, its sentences and the parameter they name, or the one named as
-the key is without `Requested` (`principals`), with the operations whose page gives that parameter, of those the
-sentences name where they name any. A key without such a parameter, as the resource types of what a request shares, is
-not copied. Nothing in the output is written by hand; regen_request_condition_keys.py reads it to read each key from
-that parameter.
+This script copies the row of each key the table gives in that form, "a <thing> with the specified <what>", with the
+thing and what of it the key holds, as it stands: regen_iam_request_resources.py reads such a key, on a resource of
+that thing's type where no member of its botocore shape is named as the key, from the one member documented as that
+of the thing (a resource share's `name`, "The name of the resource share"). A row in no such form is not read here,
+and a page with none is refused. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
-    python3 tools/aws/fetch_ram_conditions.py           # rewrite the vendored file from the pages
-    python3 tools/aws/fetch_ram_conditions.py --verify  # online: the file still says what the pages do
+    python3 tools/aws/fetch_ram_conditions.py           # rewrite the vendored file from the page
+    python3 tools/aws/fetch_ram_conditions.py --verify  # online: the file still says what the page does
 """
 from __future__ import annotations
 
+import argparse
+import json
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import http_fetch
-import vendored_sources
-from fetch_eks_conditions import fetch_url
-from fetch_kms_conditions import prose
+from fetch_eks_conditions import fetch_url, key_rows
 
-GUIDE = "https://docs.aws.amazon.com/ram/latest/userguide/security-iam-policies.html"
-API_PAGE = "https://docs.aws.amazon.com/ram/latest/APIReference/API_{}.html"
-# The operations that make a resource share, change it, or change what it shares and with whom.
-OPERATIONS = ("AssociateResourceShare", "CreateResourceShare", "DisassociateResourceShare", "UpdateResourceShare")
-PAGES = (GUIDE, *(API_PAGE.format(operation) for operation in OPERATIONS))
+PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_ram.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/ram-condition-keys.json"
-# What --verify compares, the file's date aside.
-FIELDS = ("keys",)
 
-# Each key of the guide's list, with the paragraph saying what it tests.
-KEY_RE = re.compile(r'<li class="listitem">\s*<p><code class="code">ram:(?P<key>Requested[A-Za-z]+)</code>'
-                    r"(?P<said>.*?)</p>", re.S)
-PARAMETER_NAMED_RE = re.compile(r"\bincludes the (?P<name>[a-z][A-Za-z]*) parameter\b")
-PARAMETER_RE = re.compile(r'<dt id="ram-(?P<operation>[A-Za-z]+)-request-(?P<name>[A-Za-z]+)">')
+WORDS = r"[a-z]+(?: [a-z]+)*"
+KEY_RE = re.compile(r"^ram:[A-Za-z/${}]+$")
+# A row giving the key's value as what of one thing of a kind it holds: "a resource share with the specified name".
+SPECIFIED_RE = re.compile(rf"^Filters access by an? (?P<thing>{WORDS}) with the specified (?P<what>{WORDS})$")
 
 
 def build(fetch) -> dict:
-    taken: dict[str, set[str]] = {}
-    for operation in OPERATIONS:
-        page = API_PAGE.format(operation)
-        names = {found.group("name") for found in PARAMETER_RE.finditer(fetch(page))
-                 if found.group("operation") == operation}
-        if not names:
-            raise ValueError(f"{page} gives no request parameters: its layout changed")
-        for name in names:
-            taken.setdefault(name, set()).add(operation)
-    keys = []
-    for found in KEY_RE.finditer(fetch(GUIDE)):
-        said = prose(found.group("said")).lstrip("– ")
-        named = PARAMETER_NAMED_RE.search(said)
-        local = found.group("key").removeprefix("Requested")
-        member = named.group("name") if named else local[0].lower() + local[1:]
-        operations = taken.get(member, set())
-        listed = {operation for operation in OPERATIONS if re.search(rf"\b{operation}\b", said)}
-        if named and not operations or listed and operations and not operations & listed:
-            raise ValueError(f"{GUIDE} gives ram:{found.group('key')} the parameter {member}, which no operation it "
-                             f"names takes: its layout changed")
-        if operations:
-            keys.append({"key": f"ram:{found.group('key')}", "member": member,
-                         "operations": sorted(operations & listed if listed else operations), "said": said})
+    keys = [{"key": key, "thing": specified.group("thing"), "specified": specified.group("what"), "row": row}
+            for key, row in key_rows(fetch(PAGE), KEY_RE, PAGE)
+            if (specified := SPECIFIED_RE.match(row))]
     if not keys:
-        raise ValueError(f"{GUIDE} gives no key of a request's parameter: its layout changed")
+        raise ValueError(f"{PAGE} gives no key holding what of a thing is specified: its layout changed")
     return {
         "_source": {
-            "pages": list(PAGES),
+            "pages": [PAGE],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "Each ram:Requested key of the RAM user guide's list of condition keys, with what the guide says "
-                    "it tests, copied as it stands, the request parameter it names or that is named as the key is, "
-                    "and the operations whose page of the API reference gives that parameter, of those the guide "
-                    "names for the key where it names any.",
+            "note": "Each RAM key whose row of the page's table of condition keys filters on a thing with the "
+                    "specified something, with the thing and what of it, each with the row, copied as it stands.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
     }
 
 
-def stale(vendored: dict, *pages: str) -> bool:
-    """Whether the pages, in the order of `PAGES`, now give something other than the vendored file, its date aside:
-    what regen_request_condition_keys.py --verify asks of every condition source."""
-    return vendored_sources.stale(vendored, build(dict(zip(PAGES, pages, strict=True)).__getitem__), FIELDS)
+def stale(vendored: dict, page: str) -> bool:
+    """Whether the page now gives something other than the vendored file, its date aside."""
+    return vendored.get("keys") != build(lambda url: page)["keys"]
+
+
+def fetch_all(fetch=None) -> tuple[str]:
+    """The page, as `stale` takes it after the vendored file."""
+    return ((fetch or fetch_url)(PAGE),)
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
-    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the RAM user guide and API reference", "request-condition-keys-sync",
-                                lambda built: f"{len(built['keys'])} keys")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--verify", action="store_true", help="online: the vendored file matches the page")
+    args = parser.parse_args(argv)
+    try:
+        page, = fetch_all(fetch)
+    except OSError as e:
+        print(f"error: could not read the Service Authorization Reference ({e})", file=sys.stderr)
+        return 2
+    if args.verify:
+        vendored = json.loads(OUTPUT.read_text(encoding="utf-8"))
+        if stale(vendored, page):
+            print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what the Service Authorization Reference "
+                  f"does: run tools/aws/fetch_ram_conditions.py and then make iam-request-resources-sync",
+                  file=sys.stderr)
+            return 1
+        print(f"{OUTPUT.relative_to(REPO_ROOT)} matches the Service Authorization Reference")
+        return 0
+    built = build(lambda url: page)
+    OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['keys'])} keys)")
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(http_fetch.run_main(main))
+    sys.exit(main())

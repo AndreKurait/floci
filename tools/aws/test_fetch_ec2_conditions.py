@@ -23,11 +23,21 @@ SERVICE_ALIASES = row("ec2:VpceServiceOwner",
                       "Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an "
                       "AWS account ID)")
 REGION = row("ec2:Region", "Filters access by the name of the AWS Region")
-# A Region that is not the one called.
+# A Region that is not the one called: what the key holds.
 SERVICE_REGION = row("ec2:VpceServiceRegion", "Filters access by the region of the VPC endpoint service")
-# "the ARN of the <thing>" names the thing a resource is of, not one a request uses.
+# "the ARN of the <thing>" names the thing a resource is of, not one a request uses: what the key holds.
 OF_THE = row("ec2:Subnet", "Filters access by the ARN of the subnet", "ARN")
 OTHER = row("ec2:InstanceType", "Filters access by the type of the instance")
+# The page doubles the article on one row.
+DOUBLED = row("ec2:VolumeIops", "Filters access by the the number of input/output operations per second (IOPS) "
+                                "provisioned for the volume", "Numeric")
+VALUES = row("ec2:PlacementGroupStrategy", "Filters access by the instance placement strategy used by the placement "
+                                           "group (cluster, spread, or partition)")
+TWO_VALUES = row("ec2:MetadataHttpTokens", "Filters access by whether tokens are required when calling the instance "
+                                           "metadata service (optional or required)")
+NO_FORM = row("ec2:Encrypted", "Filters access by whether the EBS volume is encrypted", "Bool")
+ROWS = (ARN_OF + SPECIFIED_IN + ALIASES + SERVICE_ALIASES + REGION + SERVICE_REGION + OF_THE + OTHER + DOUBLED + VALUES
+        + TWO_VALUES + NO_FORM)
 # The rows of the keys read from a member none of their names gives, as every page has them.
 MEMBER_ROWS = "".join(row(reading["key"], reading["row"]) for reading in (*f.MEMBERS, *f.REQUESTED))
 
@@ -44,8 +54,7 @@ FLEET = action("CreateFleet", FLEET_SAYS, rowspan=2) + "<tr><td><p>instance*</p>
 PLAIN = action("CreateVpc", "Grants permission to create a VPC with a specified CIDR block")
 
 
-def page(rows: str = ARN_OF + SPECIFIED_IN + ALIASES + SERVICE_ALIASES + REGION + SERVICE_REGION + OF_THE + OTHER,
-         actions: str = FLEET + PLAIN, members: str = MEMBER_ROWS) -> str:
+def page(rows: str = ROWS, actions: str = FLEET + PLAIN, members: str = MEMBER_ROWS) -> str:
     return (f"<table><tr><th>Actions</th><th>Description</th><th>Resource types (*required)</th>"
             f"<th>Condition keys</th><th>Dependent actions</th></tr>{actions}</table>"
             f"<table><tr><th>Condition keys</th><th>Description</th><th>Type</th></tr>{rows}{members}</table>")
@@ -94,9 +103,31 @@ def test_a_key_holding_an_alias_or_an_account_is_read_with_the_aliases():
     assert keys["ec2:VpceServiceOwner"]["aliases"] == ["amazon", "aws-marketplace"]
 
 
-def test_a_row_in_neither_form_is_not_read():
+def test_a_key_of_a_few_values_is_read_with_the_values():
+    keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
+    assert keys["ec2:PlacementGroupStrategy"] == {
+        "key": "ec2:PlacementGroupStrategy", "values": ["cluster", "spread", "partition"],
+        "row": "Filters access by the instance placement strategy used by the placement group (cluster, spread, or "
+               "partition)"}
+    # Two values, with no comma.
+    assert keys["ec2:MetadataHttpTokens"]["values"] == ["optional", "required"]
+    # An alias row's values are its aliases alone.
+    assert "values" not in keys["ec2:Owner"]
+
+
+def test_a_key_saying_what_it_holds_is_read_with_that_past_the_article():
+    keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
+    assert keys["ec2:InstanceType"] == {"key": "ec2:InstanceType", "describes": "type of the instance",
+                                        "row": "Filters access by the type of the instance"}
+    assert keys["ec2:Subnet"]["describes"] == "ARN of the subnet"
+    # The article the page doubles is dropped with the other.
+    assert keys["ec2:VolumeIops"]["describes"] == ("number of input/output operations per second (IOPS) provisioned "
+                                                   "for the volume")
+
+
+def test_a_row_in_no_form_is_not_read():
     keys = {entry["key"] for entry in f.build(pages())["keys"]}
-    assert "ec2:Subnet" not in keys and "ec2:InstanceType" not in keys
+    assert "ec2:Encrypted" not in keys
 
 
 def test_an_action_whose_launch_templates_resources_are_checked_as_another_is_read_with_both():
@@ -131,14 +162,11 @@ def test_a_list_in_other_words_is_refused():
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no table"):
         f.build(pages("<table><tr><th>Key</th></tr></table>"))
-    with pytest.raises(ValueError, match="gives no key"):
-        f.build(pages(page(SPECIFIED_IN + ALIASES + OTHER, members="")))
-    with pytest.raises(ValueError, match="gives no key"):
-        f.build(pages(page(ARN_OF + ALIASES + OTHER)))
-    with pytest.raises(ValueError, match="gives no key"):
-        f.build(pages(page(ARN_OF + SPECIFIED_IN + REGION + OTHER)))
-    with pytest.raises(ValueError, match="none holding the Region"):
-        f.build(pages(page(ARN_OF + SPECIFIED_IN + ALIASES + SERVICE_REGION + OTHER)))
+    for left_out in (ARN_OF, SPECIFIED_IN, ALIASES + SERVICE_ALIASES, REGION, VALUES + TWO_VALUES,
+                     SERVICE_REGION + OF_THE + OTHER + DOUBLED):
+        assert left_out in ROWS
+        with pytest.raises(ValueError, match="gives no key"):
+            f.build(pages(page(ROWS.replace(left_out, ""), members="")))
     with pytest.raises(ValueError, match="gives no action"):
         f.build(pages(page(actions=PLAIN)))
     with pytest.raises(ValueError, match="lists no resources"):
@@ -149,16 +177,18 @@ def test_the_key_holding_the_region_called_is_read_and_no_other_region():
     keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
     assert keys["ec2:Region"] == {"key": "ec2:Region", "regionCalled": True,
                                   "row": "Filters access by the name of the AWS Region"}
-    assert "ec2:VpceServiceRegion" not in keys
+    assert keys["ec2:VpceServiceRegion"] == {"key": "ec2:VpceServiceRegion",
+                                             "describes": "region of the VPC endpoint service",
+                                             "row": "Filters access by the region of the VPC endpoint service"}
 
 
 def test_the_file_is_stale_when_the_page_says_something_else():
     vendored = f.build(pages())
     assert not f.stale(vendored, page(), LISTS, OPTIONS)
-    assert f.stale(vendored, page(ARN_OF.replace("a launch template", "a launch configuration") + SPECIFIED_IN
-                                  + ALIASES + REGION), LISTS, OPTIONS)
-    assert f.stale(vendored, page(ARN_OF + SPECIFIED_IN + ALIASES.replace("aws-marketplace, ", "") + REGION), LISTS,
-                   OPTIONS)
+    assert f.stale(vendored, page(ROWS.replace("a launch template", "a launch configuration")), LISTS, OPTIONS)
+    assert f.stale(vendored, page(ROWS.replace("aws-marketplace, ", "")), LISTS, OPTIONS)
+    assert f.stale(vendored, page(ROWS.replace("spread, or partition", "or spread")), LISTS, OPTIONS)
+    assert f.stale(vendored, page(ROWS.replace("type of the instance", "type of an instance")), LISTS, OPTIONS)
     assert f.stale(vendored, page(actions=action("CreateFleet", FLEET_SAYS.replace("RunInstances", "CreateFleet"))),
                    LISTS, OPTIONS)
     assert f.stale({**vendored, "members": vendored["members"][1:]}, page(), LISTS, OPTIONS)
