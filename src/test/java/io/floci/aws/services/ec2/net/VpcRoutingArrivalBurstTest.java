@@ -500,6 +500,7 @@ class VpcRoutingArrivalBurstTest {
     // Catches: old routes that stay, or a workload that is stopped, because a helper that lives refuses its routes.
     @Test
     void aRunningHelperThatTakesNoRoutesClosesEveryNamespaceAtOnce() throws Exception {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         registerOneByOne(3);
         changeEveryNamespacesRoutes();
         Set<String> stopped = dockerListsAsRunningUntilItStopsThem();
@@ -520,6 +521,7 @@ class VpcRoutingArrivalBurstTest {
     // Catches: a helper that lives, taken for dead because one command found no answer.
     @Test
     void aHelperThatOnlySeemsDeadClosesEveryNamespace() throws Exception {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         registerOneByOne(3);
         changeEveryNamespacesRoutes();
         Set<String> stopped = dockerListsAsRunningUntilItStopsThem();
@@ -540,6 +542,7 @@ class VpcRoutingArrivalBurstTest {
     // Catches: a pass that goes on without a helper that may still have its old routes.
     @Test
     void aDeadHelperWhoseStopIsNotConfirmedClosesEveryNamespace() throws Exception {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         registerOneByOne(3);
         changeEveryNamespacesRoutes();
         dockerListsAsRunningUntilItStopsThem();
@@ -586,6 +589,7 @@ class VpcRoutingArrivalBurstTest {
     // Catches: a helper that lives, stopped because the shutdown made its commands fail.
     @Test
     void aShutdownThatBeginsAfterTheFailureStopsNoHelper() throws Exception {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         registerOneByOne(3);
         changeEveryNamespacesRoutes();
         Set<String> stopped = dockerListsAsRunningUntilItStopsThem();
@@ -634,6 +638,7 @@ class VpcRoutingArrivalBurstTest {
     // Catches: one failure and stack trace per namespace, when Docker answers for none of them.
     @Test
     void namespacesThatCannotBeQuarantinedAreNamedInOneError() throws Exception {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         registerOneByOne(3);
         changeEveryNamespacesRoutes();
         beforeExec = (helper, guard) -> {

@@ -53,6 +53,7 @@ import java.io.IOException;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -94,8 +95,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     static final int NAT_STARTS = 8;
     /** How long the pass for the namespaces that run lets the ones that come go first. */
     private static final long ARRIVAL_NANOS = TimeUnit.SECONDS.toNanos(2);
-    /** How often that pass is tried: nobody waits for it, so nobody else would try it again. */
-    private static final int OTHERS_ATTEMPTS = 5;
+    /** After how many attempts a pass that still fails is reported as an error; it is tried on all the same. */
+    private static final int REPORTED_ATTEMPT = 5;
+    /** How many attempts lie between two later reports: about an hour. */
+    private static final int REPORT_EVERY = 120;
+    /** The most pauses between two attempts of a pass. */
+    private static final int LONGEST_PAUSE = 30;
 
     private final EmulatorConfig config;
     private final Ec2Service ec2;
@@ -146,8 +151,18 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private final InProgress coming = new InProgress();
     /** Whether {@link #routeOthers} has a pass waiting. Cleared when the pass begins to read. */
     private final AtomicBoolean othersQueued = new AtomicBoolean();
+    /** Ends the pause of a failed pass when another is asked for: what changed may let it succeed. */
+    private final Semaphore othersAsked = new Semaphore(0);
+    /** The pause after the first attempt that failed; each later one is longer by the same time. */
+    Duration retryPause = Duration.ofSeconds(1);
     /** Whether {@link #routeOthers} made the pass that runs now, and so repeats it. Used with the monitor held. */
     private boolean repeating;
+    /** How often that pass has failed since all namespaces had their routes. Used with the monitor held. */
+    private int failedAttempts;
+    /** The helpers that are closed alone, as they refused their routes. */
+    private final Set<String> closedAlone = ConcurrentHashMap.newKeySet();
+    /** Whether a pass has closed all namespaces since then. Used with the monitor held. */
+    private boolean closedByAPass;
     /** Runs that pass. Unit tests put a queue in its place. */
     Executor others = task -> Thread.ofVirtual().name("vpc-routes").start(task);
     /** Instances whose helper is joining the transport network, which therefore stays. Used with the monitor held. */
@@ -1535,15 +1550,37 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     /**
      * Queues the pass that gives the namespaces with routes those that they lack. It begins once no namespace is on its
      * way, or after a short while, so that one does for a burst and nothing that starts waits for it. A pass that
-     * fails closes the namespaces, so it is tried again.
+     * fails closes namespaces, and the call it failed for may be the last, so it is tried until all have their routes.
      */
     private void routeOthers() {
-        if (!othersQueued.compareAndSet(false, true)) {
+        if (!queueOthers()) {
+            othersAsked.release();
+        }
+    }
+
+    /**
+     * Has a pass that failed repeated, unless it is a repeat itself. One that waits already goes on waiting, as the
+     * namespace has just refused its routes; only what a pass for arrivals leaves to the others does not wait.
+     */
+    private void repeat(boolean arrivalsOnly) {
+        if (repeating) {
             return;
+        }
+        if (arrivalsOnly) {
+            routeOthers();
+        } else {
+            queueOthers();
+        }
+    }
+
+    /** @return false when a pass is queued or pauses already */
+    private boolean queueOthers() {
+        if (!othersQueued.compareAndSet(false, true)) {
+            return false;
         }
         try {
             others.execute(() -> {
-                for (int attempt = 1; !draining && !shuttingDown; attempt++) {
+                while (!draining && !shuttingDown) {
                     coming.awaitNone(ARRIVAL_NANOS);
                     // What changes from here on is another pass's.
                     othersQueued.set(false);
@@ -1556,29 +1593,63 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                                 } finally {
                                     repeating = false;
                                 }
+                            } else {
+                                allRouted();
                             }
                         }
                         return;
                     } catch (RuntimeException failure) {
-                        if (attempt == OTHERS_ATTEMPTS) {
-                            LOG.errorv(failure, "Could not route the VPC namespaces to what has come; the next change"
-                                    + " tries again");
+                        int attempt = failedAttempt(failure);
+                        othersAsked.drainPermits();
+                        if (!othersQueued.compareAndSet(false, true)) {
+                            // One that was asked for meanwhile goes on instead.
                             return;
                         }
-                        LOG.warnv("A VPC routing pass failed and is repeated: {0}", failure.getMessage());
-                        pause(attempt);
+                        // Read after the permits are gone, so that the end of Floci or a reset is never slept through.
+                        if (!draining && !shuttingDown) {
+                            pause(retryPause.multipliedBy(Math.min(attempt, LONGEST_PAUSE)));
+                        }
                     }
                 }
+                othersQueued.set(false);
             });
+            return true;
         } catch (RuntimeException refused) {
             othersQueued.set(false);
             throw refused;
         }
     }
 
-    private static void pause(int seconds) {
+    /** Reports the first failures of a repeated pass and then few, as it may fail for as long as Floci runs. */
+    private synchronized int failedAttempt(RuntimeException failure) {
+        failedAttempts++;
+        if (failedAttempts == REPORTED_ATTEMPT || failedAttempts % REPORT_EVERY == 0) {
+            LOG.errorv(failure, "VPC namespaces stay closed after {0} attempts to route them; Floci keeps trying",
+                    failedAttempts);
+        } else {
+            LOG.logv(failureLevel(true), "A VPC routing pass failed and is repeated: {0}", failure.getMessage());
+        }
+        return failedAttempts;
+    }
+
+    /** Called with the monitor held, or by a thread that its owner waits for. */
+    private Logger.Level failureLevel(boolean repeated) {
+        return repeated && failedAttempts >= REPORTED_ATTEMPT ? Logger.Level.DEBUG : Logger.Level.WARN;
+    }
+
+    /** Called with the monitor held when no namespace lacks its routes. */
+    private void allRouted() {
+        failedAttempts = 0;
+        closedAlone.clear();
+        if (closedByAPass) {
+            closedByAPass = false;
+            LOG.info("The VPC namespaces that a failed pass closed have their routes again");
+        }
+    }
+
+    private void pause(Duration most) {
         try {
-            TimeUnit.SECONDS.sleep(seconds);
+            othersAsked.tryAcquire(most.toNanos(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -1645,6 +1716,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                         coveredRequest = covers;
                         lastPassFinished = true;
                         passFailed = false;
+                        allRouted();
                     }
                     return;
                 } catch (NotFoundException | ConflictException | InvalidPublicInterfaceException
@@ -1666,9 +1738,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         } catch (ClosedNamespaceException alone) {
             // The others have the routes of this pass, so nothing that it withdrew is open anywhere.
             coveredRequest = 0;
-            if (!repeating) {
-                routeOthers();
-            }
+            repeat(arrivalsOnly);
             throw alone;
         } catch (RuntimeException failure) {
             passFailed = true;
@@ -1683,8 +1753,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 reportOpen(open);
                 return;
             }
-            LOG.warnv("Closing {0} VPC namespaces until their routes can be written: {1}", activeEndpoints().stream()
-                    .filter(endpoint -> !arrivalsOnly || endpoint.applied == null).count(), failure.getMessage());
+            closedByAPass = true;
+            LOG.logv(failureLevel(repeating), "Closing {0} VPC namespaces until their routes can be written: {1}",
+                    activeEndpoints().stream().filter(endpoint -> !arrivalsOnly || endpoint.applied == null).count(),
+                    failure.getMessage());
             for (Endpoint endpoint : activeEndpoints()) {
                 // A pass for arrivals has written to no other, which keeps the routes it has.
                 if (!arrivalsOnly || endpoint.applied == null) {
@@ -1702,6 +1774,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 }
             }
             reportOpen(open);
+            repeat(arrivalsOnly);
             throw failure;
         } finally {
             publishPublicInstances();
@@ -1817,13 +1890,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 try {
                     writeRoutes(endpoint.helper, policy.script());
                 } catch (RuntimeException failure) {
-                    LOG.warnv("VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms: {3}",
+                    Logger.Level level = closedAlone.contains(endpoint.helper) ? Logger.Level.DEBUG : Logger.Level.WARN;
+                    LOG.logv(level,
+                            "VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms: {3}",
                             endpoint.helper, endpoint.identity.eniId(),
                             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), failure.getMessage());
                     if (!(failure instanceof RoutingCommandException) || !closedAlone(endpoint.helper)) {
                         throw failure;
                     }
-                    LOG.warnv("Closed VPC namespace {0} of ENI {1} until it takes its routes; the others keep theirs: {2}",
+                    closedAlone.add(endpoint.helper);
+                    LOG.logv(level, "Closed VPC namespace {0} of ENI {1} until it takes its routes;"
+                            + " the others keep theirs: {2}",
                             endpoint.helper, endpoint.identity.eniId(), failure.getMessage());
                     unfinished.remove(endpoint.helper);
                     closed.put(endpoint.helper, failure);
@@ -1833,6 +1910,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             batch.forEach(policy -> policy.endpoint().applied = policy.script());
         }).toList(), routeWriteConcurrency());
+        for (String helper : byHelper.keySet()) {
+            if (!closed.containsKey(helper) && closedAlone.remove(helper)) {
+                LOG.infov("VPC namespace {0}, which had refused its routes, has them now", helper);
+            }
+        }
     }
 
     /**
@@ -2786,11 +2868,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     @Override
     public void beginShutdown() {
         shuttingDown = true;
+        othersAsked.release();
     }
 
     @Override
     public synchronized void beginTeardown() {
         draining = true;
+        othersAsked.release();
         publishPublicInstances();
     }
 
