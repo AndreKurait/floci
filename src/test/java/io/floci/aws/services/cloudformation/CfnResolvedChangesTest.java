@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -280,6 +281,22 @@ class CfnResolvedChangesTest {
         assertEquals(Kind.CHANGED, moved(DYNAMIC, next, next, writtenWith(DYNAMIC, first)));
         assertEquals(Kind.UNCHANGED, moved(carried, same, same, writtenWith(carried, first)));
         assertEquals(Kind.CHANGED, moved(carried, next, next, writtenWith(carried, first)));
+    }
+
+    /** The user data of an instance is given encoded, and the reference in it is resolved before that. */
+    @Test
+    void aReferenceThatIsEncodedIsReadAgainstWhatItWasWhenTheResourceWasWritten() {
+        String encoded = "{\"Fn::Base64\": {\"Fn::Sub\": \"echo {{resolve:ssm:/a/b}} ${AWS::Region}\"}}";
+        String nested = "{\"ImageId\": \"ami-1\", \"UserData\": {\"Fn::If\": [\"Prod\", \"\", " + encoded + "]}}";
+        for (String property : List.of(encoded, nested)) {
+            StackResource resource = writtenWith(property, reading("v1"));
+
+            assertEquals(Kind.UNCHANGED, moved(property, reading("v1"), reading("v1"), resource));
+            assertEquals(Kind.CHANGED, moved(property, reading("v2"), reading("v2"), resource));
+            assertEquals(Kind.UNCHANGED, moved(property, reading("v2"), reading("v2")), "no digest is kept");
+        }
+        String literal = "{\"Fn::Base64\": \"echo\"}";
+        assertNull(CfnResolvedChanges.lookupValues(properties(literal), reading("v1"), new StackResource()));
     }
 
     @Test
