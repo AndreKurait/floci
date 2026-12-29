@@ -162,6 +162,29 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(key)), equalTo(Optional.empty()));
     }
 
+    /** A key AWS does not list for an action is on none of its requests, however little is known of them. */
+    @Test
+    void aKeyAnActionDoesNotListIsAbsentAndOneItListsIsOpen() {
+        String allow = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ec2:*","Resource":"*",
+                   "Condition":{"StringEquals":{"ec2:InstanceType":"t3.micro"}}}]}""";
+        String deny = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"ec2:*","Resource":"*",
+                   "Condition":{"StringNotEquals":{"ec2:InstanceType":"t3.micro"}}}]}""";
+        for (String policy : List.of(allow, deny)) {
+            assertThat(needed(policy, "ec2:CreateVpc", List.of()).orElse(""), containsString(":vpc/"));
+            assertThat(needed(policy, "ec2:RunInstances", List.of()), equalTo(Optional.empty()));
+        }
+        String tagged = allow.replace("ec2:InstanceType", "ec2:ResourceTag/team");
+        assertThat(needed(tagged, "ec2:TerminateInstances", List.of()), equalTo(Optional.empty()));
+        // The Service Reference names this key for the service and lists it for no action.
+        String gateways = allow.replace("ec2:InstanceType", "bedrock-agentcore:GatewayAuthorizerType")
+                .replace("ec2:*", "bedrock-agentcore:*");
+        assertThat(needed(gateways, "bedrock-agentcore:CreateGateway", List.of()), equalTo(Optional.empty()));
+    }
+
     /** A tag that a held resource of another service does not have is absent under the keys of the action's service. */
     @Test
     void aTagTheInstanceOfANeededSsmActionDoesNotHaveIsAbsent() {

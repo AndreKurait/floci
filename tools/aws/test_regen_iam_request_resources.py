@@ -3115,6 +3115,7 @@ def good_document() -> dict:
             "pathFormats": {},
             "policyActions": {"svc": {"A": ["thing"], "B": ["group"], "C": []}},
             "policyConditionKeys": {"svc": {"keys": ["svc:Mode"], "variable": [["svc:Tag/", ""]]}},
+            "actionConditionKeys": {"svc": [{"keys": ["svc:Mode", "svc:Tag/*"], "actions": ["A", "B"]}]},
             "unqualified": {"svc": ["thing"]}, "mintedIds": {"svc": ["thing"]}, "mintedSuffixes": {},
             "forwardedActions": {},
             "operations": {
@@ -13528,8 +13529,39 @@ def test_the_policy_tables_are_refused_unless_each_namespace_has_its_sorted_acti
             {"policyConditionKeys": {"svc": {"keys": [], "variable": [["svc:Tag/"]]}}},
             {"policyConditionKeys": {"svc": {"keys": [], "variable": [["svc:Tag/<key>", ""]]}}},
             {"policyConditionKeys": {"svc": {"keys": []}}},
-            {"policyConditionKeys": {}}):
+            {"policyConditionKeys": {}},
+            {"actionConditionKeys": None},
+            {"actionConditionKeys": {"svc": [{"keys": ["svc:Mode"], "actions": ["Unknown"]}]}},
+            {"actionConditionKeys": {"svc": [{"keys": ["svc:Mode"], "actions": ["A"]},
+                                             {"keys": ["svc:Other"], "actions": ["A"]}]}},
+            {"actionConditionKeys": {"svc": [{"keys": [], "actions": ["A"]}]}},
+            {"actionConditionKeys": {"svc": [{"keys": ["svc:b", "svc:a"], "actions": ["A"]}]}},
+            {"actionConditionKeys": {"svc": [{"keys": ["svc:Tag/${TagKey}"], "actions": ["A"]}]}},
+            {"actionConditionKeys": {"svc": [{"keys": ["aws:TagKeys"], "actions": ["A"]}]}}):
         assert r._policy_tables_problems({**document, **broken}, document["arnFormats"]), broken
+
+
+def test_an_action_lists_the_keys_of_its_own_service_on_it_and_on_what_it_acts_on():
+    documents = [{"Name": "svc", "Resources": [
+        {"Name": "thing", "ConditionKeys": ["svc:resource/Kind", "svc:ResourceTag/tag-key", "aws:ResourceTag/${TagKey}"]},
+        {"Name": "group", "ConditionKeys": ["svc:GroupSize"]}], "Actions": [
+        {"Name": "MakeThing", "ActionConditionKeys": ["svc:Mode", "aws:TagKeys"], "Resources": [{"Name": "thing"}]},
+        {"Name": "EndThing", "ActionConditionKeys": ["svc:Mode"], "Resources": [{"Name": "thing"}]},
+        {"Name": "JoinGroup", "Resources": [{"Name": "group", "ConditionKeys": ["svc:Context:${Name}", "svc:Tag/<key>"]}]},
+        {"Name": "ListThings"}]},
+        {"Name": "bare", "Actions": [{"Name": "List", "ActionConditionKeys": ["aws:TagKeys"]}]},
+        {"Name": "other", "Actions": [{"Name": "List", "ActionConditionKeys": ["other:Mode"]}]}]
+    # Neither ListThings, which lists none, nor a namespace not read.
+    assert r.action_condition_keys(documents, {"svc", "bare"}) == {"svc": [
+        {"keys": ["svc:Context:*", "svc:GroupSize", "svc:Tag/*"], "actions": ["JoinGroup"]},
+        {"keys": ["svc:Mode", "svc:ResourceTag/*", "svc:resource/Kind"], "actions": ["EndThing", "MakeThing"]}]}
+
+
+def test_the_vendored_table_lists_no_instance_key_on_an_action_on_a_vpc():
+    listed = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["actionConditionKeys"]["ec2"]
+    keys = {action: group["keys"] for group in listed for action in group["actions"]}
+    assert "ec2:InstanceType" in keys["RunInstances"] and "ec2:InstanceType" in keys["TerminateInstances"]
+    assert "ec2:InstanceType" not in keys["CreateVpc"] and "ec2:Region" in keys["CreateVpc"]
 
 
 def test_the_vendored_table_reads_what_a_bucket_policy_may_name():
