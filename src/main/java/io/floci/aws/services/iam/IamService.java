@@ -1995,6 +1995,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * What a policy naming the role session {@code sessionArn} keeps it by: the unique id of the role IAM holds under
+     * the session's account and role name, a colon and the session's name, as AWS's evaluation suite records a queue
+     * policy showing one whose role is deleted. Empty for any other ARN, and when IAM holds no such role.
+     */
+    public Optional<String> heldSessionId(String sessionArn) {
+        Optional<AwsArnUtils.Arn> role = AwsArnShapes.assumedRoleToRoleArn(sessionArn).map(AwsArnUtils::parse);
+        if (role.isEmpty() || !AwsArnShapes.isSessionPrincipal(AwsArnUtils.parse(sessionArn))) {
+            return Optional.empty();
+        }
+        String sessionName = AwsArnUtils.parse(sessionArn).resourceId();
+        return findRole(role.get().accountId(), role.get().resourceId())
+                .map(held -> held.getRoleId() + ":" + sessionName);
+    }
+
+    /**
      * The ARN, path included, of the role or user of unique id {@code uniqueId} that IAM holds in the account and
      * partition of {@code keptArn}, the ARN a policy named it by when it kept that id: {@code keptArn} itself while IAM
      * holds the principal there, and the ARN it holds it under since otherwise. A policy shows the principal by that

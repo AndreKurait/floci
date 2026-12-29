@@ -55,6 +55,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.BlockPublicAccessSetting;
 import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
@@ -9176,7 +9177,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             throw noSuchBucket();
         }
         // The ids are read before the check, so a principal the check finds is one whose id is kept.
-        Map<String, String> principalIds = S3PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
+        Map<String, String> principalIds = PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
         String partition = bucketPartition(bucketName);
         S3BucketPolicyValidator.validate(policy, ResourcePolicyScope.of(S3ObjectActions.forOperation("PutBucketPolicy"),
                 S3ResourceArns.bucket(partition, bucketName)),
@@ -9231,7 +9232,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * The unique id of the role or user IAM holds under exactly {@code arn}, which a bucket or access point policy
-     * naming it keeps it by ({@link S3PolicyPrincipalIds}); empty without IAM.
+     * naming it keeps it by ({@link PolicyPrincipalIds}); empty without IAM.
      */
     Optional<String> heldPrincipalId(String arn) {
         return iamService == null ? Optional.empty() : iamService.heldPrincipalId(arn);
@@ -9240,10 +9241,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     /**
      * The policy of {@code bucket} as it is shown and evaluated: a role or user it names written as the ARN IAM holds
      * the unique id it was kept by under now, a user renamed under its new name and path, and as that id when IAM holds
-     * it no more, the principal deleted, or another created under its name ({@link S3PolicyPrincipalIds#shown}).
+     * it no more, the principal deleted, or another created under its name ({@link PolicyPrincipalIds#shown}).
      */
     private String shownPolicy(Bucket bucket) {
-        return S3PolicyPrincipalIds.shown(bucket.getPolicy(), bucket.getPolicyPrincipalIds(), this::heldPrincipalArn);
+        return PolicyPrincipalIds.shown(bucket.getPolicy(), bucket.getPolicyPrincipalIds(), this::heldPrincipalArn);
     }
 
     /**

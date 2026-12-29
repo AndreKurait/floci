@@ -17,6 +17,8 @@ public class Queue {
     private String accountId;
     private volatile Map<String, String> attributes;
     private volatile Map<String, String> tags;
+    /** The unique id of each role, user and role session the queue's policy names, by the ARN it names it by. */
+    private volatile Map<String, String> policyPrincipalIds;
     private Instant createdTimestamp;
     private Instant lastModifiedTimestamp;
 
@@ -45,6 +47,11 @@ public class Queue {
 
     public Map<String, String> getAttributes() { return attributes; }
     public void setAttributes(Map<String, String> attributes) { this.attributes = attributes; }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

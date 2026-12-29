@@ -28,6 +28,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsQueueLifecycle.Lease;
@@ -1030,6 +1031,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 queue.setAccountId(regionResolver.getAccountId());
                 if (attributes != null) {
                     queue.getAttributes().putAll(attributes);
+                    queue.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, attributes.get("Policy")));
                 }
                 if (tags != null) {
                     queue.getTags().putAll(tags);
@@ -1260,6 +1262,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             SqsQueueAttributes.checkRequested(attributeNames);
 
             Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
+            attrs.computeIfPresent("Policy", (name, policy) -> shownPolicy(queue).orElse(policy));
             // Add computed attributes.
             attrs.put("QueueArn", ownedQueueArn(queue, region));
             attrs.put("CreatedTimestamp", String.valueOf(queue.getCreatedTimestamp().getEpochSecond()));
@@ -2729,7 +2732,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 requireRedrivePermission(redrivePolicy, ownedQueueArn(queue, region), region);
             }
             Map<String, String> requested = attributes;
-            commitAttributes(storageKey, queue, changed -> {
+            Map<String, String> policyIds = requested != null && requested.containsKey("Policy")
+                    ? PolicyPrincipalIds.keptBy(iamService, requested.get("Policy")) : queue.getPolicyPrincipalIds();
+            commitAttributes(storageKey, queue, policyIds, changed -> {
                 if (requested != null) {
                     for (Map.Entry<String, String> entry : requested.entrySet()) {
                         if (entry.getValue() == null || entry.getValue().isEmpty()) {
@@ -3271,7 +3276,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             statement.put("Resource", regionResolver.buildArn("sqs", region, queue.getQueueName()));
             statements.add(statement);
 
-            commitAttributes(storageKey, queue, changed -> changed.put("Policy", policy.toString()));
+            commitAttributes(storageKey, queue, queue.getPolicyPrincipalIds(),
+                    changed -> changed.put("Policy", policy.toString()));
             LOG.infov("Added permission {0} to queue {1}", label, queueUrl);
         }
     }
@@ -3305,7 +3311,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
             statements.remove(removeIndex);
 
-            commitAttributes(storageKey, queue, changed -> {
+            Map<String, String> policyIds = statements.isEmpty() ? null : queue.getPolicyPrincipalIds();
+            commitAttributes(storageKey, queue, policyIds, changed -> {
                 if (statements.isEmpty()) {
                     changed.remove("Policy");
                 } else {
@@ -3320,19 +3327,32 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * Gives the queue a new attribute map, the old one with {@code change} applied, and stores it. The queue's policy
      * is among the attributes and IAM reads it, so a store that refuses the write leaves the queue the attributes and
      * the modification time it had, and a map a reader took is never changed. Under the monitor the tag operations
-     * hold, so no other write stores the queue while this one is uncommitted.
+     * hold, so no other write stores the queue while this one is uncommitted. {@code policyIds} are the unique ids of
+     * the principals of the policy the queue has then; they are set after the policy and read before it
+     * ({@link #shownPolicy}), so a policy is never read with the ids of a later one.
      */
-    private void commitAttributes(String storageKey, Queue queue, Consumer<Map<String, String>> change) {
+    private void commitAttributes(String storageKey, Queue queue, Map<String, String> policyIds,
+                                  Consumer<Map<String, String>> change) {
         Map<String, String> previous = queue.getAttributes();
+        Map<String, String> previousIds = queue.getPolicyPrincipalIds();
         Instant previousModified = queue.getLastModifiedTimestamp();
         Map<String, String> next = new HashMap<>(previous);
         change.accept(next);
         queue.setAttributes(next);
+        queue.setPolicyPrincipalIds(policyIds);
         queue.setLastModifiedTimestamp(timing.clock().instant());
         TagCommits.put(queueStore, storageKey, queue, previous, restored -> {
+            queue.setPolicyPrincipalIds(previousIds);
             queue.setAttributes(restored);
             queue.setLastModifiedTimestamp(previousModified);
         });
+    }
+
+    /** The policy of {@code queue} as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). */
+    private Optional<String> shownPolicy(Queue queue) {
+        Map<String, String> ids = queue.getPolicyPrincipalIds();
+        return Optional.ofNullable(
+                PolicyPrincipalIds.shownBy(iamService, queue.getAttributes().get("Policy"), ids));
     }
 
     private static ObjectNode parsePolicyOrEmpty(String raw) {
@@ -3601,14 +3621,14 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /**
-     * The {@code Policy} attribute of the queue {@code queueArn} names, read from its account and
-     * Region whichever account the caller is in. Empty when the queue does not exist or has no policy.
+     * The {@code Policy} attribute of the queue {@code queueArn} names, as {@link #shownPolicy} gives it, read from its
+     * account and Region whichever account the caller is in. Empty when the queue does not exist or has no policy.
      */
     public Optional<String> findQueuePolicy(String queueArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(queueArn);
         String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, "sqs://queue");
         return getQueueByUrl(regionKey(arn.region(), queueUrl), queueUrl)
-                .map(queue -> queue.getAttributes().get("Policy"))
+                .flatMap(this::shownPolicy)
                 .filter(policy -> !policy.isBlank());
     }
 
