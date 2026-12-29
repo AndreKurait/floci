@@ -54,12 +54,16 @@ class S3PartitionIntegrationTest {
                 .body(containsString("<Code>IllegalLocationConstraintException</Code>"))
                 .body(containsString("<Message>" + UNSPECIFIED + "</Message>"));
 
+        String arn = "arn:" + partitionCase.partition() + ":s3:::" + bucket;
         s3(region).contentType("application/xml").body(constraint(region))
-                .put("/" + bucket).then().statusCode(200);
+                .put("/" + bucket).then().statusCode(200).header("x-amz-bucket-arn", arn);
         deleteLater(region, bucket);
 
         s3(region).get("/" + bucket + "?location").then().statusCode(200)
                 .body(containsString(">" + region + "</LocationConstraint>"));
+        s3(region).head("/" + bucket).then().statusCode(200).header("x-amz-bucket-arn", arn)
+                .contentType("application/xml");
+        s3(region).get("/").then().statusCode(200).body(containsString("<BucketArn>" + arn + "</BucketArn>"));
 
         s3(region).contentType("application/xml").body(constraint(region))
                 .put("/" + bucket).then().statusCode(409)
