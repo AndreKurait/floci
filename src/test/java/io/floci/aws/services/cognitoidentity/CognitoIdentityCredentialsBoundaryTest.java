@@ -40,6 +40,7 @@ class CognitoIdentityCredentialsBoundaryTest {
     private static final String POOL = "us-east-1:12345678-1234-1234-1234-123456789012";
     private static final String IDENTITY = "us-east-1:aaaaaaaa-1234-1234-1234-123456789012";
     private static final String PRINCIPAL = "cognito-identity.amazonaws.com";
+    private static final String DEVELOPER = "login.developer.test";
     private final ObjectMapper mapper = new ObjectMapper();
     private final IamService iam = mock(IamService.class);
     private final CognitoIdentityService identities = mock(CognitoIdentityService.class);
@@ -180,6 +181,35 @@ class CognitoIdentityCredentialsBoundaryTest {
         pool.setPrincipalTagAttributeMaps(Map.of("provider", mapping));
         assertThrows(AwsException.class, () -> credentials.enhanced(IDENTITY, Map.of(), null, "us-east-1"));
         verifyNoInteractions(iam);
+    }
+
+    // Catches: a developer user that is unlinked and still gets credentials by a token of before, as the identity stays
+    // active with a login of another provider.
+    @Test
+    void aTokenOfADeveloperUserGetsNothingOnceTheIdentityHasNoneAnyMore() {
+        IdentityPool pool = pool();
+        pool.setDeveloperProviderName(DEVELOPER);
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/pool-role";
+        pool.setRoles(Map.of("authenticated", roleArn));
+        when(iam.findRole(ACCOUNT, "pool-role"))
+                .thenReturn(Optional.of(new IamRole("AROAPOOL", "pool-role", "/", roleArn, trust(true))));
+        when(identities.publicPool(POOL, "us-east-1")).thenReturn(pool);
+        CognitoIdentity linked = identity().linked(List.of(DEVELOPER, "accounts.example.com"), List.of("alice"),
+                Instant.now());
+        when(identities.publicIdentity(IDENTITY, "us-east-1")).thenReturn(linked);
+        String token = tokens.mint(pool, linked, 600);
+        Map<String, String> login = Map.of(CognitoIdentityTokens.issuer("us-east-1"), token);
+        credentials.enhanced(IDENTITY, login, null, "us-east-1");
+        credentials.assumeRole(token, roleArn, "classic", 3600, null, 512, Map.of());
+
+        CognitoIdentity unlinked = linked.withoutDeveloperUser(DEVELOPER, "alice", Instant.now());
+        assertTrue(unlinked.active());
+        when(identities.publicIdentity(IDENTITY, "us-east-1")).thenReturn(unlinked);
+
+        assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
+                () -> credentials.enhanced(IDENTITY, login, null, "us-east-1")).getErrorCode());
+        assertEquals("AccessDenied", assertThrows(AwsException.class,
+                () -> credentials.assumeRole(token, roleArn, "classic", 3600, null, 512, Map.of())).getErrorCode());
     }
 
     @Test
