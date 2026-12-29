@@ -3568,7 +3568,7 @@ class CognitoIntegrationTest {
                   },
                   "CallbackURLs": ["https://example.com", "http://localhost", "myapp://example"],
                   "DefaultRedirectURI": "https://example.com",
-                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_SRP_AUTH"],
                   "AccessTokenValidity": 15,
                   "IdTokenValidity": 20,
                   "LogoutURLs": ["https://example.com/logout"],

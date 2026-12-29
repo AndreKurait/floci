@@ -220,6 +220,7 @@ final class CognitoAuthFlowHandler {
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
+                CognitoRefreshTokenRotation.requireOff(client);
                 if (refreshGated(client)) {
                     requireFlowEnabled(client, authFlow, "ALLOW_REFRESH_TOKEN_AUTH");
                 }
@@ -275,6 +276,7 @@ final class CognitoAuthFlowHandler {
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
+                CognitoRefreshTokenRotation.requireOff(client);
                 if (refreshGated(client)) {
                     requireAdminFlowEnabled(client, "ALLOW_REFRESH_TOKEN_AUTH");
                 }
@@ -883,6 +885,7 @@ final class CognitoAuthFlowHandler {
         // Check revocation before issuing new tokens
         service.validateRefreshTokenNotRevoked(refreshTokenUuid, pool.getId(), username, iat);
         service.requireNotIssuedBeforeDelete(pool.getId(), username, iat);
+        service.requireNotRotatedOut(parts);
 
         CognitoUser user;
         try {

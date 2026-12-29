@@ -41,6 +41,7 @@ import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.EmailMfaSettings;
 import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.ManagedLoginBranding;
+import io.floci.aws.services.cognito.model.RefreshTokenFamily;
 import io.floci.aws.services.cognito.model.ResourceServer;
 import io.floci.aws.services.cognito.model.ResourceServerScope;
 import io.floci.aws.services.cognito.model.RevokedTokenInfo;
@@ -192,6 +193,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * never starts with it either, so a token minted before the field existed is never read as one with it.
      */
     private static final String REFRESH_TOKEN_AUTH_TIME_FIELD = "auth_time=";
+    /** Starts the refresh token field that holds the ID a rotation gave the token. */
+    private static final String REFRESH_TOKEN_ID_FIELD = "id=";
 
     private static final String IDENTITIES_ATTRIBUTE = "identities";
 
@@ -235,6 +238,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final StorageBackend<String, CognitoGroup> groupStore;
     private final StorageBackend<String, RevokedTokenInfo> revokedTokenStore;
     private final StorageBackend<String, CognitoAuthEvent> authEventStore;
+    private final CognitoRefreshTokenRotation refreshTokenRotation;
     private final AtomicLong authEventSequence = new AtomicLong();
     private final Clock clock;
     private final SignedMarkers listUsersTokens = new SignedMarkers();
@@ -312,6 +316,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         new TypeReference<Map<String, RevokedTokenInfo>>() {}),
                 storageFactory.create("cognito", "cognito-auth-events.json",
                         new TypeReference<Map<String, CognitoAuthEvent>>() {}),
+                storageFactory.create("cognito", "cognito-refresh-token-families.json",
+                        new TypeReference<Map<String, RefreshTokenFamily>>() {}),
                 trimTrailingSlash(emulatorConfig.effectiveBaseUrl()),
                 emulatorConfig.services().cloudfront().domainSuffix().orElse(null),
                 regionResolver,
@@ -476,8 +482,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             boolean enforceTokenValidityLimits,
             CustomSenderCodeEncryptor customSenderCodeEncryptor) {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore, groupStore,
-                revokedTokenStore, authEventStore, baseUrl, cloudFrontDomainSuffix, regionResolver, triggers,
-                acmService, verificationCodeService, messageDispatcher, certificateManager, clock,
+                revokedTokenStore, authEventStore, new InMemoryStorage<>(), baseUrl, cloudFrontDomainSuffix,
+                regionResolver, triggers, acmService, verificationCodeService, messageDispatcher, certificateManager,
+                clock,
                 enforceTokenValidityLimits, customSenderCodeEncryptor, null, null, new CognitoSesIdentityAccess(null),
                 () -> null);
     }
@@ -497,6 +504,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             StorageBackend<String, CognitoGroup> groupStore,
             StorageBackend<String, RevokedTokenInfo> revokedTokenStore,
             StorageBackend<String, CognitoAuthEvent> authEventStore,
+            StorageBackend<String, RefreshTokenFamily> refreshTokenFamilyStore,
             String baseUrl,
             String cloudFrontDomainSuffix,
             RegionResolver regionResolver, CognitoTriggerInvoker triggers, AcmService acmService,
@@ -512,6 +520,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Supplier<String> requestAddress) {
         this.poolStore = poolStore;
         this.authEventStore = authEventStore;
+        this.refreshTokenRotation = new CognitoRefreshTokenRotation(refreshTokenFamilyStore, clock);
         this.clock = clock;
         this.clientStore = clientStore;
         this.resourceServerStore = resourceServerStore;
@@ -1422,6 +1431,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         .orElse(false))
                 .toList()
                 .forEach(revokedTokenStore::delete);
+        refreshTokenRotation.deletePool(id);
         if (verificationCodeService != null) {
             verificationCodeService.invalidateForPool(id);
         }
@@ -1864,7 +1874,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         requireNamedAttributes(readAttributes, "readAttributes");
         requireNamedAttributes(writeAttributes, "writeAttributes");
         settings.setWriteAttributes(normalizeStringList(writeAttributes));
-        settings.setRefreshTokenRotation(copyObjectMap(refreshTokenRotation));
+        settings.setRefreshTokenRotation(
+                CognitoRefreshTokenRotation.checked(refreshTokenRotation, settings.getExplicitAuthFlows()));
         settings.setEnableTokenRevocation(enableTokenRevocation != null ? enableTokenRevocation : Boolean.TRUE);
         settings.setEnablePropagateAdditionalUserContextData(
                 Boolean.TRUE.equals(enablePropagateAdditionalUserContextData));
@@ -6509,7 +6520,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Mints new access and ID tokens from a refresh token, as the sign-in that issued it did: an OAuth
-     * grant's access token keeps the grant's scopes, and has an ID token only with {@code openid}.
+     * grant's access token keeps the grant's scopes, and has an ID token only with {@code openid}. A client
+     * that rotates its refresh tokens gets a new one, which expires when the one it replaces would have.
      * Shared by {@code GetTokensFromRefreshToken} and the OAuth token endpoint's refresh_token grant,
      * which has no {@code ClientMetadata} to pass.
      */
@@ -6551,6 +6563,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateTokenNotRevoked(refreshTokenUuid, poolId, "refresh");
         validateUserNotGloballySignedOut(username, poolId, "refresh", issuedAt);
         requireNotIssuedBeforeDelete(poolId, username, issuedAt);
+        String tokenId = refreshTokenId(parts);
+        refreshTokenRotation.requireGood(poolId, refreshTokenUuid, tokenId);
 
         UserPool pool = describeUserPool(poolId);
         CognitoUser user = adminGetUser(poolId, username);
@@ -6558,10 +6572,24 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 clientMetadata);
 
         // Use refresh token UUID as origin_jti for derived tokens
+        long authTime = refreshTokenAuthTime(parts, issuedAt);
+        Map<String, Object> tokens = accessAndIdTokens(user, pool, client, override, refreshTokenUuid, scopes,
+                authTime);
+        if (CognitoRefreshTokenRotation.enabled(client)) {
+            // Last, so that a refresh that fails, in the pool's trigger too, leaves the token to try again with.
+            String next = refreshTokenRotation.rotate(client, poolId, refreshTokenUuid, tokenId);
+            tokens.put("RefreshToken", buildRefreshToken(pool, username, clientId, issuedAt, refreshTokenUuid, scopes,
+                    authTime, next));
+        }
         Map<String, Object> result = new HashMap<>();
-        result.put("AuthenticationResult", accessAndIdTokens(user, pool, client, override, refreshTokenUuid,
-                scopes, refreshTokenAuthTime(parts, issuedAt)));
+        result.put("AuthenticationResult", tokens);
         return result;
+    }
+
+    /** Refuses {@code REFRESH_TOKEN_AUTH} with a refresh token that was spent while its client still rotated them. */
+    void requireNotRotatedOut(String[] refreshTokenParts) {
+        refreshTokenRotation.requireGoodForRefreshFlow(refreshTokenParts[0], refreshTokenParts[4],
+                refreshTokenId(refreshTokenParts));
     }
 
     /**
@@ -6827,7 +6855,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String jti = UUID.randomUUID().toString();
         claims.put("jti", jti);
 
-        if (("access".equals(type) || "id".equals(type)) && originJti != null && isTokenRevocationEnabled(client)) {
+        if (("access".equals(type) || "id".equals(type)) && originJti != null
+                && (isTokenRevocationEnabled(client) || CognitoRefreshTokenRotation.enabled(client))) {
             claims.put("origin_jti", originJti);
         }
 
@@ -7765,6 +7794,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     String buildRefreshToken(UserPool pool, String username, String clientId, long issuedAt, String originJti,
                              List<String> grantedScopes, long authTime) {
+        return buildRefreshToken(pool, username, clientId, issuedAt, originJti, grantedScopes, authTime, "");
+    }
+
+    /**
+     * As above, with a last field for the ID a rotation gave the token, which the sign-in's own does without.
+     * {@code issuedAt} is then still when the sign-in issued its token: a rotated token has only the time that one
+     * has left.
+     */
+    private String buildRefreshToken(UserPool pool, String username, String clientId, long issuedAt, String originJti,
+                                     List<String> grantedScopes, long authTime, String tokenId) {
         if (ensureRefreshTokenSecret(pool)) {
             poolStore.put(pool.getId(), pool);
         }
@@ -7773,6 +7812,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 + "|" + REFRESH_TOKEN_AUTH_TIME_FIELD + authTime;
         if (grantedScopes != null) {
             raw += "|" + REFRESH_TOKEN_SCOPE_FIELD + Base64Url.encode(String.join(" ", grantedScopes));
+        }
+        if (!tokenId.isEmpty()) {
+            raw += "|" + REFRESH_TOKEN_ID_FIELD + tokenId;
         }
         String signature = hmacSha256(refreshTokenSecretBytes(pool), raw);
         return Base64.getEncoder().withoutPadding()
@@ -7791,7 +7833,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /**
      * The fields of a refresh token whose signature verifies: {@code [poolId, username, clientId,
      * issuedAt, familyId, authTime]}, {@code authTime} empty for a token minted before refresh tokens
-     * kept it, and for an OAuth grant's token a seventh, its scopes separated by spaces. Only the
+     * kept it, and for an OAuth grant's token a seventh, its scopes separated by spaces. A token that a
+     * rotation issued has an eighth, its ID, with the seventh null for a sign-in through the API. Only the
      * username can hold a pipe, so the fields after it are read from the end of the token.
      */
     String[] parseRefreshToken(String refreshToken) {
@@ -7802,7 +7845,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             String payload = raw.substring(0, signatureAt);
             String[] parts = payload.split("\\|", -1);
             int end = parts.length;
-            boolean hasScopes = parts[end - 1].startsWith(REFRESH_TOKEN_SCOPE_FIELD);
+            boolean hasId = parts[end - 1].startsWith(REFRESH_TOKEN_ID_FIELD);
+            if (hasId) {
+                end--;
+            }
+            int scopesAt = end - 1;
+            boolean hasScopes = end > 0 && parts[scopesAt].startsWith(REFRESH_TOKEN_SCOPE_FIELD);
             if (hasScopes) {
                 end--;
             }
@@ -7823,13 +7871,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 return null;
             }
             int usernameEnd = end - 3;
-            String[] fields = new String[hasScopes ? 7 : 6];
+            String[] fields = new String[hasId ? 8 : hasScopes ? 7 : 6];
             fields[0] = parts[0];
             fields[1] = String.join("|", Arrays.copyOfRange(parts, 1, usernameEnd));
             System.arraycopy(parts, usernameEnd, fields, 2, 3);
             fields[5] = hasAuthTime ? parts[end].substring(REFRESH_TOKEN_AUTH_TIME_FIELD.length()) : "";
             if (hasScopes) {
-                fields[6] = Base64Url.decode(parts[parts.length - 1].substring(REFRESH_TOKEN_SCOPE_FIELD.length()));
+                fields[6] = Base64Url.decode(parts[scopesAt].substring(REFRESH_TOKEN_SCOPE_FIELD.length()));
+            }
+            if (hasId) {
+                fields[7] = parts[parts.length - 1].substring(REFRESH_TOKEN_ID_FIELD.length());
             }
             return fields;
         } catch (Exception ignored) { }
@@ -7838,10 +7889,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     /** The scopes of the OAuth grant a parsed refresh token belongs to, or null for a sign-in through the API. */
     static List<String> refreshTokenScopes(String[] parts) {
-        if (parts.length < 7) {
+        if (parts.length < 7 || parts[6] == null) {
             return null;
         }
         return parts[6].isEmpty() ? List.of() : List.of(parts[6].split(" "));
+    }
+
+    /** The ID the rotation that issued a parsed refresh token gave it, empty for the token of the sign-in itself. */
+    private static String refreshTokenId(String[] parts) {
+        return parts.length < 8 ? "" : parts[7];
     }
 
     /**

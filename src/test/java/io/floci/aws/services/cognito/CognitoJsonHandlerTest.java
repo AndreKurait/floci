@@ -387,7 +387,7 @@ class CognitoJsonHandlerTest {
                 .put("UserDataShared", true);
         clientReq.putArray("CallbackURLs").add("https://example.com").add("http://localhost");
         clientReq.put("DefaultRedirectURI", "https://example.com");
-        clientReq.putArray("ExplicitAuthFlows").add("ALLOW_USER_AUTH").add("ALLOW_REFRESH_TOKEN_AUTH");
+        clientReq.putArray("ExplicitAuthFlows").add("ALLOW_USER_AUTH");
         clientReq.put("AccessTokenValidity", 6);
         clientReq.put("IdTokenValidity", 7);
         clientReq.putArray("LogoutURLs").add("https://example.com/logout");

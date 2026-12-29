@@ -880,8 +880,8 @@ public class CognitoOAuthController {
      * there is wrong and an empty one names no client; its body {@code client_secret} is ignored.
      * On a custom domain it must be a client of the domain's pool. Unlike the API's refresh, AWS does
      * not require {@code ALLOW_REFRESH_TOKEN_AUTH} or any OAuth setting here. A refreshed access token
-     * keeps the scopes of the original grant, so no {@code scope} is read, and, as refresh token
-     * rotation is not implemented, no new refresh token is issued.
+     * keeps the scopes of the original grant, so no {@code scope} is read. Only a client that rotates its
+     * refresh tokens gets a new one.
      */
     private Response refreshTokens(String authorization, MultivaluedMap<String, String> formParams,
                                    String domainPoolId) {

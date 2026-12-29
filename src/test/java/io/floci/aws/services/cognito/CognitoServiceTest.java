@@ -1579,8 +1579,7 @@ class CognitoServiceTest {
                 analyticsConfiguration,
                 List.of("https://example.com", "http://localhost", "myapp://example"),
                 "https://example.com",
-                List.of("ALLOW_USER_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH",
-                        "ALLOW_REFRESH_TOKEN_AUTH"),
+                List.of("ALLOW_USER_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH"),
                 6,
                 6,
                 List.of("https://example.com/logout"),
@@ -1606,8 +1605,8 @@ class CognitoServiceTest {
         assertEquals(analyticsConfiguration, client.getAnalyticsConfiguration());
         assertEquals(List.of("https://example.com", "http://localhost", "myapp://example"), client.getCallbackURLs());
         assertEquals("https://example.com", client.getDefaultRedirectURI());
-        assertEquals(List.of("ALLOW_USER_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH",
-                "ALLOW_REFRESH_TOKEN_AUTH"), client.getExplicitAuthFlows());
+        assertEquals(List.of("ALLOW_USER_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_USER_PASSWORD_AUTH"),
+                client.getExplicitAuthFlows());
         assertEquals(6, client.getAccessTokenValidity());
         assertEquals(6, client.getIdTokenValidity());
         assertEquals(List.of("https://example.com/logout"), client.getLogoutURLs());
