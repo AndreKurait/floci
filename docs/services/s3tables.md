@@ -34,9 +34,11 @@ format version 1 table. The
 without a schema, with only a `schemaV2`, or in format version 1 has no metadata location until a
 client commits one. Deleting the table deletes its warehouse
 and everything in it, every object version included. A warehouse bucket is the
-table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. Floci does not run an Iceberg engine itself: compaction,
-snapshot expiry, replication, and publishing metrics to CloudWatch are outside
-this implementation.
+table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. As on AWS, it refuses `ListObjectsV2`
+with `MethodNotAllowed` (405) and `DeleteObject` with `AccessDenied` (403), whether or not IAM is enforced: a table's
+files go with the table. Floci still answers `ListObjects`, the first version, there, and `DeleteObjects` while IAM is
+not enforced. It does not run an Iceberg engine itself: compaction, snapshot expiry, replication, and publishing metrics
+to CloudWatch are outside this implementation.
 
 A table's ARN ends in an id Floci mints when it creates the table
 (`arn:aws:s3tables:<region>:<account>:bucket/<bucket>/table/<id>`), as AWS's
@@ -132,15 +134,15 @@ that endpoint's policy to allow the action of S3 Tables too, as in the guide's
 [example](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-VPC.html).
 
 An operation on an object that the guide lists for neither action, such as `DeleteObject`, `PutObjectTagging` or
-`PutObjectAcl`, is refused for every caller; the S3 API reference does not list them among the
-[operations S3 Tables supports](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html)
-either. That page gives every file of a table the ACL `bucket-owner-full-control`, which can't be changed: a write that
+`PutObjectAcl`, is refused for every caller with `Access Denied` alone; the S3 API reference does not list them either
+among the [operations S3 Tables supports](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html).
+That page gives every file of a table the ACL `bucket-owner-full-control`, which can't be changed: a write that
 names it needs no other permission, and one that names another ACL or a grant is refused as `PutObjectAcl` is. Floci lets
 a write name `private` too, as for any object.
 
-Requests on the warehouse bucket itself, `ListObjectsV2` and `HeadBucket` among them, are still checked as S3's own
-actions on the bucket. So a read of an object that does not exist answers 404 to a caller with `s3:ListBucket` on the
-warehouse, and 403 to any other. With only S3's own access checks on (`FLOCI_SERVICES_S3_ENFORCE_AUTH`), the warehouse
+Requests on the warehouse bucket itself, `HeadBucket` among them, are still checked as S3's own actions on the bucket.
+So a read of an object that does not exist answers 404 to a caller with `s3:ListBucket` on the warehouse, and 403 to any
+other. With only S3's own access checks on (`FLOCI_SERVICES_S3_ENFORCE_AUTH`), the warehouse
 bucket's policy decides, as for any bucket, and the role of a Redshift `COPY` or `UNLOAD` needs the actions above.
 
 ### KMS keys {#kms-keys}
