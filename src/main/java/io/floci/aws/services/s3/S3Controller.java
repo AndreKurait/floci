@@ -1226,9 +1226,7 @@ public class S3Controller {
                     response.header(declared.headerName(), part.getChecksum().valueFor(declared));
                 }
                 appendServerSideEncryptionHeaders(response, upload);
-                appendSseCustomerHeaders(response,
-                        httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"),
-                        httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"));
+                appendSseCustomerHeaders(response, upload);
                 return response.build();
             }
 
@@ -4047,9 +4045,7 @@ public class S3Controller {
                 .type(MediaType.APPLICATION_XML);
         appendServerSideEncryptionHeaders(response, destinationUpload);
         appendCopySourceVersionId(response, copied.sourceVersionId());
-        appendSseCustomerHeaders(response,
-                httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"),
-                httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"));
+        appendSseCustomerHeaders(response, destinationUpload);
         return response.build();
     }
 

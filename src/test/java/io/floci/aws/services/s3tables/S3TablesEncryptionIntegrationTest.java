@@ -12,12 +12,14 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CopyObjectResponse;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadResponse;
 import software.amazon.awssdk.services.s3.model.EncryptionType;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryptionByDefault;
+import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.BadRequestException;
 import software.amazon.awssdk.services.s3tables.model.EncryptionConfiguration;
@@ -317,13 +319,66 @@ class S3TablesEncryptionIntegrationTest {
                                 .serverSideEncryptionConfiguration().rules().getFirst()
                                 .applyServerSideEncryptionByDefault());
                         assertEquals(each.getValue(), encryptionOfNewFiles(s3, warehouse));
-                        assertEquals("AccessDenied", assertThrows(S3Exception.class, () -> s3.putObject(put -> put
-                                .bucket(warehouse).key("customer").sseCustomerAlgorithm("AES256")
-                                .sseCustomerKey(CUSTOMER_KEY).sseCustomerKeyMD5(CUSTOMER_KEY_MD5),
-                                RequestBody.fromString("rows"))).awsErrorDetails().errorCode());
                     }
                     s3.deleteBucketEncryption(delete -> delete.bucket(warehouse));
                     assertEquals(each.getValue(), encryptionOfNewFiles(s3, warehouse));
+                }
+            } finally {
+                deleteBucket(client, arn);
+            }
+        }
+    }
+
+    // Catches: a customer-provided key that takes a file from its table's encryption, or has a write, a part or a read
+    // refused, or an answer that says the file has it; or a malformed one taken.
+    @Test
+    void aCustomerProvidedKeyChangesNothingForAFileOfATable() {
+        String account = "111111111111";
+        try (S3TablesClient client = client("us-east-1", account);
+                S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account,
+                        Region.US_EAST_1, endpoint)) {
+            EncryptionConfiguration key = underAKey("us-east-1", account);
+            String arn = client.createTableBucket(request -> request.name(name())).arn();
+            try {
+                String keyed = warehouse(client, arn, createTable(client, arn, key));
+                String plain = warehouse(client, arn, createTable(client, arn, null));
+                for (Map.Entry<String, String> each : Map.of(keyed, "aws:kms " + key.kmsKeyArn(), plain, "AES256 null")
+                        .entrySet()) {
+                    String warehouse = each.getKey();
+                    PutObjectResponse put = s3.putObject(file -> file.bucket(warehouse).key("put")
+                            .sseCustomerAlgorithm("AES256").sseCustomerKey(CUSTOMER_KEY)
+                            .sseCustomerKeyMD5(CUSTOMER_KEY_MD5), RequestBody.fromString("rows"));
+                    assertNull(put.sseCustomerAlgorithm());
+                    CopyObjectResponse copied = s3.copyObject(copy -> copy.sourceBucket(warehouse).sourceKey("put")
+                            .destinationBucket(warehouse).destinationKey("copied").sseCustomerAlgorithm("AES256")
+                            .sseCustomerKey(CUSTOMER_KEY).sseCustomerKeyMD5(CUSTOMER_KEY_MD5));
+                    assertNull(copied.sseCustomerAlgorithm());
+                    CreateMultipartUploadResponse upload = s3.createMultipartUpload(create -> create.bucket(warehouse)
+                            .key("parts").sseCustomerAlgorithm("AES256").sseCustomerKey(CUSTOMER_KEY)
+                            .sseCustomerKeyMD5(CUSTOMER_KEY_MD5));
+                    assertNull(upload.sseCustomerAlgorithm());
+                    UploadPartResponse part = s3.uploadPart(one -> one.bucket(warehouse).key("parts")
+                            .uploadId(upload.uploadId()).partNumber(1).sseCustomerAlgorithm("AES256")
+                            .sseCustomerKey(CUSTOMER_KEY).sseCustomerKeyMD5(CUSTOMER_KEY_MD5),
+                            RequestBody.fromString("rows"));
+                    assertNull(part.sseCustomerAlgorithm());
+                    s3.completeMultipartUpload(complete -> complete.bucket(warehouse).key("parts")
+                            .uploadId(upload.uploadId()).multipartUpload(with -> with.parts(one -> one.partNumber(1)
+                                    .eTag(part.eTag()))));
+                    for (String file : List.of("put", "copied", "parts")) {
+                        HeadObjectResponse stored = s3.headObject(head -> head.bucket(warehouse).key(file));
+                        assertEquals(each.getValue(),
+                                stored.serverSideEncryptionAsString() + " " + stored.ssekmsKeyId(), file);
+                        assertEquals("rows", s3.getObjectAsBytes(get -> get.bucket(warehouse).key(file))
+                                .asUtf8String());
+                        assertEquals("rows", s3.getObjectAsBytes(get -> get.bucket(warehouse).key(file)
+                                .sseCustomerAlgorithm("AES256").sseCustomerKey(CUSTOMER_KEY)
+                                .sseCustomerKeyMD5(CUSTOMER_KEY_MD5)).asUtf8String());
+                    }
+                    assertEquals("InvalidDigest", assertThrows(S3Exception.class, () -> s3.putObject(file -> file
+                            .bucket(warehouse).key("put").sseCustomerAlgorithm("AES256").sseCustomerKey(CUSTOMER_KEY)
+                            .sseCustomerKeyMD5("AAAAAAAAAAAAAAAAAAAAAA=="), RequestBody.fromString("other")))
+                            .awsErrorDetails().errorCode());
                 }
             } finally {
                 deleteBucket(client, arn);

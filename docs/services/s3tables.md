@@ -177,10 +177,9 @@ S3 API reference says that a file's encryption
 `x-amz-server-side-encryption`, `aws:kms:dsse` too, and the key ID, the encryption context and the S3 Bucket Key choice
 beside it change nothing on a write there; the answer names what the file is encrypted with. Nor does the warehouse
 bucket's own encryption: `PutBucketEncryption` and `DeleteBucketEncryption` are answered on it, and `GetBucketEncryption`
-reads back what was set, but the table's files keep the table's encryption. The API reference does not list a
-customer-provided key (SSE-C) for a table's files. S3 refuses one in every Region but `me-south-1` and `me-central-1`,
-as it does for a new bucket, whatever the warehouse bucket's own encryption blocks; in those two the file is encrypted
-with it, and writing or reading the file needs the permission on the table's key all the same.
+reads back what was set, but the table's files keep the table's encryption. The API reference neither lists a
+customer-provided key (SSE-C) for a table's files nor says that S3 refuses one: Floci takes a write that brings one, and
+a part and a read too, and it changes nothing either.
 
 As for any bucket, S3 asks AWS KMS for the caller: a write to a table with a key needs
 `kms:GenerateDataKey` on the key and a read `kms:Decrypt`, the two permissions the guide asks for to access such a table.

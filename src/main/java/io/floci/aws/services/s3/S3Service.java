@@ -1695,7 +1695,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         SseCustomerKey customerKey = validateSseCustomerKey(effectiveOptions.getSseCustomerAlgorithm(),
                 effectiveOptions.getSseCustomerKey(), effectiveOptions.getSseCustomerKeyMd5());
         rejectConflictingServerSideEncryption(normalizedServerSideEncryption, customerKey);
-        rejectBlockedSseCustomerEncryption(checkedBucket.value(), bucketName, key, customerKey);
+        rejectBlockedSseCustomerEncryption(checkedBucket.value(), bucketName, key,
+                requestedOf(checkedBucket.value(), customerKey));
         rejectKmsKeyIdWithoutKmsEncryption(normalizedServerSideEncryption, effectiveOptions.getSseKmsKeyId());
         ChecksumAlgorithm declared = ChecksumAlgorithm.fromWireValue(effectiveOptions.getChecksumAlgorithm());
         // Checked again under the bucket lock when the object is stored; this only spares a transfer.
@@ -1915,8 +1916,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                          String eTag, String aclRequestAccount, S3ObjectEncryption capturedEncryption) {
         PutObjectOptions effectiveOptions = options != null ? options : new PutObjectOptions();
         String normalizedServerSideEncryption = normalizeServerSideEncryption(effectiveOptions.getServerSideEncryption());
-        SseCustomerKey sseCustomerKey = validateSseCustomerKey(effectiveOptions.getSseCustomerAlgorithm(), effectiveOptions.getSseCustomerKey(), effectiveOptions.getSseCustomerKeyMd5());
-        rejectConflictingServerSideEncryption(normalizedServerSideEncryption, sseCustomerKey);
+        SseCustomerKey sentCustomerKey = validateSseCustomerKey(effectiveOptions.getSseCustomerAlgorithm(),
+                effectiveOptions.getSseCustomerKey(), effectiveOptions.getSseCustomerKeyMd5());
+        rejectConflictingServerSideEncryption(normalizedServerSideEncryption, sentCustomerKey);
+        SseCustomerKey sseCustomerKey = requestedOf(bucket, sentCustomerKey);
         rejectBlockedSseCustomerEncryption(bucket, bucketName, key, sseCustomerKey);
         rejectKmsKeyIdWithoutKmsEncryption(normalizedServerSideEncryption, effectiveOptions.getSseKmsKeyId());
         // What the body was staged under wins over a second reading of the request and the bucket's default.
@@ -2181,7 +2184,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return stageEncryptedObject(plaintext, file, bucket, bucketName, key, options,
                 S3ObjectEncryption.resolve(encryptionConfigurationOf(bucket),
                         requestedOf(bucket, normalizeServerSideEncryption(options.getServerSideEncryption())),
-                        options.getSseKmsKeyId(), options.getSseCustomerKey() != null));
+                        options.getSseKmsKeyId(), options.getSseCustomerKey() != null
+                                && !holdsAnotherServicesData(bucket.getName())));
     }
 
     /**
@@ -2190,6 +2194,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     private String requestedOf(Bucket bucket, String serverSideEncryption) {
         return serverSideEncryption != null && holdsAnotherServicesData(bucket.getName()) ? null : serverSideEncryption;
+    }
+
+    /** As above for the customer-provided key a write brings, which that page does not list for a table's files. */
+    private SseCustomerKey requestedOf(Bucket bucket, SseCustomerKey customerKey) {
+        return customerKey != null && holdsAnotherServicesData(bucket.getName()) ? null : customerKey;
     }
 
     /**
@@ -7536,9 +7545,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                     objectOptions.getGrantFullControl(), objectOptions.getGrantReadAcp(),
                     objectOptions.getGrantWriteAcp()));
             String sentServerSideEncryption = normalizeServerSideEncryption(serverSideEncryption);
-            SseCustomerKey customerKey = validateSseCustomerKey(sseCustomerAlgorithm, sseCustomerKey, sseCustomerKeyMd5);
-            rejectConflictingServerSideEncryption(sentServerSideEncryption, customerKey);
+            SseCustomerKey sentCustomerKey = validateSseCustomerKey(sseCustomerAlgorithm, sseCustomerKey,
+                    sseCustomerKeyMd5);
+            rejectConflictingServerSideEncryption(sentServerSideEncryption, sentCustomerKey);
             String normalizedServerSideEncryption = requestedOf(destination, sentServerSideEncryption);
+            SseCustomerKey customerKey = requestedOf(destination, sentCustomerKey);
             rejectBlockedSseCustomerEncryption(destination, bucket, key, customerKey);
             S3ObjectEncryption encryption = S3ObjectEncryption.resolve(encryptionConfigurationOf(destination),
                     normalizedServerSideEncryption, sseKmsKeyId, customerKey != null);
@@ -7640,7 +7651,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             if (partNumber < 1 || partNumber > 10000) {
                 throw PartRange.invalidPartNumber(Integer.toString(partNumber));
             }
-            validateSseCustomerAccess(upload, sseCustomerAlgorithm, sseCustomerKey, sseCustomerKeyMd5);
+            validateSseCustomerPart(upload, sseCustomerAlgorithm, sseCustomerKey, sseCustomerKeyMd5);
 
             // Each upload of a part gets its own storage, so a record and the bytes it describes are
             // published together and never change: a re-upload adds new bytes and drops the old ones.
@@ -7712,7 +7723,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             if (partNumber < 1 || partNumber > 10000) {
                 throw PartRange.invalidPartNumber(Integer.toString(partNumber));
             }
-            validateSseCustomerAccess(upload, sseCustomerAlgorithm, sseCustomerKey, sseCustomerKeyMd5);
+            validateSseCustomerPart(upload, sseCustomerAlgorithm, sseCustomerKey, sseCustomerKeyMd5);
             if (scratchLimit != null) {
                 scratchRemaining[0] = remainingScratchBytes(upload, partNumber, scratchLimit);
             }
@@ -8564,8 +8575,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * AWS managed key "from the uploading account"). Null for a write under no KMS key (SSE-S3, SSE-C), one whose
      * encryption the write refuses, or a bucket S3 does not hold, which the write reports. The write's S3 Bucket Key
      * choice ({@code bucketKey}, null for none) and the encryption context pairs it provides ({@code context}) are
-     * applied as the write applies them. A file of an S3 Tables table is written with the right to use the table's
-     * key ({@link #encryptionConfigurationOf}) under a customer-provided key too.
+     * applied as the write applies them. A file of an S3 Tables table has the table's key
+     * ({@link #encryptionConfigurationOf}) whatever the write names, a customer-provided key too.
      */
     public NamedKmsKey creationKmsKey(String bucketName, String key, String serverSideEncryption, String sseKmsKeyId,
                                       boolean customerKey, Boolean bucketKey, Map<String, String> context) {
@@ -8591,8 +8602,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * The KMS key {@code encryption}, that of an object or an upload in {@code bucketName}, names, or, for a file of an
-     * S3 Tables table under a customer-provided key ({@code customerAlgorithm}), the table's, which whoever reads or
-     * writes the table's files has to be allowed as well; null for none.
+     * S3 Tables table stored under a customer-provided key ({@code customerAlgorithm}) before S3 stopped taking one
+     * there, the table's, which whoever reads the table's files has to be allowed; null for none.
      */
     private String kmsKeyName(String bucketName, ObjectEncryption encryption, String customerAlgorithm) {
         String name = encryption.kmsKeyName();
@@ -11191,6 +11202,19 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
+    /**
+     * {@link #validateSseCustomerAccess(MultipartUpload, String, String, String)} for a part of {@code upload}; for a
+     * file of an S3 Tables table, whose upload keeps no customer-provided key ({@link #requestedOf}), only whether the
+     * headers are well formed.
+     */
+    private void validateSseCustomerPart(MultipartUpload upload, String algorithm, String key, String keyMd5) {
+        if (upload.getSseCustomerAlgorithm() == null && holdsAnotherServicesData(upload.getBucket())) {
+            validateSseCustomerKey(algorithm, key, keyMd5);
+            return;
+        }
+        validateSseCustomerAccess(upload, algorithm, key, keyMd5);
+    }
+
     static void validateSseCustomerAccess(MultipartUpload upload, String algorithm, String key, String keyMd5) {
         if (upload.getSseCustomerAlgorithm() == null) {
             if (hasText(algorithm) || hasText(key) || hasText(keyMd5)) {
@@ -13432,12 +13456,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         ensureBucketExists(destBucket);
         CopyObjectOptions effectiveOptions = options != null ? options : new CopyObjectOptions();
         String normalizedServerSideEncryption = normalizeServerSideEncryption(effectiveOptions.getServerSideEncryption());
-        SseCustomerKey destinationCustomerKey = validateSseCustomerKey(
+        SseCustomerKey sentCustomerKey = validateSseCustomerKey(
                 effectiveOptions.getSseCustomerAlgorithm(),
                 effectiveOptions.getSseCustomerKey(),
                 effectiveOptions.getSseCustomerKeyMd5());
-        rejectConflictingServerSideEncryption(normalizedServerSideEncryption, destinationCustomerKey);
+        rejectConflictingServerSideEncryption(normalizedServerSideEncryption, sentCustomerKey);
         Bucket destination = resolveBucket(destBucket).orElseThrow(() -> noSuchBucket());
+        SseCustomerKey destinationCustomerKey = requestedOf(destination, sentCustomerKey);
         rejectBlockedSseCustomerEncryption(destination, destBucket, destKey, destinationCustomerKey);
         // Selected once, before the source is read: the body is staged and the object stored under this one
         // selection, so a default the bucket takes meanwhile cannot leave a body staged under one encryption
